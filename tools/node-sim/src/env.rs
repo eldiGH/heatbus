@@ -1,0 +1,82 @@
+//! A simulated room: slow, deterministic drift with a little noise, and
+//! values the console can pin.
+
+use heatbus_node::room_unit::{Readings, sensor};
+
+/// The sensors of a full room unit, with their presence/health bits.
+pub const SENSORS: [(&str, u16, u16); 5] = [
+    ("sht4x", sensor::SHT4X_PRESENT, sensor::SHT4X_HEALTHY),
+    ("scd4x", sensor::SCD4X_PRESENT, sensor::SCD4X_HEALTHY),
+    ("sgp4x", sensor::SGP4X_PRESENT, sensor::SGP4X_HEALTHY),
+    ("bmp390", sensor::BMP390_PRESENT, sensor::BMP390_HEALTHY),
+    ("apds9960", sensor::APDS9960_PRESENT, sensor::APDS9960_HEALTHY),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensorState {
+    Ok,
+    /// Fitted, but reads fail.
+    Fail,
+    /// Not fitted.
+    Off,
+}
+
+pub struct Environment {
+    rng: u64,
+    /// Pinned values: °C, %RH, ppm.
+    pub temp: Option<f64>,
+    pub rh: Option<f64>,
+    pub co2: Option<f64>,
+    pub sensors: [SensorState; 5],
+}
+
+fn wave(t: f64, period_s: f64) -> f64 {
+    (t * std::f64::consts::TAU / period_s).sin()
+}
+
+impl Environment {
+    pub fn new(seed: u64) -> Environment {
+        Environment { rng: seed | 1, temp: None, rh: None, co2: None, sensors: [SensorState::Ok; 5] }
+    }
+
+    /// Uniform noise in [-1, 1) (xorshift64).
+    fn noise(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
+    pub fn sensor(&self, name: &str) -> Option<usize> {
+        SENSORS.iter().position(|(n, ..)| *n == name)
+    }
+
+    pub fn sensor_flags(&self) -> u16 {
+        SENSORS.iter().zip(self.sensors).fold(0, |acc, ((_, present, healthy), state)| match state {
+            SensorState::Ok => acc | present | healthy,
+            SensorState::Fail => acc | present,
+            SensorState::Off => acc,
+        })
+    }
+
+    /// Readings at `t` seconds of simulated time.
+    pub fn sample(&mut self, t: f64) -> Readings {
+        let temp = self.temp.unwrap_or(20.5 + 0.3 * wave(t, 1800.0)) + 0.01 * self.noise();
+        let rh = self.rh.unwrap_or(45.0 + 3.0 * wave(t, 3600.0)) + 0.05 * self.noise();
+        let co2 = self.co2.unwrap_or(650.0 + 150.0 * wave(t, 2400.0)) + 3.0 * self.noise();
+        let pressure = 98_300.0 + 50.0 * wave(t, 7200.0) + 2.0 * self.noise();
+        let mcu = 26.0 + 0.5 * wave(t, 600.0);
+        let ok = |i: usize| self.sensors[i] == SensorState::Ok;
+        Readings {
+            temp_air: ok(0).then_some((temp * 100.0).round() as i16),
+            humidity: ok(0).then_some((rh * 100.0).round().clamp(0.0, 10_000.0) as u16),
+            co2: ok(1).then_some(co2.round().max(0.0) as u16),
+            voc_index: ok(2).then_some(100),
+            nox_index: ok(2).then_some(1),
+            pressure: ok(3).then_some(pressure.round() as u32),
+            illuminance: ok(4).then_some(150),
+            temp_mcu: Some((mcu * 100.0).round() as i16),
+            v_supply: Some(23_900),
+        }
+    }
+}

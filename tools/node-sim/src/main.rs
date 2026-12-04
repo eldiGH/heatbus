@@ -1,0 +1,92 @@
+//! `heatbus-node-sim`: a simulated room unit on a pty or a serial port.
+
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use heatbus_node_sim::port::Port;
+use heatbus_node_sim::sim::Sim;
+
+/// A simulated heatbus room unit. Without --device it creates a
+/// pseudo-terminal and prints its path; point any Modbus RTU master at it.
+/// Type `help` for console commands.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Serve on this serial port (e.g. a USB ↔ RS-485 adapter) instead of a pty.
+    #[arg(long)]
+    device: Option<String>,
+    /// Baud rate for --device.
+    #[arg(long, default_value_t = 9600)]
+    baud: u32,
+    /// Also make the pty reachable at this path (a symlink, replaced if it exists).
+    #[arg(long)]
+    link: Option<PathBuf>,
+    /// Modbus unit id to answer to.
+    #[arg(long, default_value_t = heatbus_registers::DEFAULT_UNIT_ID)]
+    unit: u8,
+    /// Seed of the simulated room's noise.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Do not log every transaction.
+    #[arg(long, short)]
+    quiet: bool,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let mut port = match &args.device {
+        Some(dev) => Port::serial(dev, args.baud)?,
+        None => Port::pty()?,
+    };
+    let path = match (&args.link, &args.device) {
+        (Some(link), None) => {
+            if link.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                std::fs::remove_file(link)?;
+            }
+            std::os::unix::fs::symlink(port.name(), link)
+                .with_context(|| format!("creating symlink {}", link.display()))?;
+            link.clone()
+        }
+        _ => port.name().to_path_buf(),
+    };
+
+    let mut sim = Sim::new(args.unit, args.seed);
+    sim.verbose = !args.quiet;
+    let sim = Arc::new(Mutex::new(sim));
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let log = move |line: String| println!("[{:>9.3}] {line}", started.elapsed().as_secs_f64());
+
+    println!("heatbus room unit simulator, unit {} on {}", args.unit, path.display());
+    println!("  try: mbpoll -m rtu -b {} -P none -a {} -0 -1 -r 0 -c 125 {}", args.baud, args.unit, path.display());
+    println!("  console: type `help`");
+
+    {
+        let (sim, stop) = (sim.clone(), stop.clone());
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim() == "quit" {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let answer = sim.lock().unwrap().console(&line);
+                if !answer.is_empty() {
+                    println!("{answer}");
+                }
+            }
+            // EOF on stdin (e.g. run in the background) does not stop the simulator.
+        });
+    }
+
+    let result = heatbus_node_sim::run(&mut port, &sim, &stop, &log);
+    if let (Some(link), None) = (&args.link, &args.device) {
+        let _ = std::fs::remove_file(link);
+    }
+    result
+}

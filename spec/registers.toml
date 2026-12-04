@@ -1,0 +1,581 @@
+# heatbus register map: the SINGLE SOURCE OF TRUTH.
+#
+# `cargo run -p heatbus-regen` turns this file into
+#   crates/registers/src/generated.rs   Rust definitions (also the register table host tools use)
+#   docs/registers.md                   the reference documentation
+# and `cargo test` fails while either is stale. Never edit those two by hand.
+#
+# Schema
+#   [meta]        protocol_version: the value of register 0x0000; bump on any incompatible change.
+#   [[enum]]      name (Rust type), doc, values = [{ name, value, doc }]
+#   [[bitfield]]  name, doc, bits = [{ name, bit, doc }]
+#   [[block]]     name, title, doc, base, len; image = true generates a raw register image (device blocks, ≤125)
+#     [[block.register]]
+#       addr, name, type (u16 | i16 | u32 | i32), access (r | rw | w), doc     required
+#       unit, decimals          physical value = raw / 10^decimals, in `unit`
+#       nvm = true              persisted in NVM
+#       default                 raw value at first boot / after NVM loss
+#       range = [lo, hi]        raw, inclusive; a write outside it gets exception 03
+#       na                      raw "not available" sentinel
+#       enum / bitfield         name of an [[enum]] / [[bitfield]] describing the value
+#       alias_of                read-only alias of another register in the same block
+#       provisional = true      a choice made in code where the design is silent; needs confirmation
+#     [[block.range]]           first, last, name, doc; a reserved or not yet itemised address range
+#
+# Conventions: holding registers; 32-bit values high word first; signed values two's complement.
+
+[meta]
+protocol_version = 1
+default_unit_id = 1
+
+# ---------------------------------------------------------------- enums
+
+[[enum]]
+name = "DeviceType"
+doc = "What answers at this address (§5.6 0x0001)."
+values = [
+  { name = "coordinator", value = 1, doc = "Coordinator at a manifold." },
+  { name = "room_unit", value = 2, doc = "Room unit in a wall box." },
+]
+
+[[enum]]
+name = "Mode"
+doc = "Room unit mode (§5.6 0x000D). What `hold` does is not defined yet; the room unit only stores and reports it."
+values = [
+  { name = "off", value = 0, doc = "Zone off." },
+  { name = "heat", value = 1, doc = "Normal heating (default)." },
+  { name = "hold", value = 2, doc = "Hold. Semantics open (§5.6)." },
+]
+
+[[enum]]
+name = "Command"
+doc = "Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent."
+values = [
+  { name = "reboot", value = 1, doc = "Reboot." },
+  { name = "bootloader", value = 2, doc = "Enter the bootloader." },
+  { name = "co2_recalibrate", value = 3, doc = "Force CO₂ recalibration." },
+  { name = "baud_115200", value = 4, doc = "Switch to 115200 baud in 1 s (§5.5)." },
+  { name = "baud_9600", value = 5, doc = "Restore 9600 baud." },
+]
+
+[[enum]]
+name = "ErrorCode"
+doc = "Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values."
+provisional = true
+values = [
+  { name = "none", value = 0, doc = "No error since boot." },
+  { name = "sensor_fault", value = 1, doc = "A fitted sensor stopped answering or returned invalid data." },
+  { name = "nvm_fault", value = 2, doc = "NVM could not be read or written; running on defaults." },
+  { name = "supply_low", value = 3, doc = "Supply voltage at the node below its threshold." },
+  { name = "bus_frame", value = 4, doc = "A malformed frame arrived (bad CRC, overflow)." },
+]
+
+# ---------------------------------------------------------------- bitfields
+
+[[bitfield]]
+name = "SensorFlags"
+doc = "Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3)."
+provisional = true
+bits = [
+  { name = "sht4x_present", bit = 0, doc = "Temperature / humidity sensor answered at boot." },
+  { name = "scd4x_present", bit = 1, doc = "CO₂ sensor answered at boot." },
+  { name = "sgp4x_present", bit = 2, doc = "VOC / NOx sensor answered at boot." },
+  { name = "bmp390_present", bit = 3, doc = "Pressure sensor answered at boot." },
+  { name = "apds9960_present", bit = 4, doc = "Ambient light sensor answered at boot." },
+  { name = "sht4x_healthy", bit = 8, doc = "Last temperature / humidity read succeeded." },
+  { name = "scd4x_healthy", bit = 9, doc = "Last CO₂ read succeeded." },
+  { name = "sgp4x_healthy", bit = 10, doc = "Last VOC / NOx read succeeded." },
+  { name = "bmp390_healthy", bit = 11, doc = "Last pressure read succeeded." },
+  { name = "apds9960_healthy", bit = 12, doc = "Last light read succeeded." },
+]
+
+[[bitfield]]
+name = "ErrorFlags"
+doc = "Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`."
+provisional = true
+bits = [
+  { name = "sensor_fault", bit = 0, doc = "A present sensor is not healthy (detail in `sensor_flags`)." },
+  { name = "nvm_fault", bit = 1, doc = "NVM unusable; running on defaults." },
+  { name = "supply_low", bit = 2, doc = "Supply voltage below threshold." },
+  { name = "bus_errors", bit = 3, doc = "A malformed frame arrived in the last 60 s." },
+]
+
+# ---------------------------------------------------------------- room unit
+
+[[block]]
+name = "room_unit"
+title = "Room unit"
+doc = "The room unit's whole device block (§5.6): one read of 125 registers fetches it. Gaps read 0."
+base = 0x0000
+len = 125
+image = true
+
+[[block.register]]
+addr = 0x0000
+name = "protocol_version"
+type = "u16"
+access = "r"
+doc = "Register map version. Read first, always."
+
+[[block.register]]
+addr = 0x0001
+name = "device_type"
+type = "u16"
+access = "r"
+enum = "DeviceType"
+doc = "2 on a room unit."
+
+[[block.register]]
+addr = 0x0002
+name = "fw_version"
+type = "u16"
+access = "r"
+doc = "Firmware version, major << 8 | minor."
+
+[[block.register]]
+addr = 0x0003
+name = "uptime"
+type = "u32"
+access = "r"
+unit = "s"
+doc = "Seconds since boot."
+
+[[block.register]]
+addr = 0x0005
+name = "setpoint_effective"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+doc = "Computed: the override while one is active, else the baseline. Read-only."
+
+[[block.register]]
+addr = 0x0006
+name = "setpoint_version"
+type = "u16"
+access = "r"
+doc = "Increments on any change of the setpoint state (baseline, override, hold start, expiry, cancel); not on the countdown."
+
+[[block.register]]
+addr = 0x0007
+name = "setpoint_min"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+nvm = true
+default = 50
+range = [50, 300]
+doc = "Policy: lowest setpoint the knob or the bus can set. Must stay ≤ setpoint_max."
+
+[[block.register]]
+addr = 0x0008
+name = "setpoint_max"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+nvm = true
+default = 300
+range = [50, 300]
+doc = "Policy: highest setpoint the knob or the bus can set."
+
+[[block.register]]
+addr = 0x0009
+name = "setpoint_baseline"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+nvm = true
+default = 200
+range = [50, 300]
+doc = "The real target. HA and the schedule write here. Clamped to [min, max]."
+
+[[block.register]]
+addr = 0x000A
+name = "setpoint_override"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+doc = "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long (provisional)."
+
+[[block.register]]
+addr = 0x000B
+name = "override_remaining"
+type = "u16"
+access = "rw"
+unit = "s"
+doc = "Seconds left of the hold; counts down. Writing 0 cancels, writing n > 0 holds setpoint_override for n s."
+
+[[block.register]]
+addr = 0x000C
+name = "override_duration"
+type = "u16"
+access = "rw"
+unit = "s"
+nvm = true
+default = 0
+doc = "Length of a hold started by the knob. 0 = local changes are permanent (the default)."
+
+[[block.register]]
+addr = 0x000D
+name = "mode"
+type = "u16"
+access = "rw"
+enum = "Mode"
+default = 1
+doc = "off / heat / hold. Not in NVM per §5.6: reads heat after a reboot."
+
+[[block.register]]
+addr = 0x000E
+name = "lock_state"
+type = "u16"
+access = "rw"
+range = [0, 0]
+doc = "Reserved, not implemented (§9.7). Reads 0; only 0 may be written."
+
+[[block.register]]
+addr = 0x000F
+name = "policy_version"
+type = "u16"
+access = "r"
+doc = "Increments when setpoint_min, setpoint_max or override_duration changes, so the parent can detect drift."
+
+[[block.register]]
+addr = 0x0010
+name = "temp_air"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 2
+na = 0x8000
+doc = "Air temperature, offset-corrected."
+
+[[block.register]]
+addr = 0x0011
+name = "humidity"
+type = "u16"
+access = "r"
+unit = "%RH"
+decimals = 2
+na = 0xFFFF
+doc = "Relative humidity, offset-corrected."
+
+[[block.register]]
+addr = 0x0012
+name = "pressure"
+type = "u32"
+access = "r"
+unit = "Pa"
+na = 0xFFFFFFFF
+doc = "Barometric pressure, offset-corrected."
+
+[[block.register]]
+addr = 0x0014
+name = "co2"
+type = "u16"
+access = "r"
+unit = "ppm"
+na = 0xFFFF
+doc = "CO₂, offset-corrected. 0xFFFF = not fitted."
+
+[[block.register]]
+addr = 0x0015
+name = "voc_index"
+type = "u16"
+access = "r"
+na = 0xFFFF
+doc = "VOC index 0–500. 0xFFFF = not fitted."
+
+[[block.register]]
+addr = 0x0016
+name = "nox_index"
+type = "u16"
+access = "r"
+na = 0xFFFF
+provisional = true
+doc = "NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC)."
+
+[[block.register]]
+addr = 0x0017
+name = "illuminance"
+type = "u16"
+access = "r"
+unit = "lx"
+na = 0xFFFF
+provisional = true
+doc = "Ambient light. 0xFFFF = not fitted (sentinel provisional)."
+
+[[block.register]]
+addr = 0x0020
+name = "temp_mcu"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 2
+na = 0x8000
+doc = "MCU die temperature, for offset modelling."
+
+[[block.register]]
+addr = 0x0021
+name = "v_supply"
+type = "u16"
+access = "r"
+unit = "mV"
+na = 0xFFFF
+doc = "Supply voltage measured at the node."
+
+[[block.register]]
+addr = 0x0022
+name = "change_counter"
+type = "u16"
+access = "r"
+doc = "Increments on any observable change: setpoints, policy, mode, flags, calibration, a measurement crossing its deadband (§5.4). Wraps."
+
+[[block.register]]
+addr = 0x0023
+name = "sensor_flags"
+type = "u16"
+access = "r"
+bitfield = "SensorFlags"
+doc = "Present / healthy per sensor."
+
+[[block.register]]
+addr = 0x0030
+name = "cal_temp_offset"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 2
+nvm = true
+default = 0
+doc = "Added to the raw air temperature (bench calibration, §11.4)."
+
+[[block.register]]
+addr = 0x0031
+name = "cal_rh_offset"
+type = "i16"
+access = "rw"
+unit = "%RH"
+decimals = 2
+nvm = true
+default = 0
+doc = "Added to the raw humidity."
+
+[[block.register]]
+addr = 0x0032
+name = "cal_co2_offset"
+type = "i16"
+access = "rw"
+unit = "ppm"
+nvm = true
+default = 0
+doc = "Added to the raw CO₂."
+
+[[block.register]]
+addr = 0x0033
+name = "cal_pressure_offset"
+type = "i16"
+access = "rw"
+unit = "Pa"
+nvm = true
+default = 0
+doc = "Added to the raw pressure."
+
+[[block.register]]
+addr = 0x0050
+name = "error_flags"
+type = "u16"
+access = "r"
+bitfield = "ErrorFlags"
+doc = "Currently active conditions."
+
+[[block.register]]
+addr = 0x0051
+name = "error_count"
+type = "u16"
+access = "r"
+doc = "Error events since boot. Saturates."
+
+[[block.register]]
+addr = 0x0052
+name = "last_error_code"
+type = "u16"
+access = "r"
+enum = "ErrorCode"
+doc = "Code of the most recent error event."
+
+[[block.register]]
+addr = 0x0053
+name = "last_error_age"
+type = "u16"
+access = "r"
+unit = "s"
+na = 0xFFFF
+doc = "Seconds since the most recent error event. Saturates; 0xFFFF before the first one."
+
+[[block.register]]
+addr = 0x0060
+name = "cmd"
+type = "u16"
+access = "w"
+enum = "Command"
+doc = "Write a command. Reads 0. A command the device does not support gets exception 03."
+
+# Hot block (§5.4). The four registers §5.4 polls at 1 Hz are scattered and
+# cannot be read in one transaction, so they are aliased here contiguously,
+# with humidity (condensation guard) and override_remaining (hold countdown).
+[[block.register]]
+addr = 0x0070
+name = "hot_change_counter"
+type = "u16"
+access = "r"
+alias_of = "change_counter"
+provisional = true
+doc = "Hot block: alias of change_counter."
+
+[[block.register]]
+addr = 0x0071
+name = "hot_setpoint_effective"
+type = "i16"
+access = "r"
+alias_of = "setpoint_effective"
+unit = "°C"
+decimals = 1
+provisional = true
+doc = "Hot block: alias of setpoint_effective."
+
+[[block.register]]
+addr = 0x0072
+name = "hot_temp_air"
+type = "i16"
+access = "r"
+alias_of = "temp_air"
+unit = "°C"
+decimals = 2
+na = 0x8000
+provisional = true
+doc = "Hot block: alias of temp_air."
+
+[[block.register]]
+addr = 0x0073
+name = "hot_humidity"
+type = "u16"
+access = "r"
+alias_of = "humidity"
+unit = "%RH"
+decimals = 2
+na = 0xFFFF
+provisional = true
+doc = "Hot block: alias of humidity."
+
+[[block.register]]
+addr = 0x0074
+name = "hot_error_flags"
+type = "u16"
+access = "r"
+alias_of = "error_flags"
+bitfield = "ErrorFlags"
+provisional = true
+doc = "Hot block: alias of error_flags."
+
+[[block.register]]
+addr = 0x0075
+name = "hot_override_remaining"
+type = "u16"
+access = "r"
+alias_of = "override_remaining"
+unit = "s"
+provisional = true
+doc = "Hot block: alias of override_remaining."
+
+[[block.range]]
+first = 0x0070
+last = 0x0075
+name = "hot"
+doc = "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when change_counter moves or every 30 s."
+
+# ---------------------------------------------------------------- coordinator
+
+[[block]]
+name = "coordinator"
+title = "Coordinator"
+doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3)."
+base = 0x0000
+len = 0x0800
+
+[[block.register]]
+addr = 0x0000
+name = "protocol_version"
+type = "u16"
+access = "r"
+doc = "Register map version. Same address on every device type."
+
+[[block.register]]
+addr = 0x0001
+name = "device_type"
+type = "u16"
+access = "r"
+enum = "DeviceType"
+doc = "1 on a coordinator."
+
+[[block.register]]
+addr = 0x0002
+name = "fw_version"
+type = "u16"
+access = "r"
+doc = "Firmware version, major << 8 | minor."
+
+[[block.register]]
+addr = 0x0003
+name = "uptime"
+type = "u32"
+access = "r"
+unit = "s"
+doc = "Seconds since boot."
+
+[[block.register]]
+addr = 0x0500
+name = "selector"
+type = "u32"
+access = "rw"
+doc = "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble."
+
+[[block.range]]
+first = 0x0000
+last = 0x00FF
+name = "identity"
+doc = "Identity, state, port modes, RTC status, uplink status, error registers, config_version. TODO: itemise (step 3)."
+
+[[block.range]]
+first = 0x0100
+last = 0x03FF
+name = "schedule"
+doc = "Schedule and policy: 10 zones × 8 slots × 3 registers (day_mask, start_min, setpoint; §8.2), plus mode and away_setpoint per zone. TODO: itemise."
+
+[[block.range]]
+first = 0x0400
+last = 0x04FF
+name = "zone_state"
+doc = "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise."
+
+[[block.range]]
+first = 0x0500
+last = 0x05FF
+name = "selection"
+doc = "Selector (0x0500–0x0501), selector status and data age, refresh_now, pending_flags (§4.4, §4.6, §5.7). Sizes in §5.7 do not fit their contents; see CLAUDE.md, design gaps."
+
+[[block.range]]
+first = 0x0600
+last = 0x067C
+name = "window"
+doc = "Window onto the selected device's block, ≤125 registers."
+
+[[block.range]]
+first = 0x0700
+last = 0x07FF
+name = "inventory"
+doc = "Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise."

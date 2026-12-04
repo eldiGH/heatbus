@@ -1,0 +1,107 @@
+# heatbus
+
+Firmware and host tools for zoned underfloor heating.
+
+- **Coordinators** sit at the heating manifolds. They drive the actuators and run the control loop and the schedule.
+- **Room units** sit in the wall boxes, with sensors, a setpoint knob and a display.
+
+Every link is point-to-point RS-485, carrying Modbus RTU at 9600 8N1. Coordinators form a tree, and the root one publishes to MQTT for Home Assistant. Heating never depends on Home Assistant: every coordinator regulates on its own stored setpoints and schedule.
+
+The firmware runs on the RP2350 in Rust, with [Embassy](https://embassy.dev).
+
+## Status
+
+Early: on the bench, nothing installed yet.
+
+- **Done, no hardware needed:**
+  - the register map and its generator;
+  - the Modbus RTU protocol crate;
+  - the control functions;
+  - the room unit model;
+  - a simulated room unit.
+
+  All of these have host tests.
+- **Step 1, written and waiting for the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
+- **Next:**
+  - sensors, the display and the knob on the room unit;
+  - the coordinator as bus master;
+  - actuator outputs and the hardware failsafe.
+
+Registers marked *provisional* in [`docs/registers.md`](docs/registers.md) are choices made in code where the design was still open. They may change before anything is deployed.
+
+## Layout
+
+```text
+spec/registers.toml   the register map, the single source of truth
+docs/registers.md     register reference, generated from the spec
+crates/
+  registers/          the map as Rust constants and metadata (generated + hand-written types)
+  protocol/           Modbus RTU: CRC, framing by length, PDUs, slave dispatch, master codec, path addressing
+  control/            setpoint policy, schedule and local time, hysteresis, TPI, failsafe ladder,
+                      condensation guard, minimum open pipe length, NC/NO actuator mapping
+  node/               the room unit's register bank and behaviour, shared by firmware and simulator
+tools/
+  regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
+  node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
+firmware/
+  room-unit/          RP2350 room unit firmware
+```
+
+The `crates/*` libraries are `no_std`, contain no I/O, and are tested on the host. There are two Cargo workspaces:
+
+- the host workspace at the root;
+- the firmware workspace in `firmware/`, for `thumbv8m.main-none-eabihf`.
+
+## Build and test
+
+The toolchain is pinned in `rust-toolchain.toml`; rustup installs it, including the firmware target.
+
+```sh
+cargo test                       # every host crate, and a check that the generated files are fresh
+cargo run -p heatbus-regen       # regenerate after editing spec/registers.toml
+```
+
+### Talk to a simulated room unit
+
+```sh
+cargo run -p heatbus-node-sim
+```
+
+It prints a `/dev/pts/N` path. Point any Modbus RTU master at that path. With [mbpoll](https://github.com/epsilonrt/mbpoll):
+
+```sh
+mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -r 0 -c 125 /dev/pts/N
+```
+
+The simulator's console takes commands that change the simulated room (`temp 23.5`), turn the knob (`knob 21`), and inject faults (`drop 3`, `sensor scd4x fail`). Type `help` for the list.
+
+To stand in for a room unit on a real RS-485 bus, use `--device /dev/ttyUSB0`.
+
+### Firmware
+
+```sh
+cd firmware
+cargo build --release
+cargo run --release -p heatbus-room-unit   # flash over a debug probe (probe-rs) and stream the defmt log
+```
+
+## Wire conventions
+
+`docs/registers.md` covers these in full. In short:
+
+- Only holding registers, through function codes `0x03`, `0x06` and `0x10`.
+- 32-bit values go high word first.
+- Each device's block is read in a single transaction.
+- Writes are all-or-nothing.
+- Setpoints are clamped to the policy limits.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

@@ -1,0 +1,125 @@
+# heatbus-room-unit — bench step 1
+
+Step 1 of §16, the slave side of bench question B1: a Pico 2 answers Modbus RTU at 9600 8N1 over RS-485, and `mbpoll` reads it through a USB ↔ RS-485 adapter.
+
+What the firmware does now:
+
+- the full room unit register block from `spec/registers.toml`, with the same semantics as `heatbus-node-sim`, since both run `heatbus-node`;
+- clamping, holds, versions, `change_counter`, the hot block, and the exceptions;
+- the `reboot` command;
+- a watchdog.
+
+What it does not do yet:
+
+- no sensors: measurements read "not available", except `temp_mcu` (the chip's own sensor, accurate only to a few °C);
+- no NVM: values written over the bus last until reset;
+- no display or knob.
+
+## Wiring
+
+These pins are provisional: the design does not fix them. UART0 (GP0/GP1) stays free for a debug console, and GP4/GP5 for the sensors' I²C in step 2.
+
+| Pico 2 (physical pin) | Signal | Waveshare 4777 (SP3485) |
+|---|---|---|
+| GP8 (11) | UART1 TX | DI (driver input) |
+| GP9 (12) | UART1 RX | RO (receiver output) |
+| GP10 (14) | direction, high = transmit | RSE (DE and /RE tied together) |
+| 3V3 OUT (36) | 3.3 V | VCC |
+| GND (13) | ground | GND |
+
+The 4777's pin labels were not checked against the board: match them by function. Its SP3485 is a 3.3 V part, so do not power it from VBUS or VSYS.
+
+RS-485 side:
+
+- 4777 **A** to the USB adapter's **A+**, **B** to **B−**, and **GND** to the adapter's **GND**. The ground is a signal reference, and the link needs it.
+- On a bench cable of a metre or so, termination is optional.
+- If bus errors appear while the line is idle, the line has no bias: add 680 Ω from A to 3.3 V and from B to GND at one end.
+
+Connect the Debug Probe's **D** port to the Pico's 3-pin DEBUG connector. Power the Pico from its own USB.
+
+## Flash and watch the log
+
+```sh
+cd firmware
+cargo run --release -p heatbus-room-unit
+```
+
+probe-rs flashes the Pico over the Debug Probe and streams the defmt log. Expected (after a timestamp):
+
+```text
+INFO  heatbus room unit 0.1.0, Modbus RTU unit 1 at 9600 8N1
+```
+
+Every request the slave answers is logged at debug level. One answered with an exception is logged at info level.
+
+To lower the log level, set `DEFMT_LOG` in `firmware/.cargo/config.toml`.
+
+## Read it with mbpoll
+
+`mbpoll` is in the AUR. The serial port needs your user in the `uucp` group (on Arch); log in again after adding it. The adapter usually appears as `/dev/ttyUSB0`.
+
+mbpoll's defaults are wrong for heatbus: TCP mode, 19 200 baud, even parity, and 1-based references. Always pass `-m rtu -b 9600 -P none -0`.
+
+```sh
+P="-m rtu -b 9600 -P none -a 1 -0"
+mbpoll $P -1 -r 0 -c 125 /dev/ttyUSB0            # the whole block in one transaction
+mbpoll $P -r 112 -c 6 /dev/ttyUSB0               # the hot block (0x0070), every second; Ctrl-C stops
+mbpoll $P -1 -t 4:int -B -r 3 /dev/ttyUSB0       # uptime, 32-bit, high word first
+mbpoll $P -1 -t 4:int16 -r 32 /dev/ttyUSB0       # temp_mcu, 0.01 °C
+```
+
+In the full read, check:
+
+| Ref | Register | Expect |
+|---|---|---|
+| 0 | `protocol_version` | 1 |
+| 1 | `device_type` | 2 (room unit) |
+| 2 | `fw_version` | 1 (0.1) |
+| 3–4 | `uptime` | seconds since reset, high word first |
+| 5 | `setpoint_effective` | 200 (20.0 °C) |
+| 7–9 | `setpoint_min`, `max`, `baseline` | 50, 300, 200 |
+| 13 | `mode` | 1 (heat) |
+| 16 | `temp_air` | 32768, which is 0x8000, "not available" (`-t 4:int16` shows −32768) |
+| 32 | `temp_mcu` | about 2000–4000 |
+| 33 | `v_supply` | 65535, "not available" |
+| 34 | `change_counter` | moves only when something observable changes |
+
+Writes, and the answers they should get:
+
+```sh
+mbpoll $P -1 -r 7 /dev/ttyUSB0 180 220           # min, max = 18.0, 22.0 °C (FC 0x10): ok
+mbpoll $P -1 -r 9 /dev/ttyUSB0 250               # baseline 25.0 °C: ok, clamped to 22.0
+mbpoll $P -1 -r 5 -c 1 /dev/ttyUSB0              # setpoint_effective: 220
+mbpoll $P -1 -r 12 /dev/ttyUSB0 3600             # override_duration = 1 h
+mbpoll $P -1 -r 10 /dev/ttyUSB0 210              # a hold of 21.0 °C for 1 h; ref 11 counts down
+mbpoll $P -1 -r 5 /dev/ttyUSB0 210               # setpoint_effective is read-only: exception 02
+mbpoll $P -1 -r 9 /dev/ttyUSB0 2150              # outside 5.0–30.0 °C: exception 03
+mbpoll $P -1 -r 100 -c 26 /dev/ttyUSB0           # past the block: exception 02
+mbpoll $P -1 -t 4:int16 -r 48 /dev/ttyUSB0 -- -50   # cal_temp_offset −0.50 °C (`--` before a negative value)
+mbpoll $P -1 -r 96 /dev/ttyUSB0 1                # cmd = reboot: answered, then the Pico resets
+```
+
+`docs/registers.md` lists every register.
+
+To rehearse these commands before the hardware is wired, run them against `cargo run -p heatbus-node-sim`: it prints a pty path, so use that path instead of `/dev/ttyUSB0`.
+
+## B1: timing on the logic analyser
+
+Put channels on GP8 (TX), GP9 (RX) and GP10 (RSE), with a UART decoder at 9600 8N1 on TX and RX. Poll with `mbpoll $P -r 0 -c 125`. Check:
+
+- **Gap before the reply ≥ t3.5 (3.65 ms):** time from the stop bit of the request's last byte on RX to RSE going high. The firmware waits t3.5 after the bytes reach it. They reach it up to 32 bit-times (3.3 ms) after the stop bit, so expect about 4–8 ms.
+- **The driver covers the whole reply:** RSE rises before the first start bit on TX, and falls after the last stop bit. It should fall within about 0.2 ms of that stop bit: the firmware polls the UART's BUSY flag every 1/8 character.
+- **No echo:** RX stays high while RSE is high. The SP3485's receiver is off while it transmits, and the firmware pulls RX up.
+- **The reply is continuous:** no gaps between characters, even in the 255-byte reply to a 125-register read.
+
+Record the measured gap and release times in the design document's B1 notes.
+
+## When it does not answer
+
+- **Timeout and nothing in the log:**
+  - A and B are swapped.
+  - The parity is wrong: you left out `-P none`.
+  - The port is wrong.
+  - mbpoll is still in TCP mode: you left out `-m rtu`.
+- **"UART error: Framing" in the log:** a baud-rate mismatch, swapped A/B, or an unbiased line picking up noise.
+- **"frame dropped: Crc":** noise, or two masters on the bus.

@@ -1,0 +1,91 @@
+//! The two places a simulated node can live: a pseudo-terminal (no hardware;
+//! clients open the slave path), or a real serial port (a USB ↔ RS-485
+//! adapter on the bench, standing in for a room unit).
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::termios::{self, BaudRate, ControlFlags, SetArg, SpecialCharacterIndices};
+
+pub struct Port {
+    file: File,
+    /// The pty's slave end, held open so the master never reads EIO while
+    /// no client is connected.
+    _slave: Option<OwnedFd>,
+    name: PathBuf,
+}
+
+impl Port {
+    /// A new pty pair in raw mode. Clients open [`Port::name`].
+    pub fn pty() -> Result<Port> {
+        let pair = nix::pty::openpty(None, None).context("openpty")?;
+        let mut t = termios::tcgetattr(&pair.slave)?;
+        termios::cfmakeraw(&mut t);
+        termios::tcsetattr(&pair.slave, SetArg::TCSANOW, &t)?;
+        let name = nix::unistd::ttyname(&pair.slave).context("ttyname of the pty slave")?;
+        Ok(Port { file: File::from(pair.master), _slave: Some(pair.slave), name })
+    }
+
+    /// A real serial port at `baud`, 8N1, raw.
+    pub fn serial(path: &str, baud: u32) -> Result<Port> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open(path)
+            .with_context(|| format!("opening {path}"))?;
+        let rate = match baud {
+            9600 => BaudRate::B9600,
+            19_200 => BaudRate::B19200,
+            38_400 => BaudRate::B38400,
+            57_600 => BaudRate::B57600,
+            115_200 => BaudRate::B115200,
+            _ => bail!("unsupported baud rate {baud}"),
+        };
+        let mut t = termios::tcgetattr(file.as_fd())?;
+        termios::cfmakeraw(&mut t);
+        termios::cfsetspeed(&mut t, rate)?;
+        t.control_flags &= !(ControlFlags::PARENB | ControlFlags::CSTOPB | ControlFlags::CSIZE | ControlFlags::CRTSCTS);
+        t.control_flags |= ControlFlags::CS8 | ControlFlags::CLOCAL | ControlFlags::CREAD;
+        t.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        t.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+        termios::tcsetattr(file.as_fd(), SetArg::TCSANOW, &t)?;
+        termios::tcflush(file.as_fd(), termios::FlushArg::TCIOFLUSH)?;
+        Ok(Port { file, _slave: None, name: PathBuf::from(path) })
+    }
+
+    pub fn name(&self) -> &std::path::Path {
+        &self.name
+    }
+
+    /// Read what is available, waiting at most `timeout`. 0 on timeout.
+    pub fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize> {
+        let ms = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+        let mut fds = [PollFd::new(self.file.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, ms)? == 0 {
+            return Ok(0);
+        }
+        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+        if revents.contains(PollFlags::POLLHUP) && !revents.contains(PollFlags::POLLIN) {
+            // pty without a client: back off instead of spinning.
+            std::thread::sleep(timeout);
+            return Ok(0);
+        }
+        match self.file.read(buf) {
+            Ok(n) => Ok(n),
+            Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => Ok(0),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file.write_all(bytes)?;
+        Ok(())
+    }
+}

@@ -1,0 +1,39 @@
+//! heatbus device models, shared by the firmware and the simulators so that
+//! a simulated room unit behaves exactly like a real one. `no_std`, no I/O:
+//! the platform feeds in time, sensor readings and bus frames, and acts on
+//! what the model asks for (persist, run a command).
+//!
+//! - [`room_unit::RoomUnit`]: the room unit's register block (§5.6) and its
+//!   semantics: setpoint policy and holds, versions, `change_counter`,
+//!   calibration, error state.
+#![cfg_attr(not(test), no_std)]
+
+pub mod room_unit;
+
+/// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
+/// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.
+pub const fn fw_version(major: &str, minor: &str) -> u16 {
+    const fn parse(s: &str) -> u16 {
+        let b = s.as_bytes();
+        assert!(!b.is_empty(), "empty version number");
+        let mut i = 0;
+        let mut v: u16 = 0;
+        while i < b.len() {
+            assert!(b[i].is_ascii_digit(), "version number is not decimal");
+            v = v * 10 + (b[i] - b'0') as u16;
+            i += 1;
+        }
+        assert!(v <= 0xFF, "version number does not fit in a byte");
+        v
+    }
+    (parse(major) << 8) | parse(minor)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fw_version_packs_major_and_minor() {
+        assert_eq!(super::fw_version("1", "12"), 0x010C);
+        assert_eq!(super::fw_version("0", "1"), 0x0001);
+    }
+}

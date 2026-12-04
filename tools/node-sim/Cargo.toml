@@ -1,0 +1,19 @@
+[package]
+name = "heatbus-node-sim"
+description = "A simulated heatbus room unit on a pseudo-terminal or a real serial port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+heatbus-registers.workspace = true
+heatbus-protocol.workspace = true
+heatbus-node.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+nix.workspace = true
+
+[lints]
+workspace = true

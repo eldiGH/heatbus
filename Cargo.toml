@@ -1,0 +1,38 @@
+# Host workspace: the no_std crates (tested on the host) and the host tools.
+# The firmware has its own workspace in firmware/ (thumbv8m.main-none-eabihf).
+[workspace]
+resolver = "3"
+members = [
+    "crates/registers",
+    "crates/protocol",
+    "crates/control",
+    "crates/node",
+    "tools/regen",
+    "tools/node-sim",
+]
+exclude = ["firmware"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+heatbus-registers = { path = "crates/registers" }
+heatbus-protocol = { path = "crates/protocol" }
+heatbus-control = { path = "crates/control" }
+heatbus-node = { path = "crates/node" }
+
+defmt = "1.2"
+libm = "0.2.16"
+
+anyhow = "1.0.105"
+clap = { version = "4.6", features = ["derive"] }
+nix = { version = "0.32", features = ["term", "poll", "fs"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

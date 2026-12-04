@@ -1,0 +1,18 @@
+[package]
+name = "heatbus-protocol"
+description = "heatbus wire protocol: Modbus RTU framing, CRC, PDUs, path encoding, units. no_std, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+defmt = ["dep:defmt", "heatbus-registers/defmt"]
+
+[dependencies]
+heatbus-registers.workspace = true
+defmt = { workspace = true, optional = true }
+
+[lints]
+workspace = true
