@@ -20,8 +20,16 @@ pub struct Spec {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Meta {
-    pub protocol_version: u16,
+    /// `protocol_version` is `major << 8 | minor` (§5.2).
+    pub protocol_major: u8,
+    pub protocol_minor: u8,
     pub default_unit_id: u8,
+}
+
+impl Meta {
+    pub fn protocol_version(&self) -> u16 {
+        (self.protocol_major as u16) << 8 | self.protocol_minor as u16
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +198,9 @@ pub struct RegSpec {
     pub enum_: Option<String>,
     pub bitfield: Option<String>,
     pub alias_of: Option<String>,
+    /// A `major << 8 | minor` version, shown as `major.minor`.
+    #[serde(default)]
+    pub version: bool,
     #[serde(default)]
     pub provisional: bool,
 }
@@ -289,8 +300,8 @@ impl Spec {
     pub fn validate(&self) -> Vec<String> {
         let mut err = Vec::new();
 
-        if self.meta.protocol_version == 0 {
-            err.push("meta.protocol_version must be at least 1".into());
+        if self.meta.protocol_major == 0 {
+            err.push("meta.protocol_major must be at least 1".into());
         }
 
         let mut type_names = HashSet::new();
@@ -420,6 +431,9 @@ impl Spec {
             if r.enum_.is_some() && r.bitfield.is_some() {
                 err.push(format!("{at}: both enum and bitfield"));
             }
+            if r.version && (r.enum_.is_some() || r.bitfield.is_some() || r.ty != TypeSpec::U16 || r.decimals != 0) {
+                err.push(format!("{at}: a version is a plain u16"));
+            }
             if (r.enum_.is_some() || r.bitfield.is_some()) && r.ty != TypeSpec::U16 {
                 err.push(format!("{at}: enums and bitfields must be u16"));
             }
@@ -503,7 +517,7 @@ mod tests {
         spec.validate()
     }
 
-    const HEAD: &str = "[meta]\nprotocol_version = 1\ndefault_unit_id = 1\n";
+    const HEAD: &str = "[meta]\nprotocol_major = 1\nprotocol_minor = 0\ndefault_unit_id = 1\n";
 
     #[test]
     fn the_real_spec_is_valid() {

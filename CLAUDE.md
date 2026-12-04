@@ -49,7 +49,8 @@ Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/repl
 
 - `spec/registers.toml` is the only place the map is written down. After editing it, run `cargo run -p heatbus-regen`; it rewrites `crates/registers/src/generated.rs` and `docs/registers.md`. `cargo test` fails while either is stale (`tools/regen/tests/fresh.rs`). Never edit the generated files by hand.
 - Registers marked `provisional` are choices made in code where the design was silent. They are listed in `docs/registers.md`, and they need the owner's confirmation before anything is deployed.
-- `protocol_version` (`0x0000`) is bumped on any incompatible change to the map.
+- `protocol_version` (`0x0000`) is major.minor, `major << 8 | minor` (`protocol_major`, `protocol_minor` in the spec; owner, 04.12.2026). Bump the major when a register moves or changes meaning, the minor when registers are added. A coordinator accepts any device of its own major (`heatbus_registers::compatible`). When the first register is added after 1.0, give the spec a way to record the minor that added it, so a coordinator treats it as absent on an older unit, where the gap reads 0. That is not built yet.
+- **Never move or change** the header (`0x0000–0x0002`: `protocol_version`, `device_type`, `fw_version`) or `cmd` (`0x0060`) with its `reboot`, `bootloader` and baud values, on any device type. Every deployed device is identified and updated through them (§12.7). A test in `crates/registers` guards this.
 
 ## Wire conventions (also in the `heatbus-protocol` crate docs)
 
@@ -102,14 +103,9 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 
 ## Design gaps found while implementing
 
-The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.4, §5.6, §5.7, §12.4, §13.11), including how the room-unit port is polled. Still open:
+The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §13.11), including how the room-unit port is polled and how versions work. Still open:
 
 - **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
-- **Version compatibility (§5.2, §12.7), proposed to the owner 04.12.2026:**
-  - `protocol_version` as major.minor (`major << 8 | minor`, like `fw_version`). Major bumps when a register moves or changes meaning, minor when one is added. The coordinator accepts its own major. A register added in a later minor than the unit's counts as absent: a gap reads 0, which would pass for a value.
-  - The header (`0x0000–0x0002`) and `cmd` (`0x0060`) never move, so any coordinator can identify any unit and update it over the bus.
-  - A unit of another major is incompatible: not mirrored, not written, reported once with its versions. Its zone degrades by the failsafe ladder (§10.4) until the unit is updated. No translation of older majors unless a bump ever happens.
-
-  `heatbus-node::poll` already reads the header before anything else and treats another `protocol_version` as incompatible; the value is still a plain `1`.
+- **Firmware updates down the tree (§12.7):** how coordinators carry and push images, being settled with the owner (04.12.2026).
 
 When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.

@@ -72,7 +72,7 @@ In the full read, check:
 
 | Ref | Register | Expect |
 |---|---|---|
-| 0 | `protocol_version` | 1 |
+| 0 | `protocol_version` | 256, which is 0x0100: version 1.0, major << 8 \| minor |
 | 1 | `device_type` | 2 (room unit) |
 | 2 | `fw_version` | 1 (0.1) |
 | 3–4 | `uptime` | seconds since reset, high word first |

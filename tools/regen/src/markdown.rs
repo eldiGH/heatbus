@@ -52,8 +52,11 @@ pub fn generate(spec: &Spec) -> String {
     o.push_str("# heatbus register map\n\n");
     let _ = writeln!(
         o,
-        "Protocol version **{}** (register `0x0000`). Default unit id {}.\n",
-        spec.meta.protocol_version, spec.meta.default_unit_id
+        "Protocol version **{}.{}** (register `0x0000` reads `{:#06x}`: major << 8 | minor). Default unit id {}.\n",
+        spec.meta.protocol_major,
+        spec.meta.protocol_minor,
+        spec.meta.protocol_version(),
+        spec.meta.default_unit_id
     );
     o.push_str(
         "## Conventions\n\n\
@@ -63,6 +66,8 @@ pub fn generate(spec: &Spec) -> String {
          - A device block is read in one transaction (≤125 registers). Gaps inside it read 0; reads past it get exception `02`.\n\
          - Writes are all-or-nothing. A register that is not writable gets `02`. A value outside its range, or an unknown enum value, gets `03`. Setpoints inside the range are then clamped to the policy `[setpoint_min, setpoint_max]`.\n\
          - *Physical value = raw / 10^decimals*, shown in the Unit column as the size of one raw step.\n\
+         - **Versions.** `protocol_version` is major.minor. The major changes when a register moves or changes meaning, the minor when registers are added. A master accepts a device of its own major; a register from a later minor than the device's is absent there (a gap reads 0).\n\
+         - **Never moved, on any device type:** the header `0x0000–0x0002` (`protocol_version`, `device_type`, `fw_version`) and `cmd` at `0x0060`, whose `reboot`, `bootloader` and baud values never change either. Any master can identify any device and update it.\n\
          - **Provisional** marks a choice made in code where the design is silent. Confirm before deploying.\n\n",
     );
 
@@ -130,6 +135,9 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
             }
             if let Some(na) = r.na {
                 let _ = write!(notes, " Not available: `{}`.", hex(na, r.ty));
+            }
+            if r.version {
+                notes.push_str(" Read as major.minor: `major << 8 | minor`.");
             }
             if r.provisional {
                 notes.push_str(" *(provisional)*");

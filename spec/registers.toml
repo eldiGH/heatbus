@@ -6,7 +6,8 @@
 # and `cargo test` fails while either is stale. Never edit those two by hand.
 #
 # Schema
-#   [meta]        protocol_version: the value of register 0x0000; bump on any incompatible change.
+#   [meta]        protocol_major, protocol_minor: register 0x0000 reads major << 8 | minor (§5.2).
+#                 Bump the major when a register moves or changes meaning, the minor when registers are added.
 #   [[enum]]      name (Rust type), doc, values = [{ name, value, doc }]
 #   [[bitfield]]  name, doc, bits = [{ name, bit, doc }]
 #   [[block]]     name, title, doc, base, len; image = true generates a raw register image (device blocks, ≤125)
@@ -19,13 +20,20 @@
 #       na                      raw "not available" sentinel
 #       enum / bitfield         name of an [[enum]] / [[bitfield]] describing the value
 #       alias_of                read-only alias of another register in the same block
+#       version = true          a major << 8 | minor version, shown as major.minor
 #       provisional = true      a choice made in code where the design is silent; needs confirmation
 #     [[block.range]]           first, last, name, doc; a reserved or not yet itemised address range
 #
 # Conventions: holding registers; 32-bit values high word first; signed values two's complement.
+#
+# NEVER MOVED, on any device type (§5.2, §12.7): the header 0x0000-0x0002
+# (protocol_version, device_type, fw_version) and cmd at 0x0060, with its
+# reboot, bootloader and baud values. Any master can then identify any device,
+# of any version, and update it. crates/registers tests this.
 
 [meta]
-protocol_version = 1
+protocol_major = 1
+protocol_minor = 0
 default_unit_id = 1
 
 # ---------------------------------------------------------------- enums
@@ -48,7 +56,7 @@ values = [
 
 [[enum]]
 name = "Command"
-doc = "Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent."
+doc = "Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent. `reboot`, `bootloader` and the baud values never change: every device is updated through them."
 values = [
   { name = "reboot", value = 1, doc = "Reboot." },
   { name = "bootloader", value = 2, doc = "Enter the bootloader." },
@@ -111,7 +119,8 @@ addr = 0x0000
 name = "protocol_version"
 type = "u16"
 access = "r"
-doc = "Register map version. Read first, always."
+version = true
+doc = "Register map version, major.minor (§5.2). Read first, always. Never moves."
 
 [[block.register]]
 addr = 0x0001
@@ -119,14 +128,15 @@ name = "device_type"
 type = "u16"
 access = "r"
 enum = "DeviceType"
-doc = "2 on a room unit."
+doc = "2 on a room unit. Never moves."
 
 [[block.register]]
 addr = 0x0002
 name = "fw_version"
 type = "u16"
 access = "r"
-doc = "Firmware version, major << 8 | minor."
+version = true
+doc = "Firmware version. Never moves."
 
 [[block.register]]
 addr = 0x0003
@@ -417,7 +427,7 @@ name = "cmd"
 type = "u16"
 access = "w"
 enum = "Command"
-doc = "Write a command. Reads 0. A command the device does not support gets exception 03."
+doc = "Write a command. Reads 0. A command the device does not support gets exception 03. Never moves."
 
 # Hot block (§5.4). The four registers §5.4 polls at 1 Hz are scattered and
 # cannot be read in one transaction, so they are aliased here contiguously,
@@ -503,7 +513,8 @@ addr = 0x0000
 name = "protocol_version"
 type = "u16"
 access = "r"
-doc = "Register map version. Same address on every device type."
+version = true
+doc = "Register map version, major.minor (§5.2). Never moves, the same on every device type."
 
 [[block.register]]
 addr = 0x0001
@@ -511,14 +522,15 @@ name = "device_type"
 type = "u16"
 access = "r"
 enum = "DeviceType"
-doc = "1 on a coordinator."
+doc = "1 on a coordinator. Never moves."
 
 [[block.register]]
 addr = 0x0002
 name = "fw_version"
 type = "u16"
 access = "r"
-doc = "Firmware version, major << 8 | minor."
+version = true
+doc = "Firmware version. Never moves."
 
 [[block.register]]
 addr = 0x0003
@@ -527,6 +539,14 @@ type = "u32"
 access = "r"
 unit = "s"
 doc = "Seconds since boot."
+
+[[block.register]]
+addr = 0x0060
+name = "cmd"
+type = "u16"
+access = "w"
+enum = "Command"
+doc = "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves."
 
 [[block.register]]
 addr = 0x0500

@@ -2,7 +2,7 @@
 
 # heatbus register map
 
-Protocol version **1** (register `0x0000`). Default unit id 1.
+Protocol version **1.0** (register `0x0000` reads `0x0100`: major << 8 | minor). Default unit id 1.
 
 ## Conventions
 
@@ -12,6 +12,8 @@ Protocol version **1** (register `0x0000`). Default unit id 1.
 - A device block is read in one transaction (≤125 registers). Gaps inside it read 0; reads past it get exception `02`.
 - Writes are all-or-nothing. A register that is not writable gets `02`. A value outside its range, or an unknown enum value, gets `03`. Setpoints inside the range are then clamped to the policy `[setpoint_min, setpoint_max]`.
 - *Physical value = raw / 10^decimals*, shown in the Unit column as the size of one raw step.
+- **Versions.** `protocol_version` is major.minor. The major changes when a register moves or changes meaning, the minor when registers are added. A master accepts a device of its own major; a register from a later minor than the device's is absent there (a gap reads 0).
+- **Never moved, on any device type:** the header `0x0000–0x0002` (`protocol_version`, `device_type`, `fw_version`) and `cmd` at `0x0060`, whose `reboot`, `bootloader` and baud values never change either. Any master can identify any device and update it.
 - **Provisional** marks a choice made in code where the design is silent. Confirm before deploying.
 
 ## Room unit (`room_unit`)
@@ -22,9 +24,9 @@ Base `0x0000`, 125 registers.
 
 | Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
 |---|---|---|---|---|---|---|---|---|
-| `0x0000` | `protocol_version` | u16 | R |  |  |  |  | Register map version. Read first, always. |
-| `0x0001` | `device_type` | u16 | R |  |  |  |  | 2 on a room unit. Enum [`DeviceType`](#devicetype). |
-| `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version, major << 8 \| minor. |
+| `0x0000` | `protocol_version` | u16 | R |  |  |  |  | Register map version, major.minor (§5.2). Read first, always. Never moves. Read as major.minor: `major << 8 | minor`. |
+| `0x0001` | `device_type` | u16 | R |  |  |  |  | 2 on a room unit. Never moves. Enum [`DeviceType`](#devicetype). |
+| `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version. Never moves. Read as major.minor: `major << 8 | minor`. |
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
 | `0x0005` | `setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Computed: the override while one is active, else the baseline. Read-only. |
 | `0x0006` | `setpoint_version` | u16 | R |  |  |  |  | Increments on any change of the setpoint state (baseline, override, hold start, expiry, cancel); not on the countdown. |
@@ -56,7 +58,7 @@ Base `0x0000`, 125 registers.
 | `0x0051` | `error_count` | u16 | R |  |  |  |  | Error events since boot. Saturates. |
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
 | `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. |
-| `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Enum [`Command`](#command). |
+| `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
 | `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of change_counter. |
 | `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of setpoint_effective. |
 | `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of temp_air. Not available: `0x8000`. |
@@ -85,10 +87,11 @@ Base `0x0000`, 2048 registers.
 
 | Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
 |---|---|---|---|---|---|---|---|---|
-| `0x0000` | `protocol_version` | u16 | R |  |  |  |  | Register map version. Same address on every device type. |
-| `0x0001` | `device_type` | u16 | R |  |  |  |  | 1 on a coordinator. Enum [`DeviceType`](#devicetype). |
-| `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version, major << 8 \| minor. |
+| `0x0000` | `protocol_version` | u16 | R |  |  |  |  | Register map version, major.minor (§5.2). Never moves, the same on every device type. Read as major.minor: `major << 8 | minor`. |
+| `0x0001` | `device_type` | u16 | R |  |  |  |  | 1 on a coordinator. Never moves. Enum [`DeviceType`](#devicetype). |
+| `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version. Never moves. Read as major.minor: `major << 8 | minor`. |
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
+| `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
 | `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble. |
 
 | Range | Name | Contents |
@@ -122,7 +125,7 @@ Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hol
 
 ### `Command`
 
-Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent.
+Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent. `reboot`, `bootloader` and the baud values never change: every device is updated through them.
 
 | Value | Name | Meaning |
 |---|---|---|

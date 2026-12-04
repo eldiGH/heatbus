@@ -6,7 +6,8 @@
 //!
 //! Layout of the generated part:
 //!
-//! - [`PROTOCOL_VERSION`], [`DEFAULT_UNIT_ID`]
+//! - [`PROTOCOL_VERSION`] (with [`PROTOCOL_MAJOR`], [`PROTOCOL_MINOR`]),
+//!   [`DEFAULT_UNIT_ID`]
 //! - [`enums`]: one Rust enum per `[[enum]]`, each with a `DEF` describing it
 //! - [`bits`]: one module of masks per `[[bitfield]]`, each with a `DEF`
 //! - one module per `[[block]]` ([`room_unit`], [`coordinator`]): a [`Reg`]
@@ -15,6 +16,12 @@
 //!
 //! Wire conventions: holding registers; a 32-bit value occupies two
 //! registers, **high word first**; signed values are two's complement.
+//!
+//! Versions (§5.2): `protocol_version` is `major << 8 | minor`. The major
+//! changes when a register moves or changes meaning, the minor when registers
+//! are added; see [`compatible`]. The header (`0x0000–0x0002`) and `cmd`
+//! (`0x0060`) never move on any device type, so any master can identify any
+//! device and update it.
 #![no_std]
 
 use core::fmt;
@@ -22,6 +29,23 @@ use core::fmt;
 #[rustfmt::skip]
 mod generated;
 pub use generated::*;
+
+/// The major part of a `major << 8 | minor` version.
+pub const fn major(version: u16) -> u8 {
+    (version >> 8) as u8
+}
+
+/// The minor part of a `major << 8 | minor` version.
+pub const fn minor(version: u16) -> u8 {
+    version as u8
+}
+
+/// Whether a device reporting `protocol_version` speaks this map: the same
+/// major. A later minor only adds registers this build does not know; an
+/// earlier one lacks the registers added since, which read 0 there.
+pub const fn compatible(protocol_version: u16) -> bool {
+    major(protocol_version) == PROTOCOL_MAJOR
+}
 
 /// Wire type of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +120,8 @@ pub enum Kind {
     Plain,
     Enum(&'static EnumDef),
     Bits(&'static BitfieldDef),
+    /// `major << 8 | minor`, shown as `major.minor`.
+    Version,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +250,12 @@ impl Reg {
         {
             return Ok(value as u32);
         }
+        if self.kind == Kind::Version
+            && let Some((major, minor)) = text.split_once('.')
+        {
+            let part = |s: &str| s.parse::<u8>().map_err(|_| ParseError::Invalid);
+            return Ok(((part(major)? as u32) << 8) | part(minor)? as u32);
+        }
         let raw = parse_scaled(text, self.decimals)?;
         let (lo, hi) = match self.ty {
             Type::U16 => (0, u16::MAX as i64),
@@ -307,6 +339,7 @@ impl fmt::Display for RegValue<'_> {
                 None => write!(f, "{raw} (unknown {})", def.name),
             },
             Kind::Bits(_) => write!(f, "{:#06x}", raw),
+            Kind::Version => write!(f, "{}.{}", major(raw as u16), minor(raw as u16)),
             Kind::Plain => {
                 fmt_scaled(f, raw, reg.decimals)?;
                 if !reg.unit.is_empty() {
@@ -423,6 +456,49 @@ mod tests {
         for bad in ["", "-", "1.", ".5", "1.2.3", "abc", "1e3", "+1"] {
             assert_eq!(SETPOINT_BASELINE.parse(bad), Err(ParseError::Invalid), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn versions_are_major_dot_minor() {
+        assert_eq!(PROTOCOL_VERSION, (PROTOCOL_MAJOR as u16) << 8 | PROTOCOL_MINOR as u16);
+        let v = room_unit::PROTOCOL_VERSION;
+        assert_eq!(v.display(0x0102).to_string(), "1.2");
+        assert_eq!(v.parse("1.2"), Ok(0x0102));
+        assert_eq!(room_unit::FW_VERSION.display(0x0001).to_string(), "0.1");
+        assert!(compatible(PROTOCOL_VERSION + 1), "a later minor only adds registers");
+        assert!(!compatible(PROTOCOL_VERSION + 0x0100));
+        assert!(!compatible(PROTOCOL_VERSION - 0x0100));
+    }
+
+    /// Every device ever deployed is identified and updated through these.
+    /// If this test fails, a change is about to cut devices off from updates
+    /// (§5.2, §12.7): undo it.
+    #[test]
+    fn the_header_and_cmd_never_move() {
+        use enums::Command;
+        for block in [&room_unit::BLOCK, &coordinator::BLOCK] {
+            let at = |name| block.by_name(name).map(|r| (r.addr, r.ty, r.access, r.kind));
+            assert_eq!(
+                at("protocol_version"),
+                Some((0x0000, Type::U16, Access::Read, Kind::Version)),
+                "{}",
+                block.name
+            );
+            assert_eq!(at("device_type"), Some((0x0001, Type::U16, Access::Read, Kind::Enum(&enums::DeviceType::DEF))));
+            assert_eq!(at("fw_version"), Some((0x0002, Type::U16, Access::Read, Kind::Version)));
+            assert_eq!(
+                at("cmd"),
+                Some((0x0060, Type::U16, Access::Write, Kind::Enum(&Command::DEF))),
+                "{}",
+                block.name
+            );
+        }
+        assert_eq!(enums::DeviceType::Coordinator.raw(), 1);
+        assert_eq!(enums::DeviceType::RoomUnit.raw(), 2);
+        assert_eq!(Command::Reboot.raw(), 1);
+        assert_eq!(Command::Bootloader.raw(), 2);
+        assert_eq!(Command::Baud115200.raw(), 4);
+        assert_eq!(Command::Baud9600.raw(), 5);
     }
 
     #[test]

@@ -165,11 +165,12 @@ fn describe_event(event: Event) -> String {
         Event::Stale => "STALE: three polls in a row failed; the mirror is ageing".into(),
         Event::Removed => "REMOVED: stale for 30 min; the mirror is dropped".into(),
         Event::Incompatible { protocol_version, device_type, fw_version } => format!(
-            "INCOMPATIBLE: protocol_version {protocol_version}, device_type {device_type}, fw_version {}.{}; \
-             this coordinator speaks protocol_version {} to room units (device_type 2)",
-            fw_version >> 8,
-            fw_version & 0xFF,
-            heatbus_registers::PROTOCOL_VERSION
+            "INCOMPATIBLE: protocol_version {}, device_type {}, fw_version {}; \
+             this coordinator polls room units with protocol_version {}.x",
+            ru::PROTOCOL_VERSION.display(protocol_version as u32),
+            ru::DEVICE_TYPE.display(device_type as u32),
+            ru::FW_VERSION.display(fw_version as u32),
+            heatbus_registers::PROTOCOL_MAJOR
         ),
     }
 }

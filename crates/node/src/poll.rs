@@ -19,8 +19,9 @@
 //!
 //! The header is `protocol_version`, `device_type` and `fw_version`, 3
 //! registers at `0x0000` (§5.2: read before anything else). The mirror is
-//! used only once the header shows a room unit speaking this
-//! `protocol_version`; every full read checks it again. The header is read on
+//! used only once the header shows a room unit whose `protocol_version` has
+//! this map's major ([`heatbus_registers::compatible`]); every full read
+//! checks it again. The header is read on
 //! its own because a device with another map may have a shorter block: a full
 //! read would get an exception, and the device would look stale when it is
 //! incompatible.
@@ -40,7 +41,7 @@
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::enums::DeviceType;
-use heatbus_registers::{PROTOCOL_VERSION, room_unit as ru};
+use heatbus_registers::room_unit as ru;
 
 /// One poll cycle.
 pub const CYCLE_MS: u64 = 1_000;
@@ -112,8 +113,8 @@ pub enum Event {
     Stale,
     /// Stale for [`REMOVE_AFTER_MS`]: the mirror is dropped.
     Removed,
-    /// The device answers, but its header shows another `protocol_version`
-    /// or a device that is not a room unit. The mirror is dropped and its
+    /// The device answers, but its header shows another major
+    /// `protocol_version`, or a device that is not a room unit. The mirror is dropped and its
     /// data not used. The header is read again every cycle, so an update or
     /// a replacement is found.
     Incompatible { protocol_version: u16, device_type: u16, fw_version: u16 },
@@ -417,9 +418,9 @@ impl RoomUnitPoller {
     }
 }
 
-/// A room unit speaking this map.
+/// A room unit speaking this map's major.
 fn compatible(protocol_version: u16, device_type: u16) -> bool {
-    protocol_version == PROTOCOL_VERSION && device_type == DeviceType::RoomUnit.raw()
+    heatbus_registers::compatible(protocol_version) && device_type == DeviceType::RoomUnit.raw()
 }
 
 fn bump(c: &mut u32) {
@@ -434,6 +435,7 @@ mod tests {
     use heatbus_protocol::rtu::{Direction, Receiver};
     use heatbus_protocol::slave::{self, RegisterBank};
     use heatbus_protocol::units::DeciCelsius;
+    use heatbus_registers::PROTOCOL_VERSION;
     use heatbus_registers::enums::Command;
 
     const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
@@ -728,7 +730,7 @@ mod tests {
     #[test]
     fn an_incompatible_device_is_reported_once_and_not_mirrored() {
         let mut block = vec![0u16; LEN];
-        block[0] = PROTOCOL_VERSION + 1;
+        block[0] = PROTOCOL_VERSION + 0x0100;
         block[1] = DeviceType::RoomUnit.raw();
         block[2] = 0x0102;
         let mut b = Bench::new(Fixed(block), |_, _| {});
@@ -736,7 +738,7 @@ mod tests {
         assert_eq!(
             b.events(),
             [Event::Incompatible {
-                protocol_version: PROTOCOL_VERSION + 1,
+                protocol_version: PROTOCOL_VERSION + 0x0100,
                 device_type: DeviceType::RoomUnit.raw(),
                 fw_version: 0x0102
             }]
@@ -758,7 +760,7 @@ mod tests {
     fn another_map_with_a_shorter_block_is_incompatible_not_stale() {
         // A full read of this block would get exception 02.
         let mut block = vec![0u16; 40];
-        block[0] = PROTOCOL_VERSION + 1;
+        block[0] = PROTOCOL_VERSION + 0x0100;
         block[1] = DeviceType::RoomUnit.raw();
         block[2] = 0x0300;
         let mut b = Bench::new(Fixed(block), |_, _| {});
@@ -766,7 +768,7 @@ mod tests {
         assert_eq!(
             b.events(),
             [Event::Incompatible {
-                protocol_version: PROTOCOL_VERSION + 1,
+                protocol_version: PROTOCOL_VERSION + 0x0100,
                 device_type: DeviceType::RoomUnit.raw(),
                 fw_version: 0x0300
             }]
@@ -785,7 +787,7 @@ mod tests {
         let mut b = Bench::new(Fixed(block), |_, _| {});
         b.run_until(500);
         assert_eq!(b.events(), [Event::Online]);
-        b.device.0[0] = PROTOCOL_VERSION + 1;
+        b.device.0[0] = PROTOCOL_VERSION + 0x0100;
         b.run_until(30_500);
         assert_eq!(b.events().len(), 2);
         assert!(matches!(b.events()[1], Event::Incompatible { .. }));
@@ -793,6 +795,17 @@ mod tests {
         // From here on, only the header is read.
         b.run_until(32_500);
         assert_eq!(b.reads(30_600), [Read::Header; 2]);
+    }
+
+    #[test]
+    fn a_later_minor_is_compatible() {
+        // A room unit with registers this coordinator does not know yet.
+        let mut block = vec![0u16; LEN];
+        block[0] = PROTOCOL_VERSION + 3;
+        block[1] = DeviceType::RoomUnit.raw();
+        let mut b = Bench::new(Fixed(block), |_, _| {});
+        b.run_until(500);
+        assert_eq!(b.events(), [Event::Online]);
     }
 
     #[test]
