@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use heatbus_node::poll::{Counters, Event, Failure, REPLY_TIMEOUT_MS, Read, RoomUnitPoller};
+use heatbus_node::poll::{Change, Counters, Event, Failure, Problem, REPLY_TIMEOUT_MS, Read, RoomUnitPoller, changes};
 use heatbus_protocol::Exception;
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver, timing};
@@ -268,41 +268,16 @@ pub fn bits_in(block: &[u16], reg: &Reg) -> Option<u32> {
     reg.bits_from_words(block.get((reg.addr - ru::BASE) as usize..)?)
 }
 
-/// Registers that change by themselves, every second or so, and do not move
-/// `change_counter` (§5.4).
-pub const TICKING: [&Reg; 3] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE];
-
-/// The registers that differ between two block images, `uptime` left out.
-/// Every register is new when there was no image before.
-pub fn diff(before: Option<&[u16]>, after: &[u16]) -> Vec<Change> {
-    shown_registers()
-        .filter(|r| r.addr != ru::UPTIME.addr)
-        .filter_map(|reg| {
-            let new = bits_in(after, reg)?;
-            let old = before.and_then(|b| bits_in(b, reg));
-            (old != Some(new)).then_some(Change { reg, old, new })
-        })
-        .collect()
-}
-
-/// A register whose value changed between two mirrors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub reg: &'static Reg,
-    /// `None` when there was no mirror before.
-    pub old: Option<u32>,
-    pub new: u32,
-}
-
 /// One request of a poll session, and what came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub at_ms: u64,
     pub read: Read,
     /// `None` for a good reply, else what went wrong.
-    pub problem: Option<&'static str>,
+    pub problem: Option<Problem>,
     pub event: Option<Event>,
-    /// Registers that changed in the mirror with this reply (see [`diff`]).
+    /// Registers that changed in the mirror with this reply, `uptime` left
+    /// out (it changes with every full read).
     pub changes: Vec<Change>,
 }
 
@@ -334,7 +309,6 @@ impl Session {
                 return Ok(None);
             }
         }
-        let before_counters = *self.poller.counters();
         let before = self.poller.mirror().copied();
 
         let at_ms = self.now_ms();
@@ -346,25 +320,22 @@ impl Session {
 
         let changes = match self.poller.mirror() {
             None => Vec::new(),
-            Some(after) => diff(before.as_ref().map(|b| &b[..]), after),
+            Some(after) => changes(before.as_ref(), after).filter(|c| c.reg.addr != ru::UPTIME.addr).collect(),
         };
-        let problem = what_went_wrong(&before_counters, self.poller.counters());
+        let problem = self.poller.last_problem();
         Ok(Some(Step { at_ms, read, problem, event, changes }))
     }
 }
 
-/// Which failure counter a request moved, if any.
-fn what_went_wrong(before: &Counters, after: &Counters) -> Option<&'static str> {
-    let moved = |f: fn(&Counters) -> u32| f(after) != f(before);
-    [
-        (moved(|c| c.timeouts), "no reply"),
-        (moved(|c| c.crc_errors), "bad CRC"),
-        (moved(|c| c.malformed), "damaged reply"),
-        (moved(|c| c.exceptions), "exception reply"),
-        (moved(|c| c.mismatches), "reply does not match the request"),
-    ]
-    .into_iter()
-    .find_map(|(m, what)| m.then_some(what))
+/// What went wrong with a request of a poll session, for people.
+pub fn describe_problem(p: Problem) -> String {
+    match p {
+        Problem::Timeout => "no reply".into(),
+        Problem::Crc => "bad CRC".into(),
+        Problem::Malformed => "damaged reply".into(),
+        Problem::Exception(code) => describe_master_error(MasterError::Exception(code)),
+        Problem::Mismatch => "reply does not match the request".into(),
+    }
 }
 
 /// The link counters on one line.

@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use heatbus_modbus_cli::{Master, Session, Step, read, write};
-use heatbus_node::poll::{Event, Read};
+use heatbus_node::poll::{Event, Problem, Read};
 use heatbus_node_sim::sim::Sim;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::room_unit as ru;
@@ -101,7 +101,7 @@ fn run_until(s: &mut Session, until_ms: u64, steps: &mut Vec<Step>) {
     }
 }
 
-fn reads(steps: &[Step]) -> Vec<(Read, Option<&'static str>)> {
+fn reads(steps: &[Step]) -> Vec<(Read, Option<Problem>)> {
     steps.iter().map(|s| (s.read, s.problem)).collect()
 }
 
@@ -130,11 +130,11 @@ fn the_poll_loop_follows_the_simulated_room_unit() {
     rig.sim.lock().unwrap().faults.drop = 1;
     steps.clear();
     run_until(&mut s, 3_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Hot, Some("no reply")), (Read::Hot, None)]);
+    assert_eq!(reads(&steps), [(Read::Hot, Some(Problem::Timeout)), (Read::Hot, None)]);
     rig.sim.lock().unwrap().faults.corrupt = 1;
     steps.clear();
     run_until(&mut s, 4_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Hot, Some("bad CRC")), (Read::Hot, None)]);
+    assert_eq!(reads(&steps), [(Read::Hot, Some(Problem::Crc)), (Read::Hot, None)]);
 
     let c = s.poller.counters();
     assert_eq!((c.polls, c.failed_polls, c.retries, c.timeouts, c.crc_errors), (5, 0, 2, 1, 1));

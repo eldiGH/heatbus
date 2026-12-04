@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
-    Change, Master, Session, TICKING, Target, bits_in, describe_counters, diff, read, shown_registers, write,
+    Master, Session, Target, bits_in, describe_counters, describe_problem, read, shown_registers, write,
 };
-use heatbus_node::poll::{Event, Read};
+use heatbus_node::poll::{Change, Event, Read, TICKING, changes};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -125,7 +125,7 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
             Read::Full => "full block",
         };
         match step.problem {
-            Some(problem) => println!("[{t}] {read}: {problem}"),
+            Some(problem) => println!("[{t}] {read}: {}", describe_problem(problem)),
             None if verbose => println!("[{t}] {read}"),
             None => {}
         }
@@ -135,20 +135,22 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
                 last_full = None;
             }
         }
-        let changes = if verbose {
+        let shown = if verbose {
             step.changes
         } else if step.read == Read::Full
             && step.problem.is_none()
             && let Some(mirror) = session.poller.mirror()
         {
-            let changes = diff(last_full.as_ref().map(|m| &m[..]), mirror);
+            let first = last_full.is_none();
+            let changed: Vec<Change> = changes(last_full.as_ref(), mirror)
+                .filter(|c| first || !TICKING.iter().any(|r| r.addr == c.reg.addr))
+                .collect();
             last_full = Some(*mirror);
-            let first = changes.first().is_some_and(|c| c.old.is_none());
-            changes.into_iter().filter(|c| first || !TICKING.iter().any(|r| r.addr == c.reg.addr)).collect()
+            changed
         } else {
             Vec::new()
         };
-        for Change { reg, old, new } in changes {
+        for Change { reg, old, new } in shown {
             match old {
                 None => println!("[{t}]   {:<24} {}", reg.name, reg.display(new)),
                 Some(old) => println!("[{t}]   {:<24} {} → {}", reg.name, reg.display(old), reg.display(new)),

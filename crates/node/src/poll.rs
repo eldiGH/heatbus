@@ -41,7 +41,7 @@
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::enums::DeviceType;
-use heatbus_registers::room_unit as ru;
+use heatbus_registers::{Reg, room_unit as ru};
 
 /// One poll cycle.
 pub const CYCLE_MS: u64 = 1_000;
@@ -99,6 +99,24 @@ pub enum Failure {
     Timeout,
     /// A reply arrived damaged.
     Frame(FrameError),
+}
+
+/// What went wrong with the last request. Each one is also counted in
+/// [`Counters`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Problem {
+    /// No reply within [`REPLY_TIMEOUT_MS`].
+    Timeout,
+    /// A reply with a bad CRC.
+    Crc,
+    /// A reply cut short, or too long.
+    Malformed,
+    /// An exception reply, with its code.
+    Exception(u8),
+    /// A reply that does not answer the request: another unit id, function
+    /// code or length.
+    Mismatch,
 }
 
 /// A change in the device's state, to log and to publish (§13.7).
@@ -185,6 +203,7 @@ pub struct RoomUnitPoller {
     /// The last full read identified a compatible device (or none was made).
     compatible: bool,
     counters: Counters,
+    last_problem: Option<Problem>,
 }
 
 impl RoomUnitPoller {
@@ -220,6 +239,7 @@ impl RoomUnitPoller {
                 exceptions: 0,
                 mismatches: 0,
             },
+            last_problem: None,
         }
     }
 
@@ -268,27 +288,31 @@ impl RoomUnitPoller {
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(read) = self.step else { return None };
         let (start, count) = read.span();
-        let words = match outcome {
-            Ok(adu) => master::read_response(adu, self.unit, count),
-            Err(failure) => {
-                let c = &mut self.counters;
-                bump(match failure {
-                    Failure::Timeout => &mut c.timeouts,
-                    Failure::Frame(FrameError::Crc) => &mut c.crc_errors,
-                    Failure::Frame(FrameError::Truncated | FrameError::Overflow) => &mut c.malformed,
-                });
-                return self.failed(read, now_ms);
-            }
-        };
+        let words = outcome
+            .map_err(|failure| match failure {
+                Failure::Timeout => Problem::Timeout,
+                Failure::Frame(FrameError::Crc) => Problem::Crc,
+                Failure::Frame(FrameError::Truncated | FrameError::Overflow) => Problem::Malformed,
+            })
+            .and_then(|adu| {
+                master::read_response(adu, self.unit, count).map_err(|e| match e {
+                    MasterError::Exception(code) => Problem::Exception(code),
+                    MasterError::WrongUnit(_) | MasterError::WrongFunction(_) | MasterError::Mismatch => {
+                        Problem::Mismatch
+                    }
+                })
+            });
+        self.last_problem = words.as_ref().err().copied();
         let words = match words {
             Ok(words) => words,
-            Err(e) => {
+            Err(problem) => {
                 let c = &mut self.counters;
-                bump(match e {
-                    MasterError::Exception(_) => &mut c.exceptions,
-                    MasterError::WrongUnit(_) | MasterError::WrongFunction(_) | MasterError::Mismatch => {
-                        &mut c.mismatches
-                    }
+                bump(match problem {
+                    Problem::Timeout => &mut c.timeouts,
+                    Problem::Crc => &mut c.crc_errors,
+                    Problem::Malformed => &mut c.malformed,
+                    Problem::Exception(_) => &mut c.exceptions,
+                    Problem::Mismatch => &mut c.mismatches,
                 });
                 return self.failed(read, now_ms);
             }
@@ -369,6 +393,11 @@ impl RoomUnitPoller {
         self.stale_since_ms.is_some()
     }
 
+    /// What went wrong with the last request; `None` if its reply was good.
+    pub fn last_problem(&self) -> Option<Problem> {
+        self.last_problem
+    }
+
     pub fn counters(&self) -> &Counters {
         &self.counters
     }
@@ -416,6 +445,31 @@ impl RoomUnitPoller {
             _ => None,
         }
     }
+}
+
+/// A register whose value differs between two mirrors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub reg: &'static Reg,
+    /// `None` when there was no mirror before.
+    pub old: Option<u32>,
+    pub new: u32,
+}
+
+/// Registers that change by themselves and do not move `change_counter`
+/// (§5.4): uptime, the hold countdown, error ageing.
+pub const TICKING: [&Reg; 3] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE];
+
+/// The registers whose value differs between two mirrors, in address order;
+/// every register when there was no mirror before. The hot block's copies
+/// are left out: they repeat other registers.
+pub fn changes<'a>(before: Option<&'a [u16; LEN]>, after: &'a [u16; LEN]) -> impl Iterator<Item = Change> + 'a {
+    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none()).filter_map(move |reg| {
+        let at = (reg.addr - ru::BASE) as usize;
+        let new = reg.bits_from_words(&after[at..])?;
+        let old = before.and_then(|b| reg.bits_from_words(&b[at..]));
+        (old != Some(new)).then_some(Change { reg, old, new })
+    })
 }
 
 /// A room unit speaking this map's major.
@@ -599,6 +653,25 @@ mod tests {
     }
 
     #[test]
+    fn changes_lists_what_differs_and_leaves_out_the_copies() {
+        let mut b = bench();
+        b.run_until(500);
+        let first = *b.poller.mirror().unwrap();
+        let all: std::vec::Vec<_> = changes(None, &first).collect();
+        assert!(all.iter().all(|c| c.old.is_none() && c.reg.alias_of.is_none()));
+        assert!(all.iter().any(|c| c.reg.name == "temp_air"));
+        assert_eq!(changes(Some(&first), &first).count(), 0);
+
+        b.device.apply_local(DeciCelsius(230));
+        b.run_until(1_500);
+        let after = *b.poller.mirror().unwrap();
+        let names: std::vec::Vec<_> = changes(Some(&first), &after).map(|c| c.reg.name).collect();
+        assert!(names.contains(&"setpoint_effective") && names.contains(&"change_counter"), "{names:?}");
+        let sp = changes(Some(&first), &after).find(|c| c.reg.name == "setpoint_effective").unwrap();
+        assert_eq!((sp.old, sp.new), (Some(200), 230));
+    }
+
+    #[test]
     fn a_small_change_comes_with_the_hot_block_alone() {
         let mut b = bench();
         b.run_until(1_500);
@@ -648,6 +721,7 @@ mod tests {
         b.run_until(2_500);
         let c = b.poller.counters();
         assert_eq!((c.crc_errors, c.retries, c.failed_polls, c.hot_reads), (1, 1, 0, 2));
+        assert_eq!(b.poller.last_problem(), None, "the retry got through");
     }
 
     #[test]
@@ -841,6 +915,7 @@ mod tests {
         b.run_until(2_500);
         let c = b.poller.counters();
         assert_eq!((c.exceptions, c.retries, c.failed_polls, c.full_reads), (6, 3, 3, 0));
+        assert_eq!(b.poller.last_problem(), Some(Problem::Exception(Exception::IllegalDataAddress.code())));
         assert!(b.events().is_empty(), "never online, so never stale");
     }
 }
