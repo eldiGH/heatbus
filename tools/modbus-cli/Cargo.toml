@@ -1,0 +1,22 @@
+[package]
+name = "heatbus-modbus-cli"
+description = "A Modbus RTU master for heatbus on the host: registers by name, and the coordinator's poll loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+heatbus-registers.workspace = true
+heatbus-protocol.workspace = true
+heatbus-node.workspace = true
+heatbus-serial.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+heatbus-node-sim.workspace = true
+
+[lints]
+workspace = true

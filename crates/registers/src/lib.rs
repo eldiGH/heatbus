@@ -205,6 +205,87 @@ impl Reg {
     pub fn display(&self, bits: u32) -> RegValue<'_> {
         RegValue { reg: self, bits }
     }
+
+    /// The raw bit pattern of a value written as [`Reg::display`] shows it,
+    /// without the unit: `21.5`, `-0.25`, `heat`, `n/a`; or raw bits as
+    /// `0x…`. The write range is not checked: the device answers that.
+    pub fn parse(&self, text: &str) -> Result<u32, ParseError> {
+        let text = text.trim();
+        if text == "n/a" {
+            return self.na.ok_or(ParseError::NoSentinel);
+        }
+        let mask = if self.ty.words() == 1 { 0xFFFF } else { u32::MAX };
+        if let Some(hex) = text.strip_prefix("0x") {
+            let bits = u32::from_str_radix(hex, 16).map_err(|_| ParseError::Invalid)?;
+            return if bits <= mask { Ok(bits) } else { Err(ParseError::OutOfType) };
+        }
+        if let Kind::Enum(def) = self.kind
+            && let Some(value) = def.value_of(text)
+        {
+            return Ok(value as u32);
+        }
+        let raw = parse_scaled(text, self.decimals)?;
+        let (lo, hi) = match self.ty {
+            Type::U16 => (0, u16::MAX as i64),
+            Type::I16 => (i16::MIN as i64, i16::MAX as i64),
+            Type::U32 => (0, u32::MAX as i64),
+            Type::I32 => (i32::MIN as i64, i32::MAX as i64),
+        };
+        if raw < lo || raw > hi {
+            return Err(ParseError::OutOfType);
+        }
+        // Two's complement, cut to the register's width.
+        Ok(raw as u32 & mask)
+    }
+}
+
+/// Why text is not a value of a register. See [`Reg::parse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    /// Not a number, a value name, `n/a` or `0x…`.
+    Invalid,
+    /// More decimal places than the register has.
+    TooPrecise,
+    /// Does not fit the register's type.
+    OutOfType,
+    /// `n/a` for a register without a "not available" value.
+    NoSentinel,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ParseError::Invalid => "not a number, a value name, n/a or 0x…",
+            ParseError::TooPrecise => "more decimal places than the register has",
+            ParseError::OutOfType => "does not fit the register's type",
+            ParseError::NoSentinel => "the register has no \"not available\" value",
+        })
+    }
+}
+
+/// `text` × 10^decimals, exactly: `"21.5"` with 1 decimal is 215.
+fn parse_scaled(text: &str, decimals: u8) -> Result<i64, ParseError> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let frac = frac.trim_end_matches('0');
+    let all_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || !all_digits(int) || !all_digits(frac) || digits.ends_with('.') {
+        return Err(ParseError::Invalid);
+    }
+    if frac.len() > decimals as usize {
+        return Err(ParseError::TooPrecise);
+    }
+    let mut value: i64 = 0;
+    for b in int.bytes().chain(frac.bytes()) {
+        value = value.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as i64)).ok_or(ParseError::OutOfType)?;
+    }
+    for _ in frac.len()..decimals as usize {
+        value = value.checked_mul(10).ok_or(ParseError::OutOfType)?;
+    }
+    Ok(if negative { -value } else { value })
 }
 
 /// A register value formatted for people. See [`Reg::display`].
@@ -318,6 +399,30 @@ mod tests {
         assert_eq!(room_unit::SETPOINT_BASELINE.display(215).to_string(), "21.5 °C");
         assert_eq!(room_unit::MODE.display(1).to_string(), "heat");
         assert_eq!(room_unit::PRESSURE.display(98_300).to_string(), "98300 Pa");
+    }
+
+    #[test]
+    fn parses_what_display_shows() {
+        use room_unit::{CAL_TEMP_OFFSET, MODE, PRESSURE, SETPOINT_BASELINE, TEMP_AIR};
+        assert_eq!(SETPOINT_BASELINE.parse("21.5"), Ok(215));
+        assert_eq!(SETPOINT_BASELINE.parse("21.50"), Ok(215), "trailing zeros are not precision");
+        assert_eq!(SETPOINT_BASELINE.parse("21"), Ok(210));
+        assert_eq!(SETPOINT_BASELINE.parse("21.55"), Err(ParseError::TooPrecise));
+        assert_eq!(CAL_TEMP_OFFSET.parse("-0.5"), Ok(0xFFCE));
+        assert_eq!(CAL_TEMP_OFFSET.display(CAL_TEMP_OFFSET.parse("-0.5").unwrap()).to_string(), "-0.50 °C");
+        assert_eq!(MODE.parse("heat"), Ok(1));
+        assert_eq!(MODE.parse("0"), Ok(0), "an enum also takes its number");
+        assert_eq!(TEMP_AIR.parse("n/a"), Ok(0x8000));
+        assert_eq!(SETPOINT_BASELINE.parse("n/a"), Err(ParseError::NoSentinel));
+        assert_eq!(PRESSURE.parse("98300"), Ok(98_300));
+        assert_eq!(TEMP_AIR.parse("0x8000"), Ok(0x8000));
+        assert_eq!(TEMP_AIR.parse("0x10000"), Err(ParseError::OutOfType));
+        assert_eq!(MODE.parse("70000"), Err(ParseError::OutOfType));
+        assert_eq!(TEMP_AIR.parse("400"), Err(ParseError::OutOfType), "400.00 °C is beyond i16");
+        assert_eq!(PRESSURE.parse("-1"), Err(ParseError::OutOfType));
+        for bad in ["", "-", "1.", ".5", "1.2.3", "abc", "1e3", "+1"] {
+            assert_eq!(SETPOINT_BASELINE.parse(bad), Err(ParseError::Invalid), "{bad:?}");
+        }
     }
 
     #[test]

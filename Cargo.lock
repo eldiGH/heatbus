@@ -181,6 +181,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "heatbus-modbus-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "heatbus-node",
+ "heatbus-node-sim",
+ "heatbus-protocol",
+ "heatbus-registers",
+ "heatbus-serial",
+]
+
+[[package]]
 name = "heatbus-node"
 version = "0.1.0"
 dependencies = [
@@ -199,6 +212,7 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-serial",
  "nix",
 ]
 
@@ -224,6 +238,14 @@ name = "heatbus-registers"
 version = "0.1.0"
 dependencies = [
  "defmt",
+]
+
+[[package]]
+name = "heatbus-serial"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nix",
 ]
 
 [[package]]

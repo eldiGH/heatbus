@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use heatbus_node_sim::port::Port;
 use heatbus_node_sim::sim::Sim;
+use heatbus_serial::Port;
 
 /// A simulated heatbus room unit. Without --device it creates a
 /// pseudo-terminal and prints its path; point any Modbus RTU master at it.

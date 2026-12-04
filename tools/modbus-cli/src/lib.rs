@@ -1,0 +1,387 @@
+//! A Modbus RTU master for heatbus on the host (§12.2 `modbus-cli`).
+//!
+//! - [`Master`]: one request, one reply, over a serial port or another
+//!   tool's pty, following the platform contract of `heatbus_node::poll`.
+//! - [`read`] and [`write`]: registers by name, values as people write them.
+//! - [`Session`]: the coordinator's room-unit poller (`heatbus_node::poll`)
+//!   running in real time, so the poll loop can be tried against
+//!   `heatbus-node-sim` or a real room unit before the coordinator firmware
+//!   exists.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use heatbus_node::poll::{Counters, Event, Failure, REPLY_TIMEOUT_MS, Read, RoomUnitPoller};
+use heatbus_protocol::Exception;
+use heatbus_protocol::master::{self, MasterError};
+use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver, timing};
+use heatbus_registers::{Reg, room_unit as ru};
+use heatbus_serial::Port;
+
+/// Silence inside a reply that ends it early. A reply ends by its length;
+/// this only gives up on one cut short. Generous, because a USB adapter
+/// delivers bytes in bursts, up to its 16 ms latency timer apart.
+pub const GAP: Duration = Duration::from_millis(50);
+
+/// The master's end of a point-to-point link.
+pub struct Master {
+    port: Port,
+    unit: u8,
+    char_time: Duration,
+    t35: Duration,
+    rx: Receiver,
+    /// The last good reply, unit id first.
+    frame: [u8; MAX_ADU],
+    frame_len: usize,
+    /// When the line last carried a byte, as far as the master knows.
+    busy_until: Instant,
+}
+
+impl Master {
+    pub fn new(port: Port, unit: u8, baud: u32) -> Master {
+        Master {
+            port,
+            unit,
+            char_time: Duration::from_micros(timing::char_us(baud, timing::BITS_8N1) as u64),
+            t35: Duration::from_micros(timing::t35_us(baud, timing::BITS_8N1) as u64),
+            rx: Receiver::new(Direction::Response),
+            frame: [0; MAX_ADU],
+            frame_len: 0,
+            busy_until: Instant::now(),
+        }
+    }
+
+    pub fn unit(&self) -> u8 {
+        self.unit
+    }
+
+    /// Send `request` and collect its reply. `Err` only for the port itself
+    /// failing (an adapter unplugged); a missing or damaged reply is a
+    /// [`Failure`].
+    ///
+    /// The line is kept silent for t3.5 before the request, and anything
+    /// that arrived meanwhile is dropped. The reply's first byte must come
+    /// within [`REPLY_TIMEOUT_MS`] of the request's last. After a damaged
+    /// reply, the line is let go quiet before returning, so a retry is not
+    /// sent into the rest of it.
+    pub fn transact(&mut self, request: &[u8]) -> Result<Result<Adu<'_>, Failure>> {
+        let now = Instant::now();
+        if let Some(wait) = (self.busy_until + self.t35).checked_duration_since(now) {
+            std::thread::sleep(wait);
+        }
+        self.port.discard_input()?;
+        self.port.write_all(request)?;
+        // The adapter takes the bytes at once and sends them at line speed.
+        let sent = Instant::now() + self.char_time * request.len() as u32;
+        self.rx.clear();
+        let outcome = self.collect(sent + Duration::from_millis(REPLY_TIMEOUT_MS))?;
+        if let Err(Failure::Frame(_)) = outcome {
+            self.settle()?;
+        }
+        self.busy_until = Instant::now();
+        Ok(outcome.map(|()| Adu { unit: self.frame[0], pdu: &self.frame[1..self.frame_len] }))
+    }
+
+    /// Read until a frame ends, by length, or the line goes silent.
+    fn collect(&mut self, first_byte_by: Instant) -> Result<Result<(), Failure>> {
+        let mut deadline = first_byte_by;
+        let mut buf = [0u8; 256];
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(match self.rx.idle() {
+                    None => Err(Failure::Timeout),
+                    Some(Ok(adu)) => {
+                        self.frame_len = store(&mut self.frame, adu);
+                        Ok(())
+                    }
+                    Some(Err(e)) => Err(Failure::Frame(e)),
+                });
+            }
+            let n = self.port.read_timeout(&mut buf, deadline - now)?;
+            if n == 0 {
+                continue;
+            }
+            deadline = Instant::now() + GAP;
+            for &byte in &buf[..n] {
+                match self.rx.push(byte) {
+                    None => {}
+                    Some(Ok(adu)) => {
+                        self.frame_len = store(&mut self.frame, adu);
+                        return Ok(Ok(()));
+                    }
+                    Some(Err(e)) => return Ok(Err(Failure::Frame(e))),
+                }
+            }
+        }
+    }
+
+    /// Wait until the line has been quiet for [`GAP`], dropping what comes.
+    fn settle(&mut self) -> Result<()> {
+        let mut junk = [0u8; 256];
+        while self.port.read_timeout(&mut junk, GAP)? > 0 {}
+        Ok(())
+    }
+}
+
+/// Copy a frame out of the receiver, unit id first. Returns its length.
+fn store(frame: &mut [u8; MAX_ADU], adu: Adu<'_>) -> usize {
+    frame[0] = adu.unit;
+    frame[1..=adu.pdu.len()].copy_from_slice(adu.pdu);
+    adu.pdu.len() + 1
+}
+
+/// What went wrong with a request, for people.
+pub fn describe_failure(f: Failure) -> String {
+    match f {
+        Failure::Timeout => format!("no reply within {REPLY_TIMEOUT_MS} ms"),
+        Failure::Frame(FrameError::Crc) => "reply with a bad CRC".into(),
+        Failure::Frame(e) => format!("damaged reply ({e:?})"),
+    }
+}
+
+pub fn describe_master_error(e: MasterError) -> String {
+    match e {
+        MasterError::Exception(code) => match Exception::from_code(code) {
+            Some(x) => format!("exception {code:02} ({x:?})"),
+            None => format!("exception {code:02}"),
+        },
+        MasterError::WrongUnit(u) => format!("reply from unit {u}"),
+        MasterError::WrongFunction(f) => format!("reply with function code {f:#04x}"),
+        MasterError::Mismatch => "reply does not match the request".into(),
+    }
+}
+
+/// A register named on the command line: by name, or by address (`0x0060`,
+/// `96`) when the map has nothing there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Reg(&'static Reg),
+    Addr(u16),
+}
+
+impl Target {
+    pub fn parse(text: &str) -> Result<Target> {
+        if let Some(reg) = ru::BLOCK.by_name(text) {
+            return Ok(Target::Reg(reg));
+        }
+        let addr = match text.strip_prefix("0x") {
+            Some(hex) => u16::from_str_radix(hex, 16).ok(),
+            None => text.parse().ok(),
+        }
+        .ok_or_else(|| anyhow!("{text:?} is not a room unit register or an address"))?;
+        Ok(match ru::BLOCK.registers.iter().find(|r| r.addr == addr) {
+            Some(reg) => Target::Reg(reg),
+            None => Target::Addr(addr),
+        })
+    }
+
+    pub fn addr(self) -> u16 {
+        match self {
+            Target::Reg(r) => r.addr,
+            Target::Addr(a) => a,
+        }
+    }
+
+    pub fn words(self) -> u16 {
+        match self {
+            Target::Reg(r) => r.words(),
+            Target::Addr(_) => 1,
+        }
+    }
+}
+
+/// Read `count` registers from `start`.
+pub fn read(master: &mut Master, start: u16, count: u16) -> Result<Vec<u16>> {
+    let mut req = [0u8; MAX_ADU];
+    let n = master::read_holding(master.unit(), start, count, &mut req);
+    let unit = master.unit();
+    let adu = master.transact(&req[..n])?.map_err(|f| anyhow!(describe_failure(f)))?;
+    let words = master::read_response(adu, unit, count).map_err(|e| anyhow!(describe_master_error(e)))?;
+    Ok(words.iter().collect())
+}
+
+/// Write `NAME=VALUE` assignments: one register with function 06, adjacent
+/// ones (or a 32-bit one) in one request with function 16.
+pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
+    let mut items = Vec::new();
+    for a in assignments {
+        let (name, value) = a.split_once('=').with_context(|| format!("{a:?}: expected NAME=VALUE"))?;
+        let target = Target::parse(name.trim())?;
+        let bits = match target {
+            Target::Reg(reg) => reg.parse(value).map_err(|e| anyhow!("{}: {value:?}: {e}", reg.name))?,
+            Target::Addr(addr) => {
+                parse_word(value).with_context(|| format!("{addr:#06x}: {value:?} is not a 16-bit value"))?
+            }
+        };
+        items.push((target, bits));
+    }
+    items.sort_by_key(|(t, _)| t.addr());
+    let start = items.first().map(|(t, _)| t.addr()).context("nothing to write")?;
+    let mut words = Vec::new();
+    for (target, bits) in &items {
+        ensure!(
+            target.addr() == start + words.len() as u16,
+            "registers written in one request must be adjacent; {:#06x} is not",
+            target.addr()
+        );
+        match target.words() {
+            1 => words.push(*bits as u16),
+            _ => words.extend([(*bits >> 16) as u16, *bits as u16]),
+        }
+    }
+
+    let unit = master.unit();
+    let mut req = [0u8; MAX_ADU];
+    if let [value] = words[..] {
+        let n = master::write_single(unit, start, value, &mut req);
+        let adu = master.transact(&req[..n])?.map_err(|f| anyhow!(describe_failure(f)))?;
+        master::write_single_response(adu, unit, start, value).map_err(|e| anyhow!(describe_master_error(e)))
+    } else {
+        let Some(n) = master::write_multiple(unit, start, &words, &mut req) else {
+            bail!("{} registers do not fit one request", words.len());
+        };
+        let adu = master.transact(&req[..n])?.map_err(|f| anyhow!(describe_failure(f)))?;
+        master::write_multiple_response(adu, unit, start, words.len() as u16)
+            .map_err(|e| anyhow!(describe_master_error(e)))
+    }
+}
+
+/// A value for an address the map does not name: `0x…`, 0 to 65535, or
+/// −32768 to −1 (two's complement).
+fn parse_word(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let value = match text.strip_prefix("0x") {
+        Some(hex) => i64::from_str_radix(hex, 16).ok()?,
+        None => text.parse::<i64>().ok()?,
+    };
+    (-32768..=65535).contains(&value).then_some(value as u32 & 0xFFFF)
+}
+
+/// The registers worth showing: no copies (the hot block repeats others).
+pub fn shown_registers() -> impl Iterator<Item = &'static Reg> {
+    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none())
+}
+
+/// A register's raw bits in a block image starting at `ru::BASE`.
+pub fn bits_in(block: &[u16], reg: &Reg) -> Option<u32> {
+    reg.bits_from_words(block.get((reg.addr - ru::BASE) as usize..)?)
+}
+
+/// Registers that change by themselves, every second or so, and do not move
+/// `change_counter` (§5.4).
+pub const TICKING: [&Reg; 3] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE];
+
+/// The registers that differ between two block images, `uptime` left out.
+/// Every register is new when there was no image before.
+pub fn diff(before: Option<&[u16]>, after: &[u16]) -> Vec<Change> {
+    shown_registers()
+        .filter(|r| r.addr != ru::UPTIME.addr)
+        .filter_map(|reg| {
+            let new = bits_in(after, reg)?;
+            let old = before.and_then(|b| bits_in(b, reg));
+            (old != Some(new)).then_some(Change { reg, old, new })
+        })
+        .collect()
+}
+
+/// A register whose value changed between two mirrors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub reg: &'static Reg,
+    /// `None` when there was no mirror before.
+    pub old: Option<u32>,
+    pub new: u32,
+}
+
+/// One request of a poll session, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub at_ms: u64,
+    pub read: Read,
+    /// `None` for a good reply, else what went wrong.
+    pub problem: Option<&'static str>,
+    pub event: Option<Event>,
+    /// Registers that changed in the mirror with this reply (see [`diff`]).
+    pub changes: Vec<Change>,
+}
+
+/// The coordinator's room-unit poller, run in real time over a [`Master`].
+pub struct Session {
+    pub master: Master,
+    pub poller: RoomUnitPoller,
+    started: Instant,
+}
+
+impl Session {
+    pub fn new(master: Master) -> Session {
+        let unit = master.unit();
+        Session { master, poller: RoomUnitPoller::new(unit), started: Instant::now() }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Send the next request once it is due, waiting at most `max_wait` for
+    /// that. `None` if none came due in time.
+    pub fn step(&mut self, max_wait: Duration) -> Result<Option<Step>> {
+        let now = self.now_ms();
+        let due = self.poller.due_ms();
+        if due > now {
+            std::thread::sleep(Duration::from_millis(due - now).min(max_wait));
+            if self.poller.due_ms() > self.now_ms() {
+                return Ok(None);
+            }
+        }
+        let before_counters = *self.poller.counters();
+        let before = self.poller.mirror().copied();
+
+        let at_ms = self.now_ms();
+        let mut req = [0u8; MAX_ADU];
+        let Some((read, n)) = self.poller.request(at_ms, &mut req) else { return Ok(None) };
+        let outcome = self.master.transact(&req[..n])?;
+        let now = self.started.elapsed().as_millis() as u64;
+        let event = self.poller.reply(now, outcome);
+
+        let changes = match self.poller.mirror() {
+            None => Vec::new(),
+            Some(after) => diff(before.as_ref().map(|b| &b[..]), after),
+        };
+        let problem = what_went_wrong(&before_counters, self.poller.counters());
+        Ok(Some(Step { at_ms, read, problem, event, changes }))
+    }
+}
+
+/// Which failure counter a request moved, if any.
+fn what_went_wrong(before: &Counters, after: &Counters) -> Option<&'static str> {
+    let moved = |f: fn(&Counters) -> u32| f(after) != f(before);
+    [
+        (moved(|c| c.timeouts), "no reply"),
+        (moved(|c| c.crc_errors), "bad CRC"),
+        (moved(|c| c.malformed), "damaged reply"),
+        (moved(|c| c.exceptions), "exception reply"),
+        (moved(|c| c.mismatches), "reply does not match the request"),
+    ]
+    .into_iter()
+    .find_map(|(m, what)| m.then_some(what))
+}
+
+/// The link counters on one line.
+pub fn describe_counters(c: &Counters) -> String {
+    format!(
+        "polls {}, failed {}, retries {} (no reply {}, bad CRC {}, damaged {}, exceptions {}, mismatches {}); \
+         reads: header {}, hot {}, full {}",
+        c.polls,
+        c.failed_polls,
+        c.retries,
+        c.timeouts,
+        c.crc_errors,
+        c.malformed,
+        c.exceptions,
+        c.mismatches,
+        c.header_reads,
+        c.hot_reads,
+        c.full_reads
+    )
+}

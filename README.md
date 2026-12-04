@@ -18,7 +18,8 @@ Early: on the bench, nothing installed yet.
   - the Modbus RTU protocol crate;
   - the control functions;
   - the room unit model;
-  - a simulated room unit.
+  - a simulated room unit;
+  - the coordinator's poll loop for a room unit, and a command-line Modbus master that runs it.
 
   All of these have host tests.
 - **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
@@ -43,7 +44,9 @@ crates/
                       the coordinator's poller for a room-unit port
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
+  serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
+  modbus-cli/         a Modbus master: registers by name, and the coordinator's poll loop
 firmware/
   room-unit/          RP2350 room unit firmware
 ```
@@ -77,6 +80,14 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -r 0 -c 125 /dev/pts/N
 The simulator's console takes commands that change the simulated room (`temp 23.5`), turn the knob (`knob 21`), and inject faults (`drop 3`, `sensor scd4x fail`). Type `help` for the list.
 
 To stand in for a room unit on a real RS-485 bus, use `--device /dev/ttyUSB0`.
+
+`heatbus-modbus-cli` reads and writes registers by name, and polls a room unit as the coordinator will. It works against the simulator's pty or a real room unit behind a USB ↔ RS-485 adapter:
+
+```sh
+cargo run -p heatbus-modbus-cli -- -d /dev/pts/N read                        # the whole block, by name
+cargo run -p heatbus-modbus-cli -- -d /dev/pts/N write setpoint_baseline=21.5
+cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll                        # events, changes, failures, link counters
+```
 
 ### Firmware
 

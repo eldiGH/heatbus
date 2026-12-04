@@ -33,7 +33,9 @@ heatbus/
 │                            #   the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters)
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
-│   └── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
+│   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
+│   ├── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
+│   └── modbus-cli/          # heatbus-modbus-cli — host Modbus master: registers by name, and the coordinator's poll loop
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 └── firmware/
     └── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1)
@@ -41,7 +43,7 @@ heatbus/
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
 
-Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/modbus-cli`, `tools/replay`, `tools/calibrate`.
+Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/replay`, `tools/calibrate`. `tools/serial` is not in the sketch: it holds the port code `node-sim` and `modbus-cli` share.
 
 ## The register map
 
@@ -69,6 +71,7 @@ cargo clippy --workspace --all-targets       # kept warning-free, in both worksp
 cargo fmt                                    # both workspaces (run it in firmware/ too); width 120, see rustfmt.toml
 cargo run -p heatbus-regen                   # regenerate after editing spec/registers.toml
 cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (prints the /dev/pts path) or on --device
+cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
 ```
@@ -91,7 +94,7 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 
 1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
-3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`), then the PIO UART on the bench.
+3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`, run in real time by `heatbus-modbus-cli poll`), then the PIO UART on the bench.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2).
 

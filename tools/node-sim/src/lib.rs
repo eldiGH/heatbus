@@ -11,10 +11,9 @@ use anyhow::Result;
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 
 pub mod env;
-pub mod port;
 pub mod sim;
 
-use port::Port;
+use heatbus_serial::Port;
 use sim::Sim;
 
 /// Silence after which a partial frame is dropped. Generous: a USB adapter

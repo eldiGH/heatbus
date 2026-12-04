@@ -103,6 +103,21 @@ mbpoll $P -1 -r 96 /dev/ttyUSB0 1                # cmd = reboot: answered, then 
 
 To rehearse these commands before the hardware is wired, run them against `cargo run -p heatbus-node-sim`: it prints a pty path, so use that path instead of `/dev/ttyUSB0`.
 
+### Or by name, with heatbus-modbus-cli
+
+From the repository root:
+
+```sh
+M="cargo run -q -p heatbus-modbus-cli -- -d /dev/ttyUSB0"
+$M read                                                  # the whole block, by name
+$M read temp_mcu change_counter
+$M write setpoint_min=18 setpoint_max=22                 # adjacent registers: one FC 0x10 request
+$M write setpoint_override=21 override_remaining=3600    # a hold of 21.0 °C for 1 h
+$M poll                                                  # as the coordinator will poll it
+```
+
+`poll` reads the header first, then the hot block every second and the full block when `change_counter` moves or every 30 s. It prints events (online, stale, incompatible), failed requests, what each full read changed, and the link counters every minute (`--stats`). `-v` prints every request.
+
 ## B1: timing on the logic analyser
 
 Put channels on GP8 (TX), GP9 (RX) and GP10 (RSE), with a UART decoder at 9600 8N1 on TX and RX. Poll with `mbpoll $P -r 0 -c 125`. Check:

@@ -1,6 +1,9 @@
-//! The two places a simulated node can live: a pseudo-terminal (no hardware;
-//! clients open the slave path), or a real serial port (a USB ↔ RS-485
-//! adapter on the bench, standing in for a room unit).
+//! Serial ports for the heatbus host tools.
+//!
+//! A simulated node lives on a pseudo-terminal (no hardware; clients open
+//! the slave path it prints) or on a real serial port (a USB ↔ RS-485
+//! adapter on the bench, standing in for a room unit). A master opens either
+//! by its path with [`Port::serial`].
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -32,7 +35,8 @@ impl Port {
         Ok(Port { file: File::from(pair.master), _slave: Some(pair.slave), name })
     }
 
-    /// A real serial port at `baud`, 8N1, raw.
+    /// A serial port at `baud`, 8N1, raw: a USB ↔ RS-485 adapter, or the
+    /// slave path of another tool's pty (which ignores the baud rate).
     pub fn serial(path: &str, baud: u32) -> Result<Port> {
         let file = OpenOptions::new()
             .read(true)
@@ -87,5 +91,17 @@ impl Port {
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
         self.file.write_all(bytes)?;
         Ok(())
+    }
+
+    /// Drop whatever has arrived and not been read. Returns how many bytes.
+    pub fn discard_input(&mut self) -> Result<usize> {
+        let mut junk = [0u8; 256];
+        let mut total = 0;
+        loop {
+            match self.read_timeout(&mut junk, Duration::ZERO)? {
+                0 => return Ok(total),
+                n => total += n,
+            }
+        }
     }
 }
