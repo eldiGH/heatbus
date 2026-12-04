@@ -30,7 +30,7 @@ heatbus/
 │   ├── control/             # heatbus-control — no_std pure functions: setpoint policy/override, schedule + local time/DST, hysteresis, TPI,
 │   │                        #   failsafe ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
 │   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim;
-│                            #   the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters)
+│                            #   the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
@@ -45,7 +45,23 @@ heatbus/
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
 
-Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/replay`, `tools/calibrate`. `tools/serial` is not in the sketch: it holds the port code `node-sim` and `modbus-cli` share.
+Still to come, per §12.2: `crates/sensors`, `tools/replay`, `tools/calibrate`. `tools/serial` and `tools/bench` are not in the sketch: the first holds the port code `node-sim` and `modbus-cli` share, the second the logic-analyser scripts.
+
+## Project structure
+
+Where code goes decides what can be tested on the host and what can drift. These rules keep it decidable:
+
+- **`crates/`: `no_std` libraries, no I/O, no heap.** Everything that both a firmware and a host tool need lives here, so it is written once and tested on the host. A model is sans-I/O: time comes in as an argument, bytes in and bytes out, and the platform keeps the contract written in the module docs (`heatbus_node::poll` is the pattern).
+- **Dependencies point one way.** `registers` and `protocol` depend on nothing of ours. `control` depends on `protocol` for the unit types. `node` depends on all three. Nothing in `crates/` depends on `tools/` or `firmware/`, and `protocol` (the wire) never learns the register map.
+- **`tools/`: host only.** Binaries, and the host-only libraries they share (`serial`), use `std` and `anyhow`. A tool that tests drive is a library with a thin `main.rs` (`node-sim`), so the tests call the library, not a process.
+- **`firmware/<device>/`: one thin binary per device.** `main.rs` wires peripherals and spawns tasks. Each peripheral or concern gets a module: the line driver in `rs485.rs`, the master's transaction in `port.rs`. Behaviour goes in `heatbus-node`, regulation in `heatbus-control`. Firmware holds only what cannot run on a PC. Code that two firmwares need goes into a shared crate, never into a copy.
+- **One home per fact.** Register addresses, ranges, defaults and the "not available" sentinels come from `heatbus_registers` (`ru::CMD.addr`, `na::U16`), never from literals. A crate that keeps its own copy, as `heatbus-control` does with the setpoint limits, has a test pinning it to the spec (`the_control_limits_are_the_specs`). Logic that two binaries need, such as `FullReadLog` or the errors' `Display`, lives in the crate below them.
+- **One path per item.** No convenience re-exports or renaming aliases. A crate re-exports only the types its own public API takes, as `heatbus-control` does with the unit types.
+- **Modules:**
+  - One concept per module. Its `//!` doc says what the module is, which § it implements, and the contract it expects from its caller.
+  - When a file grows a second concept, split it. Related parts become a directory module, as with `poll/` (the poller) and `poll/changes.rs` (what its mirror changed).
+  - Unit tests sit in the file they test, in `#[cfg(test)] mod tests`. Tests that need a pty or a process go in the crate's `tests/`.
+- **A new crate** is a workspace member, takes `version`, `edition`, `rust-version`, `publish` and `license` from the workspace, and has `[lints] workspace = true` and a crate doc. It goes into the layout here, in the README and in §12.2.
 
 ## The register map
 
@@ -86,6 +102,49 @@ python3 tools/bench/test_b1_timing.py        # the timing script against synthet
 - `cargo check` is not enough for firmware: `heapless` and `const` assertions fail only at codegen. Run `cargo build` before calling a firmware change done.
 - Bench step 1 (wiring, mbpoll commands, what to check on the logic analyser): `firmware/room-unit/README.md`.
 - Bench step 3 (second probe, wiring both boards, the tests, the two-sided analyser capture): `firmware/coordinator/README.md`. `tools/bench/b1_timing.py` measures both steps' captures.
+
+## Code quality
+
+The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Before calling a change done, reread its diff for these.
+
+**Types and errors**
+
+- Units are newtypes (`DeciCelsius`, `CentiCelsius`). States are enums, never bools or strings, and code matches on the enum itself, not on its name.
+- Each failure domain has its own error enum. It implements `Display` and `core::error::Error` (available in `no_std`) and derives `defmt::Format` behind the `defmt` feature. Tools print errors with `Display`, so no `describe_*` string helpers. `anyhow` is for host binaries only, with `.context()` on every I/O call.
+- Plain data derives `Clone, Copy, Debug, PartialEq, Eq` where it can. Make a function `const fn` when that costs nothing.
+
+**Panics, conversions, unsafe**
+
+- Nothing reachable from the bus, a sensor or a configuration value may panic. Return `Result` or `Option`.
+  - `expect` is only for a broken invariant, and its message names the invariant.
+  - `unwrap` is only for tests.
+  - A configuration with invariants, such as a TPI cycle that must not be 0, gets a validating constructor before it becomes configurable.
+- Write lossless conversions with `From` (lint `cast_lossless`). Use `as` only where truncation or sign reinterpretation is the point, as when packing words for the wire.
+- `unsafe` is forbidden on the host. In firmware it is denied, and each site that needs it carries `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment. Every `#[allow]` gives a `reason`.
+
+**Performance (the targets are microcontrollers)**
+
+- No heap in `crates/` or firmware. Buffers are fixed and sized from protocol constants (`MAX_ADU`, `MAX_READ`).
+- Borrow, do not copy. A received frame is read from the `Receiver` that assembled it (`Receiver::frame`).
+- What the spec makes knowable at compile time is computed in a `const`, with `const` asserts for every layout assumption. Examples: `HOT_SOURCES` and the header assert in `heatbus_node::poll`. Paths run for every byte or every poll do no string lookups and no searches that could have been precomputed.
+- Integers on the wire and in stored state. Floats only inside control maths; the RP2350 has an FPU.
+- Firmware tasks never block. Neither does logging (defmt-rtt non-blocking, see below).
+
+**Docs and tests**
+
+- Every public item has a doc comment. It gives units and § references, and says why when the code alone does not.
+- A model's behaviour is tested on the host through the wire, master codec → `serve` → model, as the `room_unit` and `poll` tests do. A bug gets a regression test before its fix.
+- Firmware glue cannot be tested on the host, so it stays thin. Its bench README says how it is verified.
+
+**Done means**
+
+- Both workspaces pass `cargo fmt --check`.
+- They show zero warnings under `cargo clippy` (host: `--workspace --all-targets`; firmware: `--release`).
+- `cargo test` passes on the host, and `cargo build --release` in `firmware/`.
+- `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change.
+- The docs that describe the change are updated in the same commit: this file, the README, the bench READMEs, and the design document where the owner decided something.
+
+The lint list in both workspace manifests enforces part of this. Add to it rather than adding `#[allow]`s.
 
 ## Firmware notes (embassy-rp 0.10, RP2350)
 

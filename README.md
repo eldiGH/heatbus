@@ -67,6 +67,8 @@ cargo test                       # every host crate, and a check that the genera
 cargo run -p heatbus-regen       # regenerate after editing spec/registers.toml
 ```
 
+Both workspaces stay warning-free under `cargo clippy` and formatted with `cargo fmt`. The rules for where code goes and how it is written are in [`CLAUDE.md`](CLAUDE.md), under "Project structure" and "Code quality".
+
 ### Talk to a simulated room unit
 
 ```sh
