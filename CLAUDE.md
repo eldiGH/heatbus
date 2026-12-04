@@ -91,7 +91,7 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 
 1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
-3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim`, then the PIO UART on the bench.
+3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`), then the PIO UART on the bench.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2).
 
@@ -99,14 +99,14 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 
 ## Design gaps found while implementing
 
-The owner decided the earlier items on 04.12.2026, and the design document records them (§5.4, §5.6, §5.7, §13.11). Still open:
+The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.4, §5.6, §5.7, §12.4, §13.11), including how the room-unit port is polled. Still open:
 
 - **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
-- **Room-unit port polling rates (§4.5, §12.4 against §5.4).** §4.5's rate table reads a room unit's full block every second, and §12.4's `mirror` task says "10 s cold". §5.4 and the decision log say hot block every second, full block on a `change_counter` move or every 30 s. `heatbus-node::poll` follows §5.4.
-- **Polling details (`heatbus-node::poll`, provisional):**
-  - a failed request is sent once more at once;
-  - the coordinator waits 100 ms for the first byte of a reply;
-  - a cycle is a failed poll if any of its reads fails after the retry, including a full read after a good hot read;
-  - a device that answers but is incompatible (another `protocol_version` or `device_type`) is not stale, because the link works. Its mirror is dropped, and it is reported once.
+- **Version compatibility (§5.2, §12.7), proposed to the owner 04.12.2026:**
+  - `protocol_version` as major.minor (`major << 8 | minor`, like `fw_version`). Major bumps when a register moves or changes meaning, minor when one is added. The coordinator accepts its own major. A register added in a later minor than the unit's counts as absent: a gap reads 0, which would pass for a value.
+  - The header (`0x0000–0x0002`) and `cmd` (`0x0060`) never move, so any coordinator can identify any unit and update it over the bus.
+  - A unit of another major is incompatible: not mirrored, not written, reported once with its versions. Its zone degrades by the failsafe ladder (§10.4) until the unit is updated. No translation of older majors unless a bump ever happens.
+
+  `heatbus-node::poll` already reads the header before anything else and treats another `protocol_version` as incompatible; the value is still a plain `1`.
 
 When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.

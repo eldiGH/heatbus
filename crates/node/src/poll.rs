@@ -4,19 +4,26 @@
 //! encodes and hands back each reply, or the reason there was none.
 //!
 //! Each cycle, once a second:
+//! - when the device is new, or answers again after it was stale, read its
+//!   header first, then the full block in the same cycle;
 //! - read the hot block (`0x0070–0x0075`: one 6-register read);
 //! - if `change_counter` differs from the last full read, read the full block
 //!   (125 registers) in the same cycle;
 //! - read the full block instead of the hot one when there is no mirror yet,
-//!   after the device was stale, and when the last full read is 30 s old.
+//!   and when the last full read is 30 s old.
 //!
 //! A failed request is sent once more at once ([`RETRIES`]). A cycle whose
 //! read still fails is a failed poll. Three failed polls in a row make the
 //! device stale; 30 min of staleness removes it (§4.6). Polling goes on in
-//! both states, so a device that comes back is found by its next full read.
+//! both states, so a device that comes back is found by its next header read.
 //!
-//! The mirror is used only once a full read shows a room unit speaking this
-//! `protocol_version` (§5.2).
+//! The header is `protocol_version`, `device_type` and `fw_version`, 3
+//! registers at `0x0000` (§5.2: read before anything else). The mirror is
+//! used only once the header shows a room unit speaking this
+//! `protocol_version`; every full read checks it again. The header is read on
+//! its own because a device with another map may have a shorter block: a full
+//! read would get an exception, and the device would look stale when it is
+//! incompatible.
 //!
 //! # Platform contract
 //!
@@ -39,25 +46,33 @@ use heatbus_registers::{PROTOCOL_VERSION, room_unit as ru};
 pub const CYCLE_MS: u64 = 1_000;
 /// The full block is read at least this often (§5.4).
 pub const FULL_EVERY_MS: u64 = 30_000;
-/// Extra attempts of a failed request within its cycle. Provisional: the
-/// design asks for retries and a retry counter (§12.4, §13.8), not a number.
+/// Extra attempts of a failed request within its cycle (§12.4). One catches
+/// a single noise hit and counts it (§13.8); the next cycle is the next chance.
 pub const RETRIES: u8 = 1;
 /// Failed polls in a row that make a device stale (§4.6).
 pub const STALE_AFTER: u8 = 3;
 /// Staleness after which the device is removed (§4.6).
 pub const REMOVE_AFTER_MS: u64 = 30 * 60 * 1_000;
 /// How long the platform waits for the first byte of a reply, from the end of
-/// the request. Provisional: a room unit answers after ~7 ms (§16, B1), so
-/// this leaves room for a slow child without making a retry expensive.
+/// the request (§12.4). A room unit answers after ~7 ms (§16, B1), so this
+/// leaves room for a slow child without making a retry expensive.
 pub const REPLY_TIMEOUT_MS: u64 = 100;
 
 const LEN: usize = ru::LEN as usize;
 const CHANGE_COUNTER: usize = (ru::CHANGE_COUNTER.addr - ru::BASE) as usize;
+/// The header: `protocol_version`, `device_type`, `fw_version`.
+const HEADER: (u16, u16) = (ru::PROTOCOL_VERSION.addr, 3);
+const _: () = assert!(
+    ru::DEVICE_TYPE.addr == HEADER.0 + 1 && ru::FW_VERSION.addr == HEADER.0 + 2,
+    "the header is three registers in a row"
+);
 
 /// What a request reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Read {
+    /// The header, 3 registers.
+    Header,
     /// The hot block, 6 registers.
     Hot,
     /// The whole device block, 125 registers.
@@ -68,6 +83,7 @@ impl Read {
     /// First register and count.
     pub const fn span(self) -> (u16, u16) {
         match self {
+            Read::Header => HEADER,
             Read::Hot => (ru::RANGE_HOT.first, ru::RANGE_HOT.len()),
             Read::Full => (ru::BASE, ru::LEN),
         }
@@ -96,9 +112,11 @@ pub enum Event {
     Stale,
     /// Stale for [`REMOVE_AFTER_MS`]: the mirror is dropped.
     Removed,
-    /// The device answers but is not a room unit speaking this
-    /// `protocol_version`. The mirror is dropped and its data not used.
-    Incompatible { protocol_version: u16, device_type: u16 },
+    /// The device answers, but its header shows another `protocol_version`
+    /// or a device that is not a room unit. The mirror is dropped and its
+    /// data not used. The header is read again every cycle, so an update or
+    /// a replacement is found.
+    Incompatible { protocol_version: u16, device_type: u16, fw_version: u16 },
 }
 
 /// Link health (§13.8: the error rate and its trend are the diagnostic).
@@ -112,6 +130,8 @@ pub struct Counters {
     pub failed_polls: u32,
     /// Requests sent again after a failure.
     pub retries: u32,
+    /// Good header reads.
+    pub header_reads: u32,
     /// Good hot reads.
     pub hot_reads: u32,
     /// Good full reads.
@@ -143,6 +163,9 @@ enum Step {
 pub struct RoomUnitPoller {
     unit: u8,
     image: [u16; LEN],
+    /// The header showed a compatible room unit, and the device has not been
+    /// stale since.
+    identified: bool,
     /// `image` holds a compatible device's block.
     have_image: bool,
     /// `change_counter` at the last good full read.
@@ -170,6 +193,7 @@ impl RoomUnitPoller {
         RoomUnitPoller {
             unit,
             image: [0; LEN],
+            identified: false,
             have_image: false,
             seen_counter: 0,
             last_full_ms: 0,
@@ -186,6 +210,7 @@ impl RoomUnitPoller {
                 polls: 0,
                 failed_polls: 0,
                 retries: 0,
+                header_reads: 0,
                 hot_reads: 0,
                 full_reads: 0,
                 timeouts: 0,
@@ -224,7 +249,13 @@ impl RoomUnitPoller {
                 self.cycle_start_ms = now_ms;
                 bump(&mut self.counters.polls);
                 self.attempt = 0;
-                if self.full_due(now_ms) { Read::Full } else { Read::Hot }
+                if !self.identified {
+                    Read::Header
+                } else if self.full_due(now_ms) {
+                    Read::Full
+                } else {
+                    Read::Hot
+                }
             }
         };
         self.step = Step::Sent(read);
@@ -263,7 +294,19 @@ impl RoomUnitPoller {
         };
 
         self.failed_in_row = 0;
+        let header = [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
         match read {
+            Read::Header => {
+                if !compatible(header[0], header[1]) {
+                    return self.incompatible(header);
+                }
+                bump(&mut self.counters.header_reads);
+                self.identified = true;
+                self.compatible = true;
+                self.attempt = 0;
+                self.step = Step::Send(Read::Full);
+                None
+            }
             Read::Hot => {
                 bump(&mut self.counters.hot_reads);
                 self.last_ok_ms = now_ms;
@@ -285,20 +328,12 @@ impl RoomUnitPoller {
             }
             Read::Full => {
                 self.step = Step::Wait;
-                let (pv, ty) = (words.get(0).unwrap_or(0), words.get(1).unwrap_or(0));
-                if pv != PROTOCOL_VERSION || ty != DeviceType::RoomUnit.raw() {
-                    // The link works; the device is the problem.
-                    self.have_image = false;
-                    self.online = false;
-                    self.stale_since_ms = None;
-                    let first = self.compatible;
-                    self.compatible = false;
-                    return first.then_some(Event::Incompatible { protocol_version: pv, device_type: ty });
+                if !compatible(header[0], header[1]) {
+                    return self.incompatible(header);
                 }
                 bump(&mut self.counters.full_reads);
                 words.copy_to(&mut self.image);
                 self.have_image = true;
-                self.compatible = true;
                 self.seen_counter = self.image[CHANGE_COUNTER];
                 self.last_full_ms = self.cycle_start_ms;
                 self.last_ok_ms = now_ms;
@@ -322,8 +357,8 @@ impl RoomUnitPoller {
         self.mirror().and_then(|m| m.get(addr.checked_sub(ru::BASE)? as usize).copied())
     }
 
-    /// Time since the device last answered a read (§4.5: the age travels
-    /// with the data). Measurements outside the hot block can be up to
+    /// Time since the last good hot or full read (§4.5: the age travels with
+    /// the data). Measurements outside the hot block can be up to
     /// [`FULL_EVERY_MS`] older.
     pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
         self.have_image.then(|| now_ms.saturating_sub(self.last_ok_ms))
@@ -338,7 +373,20 @@ impl RoomUnitPoller {
     }
 
     fn full_due(&self, now_ms: u64) -> bool {
-        !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
+        !self.have_image || now_ms - self.last_full_ms >= FULL_EVERY_MS
+    }
+
+    /// The link works; the device is the problem. Reported once, until a
+    /// compatible header is seen again.
+    fn incompatible(&mut self, [protocol_version, device_type, fw_version]: [u16; 3]) -> Option<Event> {
+        self.step = Step::Wait;
+        self.identified = false;
+        self.have_image = false;
+        self.online = false;
+        self.stale_since_ms = None;
+        let first = self.compatible;
+        self.compatible = false;
+        first.then_some(Event::Incompatible { protocol_version, device_type, fw_version })
     }
 
     fn failed(&mut self, read: Read, now_ms: u64) -> Option<Event> {
@@ -354,6 +402,8 @@ impl RoomUnitPoller {
         match self.stale_since_ms {
             None if self.online && self.failed_in_row >= STALE_AFTER => {
                 self.stale_since_ms = Some(now_ms);
+                // Whatever answers next may have been updated or replaced.
+                self.identified = false;
                 Some(Event::Stale)
             }
             Some(since) if now_ms - since >= REMOVE_AFTER_MS => {
@@ -365,6 +415,11 @@ impl RoomUnitPoller {
             _ => None,
         }
     }
+}
+
+/// A room unit speaking this map.
+fn compatible(protocol_version: u16, device_type: u16) -> bool {
+    protocol_version == PROTOCOL_VERSION && device_type == DeviceType::RoomUnit.raw()
 }
 
 fn bump(c: &mut u32) {
@@ -515,10 +570,11 @@ mod tests {
     }
 
     #[test]
-    fn first_contact_reads_the_full_block_then_the_hot_block() {
+    fn first_contact_reads_the_header_and_the_full_block_then_the_hot_block() {
         let mut b = bench();
         b.run_until(3_500);
-        assert_eq!(b.reads(0), [Read::Full, Read::Hot, Read::Hot, Read::Hot]);
+        assert_eq!(b.reads(0), [Read::Header, Read::Full, Read::Hot, Read::Hot, Read::Hot]);
+        assert!(b.log[1].0 < 100, "the full read follows the header in the same cycle");
         assert_eq!(b.events(), [Event::Online]);
         b.assert_mirror_current();
         assert_eq!(b.poller.counters().polls, 4);
@@ -558,9 +614,11 @@ mod tests {
         let mut b = bench();
         b.run_until(61_500);
         let full: std::vec::Vec<u64> = b.log.iter().filter(|(_, r)| *r == Read::Full).map(|&(t, _)| t).collect();
-        assert_eq!(full, [0, 30_000, 60_000]);
-        // The 30 s read replaces that cycle's hot read: one request per cycle.
-        assert_eq!(b.log.len(), 62);
+        assert_eq!(full[1..], [30_000, 60_000]);
+        // The 30 s read replaces that cycle's hot read: one request per cycle,
+        // after the header and the full read at first contact.
+        assert_eq!(b.log.len(), 63);
+        assert_eq!(b.reads(0).iter().filter(|r| **r == Read::Header).count(), 1);
         b.assert_mirror_current();
     }
 
@@ -591,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn three_failed_polls_make_the_device_stale_and_a_full_read_brings_it_back() {
+    fn three_failed_polls_make_the_device_stale_and_it_is_identified_again_when_it_answers() {
         let mut b = bench();
         b.run_until(1_500);
         b.line = Line::Drop;
@@ -604,11 +662,12 @@ mod tests {
         assert!(b.poller.mirror().is_some());
         assert!(b.poller.age_ms(b.now).unwrap() >= 3_400);
 
-        // Meanwhile the knob was turned. The first poll after the link heals is a full read.
+        // Meanwhile the knob was turned. The first poll after the link heals
+        // identifies the device again, then reads it in full.
         b.device.apply_local(DeciCelsius(225));
         b.line = Line::Good;
         b.run_until(5_500);
-        assert_eq!(b.reads(4_600), [Read::Full]);
+        assert_eq!(b.reads(4_600), [Read::Header, Read::Full]);
         assert_eq!(b.events(), [Event::Online, Event::Stale, Event::Online]);
         assert!(!b.poller.is_stale());
         b.assert_mirror_current();
@@ -626,10 +685,10 @@ mod tests {
         assert!(removed_at - stale_at >= REMOVE_AFTER_MS && removed_at - stale_at < REMOVE_AFTER_MS + CYCLE_MS);
         assert_eq!(b.poller.mirror(), None);
         assert_eq!(b.poller.age_ms(b.now), None);
-        // Still polled, with full reads, without further events.
+        // Still polled, by its header, without further events.
         b.run_until(b.now + 10_000);
         assert_eq!(b.events.len(), 3);
-        assert!(b.reads(b.now - 9_000).iter().all(|r| *r == Read::Full));
+        assert!(b.reads(b.now - 9_000).iter().all(|r| *r == Read::Header));
 
         b.line = Line::Good;
         b.run_until(b.now + 1_000);
@@ -652,8 +711,8 @@ mod tests {
         assert_eq!(b.poller.counters().failed_polls, 1);
     }
 
-    /// A device that answers with a fixed block.
-    struct Fixed([u16; LEN]);
+    /// A device that answers with a fixed block, of any length.
+    struct Fixed(std::vec::Vec<u16>);
 
     impl RegisterBank for Fixed {
         fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
@@ -668,43 +727,94 @@ mod tests {
 
     #[test]
     fn an_incompatible_device_is_reported_once_and_not_mirrored() {
-        let mut block = [0u16; LEN];
+        let mut block = vec![0u16; LEN];
         block[0] = PROTOCOL_VERSION + 1;
         block[1] = DeviceType::RoomUnit.raw();
+        block[2] = 0x0102;
         let mut b = Bench::new(Fixed(block), |_, _| {});
         b.run_until(3_500);
         assert_eq!(
             b.events(),
-            [Event::Incompatible { protocol_version: PROTOCOL_VERSION + 1, device_type: DeviceType::RoomUnit.raw() }]
+            [Event::Incompatible {
+                protocol_version: PROTOCOL_VERSION + 1,
+                device_type: DeviceType::RoomUnit.raw(),
+                fw_version: 0x0102
+            }]
         );
         assert_eq!(b.poller.mirror(), None);
-        // It keeps being read in full, in case it is replaced or updated.
-        assert_eq!(b.reads(0), [Read::Full; 4]);
+        // Its header keeps being read, in case it is updated or replaced.
+        assert_eq!(b.reads(0), [Read::Header; 4]);
         assert_eq!(b.poller.counters().failed_polls, 0, "the link itself is fine");
 
         // Updated to a compatible map: online.
         b.device.0[0] = PROTOCOL_VERSION;
         b.run_until(4_500);
+        assert_eq!(b.reads(3_600), [Read::Header, Read::Full]);
         assert_eq!(b.events().last(), Some(&Event::Online));
         assert!(b.poller.mirror().is_some());
     }
 
     #[test]
+    fn another_map_with_a_shorter_block_is_incompatible_not_stale() {
+        // A full read of this block would get exception 02.
+        let mut block = vec![0u16; 40];
+        block[0] = PROTOCOL_VERSION + 1;
+        block[1] = DeviceType::RoomUnit.raw();
+        block[2] = 0x0300;
+        let mut b = Bench::new(Fixed(block), |_, _| {});
+        b.run_until(5_500);
+        assert_eq!(
+            b.events(),
+            [Event::Incompatible {
+                protocol_version: PROTOCOL_VERSION + 1,
+                device_type: DeviceType::RoomUnit.raw(),
+                fw_version: 0x0300
+            }]
+        );
+        let c = b.poller.counters();
+        assert_eq!((c.exceptions, c.failed_polls), (0, 0));
+        assert!(!b.poller.is_stale());
+    }
+
+    #[test]
+    fn a_device_that_changes_its_map_while_online_is_caught_by_the_full_read() {
+        // Without going stale, so without a new header read.
+        let mut block = vec![0u16; LEN];
+        block[0] = PROTOCOL_VERSION;
+        block[1] = DeviceType::RoomUnit.raw();
+        let mut b = Bench::new(Fixed(block), |_, _| {});
+        b.run_until(500);
+        assert_eq!(b.events(), [Event::Online]);
+        b.device.0[0] = PROTOCOL_VERSION + 1;
+        b.run_until(30_500);
+        assert_eq!(b.events().len(), 2);
+        assert!(matches!(b.events()[1], Event::Incompatible { .. }));
+        assert_eq!(b.poller.mirror(), None);
+        // From here on, only the header is read.
+        b.run_until(32_500);
+        assert_eq!(b.reads(30_600), [Read::Header; 2]);
+    }
+
+    #[test]
     fn a_coordinator_on_a_room_unit_port_is_incompatible() {
-        let mut block = [0u16; LEN];
+        let mut block = vec![0u16; LEN];
         block[0] = PROTOCOL_VERSION;
         block[1] = DeviceType::Coordinator.raw();
         let mut b = Bench::new(Fixed(block), |_, _| {});
         b.run_until(500);
         assert_eq!(
             b.events(),
-            [Event::Incompatible { protocol_version: PROTOCOL_VERSION, device_type: DeviceType::Coordinator.raw() }]
+            [Event::Incompatible {
+                protocol_version: PROTOCOL_VERSION,
+                device_type: DeviceType::Coordinator.raw(),
+                fw_version: 0
+            }]
         );
     }
 
     #[test]
     fn exception_replies_are_counted_as_failures() {
-        // A device whose block is shorter than a room unit's: the full read gets exception 02.
+        // A device that refuses even the header.
         struct Short;
         impl RegisterBank for Short {
             fn read(&self, _: u16, _: &mut [u16]) -> Result<(), Exception> {
