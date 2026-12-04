@@ -5,7 +5,12 @@
 ## Ground rules
 
 - **This repository is public, and everything in it is in English**: code, comments, commit messages, docs, this file.
-- **Only code lives here.** The design document is in the owner's private repo (its path is in `CLAUDE.local.md`, which is gitignored). `§` numbers in this repo refer to that document. Read the relevant section before changing behaviour it decides. Do not edit it from here.
+- **Only code lives here.** The design document is in the owner's private repo (its path is in `CLAUDE.local.md`, which is gitignored). `§` numbers in this repo refer to that document. Read the relevant section before changing behaviour it decides. The owner allows editing it (04.12.2026). Use that to record measured results and the owner's decisions, in the document's own conventions:
+  - dated `[DECIDED]` and `[VERIFIED]` tags;
+  - dates as dd.mm.yyyy;
+  - a dated entry in the revision note.
+
+  Choices made in code stay proposals there until the owner confirms them. Never commit in the owner's repository unless asked.
 - **Keep house-specific facts out of the repo**: street address, people's names, host names, network addresses, the location's altitude. Anything like that becomes configuration, supplied at run time or in NVM.
 - **The design decides, and the code follows.** Where the code needs something the design leaves open, make the smallest reasonable choice, mark it `provisional = true` in `spec/registers.toml` (or say so in a doc comment), and tell the owner. Do not fill gaps silently.
 - Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names.
@@ -79,10 +84,11 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 - `read_ready()` sees neither a pending RX error nor bytes still in the FIFO. Drain with `poll_once(read)`.
 - After a software reset (`cmd = reboot`, or the watchdog), the UART reads one stray byte during init. The PC side confirmed the byte is not on the bus. Its cause is not pinned down: driving RSE low before the UART init did not stop it. Start-up drops all input for the first 5 character times.
 - `probe-rs run` ends with "Exception" on any target reset unless `--no-catch-reset` is set, which the runner in `firmware/.cargo/config.toml` does.
+- **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware enables defmt-rtt's `disable-blocking-mode`, which drops log lines instead.
 
 ## Order of work (§16) and state
 
-1. ⏳ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Works on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified, with no frame lost in sustained polling of the hot and full blocks. Still open for B1: the turnaround and the t3.5 gap on the logic analyser.
+1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
 3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
@@ -92,7 +98,7 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 
 ## Design gaps found while implementing
 
-Recorded here until the design document absorbs them.
+Since 04.12.2026 the design document also records these, as proposals in §5.4, §5.6 and §5.7. Remove an item here once the owner confirms it there.
 
 - **§5.4 short block is not contiguous.** `change_counter` 0x0022, `setpoint_effective` 0x0005, `temp_air` 0x0010 and `error_flags` 0x0050 cannot be fetched in one Modbus read. The spec therefore adds a read-only **hot block** at `0x0070–0x0075` that aliases them, plus `humidity` and `override_remaining`: one 6-register read at 1 Hz, as §5.4 intends.
 - **§5.7 selector registers do not fit their sizes.** `refresh_now` (0x0503) takes a path, which is 32 bits (two registers). `0x0502` holds both status and data age, and an age in seconds needs a register of its own. `pending_flags` is a 16-bit bitmap without a defined meaning per bit. Only the selector (`0x0500–0x0501`) is in the spec. The rest waits for the coordinator design (step 3).

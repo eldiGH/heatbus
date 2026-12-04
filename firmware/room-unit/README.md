@@ -112,7 +112,27 @@ Put channels on GP8 (TX), GP9 (RX) and GP10 (RSE), with a UART decoder at 9600 8
 - **No echo:** RX stays high while RSE is high. The SP3485's receiver is off while it transmits, and the firmware pulls RX up.
 - **The reply is continuous:** no gaps between characters, even in the 255-byte reply to a 125-register read.
 
-Record the measured gap and release times in the design document's B1 notes.
+### Result, 2026-12-04
+
+The firmware with the defmt-rtt fix answered 122 transactions, every reply type, captured with sigrok at 2 MHz. All CRCs were valid:
+
+| Transactions | Reply |
+|---|---|
+| 42 | hot-block read, 17 bytes |
+| 26 | full-block read, 255 bytes |
+| 20 | single-register write (FC 0x06), 8 bytes |
+| 20 | multiple-register write (FC 0x10), 8 bytes |
+| 14 | exception, 5 bytes |
+
+| Metric | Min | Median | Max | Requirement |
+|---|---|---|---|---|
+| Gap before the reply | 6.97 ms | 6.98 ms | 7.09 ms | ≥ t3.5 = 3.65 ms |
+| RSE high → first start bit | 2 µs | 6.5 µs | 15 µs | > 0 |
+| Last stop bit → RSE low | 10 µs | 111 µs | 132 µs | ≥ 0, well under t3.5 |
+| Longest gap inside a reply | 0 | 0 | 0 | ≤ t1.5 = 1.56 ms |
+| RX edges while RSE is high | 0 | 0 | 0 | none |
+
+Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the firmware's t3.5 wait. The release time is the BUSY poll period, 1/8 character, so it ranges up to about 130 µs.
 
 ## When it does not answer
 
