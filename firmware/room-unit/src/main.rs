@@ -93,28 +93,26 @@ async fn main(_spawner: Spawner) {
     watchdog.pause_on_debug(true);
     watchdog.start(WATCHDOG);
 
+    // Receive mode before the UART is enabled: until RSE is driven low, the
+    // transceiver's RO may float and the UART would read a stray byte.
+    let rse = Output::new(p.PIN_10, Level::Low);
     static TX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
     let mut cfg = uart::Config::default();
     cfg.baudrate = BAUD;
-    let mut port = Port {
-        uart: BufferedUart::new(
-            p.UART1,
-            p.PIN_8,
-            p.PIN_9,
-            Irqs,
-            TX_BUF.init([0; MAX_ADU]),
-            RX_BUF.init([0; MAX_ADU]),
-            cfg,
-        ),
-        rse: Output::new(p.PIN_10, Level::Low),
-    };
+    let uart =
+        BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
     // While transmitting, the transceiver's receiver is disabled and RO
     // floats; hold RX at idle (high). The UART init leaves the pad unpulled.
     pac::PADS_BANK0.gpio(RX_GPIO).modify(|w| {
         w.set_pue(true);
         w.set_pde(false);
     });
+    let mut port = Port { uart, rse };
+    // Anything a glitch during init produced: let it finish (one character)
+    // and reach the buffer (the 32-bit RX timeout), then drop it.
+    Timer::after(CHAR * 5).await;
+    port.discard_input();
 
     let mut led = Output::new(p.PIN_25, Level::Low);
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
@@ -207,7 +205,8 @@ async fn after_reply(unit: &mut RoomUnit) {
     match unit.take_command() {
         Some(Command::Reboot) => {
             info!("reboot requested");
-            Timer::after_millis(10).await; // let defmt drain
+            // The reply is out; give the debug probe time to read the log.
+            Timer::after_millis(100).await;
             cortex_m::peripheral::SCB::sys_reset();
         }
         Some(other) => warn!("command {} not supported", other),
@@ -238,14 +237,18 @@ impl Port {
             Timer::after(poll).await;
         }
         self.rse.set_low();
-        // Nothing real can arrive while the receiver was off: drop whatever
-        // was buffered meanwhile, and a pending error from a floating line
-        // (`read_ready` sees neither the error nor bytes still in the FIFO).
+        // Nothing real can arrive while the receiver was off.
+        self.discard_input();
+    }
+
+    /// Drop whatever is buffered, and a pending error from a floating line
+    /// (`read_ready` sees neither the error nor bytes still in the FIFO).
+    fn discard_input(&mut self) {
         let mut junk = [0u8; 32];
         loop {
             match poll_once(self.uart.read(&mut junk)) {
-                Poll::Ready(Ok(_)) => {}
-                Poll::Ready(Err(e)) => debug!("discarded RX error after transmit: {}", e),
+                Poll::Ready(Ok(n)) => debug!("discarded {=usize} stray RX bytes", n),
+                Poll::Ready(Err(e)) => debug!("discarded RX error: {}", e),
                 Poll::Pending => break,
             }
         }

@@ -77,10 +77,12 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 - RX reaches software in bursts: the interrupt fires at 28 bytes in the FIFO, or after 32 bit-times of silence. A frame still arriving can look silent for 28 characters (29 ms at 9600). That is why frames end by length, and why resynchronising waits 50 ms.
 - The UART init leaves the RX pad without a pull. A transceiver whose receiver is off while it transmits (DE and /RE tied) floats RO, so the firmware pulls RX up.
 - `read_ready()` sees neither a pending RX error nor bytes still in the FIFO. Drain with `poll_once(read)`.
+- After a software reset (`cmd = reboot`, or the watchdog), the UART reads one stray byte during init. The PC side confirmed the byte is not on the bus. Its cause is not pinned down: driving RSE low before the UART init did not stop it. Start-up drops all input for the first 5 character times.
+- `probe-rs run` ends with "Exception" on any target reset unless `--no-catch-reset` is set, which the runner in `firmware/.cargo/config.toml` does.
 
 ## Order of work (§16) and state
 
-1. ⏳ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. Firmware written, waiting for the bench.
+1. ⏳ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Works on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified, with no frame lost in sustained polling of the hot and full blocks. Still open for B1: the turnaround and the t3.5 gap on the logic analyser.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
 3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).

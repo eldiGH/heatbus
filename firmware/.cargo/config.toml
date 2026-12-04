@@ -1,6 +1,8 @@
 [target.'cfg(all(target_arch = "arm", target_os = "none"))']
 # Flash over the Raspberry Pi Debug Probe and stream defmt logs.
-runner = "probe-rs run --chip RP235x"
+# --no-catch-reset: a commanded reboot or a watchdog reset restarts the
+# firmware and the log carries on, instead of probe-rs stopping with "Exception".
+runner = "probe-rs run --chip RP235x --no-catch-reset"
 
 [build]
 target = "thumbv8m.main-none-eabihf"
