@@ -47,6 +47,16 @@ pub const fn compatible(protocol_version: u16) -> bool {
     major(protocol_version) == PROTOCOL_MAJOR
 }
 
+/// "Not available" sentinels, one per type (wire convention): what a
+/// measurement reads when there is no value. The generator checks that every
+/// register's `na` is the sentinel of its type.
+pub mod na {
+    pub const U16: u16 = u16::MAX;
+    pub const I16: i16 = i16::MIN;
+    pub const U32: u32 = u32::MAX;
+    pub const I32: i32 = i32::MIN;
+}
+
 /// Wire type of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -77,6 +87,16 @@ impl Type {
             Type::I16 => (bits as u16) as i16 as i64,
             Type::U32 => bits as i64,
             Type::I32 => bits as i32 as i64,
+        }
+    }
+
+    /// The raw bit pattern of the type's [`na`] sentinel.
+    pub const fn na(self) -> u32 {
+        match self {
+            Type::U16 => na::U16 as u32,
+            Type::I16 => na::I16 as u16 as u32,
+            Type::U32 => na::U32,
+            Type::I32 => na::I32 as u32,
         }
     }
 
@@ -189,8 +209,8 @@ pub struct Reg {
     /// Raw bit pattern meaning "not available".
     pub na: Option<u32>,
     pub kind: Kind,
-    /// Name of the register this one is a read-only alias of.
-    pub alias_of: Option<&'static str>,
+    /// The register this one is a read-only copy of (the hot block, §5.4).
+    pub alias_of: Option<&'static Reg>,
     /// A choice made in code where the design is silent.
     pub provisional: bool,
     pub doc: &'static str,
@@ -213,8 +233,8 @@ impl Reg {
     /// Assemble the raw bit pattern from the register's words, high word first.
     pub fn bits_from_words(&self, words: &[u16]) -> Option<u32> {
         match (self.ty.words(), words) {
-            (1, [w, ..]) => Some(*w as u32),
-            (2, [hi, lo, ..]) => Some(((*hi as u32) << 16) | *lo as u32),
+            (1, [w, ..]) => Some(u32::from(*w)),
+            (2, [hi, lo, ..]) => Some((u32::from(*hi) << 16) | u32::from(*lo)),
             _ => None,
         }
     }
@@ -222,7 +242,7 @@ impl Reg {
     /// Whether `raw` is inside the write range (always true without one).
     pub fn in_range(&self, raw: i64) -> bool {
         match self.range {
-            Some((lo, hi)) => raw >= lo as i64 && raw <= hi as i64,
+            Some((lo, hi)) => raw >= i64::from(lo) && raw <= i64::from(hi),
             None => true,
         }
     }
@@ -248,20 +268,20 @@ impl Reg {
         if let Kind::Enum(def) = self.kind
             && let Some(value) = def.value_of(text)
         {
-            return Ok(value as u32);
+            return Ok(u32::from(value));
         }
         if self.kind == Kind::Version
             && let Some((major, minor)) = text.split_once('.')
         {
             let part = |s: &str| s.parse::<u8>().map_err(|_| ParseError::Invalid);
-            return Ok(((part(major)? as u32) << 8) | part(minor)? as u32);
+            return Ok((u32::from(part(major)?) << 8) | u32::from(part(minor)?));
         }
         let raw = parse_scaled(text, self.decimals)?;
         let (lo, hi) = match self.ty {
-            Type::U16 => (0, u16::MAX as i64),
-            Type::I16 => (i16::MIN as i64, i16::MAX as i64),
-            Type::U32 => (0, u32::MAX as i64),
-            Type::I32 => (i32::MIN as i64, i32::MAX as i64),
+            Type::U16 => (0, i64::from(u16::MAX)),
+            Type::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            Type::U32 => (0, i64::from(u32::MAX)),
+            Type::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
         };
         if raw < lo || raw > hi {
             return Err(ParseError::OutOfType);
@@ -295,6 +315,8 @@ impl fmt::Display for ParseError {
     }
 }
 
+impl core::error::Error for ParseError {}
+
 /// `text` × 10^decimals, exactly: `"21.5"` with 1 decimal is 215.
 fn parse_scaled(text: &str, decimals: u8) -> Result<i64, ParseError> {
     let (negative, digits) = match text.strip_prefix('-') {
@@ -312,7 +334,7 @@ fn parse_scaled(text: &str, decimals: u8) -> Result<i64, ParseError> {
     }
     let mut value: i64 = 0;
     for b in int.bytes().chain(frac.bytes()) {
-        value = value.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as i64)).ok_or(ParseError::OutOfType)?;
+        value = value.checked_mul(10).and_then(|v| v.checked_add(i64::from(b - b'0'))).ok_or(ParseError::OutOfType)?;
     }
     for _ in frac.len()..decimals as usize {
         value = value.checked_mul(10).ok_or(ParseError::OutOfType)?;
@@ -356,7 +378,7 @@ fn fmt_scaled(f: &mut fmt::Formatter<'_>, raw: i64, decimals: u8) -> fmt::Result
     if decimals == 0 {
         return write!(f, "{raw}");
     }
-    let scale = 10i64.pow(decimals as u32);
+    let scale = 10i64.pow(u32::from(decimals));
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
     let (int, frac) = (abs / scale as u64, abs % scale as u64);
@@ -427,7 +449,7 @@ mod tests {
     fn displays_scaled_values() {
         let r = room_unit::TEMP_AIR;
         assert_eq!(r.display(2137).to_string(), "21.37 °C");
-        assert_eq!(r.display((-5i16) as u16 as u32).to_string(), "-0.05 °C");
+        assert_eq!(r.display(u32::from((-5i16) as u16)).to_string(), "-0.05 °C");
         assert_eq!(r.display(0x8000).to_string(), "n/a");
         assert_eq!(room_unit::SETPOINT_BASELINE.display(215).to_string(), "21.5 °C");
         assert_eq!(room_unit::MODE.display(1).to_string(), "heat");
@@ -460,7 +482,7 @@ mod tests {
 
     #[test]
     fn versions_are_major_dot_minor() {
-        assert_eq!(PROTOCOL_VERSION, (PROTOCOL_MAJOR as u16) << 8 | PROTOCOL_MINOR as u16);
+        assert_eq!(PROTOCOL_VERSION, u16::from(PROTOCOL_MAJOR) << 8 | u16::from(PROTOCOL_MINOR));
         let v = room_unit::PROTOCOL_VERSION;
         assert_eq!(v.display(0x0102).to_string(), "1.2");
         assert_eq!(v.parse("1.2"), Ok(0x0102));
@@ -532,6 +554,13 @@ mod tests {
             assert!(dst.set_word(addr, src.word(addr).unwrap()));
         }
         assert_eq!(src, dst);
+    }
+
+    #[test]
+    fn every_na_is_its_types_sentinel() {
+        for reg in room_unit::REGISTERS.iter().chain(coordinator::REGISTERS) {
+            assert!(reg.na.is_none_or(|na| na == reg.ty.na()), "{}", reg.name);
+        }
     }
 
     #[test]

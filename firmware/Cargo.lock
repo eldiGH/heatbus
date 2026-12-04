@@ -744,7 +744,6 @@ name = "heatbus-protocol"
 version = "0.1.0"
 dependencies = [
  "defmt",
- "heatbus-registers",
 ]
 
 [[package]]

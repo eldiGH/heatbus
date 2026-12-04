@@ -22,7 +22,7 @@ pub struct TpiConfig {
 
 /// `clamp(kp · (setpoint − measured), 0, 1)`.
 pub fn duty(cfg: &TpiConfig, setpoint: CentiCelsius, measured: CentiCelsius) -> f32 {
-    let error_k = (setpoint.0 as i32 - measured.0 as i32) as f32 / 100.0;
+    let error_k = (i32::from(setpoint.0) - i32::from(measured.0)) as f32 / 100.0;
     (error_k * cfg.kp).clamp(0.0, 1.0)
 }
 

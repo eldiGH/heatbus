@@ -40,3 +40,15 @@ toml = "1.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# On top of clippy's defaults (CLAUDE.md, "Code quality"). The firmware
+# workspace has the same list.
+[workspace.lints.clippy]
+# Lossless conversions with From, so a later change of type cannot make
+# them truncate silently; `as` is left for deliberate truncation.
+cast_lossless = "warn"
+# Every `#[allow]` says why.
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"

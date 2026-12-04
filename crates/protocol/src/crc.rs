@@ -22,7 +22,7 @@ const fn table() -> [u16; 256] {
 pub fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFF_u16;
     for &b in data {
-        crc = (crc >> 8) ^ TABLE[((crc ^ b as u16) & 0xFF) as usize];
+        crc = (crc >> 8) ^ TABLE[((crc ^ u16::from(b)) & 0xFF) as usize];
     }
     crc
 }

@@ -26,24 +26,22 @@
 #![no_std]
 #![no_main]
 
-use core::task::Poll;
+mod rs485;
+
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
-
-use embassy_futures::poll_once;
 use embassy_futures::select::{Either3, select3};
 use embassy_rp::adc::{self, Adc, Channel};
+use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::peripherals::UART1;
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
-use embassy_rp::{bind_interrupts, pac};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
-use embedded_io_async::{Read, Write};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
-use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver, timing};
+use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
@@ -51,6 +49,11 @@ use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
+use rs485::Port;
+
+// SAFETY: the section holds only these entries, which picotool reads from
+// the image; nothing else is placed there or reads it at run time.
+#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -76,9 +79,6 @@ const CONFIG: Config = Config {
     commands: &[Command::Reboot],
 };
 
-/// Inter-frame gap: the slave stays silent this long after a request ends.
-const T35: Duration = Duration::from_micros(timing::t35_us(BAUD, timing::BITS_8N1) as u64);
-const CHAR: Duration = Duration::from_micros(timing::char_us(BAUD, timing::BITS_8N1) as u64);
 /// Silence after which a partial frame is dropped. The UART raises its
 /// interrupt at 28 bytes in the FIFO or after 32 bit-times without a new
 /// byte, so a frame still arriving can look silent for 28 characters
@@ -116,17 +116,7 @@ async fn main(spawner: Spawner) {
     cfg.baudrate = BAUD;
     let uart =
         BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
-    // While transmitting, the transceiver's receiver is disabled and RO
-    // floats; hold RX at idle (high). The UART init leaves the pad unpulled.
-    pac::PADS_BANK0.gpio(RX_GPIO).modify(|w| {
-        w.set_pue(true);
-        w.set_pde(false);
-    });
-    let mut port = Port { uart, rse };
-    // Anything a glitch during init produced: let it finish (one character)
-    // and reach the buffer (the 32-bit RX timeout), then drop it.
-    Timer::after(CHAR * 5).await;
-    port.discard_input();
+    let mut port = Port::new(uart, rse, RX_GPIO, BAUD).await;
 
     let mut led = Output::new(p.PIN_25, Level::Low);
     spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
@@ -142,7 +132,7 @@ async fn main(spawner: Spawner) {
 
     loop {
         let deadline = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
-        match select3(port.uart.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
+        match select3(port.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
             Either3::First(Ok(n)) => {
                 last_rx = Instant::now();
                 for &byte in &buf[..n] {
@@ -172,7 +162,7 @@ async fn main(spawner: Spawner) {
                 let applied = unit.apply_local(DeciCelsius(next));
                 info!(
                     "bench knob: {} ({=str})",
-                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(applied.value.0 as u16 as u32)),
+                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0 as u16))),
                     if applied.hold { "hold" } else { "baseline" }
                 );
             }
@@ -255,51 +245,10 @@ async fn after_reply(unit: &mut RoomUnit) {
     }
 }
 
-/// The RS-485 side: UART1 and the transceiver's direction pin.
-struct Port {
-    uart: BufferedUart,
-    rse: Output<'static>,
-}
-
-impl Port {
-    /// Send one reply frame, holding the driver on exactly as long as needed.
-    async fn transmit(&mut self, frame: &[u8]) {
-        // The request's last byte reached us up to 32 bit-times after its
-        // stop bit; wait a full t3.5 from here, so the gap is never short.
-        Timer::after(T35).await;
-        self.rse.set_high();
-        // write_all/flush only move the frame into the TX FIFO: wait for the
-        // FIFO and shift register to empty, stop bit included.
-        if self.uart.write_all(frame).await.is_err() || self.uart.flush().await.is_err() {
-            warn!("UART write failed");
-        }
-        let poll = CHAR / 8;
-        while self.uart.busy() {
-            Timer::after(poll).await;
-        }
-        self.rse.set_low();
-        // Nothing real can arrive while the receiver was off.
-        self.discard_input();
-    }
-
-    /// Drop whatever is buffered, and a pending error from a floating line
-    /// (`read_ready` sees neither the error nor bytes still in the FIFO).
-    fn discard_input(&mut self) {
-        let mut junk = [0u8; 32];
-        loop {
-            match poll_once(self.uart.read(&mut junk)) {
-                Poll::Ready(Ok(n)) => debug!("discarded {=usize} stray RX bytes", n),
-                Poll::Ready(Err(e)) => debug!("discarded RX error: {}", e),
-                Poll::Pending => break,
-            }
-        }
-    }
-}
-
 /// The RP2350 temperature sensor: 0.706 V at 27 °C, −1.721 mV/°C, read with
 /// a 3.3 V reference. Accurate to a few degrees; it tracks the board, not the room.
 fn mcu_centi_celsius(raw: u16) -> i16 {
-    let volts = raw as f32 * 3.3 / 4096.0;
+    let volts = f32::from(raw) * 3.3 / 4096.0;
     let centi = (27.0 - (volts - 0.706) / 0.001_721) * 100.0;
     (if centi < 0.0 { centi - 0.5 } else { centi + 0.5 }) as i16
 }

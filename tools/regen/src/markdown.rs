@@ -14,7 +14,7 @@ fn scaled(raw: i64, decimals: u8) -> String {
     if decimals == 0 {
         return raw.to_string();
     }
-    let scale = 10i64.pow(decimals as u32);
+    let scale = 10i64.pow(u32::from(decimals));
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
     format!("{sign}{}.{:0w$}", abs / scale as u64, abs % scale as u64, w = decimals as usize)
@@ -30,7 +30,7 @@ fn unit_of(r: &RegSpec) -> String {
 /// A raw value with its physical meaning, when it has one.
 fn value(spec: &Spec, r: &RegSpec, raw: i64) -> String {
     if let Some(e) = r.enum_.as_deref().and_then(|e| spec.enum_by_name(e))
-        && let Some(v) = e.values.iter().find(|v| v.value as i64 == raw)
+        && let Some(v) = e.values.iter().find(|v| i64::from(v.value) == raw)
     {
         return format!("{raw} ({})", v.name);
     }

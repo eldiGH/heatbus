@@ -58,7 +58,7 @@ pub fn active_slot(slots: &[Slot], now: LocalTime) -> Option<usize> {
     let mut best: Option<(u32, usize)> = None;
     for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.is_active()) {
         for day in (0..7u32).filter(|d| slot.day_mask & (1 << d) != 0) {
-            let start = day * MINUTES_PER_DAY as u32 + slot.start_min as u32;
+            let start = day * u32::from(MINUTES_PER_DAY) + u32::from(slot.start_min);
             let age = (now + MINUTES_PER_WEEK - start) % MINUTES_PER_WEEK;
             if best.is_none_or(|(a, _)| age <= a) {
                 best = Some((age, i));

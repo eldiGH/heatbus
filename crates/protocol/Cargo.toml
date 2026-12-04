@@ -8,10 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-defmt = ["dep:defmt", "heatbus-registers/defmt"]
+defmt = ["dep:defmt"]
 
 [dependencies]
-heatbus-registers.workspace = true
 defmt = { workspace = true, optional = true }
 
 [lints]

@@ -60,7 +60,7 @@ impl Sim {
             faults: Faults {
                 drop: 0,
                 corrupt: 0,
-                delay: Duration::from_micros(timing::t35_us(9600, timing::BITS_8N1) as u64),
+                delay: Duration::from_micros(u64::from(timing::t35_us(9600, timing::BITS_8N1))),
             },
             nvm: Persistent::DEFAULT,
             persist_due: None,
@@ -204,7 +204,7 @@ impl Sim {
                     match words[0] {
                         "drop" => self.faults.drop = n,
                         "corrupt" => self.faults.corrupt = n,
-                        _ => self.faults.delay = Duration::from_millis(n as u64),
+                        _ => self.faults.delay = Duration::from_millis(u64::from(n)),
                     }
                     format!("{} {n}", words[0])
                 }
@@ -286,7 +286,7 @@ fn describe(served: &Served, adu: Adu<'_>) -> String {
             for (i, v) in values.iter().enumerate() {
                 let addr = start.wrapping_add(i as u16);
                 match ru::BLOCK.at(addr).filter(|r| r.words() == 1) {
-                    Some(r) => _ = write!(s, " {}={}", r.name, r.display(*v as u32)),
+                    Some(r) => _ = write!(s, " {}={}", r.name, r.display(u32::from(*v))),
                     None => _ = write!(s, " {addr:#06x}={v}"),
                 }
             }

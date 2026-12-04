@@ -20,9 +20,22 @@ pub enum PathError {
     Port(u8),
     /// More than 8 hops.
     TooLong,
-    /// A nonzero nibble after the terminator.
+    /// A nonzero nibble after the terminator, or text that is not a list of
+    /// ports.
     Malformed,
 }
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PathError::Port(port) => write!(f, "port {port} is outside 1–{MAX_PORT}"),
+            PathError::TooLong => write!(f, "more than {MAX_HOPS} hops"),
+            PathError::Malformed => f.write_str("malformed path"),
+        }
+    }
+}
+
+impl core::error::Error for PathError {}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -54,7 +67,7 @@ impl Path {
             if port == 0 || port > MAX_PORT {
                 return Err(PathError::Port(port));
             }
-            raw |= (port as u32) << (4 * i);
+            raw |= u32::from(port) << (4 * i);
         }
         Ok(Path(raw))
     }

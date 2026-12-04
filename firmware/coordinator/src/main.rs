@@ -34,14 +34,18 @@ use embassy_rp::peripherals::PIO0;
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::watchdog::Watchdog;
 use embassy_time::{Duration, Instant, Timer};
-use heatbus_node::poll::{Event, Read, RoomUnitPoller, TICKING, changes};
+use heatbus_node::poll::changes::FullReadLog;
+use heatbus_node::poll::{Event, RoomUnitPoller};
 use heatbus_protocol::rtu::MAX_ADU;
-use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
+use heatbus_registers::DEFAULT_UNIT_ID;
 use {defmt_rtt as _, panic_probe as _};
 
 use port::Port;
 use rs485::Rs485;
 
+// SAFETY: the section holds only these entries, which picotool reads from
+// the image; nothing else is placed there or reads it at run time.
+#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -101,7 +105,7 @@ async fn main(spawner: Spawner) {
     loop {
         Timer::after_secs(1).await;
         let since = (Instant::now().as_millis() as u32).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
-        if since as u64 <= ALIVE_WITHIN.as_millis() {
+        if u64::from(since) <= ALIVE_WITHIN.as_millis() {
             watchdog.feed(WATCHDOG);
         } else {
             warn!("the port task stopped; the watchdog will reset");
@@ -113,8 +117,7 @@ async fn main(spawner: Spawner) {
 #[embassy_executor::task]
 async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
     let mut poller = RoomUnitPoller::new(UNIT);
-    // The mirror as of the last full read, to log what each full read brought.
-    let mut last_full: Option<[u16; ru::LEN as usize]> = None;
+    let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
     loop {
@@ -133,46 +136,28 @@ async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
         let outcome = port.transact(&req[..n]).await;
         let event = poller.reply(Instant::now().as_millis(), outcome);
 
-        let what = match read {
-            Read::Header => "header",
-            Read::Hot => "hot block",
-            Read::Full => "full block",
-        };
         match poller.last_problem() {
             None => {
                 led.toggle();
-                debug!("{=str} ok", what);
+                debug!("{=str} ok", read.name());
             }
-            Some(problem) => warn!("{=str}: {}", what, problem),
+            Some(problem) => warn!("{=str}: {}", read.name(), problem),
         }
         match event {
-            Some(e @ (Event::Removed | Event::Incompatible { .. })) => {
-                warn!("{}", e);
-                last_full = None;
-            }
+            Some(e @ (Event::Removed | Event::Incompatible { .. })) => warn!("{}", e),
             Some(e) => info!("{}", e),
             None => {}
         }
-        if read == Read::Full
-            && poller.last_problem().is_none()
-            && let Some(mirror) = poller.mirror()
-        {
-            let first = last_full.is_none();
-            for c in changes(last_full.as_ref(), mirror) {
-                if !first && TICKING.iter().any(|r| r.addr == c.reg.addr) {
-                    continue;
-                }
-                match c.old {
-                    None => info!("  {=str} {}", c.reg.name, Display2Format(&c.reg.display(c.new))),
-                    Some(old) => info!(
-                        "  {=str} {} -> {}",
-                        c.reg.name,
-                        Display2Format(&c.reg.display(old)),
-                        Display2Format(&c.reg.display(c.new))
-                    ),
-                }
+        for c in full_reads.update(&poller, read) {
+            match c.old {
+                None => info!("  {=str} {}", c.reg.name, Display2Format(&c.reg.display(c.new))),
+                Some(old) => info!(
+                    "  {=str} {} -> {}",
+                    c.reg.name,
+                    Display2Format(&c.reg.display(old)),
+                    Display2Format(&c.reg.display(c.new))
+                ),
             }
-            last_full = Some(*mirror);
         }
     }
 }

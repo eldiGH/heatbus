@@ -61,7 +61,7 @@ fn registers_by_name() {
 
     let block = read(&mut m, ru::BASE, ru::LEN).unwrap();
     assert_eq!(block.len(), ru::LEN as usize);
-    assert_eq!(ru::DEVICE_TYPE.display(block[1] as u32).to_string(), "room_unit");
+    assert_eq!(ru::DEVICE_TYPE.display(u32::from(block[1])).to_string(), "room_unit");
 
     // A policy, then a baseline above it: clamped (§12.3).
     write(&mut m, &["setpoint_max=22".into(), "setpoint_min=18".into()]).unwrap();

@@ -30,7 +30,7 @@ impl DeciCelsius {
     }
 
     pub fn as_f32(self) -> f32 {
-        self.0 as f32 / 10.0
+        f32::from(self.0) / 10.0
     }
 }
 
@@ -43,13 +43,13 @@ impl CentiCelsius {
     }
 
     pub fn as_f32(self) -> f32 {
-        self.0 as f32 / 100.0
+        f32::from(self.0) / 100.0
     }
 }
 
 impl CentiPercent {
     pub fn as_f32(self) -> f32 {
-        self.0 as f32 / 100.0
+        f32::from(self.0) / 100.0
     }
 }
 
@@ -62,19 +62,19 @@ fn fixed(f: &mut fmt::Formatter<'_>, v: i32, decimals: u32, unit: &str) -> fmt::
 
 impl fmt::Display for DeciCelsius {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fixed(f, self.0 as i32, 1, "°C")
+        fixed(f, i32::from(self.0), 1, "°C")
     }
 }
 
 impl fmt::Display for CentiCelsius {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fixed(f, self.0 as i32, 2, "°C")
+        fixed(f, i32::from(self.0), 2, "°C")
     }
 }
 
 impl fmt::Display for CentiPercent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fixed(f, self.0 as i32, 2, "%RH")
+        fixed(f, i32::from(self.0), 2, "%RH")
     }
 }
 

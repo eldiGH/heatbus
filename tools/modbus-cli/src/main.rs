@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use heatbus_modbus_cli::{
-    Master, Session, Target, bits_in, describe_counters, describe_problem, read, shown_registers, write,
-};
-use heatbus_node::poll::{Change, Event, Read, TICKING, changes};
+use heatbus_modbus_cli::{Master, Session, Target, bits_in, read, shown_registers, write};
+use heatbus_node::poll::Event;
+use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -105,8 +104,7 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
     let until_ms = seconds.map(|s| s * 1000);
     let stats_ms = stats.max(1) * 1000;
     let mut next_stats = stats_ms;
-    // The mirror as of the last full read, to show what each full read brought.
-    let mut last_full: Option<[u16; ru::LEN as usize]> = None;
+    let mut full_reads = FullReadLog::new();
     println!("polling unit {unit} on {device}");
     loop {
         let now = session.now_ms();
@@ -114,42 +112,22 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
             break;
         }
         if now >= next_stats {
-            println!("[{}] {}", stamp(now), describe_counters(session.poller.counters()));
+            println!("[{}] {}", stamp(now), session.poller.counters());
             next_stats += stats_ms;
         }
         let Some(step) = session.step(Duration::from_millis(100))? else { continue };
-        let t = stamp(step.at_ms);
-        let read = match step.read {
-            Read::Header => "header",
-            Read::Hot => "hot block",
-            Read::Full => "full block",
-        };
+        let (t, read) = (stamp(step.at_ms), step.read);
         match step.problem {
-            Some(problem) => println!("[{t}] {read}: {}", describe_problem(problem)),
+            Some(problem) => println!("[{t}] {read}: {problem}"),
             None if verbose => println!("[{t}] {read}"),
             None => {}
         }
         if let Some(event) = step.event {
             println!("[{t}] {}", describe_event(event));
-            if matches!(event, Event::Removed | Event::Incompatible { .. }) {
-                last_full = None;
-            }
         }
-        let shown = if verbose {
-            step.changes
-        } else if step.read == Read::Full
-            && step.problem.is_none()
-            && let Some(mirror) = session.poller.mirror()
-        {
-            let first = last_full.is_none();
-            let changed: Vec<Change> = changes(last_full.as_ref(), mirror)
-                .filter(|c| first || !TICKING.iter().any(|r| r.addr == c.reg.addr))
-                .collect();
-            last_full = Some(*mirror);
-            changed
-        } else {
-            Vec::new()
-        };
+        // Without -v: what each full read brought, ticking registers left out.
+        let full_read: Vec<Change> = full_reads.update(&session.poller, read).collect();
+        let shown = if verbose { step.changes } else { full_read };
         for Change { reg, old, new } in shown {
             match old {
                 None => println!("[{t}]   {:<24} {}", reg.name, reg.display(new)),
@@ -157,7 +135,7 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
             }
         }
     }
-    println!("[{}] {}", stamp(session.now_ms()), describe_counters(session.poller.counters()));
+    println!("[{}] {}", stamp(session.now_ms()), session.poller.counters());
     Ok(())
 }
 
@@ -169,9 +147,9 @@ fn describe_event(event: Event) -> String {
         Event::Incompatible { protocol_version, device_type, fw_version } => format!(
             "INCOMPATIBLE: protocol_version {}, device_type {}, fw_version {}; \
              this coordinator polls room units with protocol_version {}.x",
-            ru::PROTOCOL_VERSION.display(protocol_version as u32),
-            ru::DEVICE_TYPE.display(device_type as u32),
-            ru::FW_VERSION.display(fw_version as u32),
+            ru::PROTOCOL_VERSION.display(u32::from(protocol_version)),
+            ru::DEVICE_TYPE.display(u32::from(device_type)),
+            ru::FW_VERSION.display(u32::from(fw_version)),
             heatbus_registers::PROTOCOL_MAJOR
         ),
     }

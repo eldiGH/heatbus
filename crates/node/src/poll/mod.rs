@@ -38,10 +38,14 @@
 //!   reply, wait until the line is quiet before the retry, as the slave side
 //!   does to resynchronise.
 
+pub mod changes;
+
+use core::fmt;
+
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::enums::DeviceType;
-use heatbus_registers::{Reg, room_unit as ru};
+use heatbus_registers::room_unit as ru;
 
 /// One poll cycle.
 pub const CYCLE_MS: u64 = 1_000;
@@ -60,13 +64,44 @@ pub const REMOVE_AFTER_MS: u64 = 30 * 60 * 1_000;
 pub const REPLY_TIMEOUT_MS: u64 = 100;
 
 const LEN: usize = ru::LEN as usize;
-const CHANGE_COUNTER: usize = (ru::CHANGE_COUNTER.addr - ru::BASE) as usize;
+const CHANGE_COUNTER: usize = index(ru::CHANGE_COUNTER.addr);
+
+/// Where register `addr` sits in a mirror of the block.
+const fn index(addr: u16) -> usize {
+    (addr - ru::BASE) as usize
+}
 /// The header: `protocol_version`, `device_type`, `fw_version`.
 const HEADER: (u16, u16) = (ru::PROTOCOL_VERSION.addr, 3);
 const _: () = assert!(
     ru::DEVICE_TYPE.addr == HEADER.0 + 1 && ru::FW_VERSION.addr == HEADER.0 + 2,
     "the header is three registers in a row"
 );
+
+const HOT_LEN: usize = ru::RANGE_HOT.len() as usize;
+/// For each word of the hot block, the address of the word it copies (§5.4:
+/// the hot block is copies of registers elsewhere in the block).
+const HOT_SOURCES: [u16; HOT_LEN] = hot_sources();
+
+const fn hot_sources() -> [u16; HOT_LEN] {
+    let mut out = [0; HOT_LEN];
+    let mut covered = 0;
+    let mut i = 0;
+    while i < ru::REGISTERS.len() {
+        let reg = &ru::REGISTERS[i];
+        if ru::RANGE_HOT.contains(reg.addr) {
+            let Some(original) = reg.alias_of else { panic!("every hot-block register is a copy") };
+            let mut w = 0;
+            while w < reg.words() {
+                out[(reg.addr + w - ru::RANGE_HOT.first) as usize] = original.addr + w;
+                covered += 1;
+                w += 1;
+            }
+        }
+        i += 1;
+    }
+    assert!(covered == HOT_LEN, "the hot block has no gaps");
+    out
+}
 
 /// What a request reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +124,21 @@ impl Read {
             Read::Full => (ru::BASE, ru::LEN),
         }
     }
+
+    /// For logs: `header`, `hot block`, `full block`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Read::Header => "header",
+            Read::Hot => "hot block",
+            Read::Full => "full block",
+        }
+    }
+}
+
+impl fmt::Display for Read {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// Why a request got no usable frame back.
@@ -100,6 +150,17 @@ pub enum Failure {
     /// A reply arrived damaged.
     Frame(FrameError),
 }
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Timeout => write!(f, "no reply within {REPLY_TIMEOUT_MS} ms"),
+            Failure::Frame(e) => write!(f, "damaged reply: {e}"),
+        }
+    }
+}
+
+impl core::error::Error for Failure {}
 
 /// What went wrong with the last request. Each one is also counted in
 /// [`Counters`].
@@ -117,6 +178,18 @@ pub enum Problem {
     /// A reply that does not answer the request: another unit id, function
     /// code or length.
     Mismatch,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Problem::Timeout => f.write_str("no reply"),
+            Problem::Crc => f.write_str("bad CRC"),
+            Problem::Malformed => f.write_str("damaged reply"),
+            Problem::Exception(code) => write!(f, "{}", MasterError::Exception(code)),
+            Problem::Mismatch => f.write_str("reply does not match the request"),
+        }
+    }
 }
 
 /// A change in the device's state, to log and to publish (§13.7).
@@ -166,6 +239,45 @@ pub struct Counters {
     /// A reply that does not answer the request: another unit id, function
     /// code or length.
     pub mismatches: u32,
+}
+
+impl Counters {
+    /// All zero (`Default`, usable in a `const fn`).
+    pub const ZERO: Counters = Counters {
+        polls: 0,
+        failed_polls: 0,
+        retries: 0,
+        header_reads: 0,
+        hot_reads: 0,
+        full_reads: 0,
+        timeouts: 0,
+        crc_errors: 0,
+        malformed: 0,
+        exceptions: 0,
+        mismatches: 0,
+    };
+}
+
+/// The counters on one line, for logs.
+impl fmt::Display for Counters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "polls {}, failed {}, retries {} (no reply {}, bad CRC {}, damaged {}, exceptions {}, mismatches {}); \
+             reads: header {}, hot {}, full {}",
+            self.polls,
+            self.failed_polls,
+            self.retries,
+            self.timeouts,
+            self.crc_errors,
+            self.malformed,
+            self.exceptions,
+            self.mismatches,
+            self.header_reads,
+            self.hot_reads,
+            self.full_reads
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,19 +338,7 @@ impl RoomUnitPoller {
             stale_since_ms: None,
             online: false,
             compatible: true,
-            counters: Counters {
-                polls: 0,
-                failed_polls: 0,
-                retries: 0,
-                header_reads: 0,
-                hot_reads: 0,
-                full_reads: 0,
-                timeouts: 0,
-                crc_errors: 0,
-                malformed: 0,
-                exceptions: 0,
-                mismatches: 0,
-            },
+            counters: Counters::ZERO,
             last_problem: None,
         }
     }
@@ -319,9 +419,11 @@ impl RoomUnitPoller {
         };
 
         self.failed_in_row = 0;
-        let header = [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
+        // The header, for the reads that start with it.
+        let header = || [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
         match read {
             Read::Header => {
+                let header = header();
                 if !compatible(header[0], header[1]) {
                     return self.incompatible(header);
                 }
@@ -335,13 +437,10 @@ impl RoomUnitPoller {
             Read::Hot => {
                 bump(&mut self.counters.hot_reads);
                 self.last_ok_ms = now_ms;
-                for (i, w) in words.iter().enumerate() {
-                    let addr = start + i as u16;
-                    self.image[(addr - ru::BASE) as usize] = w;
-                    // Keep the original register in step with its copy.
-                    if let Some(orig) = ru::BLOCK.at(addr).and_then(|r| r.alias_of).and_then(|n| ru::BLOCK.by_name(n)) {
-                        self.image[(orig.addr - ru::BASE) as usize] = w;
-                    }
+                // Each copy, and the register it copies.
+                for ((addr, source), w) in (start..).zip(HOT_SOURCES).zip(words.iter()) {
+                    self.image[index(addr)] = w;
+                    self.image[index(source)] = w;
                 }
                 self.step = if self.image[CHANGE_COUNTER] != self.seen_counter {
                     self.attempt = 0;
@@ -353,6 +452,7 @@ impl RoomUnitPoller {
             }
             Read::Full => {
                 self.step = Step::Wait;
+                let header = header();
                 if !compatible(header[0], header[1]) {
                     return self.incompatible(header);
                 }
@@ -445,31 +545,6 @@ impl RoomUnitPoller {
             _ => None,
         }
     }
-}
-
-/// A register whose value differs between two mirrors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub reg: &'static Reg,
-    /// `None` when there was no mirror before.
-    pub old: Option<u32>,
-    pub new: u32,
-}
-
-/// Registers that change by themselves and do not move `change_counter`
-/// (§5.4): uptime, the hold countdown, error ageing.
-pub const TICKING: [&Reg; 3] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE];
-
-/// The registers whose value differs between two mirrors, in address order;
-/// every register when there was no mirror before. The hot block's copies
-/// are left out: they repeat other registers.
-pub fn changes<'a>(before: Option<&'a [u16; LEN]>, after: &'a [u16; LEN]) -> impl Iterator<Item = Change> + 'a {
-    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none()).filter_map(move |reg| {
-        let at = (reg.addr - ru::BASE) as usize;
-        let new = reg.bits_from_words(&after[at..])?;
-        let old = before.and_then(|b| reg.bits_from_words(&b[at..]));
-        (old != Some(new)).then_some(Change { reg, old, new })
-    })
 }
 
 /// A room unit speaking this map's major.
@@ -657,18 +732,47 @@ mod tests {
         let mut b = bench();
         b.run_until(500);
         let first = *b.poller.mirror().unwrap();
-        let all: std::vec::Vec<_> = changes(None, &first).collect();
+        let all: std::vec::Vec<_> = changes::between(None, &first).collect();
         assert!(all.iter().all(|c| c.old.is_none() && c.reg.alias_of.is_none()));
         assert!(all.iter().any(|c| c.reg.name == "temp_air"));
-        assert_eq!(changes(Some(&first), &first).count(), 0);
+        assert_eq!(changes::between(Some(&first), &first).count(), 0);
 
         b.device.apply_local(DeciCelsius(230));
         b.run_until(1_500);
         let after = *b.poller.mirror().unwrap();
-        let names: std::vec::Vec<_> = changes(Some(&first), &after).map(|c| c.reg.name).collect();
+        let names: std::vec::Vec<_> = changes::between(Some(&first), &after).map(|c| c.reg.name).collect();
         assert!(names.contains(&"setpoint_effective") && names.contains(&"change_counter"), "{names:?}");
-        let sp = changes(Some(&first), &after).find(|c| c.reg.name == "setpoint_effective").unwrap();
+        let sp = changes::between(Some(&first), &after).find(|c| c.reg.name == "setpoint_effective").unwrap();
         assert_eq!((sp.old, sp.new), (Some(200), 230));
+    }
+
+    #[test]
+    fn each_hot_word_has_the_address_of_the_word_it_copies() {
+        for (i, &source) in HOT_SOURCES.iter().enumerate() {
+            let addr = ru::RANGE_HOT.first + i as u16;
+            let copy = ru::BLOCK.at(addr).unwrap();
+            let original = copy.alias_of.unwrap();
+            assert_eq!(source, original.addr + (addr - copy.addr), "{}", copy.name);
+        }
+    }
+
+    #[test]
+    fn the_full_read_log_lists_everything_once_then_what_changed() {
+        let mut b = bench();
+        let mut log = changes::FullReadLog::new();
+        b.run_until(500);
+        let all = log.update(&b.poller, Read::Full).count();
+        assert_eq!(all, changes::between(None, b.poller.mirror().unwrap()).count());
+
+        b.device.apply_local(DeciCelsius(230));
+        b.run_until(1_500);
+        assert_eq!(log.update(&b.poller, Read::Hot).count(), 0, "only full reads are listed");
+        let names: std::vec::Vec<_> = log.update(&b.poller, Read::Full).map(|c| c.reg.name).collect();
+        assert_eq!(names, ["setpoint_effective", "setpoint_version", "setpoint_baseline", "change_counter"]);
+
+        // A poller without a mirror (the device removed): listed whole again.
+        assert_eq!(log.update(&RoomUnitPoller::new(1), Read::Full).count(), 0);
+        assert_eq!(log.update(&b.poller, Read::Full).count(), all);
     }
 
     #[test]

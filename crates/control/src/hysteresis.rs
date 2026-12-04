@@ -37,7 +37,7 @@ impl Hysteresis {
 
     /// One control tick. Returns whether the zone should be open.
     pub fn step(&mut self, cfg: &HysteresisConfig, setpoint: CentiCelsius, measured: CentiCelsius, now_s: u32) -> bool {
-        let (sp, m, band) = (setpoint.0 as i32, measured.0 as i32, cfg.band.0 as i32);
+        let (sp, m, band) = (i32::from(setpoint.0), i32::from(measured.0), i32::from(cfg.band.0));
         if !self.open && m <= sp - band {
             self.open = true;
             self.since_s = now_s;

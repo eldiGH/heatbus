@@ -33,7 +33,7 @@ use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{Command, DeviceType, ErrorCode, Mode};
-use heatbus_registers::{Kind, PROTOCOL_VERSION, room_unit as ru};
+use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
 
 /// Deadbands for `change_counter` (§13.4), in register units.
 ///
@@ -323,10 +323,12 @@ impl RoomUnit {
     fn calibrated(&self) -> Reported {
         let r = &self.raw;
         Reported {
-            temp_air: r.temp_air.map(|v| v as i32 + self.cal.temp as i32),
-            humidity: r.humidity.map(|v| (v as i32 + self.cal.rh as i32).clamp(0, 10_000)),
-            co2: r.co2.map(|v| (v as i32 + self.cal.co2 as i32).clamp(0, 0xFFFE)),
-            pressure: r.pressure.map(|v| (v as i64 + self.cal.pressure as i64).clamp(0, i32::MAX as i64) as i32),
+            temp_air: r.temp_air.map(|v| i32::from(v) + i32::from(self.cal.temp)),
+            humidity: r.humidity.map(|v| (i32::from(v) + i32::from(self.cal.rh)).clamp(0, 10_000)),
+            co2: r.co2.map(|v| (i32::from(v) + i32::from(self.cal.co2)).clamp(0, i32::from(na::U16) - 1)),
+            pressure: r
+                .pressure
+                .map(|v| (i64::from(v) + i64::from(self.cal.pressure)).clamp(0, i64::from(i32::MAX)) as i32),
         }
     }
 
@@ -368,8 +370,8 @@ impl RoomUnit {
         let sp = &self.setpoint;
         let p = sp.policy();
         let last_error_age = match self.last_error_at {
-            Some(t) => self.uptime_s.saturating_sub(t).min(0xFFFE) as u16,
-            None => 0xFFFF,
+            Some(t) => self.uptime_s.saturating_sub(t).min(u32::from(na::U16) - 1) as u16,
+            None => na::U16,
         };
         ru::Image {
             protocol_version: PROTOCOL_VERSION,
@@ -387,15 +389,16 @@ impl RoomUnit {
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
-            temp_air: c.temp_air.map_or(i16::MIN, |v| v.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16),
-            humidity: c.humidity.map_or(0xFFFF, |v| v as u16),
-            pressure: c.pressure.map_or(0xFFFF_FFFF, |v| v as u32),
-            co2: c.co2.map_or(0xFFFF, |v| v as u16),
-            voc_index: r.voc_index.unwrap_or(0xFFFF),
-            nox_index: r.nox_index.unwrap_or(0xFFFF),
-            illuminance: r.illuminance.map_or(0xFFFF, |v| v.min(0xFFFE)),
-            temp_mcu: r.temp_mcu.unwrap_or(i16::MIN),
-            v_supply: r.v_supply.unwrap_or(0xFFFF),
+            // A value never reads as the sentinel: it is clamped one short.
+            temp_air: c.temp_air.map_or(na::I16, |v| v.clamp(i32::from(na::I16) + 1, i32::from(i16::MAX)) as i16),
+            humidity: c.humidity.map_or(na::U16, |v| v as u16),
+            pressure: c.pressure.map_or(na::U32, |v| v as u32),
+            co2: c.co2.map_or(na::U16, |v| v as u16),
+            voc_index: r.voc_index.unwrap_or(na::U16),
+            nox_index: r.nox_index.unwrap_or(na::U16),
+            illuminance: r.illuminance.map_or(na::U16, |v| v.min(na::U16 - 1)),
+            temp_mcu: r.temp_mcu.unwrap_or(na::I16),
+            v_supply: r.v_supply.unwrap_or(na::U16),
             change_counter: self.change_counter,
             sensor_flags: self.sensor_flags,
             cal_temp_offset: self.cal.temp,
@@ -442,7 +445,7 @@ impl RegisterBank for RoomUnit {
             if reg.words() != 1 {
                 return Err(Exception::IllegalDataAddress);
             }
-            if !reg.in_range(reg.ty.value(v as u32)) {
+            if !reg.in_range(reg.ty.value(u32::from(v))) {
                 return Err(Exception::IllegalDataValue);
             }
             if let Kind::Enum(def) = reg.kind
@@ -538,15 +541,13 @@ impl RegisterBank for RoomUnit {
     }
 }
 
-/// Sensor presence/health masks, re-exported for platforms.
-pub use heatbus_registers::bits::sensor_flags as sensor;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
+    use heatbus_registers::bits::sensor_flags;
 
     const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
 
@@ -588,6 +589,18 @@ mod tests {
 
     fn exception(r: Result<impl core::fmt::Debug, master::MasterError>) -> Exception {
         r.unwrap_err().exception().unwrap()
+    }
+
+    /// `heatbus-control` keeps its own copy of the setpoint limits and the
+    /// default policy, so it does not depend on the register map. They must
+    /// agree with the spec.
+    #[test]
+    fn the_control_limits_are_the_specs() {
+        use heatbus_control::setpoint::{ABS_MAX, ABS_MIN, Policy};
+        for reg in [ru::SETPOINT_MIN, ru::SETPOINT_MAX, ru::SETPOINT_BASELINE, ru::SETPOINT_OVERRIDE] {
+            assert_eq!(reg.range, Some((i32::from(ABS_MIN.0), i32::from(ABS_MAX.0))), "{}", reg.name);
+        }
+        assert_eq!(Persistent::DEFAULT.policy, Policy::DEFAULT);
     }
 
     fn image_of(words: &[u16]) -> ru::Image {
@@ -784,11 +797,11 @@ mod tests {
     fn errors_count_rising_edges_and_age() {
         let mut ru = unit();
         ru.advance(10);
-        ru.set_sensor_flags(sensor::SHT4X_PRESENT); // present, not healthy
+        ru.set_sensor_flags(sensor_flags::SHT4X_PRESENT); // present, not healthy
         let img = ru.image();
         assert_eq!(img.error_flags, error_flags::SENSOR_FAULT);
         assert_eq!((img.error_count, img.last_error_code), (1, ErrorCode::SensorFault.raw()));
-        ru.set_sensor_flags(sensor::SHT4X_PRESENT | sensor::SHT4X_HEALTHY);
+        ru.set_sensor_flags(sensor_flags::SHT4X_PRESENT | sensor_flags::SHT4X_HEALTHY);
         assert_eq!(ru.image().error_flags, 0);
         ru.advance(25);
         assert_eq!(ru.image().last_error_age, 15);

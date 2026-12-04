@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heatbus_node_sim::sim::Sim;
+use heatbus_protocol::Exception;
 use heatbus_protocol::master;
 use heatbus_protocol::rtu::{Direction, MAX_ADU, Receiver};
-use heatbus_protocol::{Exception, regs::room_unit as ru};
+use heatbus_registers::room_unit as ru;
 use heatbus_serial::Port;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 

@@ -2,6 +2,8 @@
 //! an optional expiring hold set by the knob, both clamped to the policy
 //! range. The effective setpoint is the hold while it lasts, else the baseline.
 
+use core::fmt;
+
 use crate::DeciCelsius;
 
 /// Lowest value any setpoint or policy limit may take.
@@ -27,6 +29,17 @@ pub enum PolicyError {
     /// min > max.
     Inverted,
 }
+
+impl fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PolicyError::OutOfRange => write!(f, "a limit outside {ABS_MIN}–{ABS_MAX}"),
+            PolicyError::Inverted => f.write_str("the minimum is above the maximum"),
+        }
+    }
+}
+
+impl core::error::Error for PolicyError {}
 
 impl Policy {
     /// Safe defaults (§12.3): 5–30 °C, local changes permanent.
@@ -173,7 +186,7 @@ impl Setpoint {
         if self.remaining_s == 0 {
             return false;
         }
-        self.remaining_s = (self.remaining_s as u32).saturating_sub(elapsed_s) as u16;
+        self.remaining_s = u32::from(self.remaining_s).saturating_sub(elapsed_s) as u16;
         self.remaining_s == 0
     }
 }

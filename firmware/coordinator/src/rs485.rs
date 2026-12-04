@@ -37,7 +37,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     /// Set up the line at `baud`, 8N1. `rx_gpio` is the GPIO number of
     /// `rx_pin`, for its pull-up. `de` must already be low (receive), so the
     /// transceiver does not drive the bus while the PIO starts.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "the resources of one line: two state machines, their pins, DE")]
     pub fn new(
         common: &mut Common<'d, PIO>,
         irq: IrqFlags<'d, PIO>,
@@ -50,7 +50,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         baud: u32,
     ) -> Self {
         // 8 PIO cycles per bit. The divider has 8 fractional bits.
-        let divider = FixedU32::<U8>::from_bits(((clk_sys_freq() as u64 * 256) / (8 * baud as u64)) as u32);
+        let divider = FixedU32::<U8>::from_bits(((u64::from(clk_sys_freq()) * 256) / (8 * u64::from(baud))) as u32);
 
         let tx_program = pio::pio_asm!(
             r#"
@@ -124,7 +124,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         });
         rx.set_enable(true);
 
-        let bit = Duration::from_micros(1_000_000u64.div_ceil(baud as u64));
+        let bit = Duration::from_micros(1_000_000u64.div_ceil(u64::from(baud)));
         let line = Rs485 { tx, rx, rx_start: rx_program.origin, irq, de, baud, bit, framing_errors: 0 };
         line.irq.clear(line.framing_flag());
         line
@@ -142,7 +142,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         self.de.set_high();
         let start = Instant::now();
         for &byte in frame {
-            self.tx.tx().wait_push(byte as u32).await;
+            self.tx.tx().wait_push(u32::from(byte)).await;
         }
         // Each byte takes 10 bit times from its `pull`: one high (the lead in
         // front of the first start bit, or the previous byte's stop bit), the
@@ -170,7 +170,10 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         let jmp = pio::InstructionOperands::JMP { condition: pio::JmpCondition::Always, address: self.rx_start };
         // SAFETY: the state machine is disabled; jumping to the start of its
         // program only makes it wait for the next start bit.
-        unsafe { self.rx.exec_instr(jmp.encode()) };
+        #[allow(unsafe_code, reason = "embassy-rp offers no safe way to restart a program at its origin")]
+        unsafe {
+            self.rx.exec_instr(jmp.encode());
+        }
         self.irq.clear(self.framing_flag());
         self.rx.set_enable(true);
     }
@@ -202,7 +205,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     }
 
     fn bits(&self, n: u64) -> Duration {
-        Duration::from_micros(n * 1_000_000 / self.baud as u64)
+        Duration::from_micros(n * 1_000_000 / u64::from(self.baud))
     }
 
     /// `irq 4 rel`: flag 4 + the receiving state machine's index.

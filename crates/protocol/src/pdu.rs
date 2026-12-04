@@ -1,5 +1,7 @@
 //! Protocol data units: what follows the unit id in an ADU, before the CRC.
 
+use core::fmt;
+
 /// Function codes heatbus uses, and the standard ones whose frame length a
 /// receiver must know to find the end of a frame it will refuse.
 pub mod function {
@@ -58,6 +60,25 @@ impl Exception {
         })
     }
 }
+
+impl fmt::Display for Exception {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self {
+            Exception::IllegalFunction => "illegal function",
+            Exception::IllegalDataAddress => "illegal data address",
+            Exception::IllegalDataValue => "illegal data value",
+            Exception::ServerDeviceFailure => "server device failure",
+            Exception::Acknowledge => "acknowledge",
+            Exception::ServerDeviceBusy => "server device busy",
+            Exception::MemoryParityError => "memory parity error",
+            Exception::GatewayPathUnavailable => "gateway path unavailable",
+            Exception::GatewayTargetFailed => "gateway target failed to respond",
+        };
+        write!(f, "exception {:02} ({what})", self.code())
+    }
+}
+
+impl core::error::Error for Exception {}
 
 /// Big-endian 16-bit words in a borrowed byte slice of even length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +187,7 @@ impl<'a> Request<'a> {
 
 /// The range must not run past register 0xFFFF.
 fn check_span(start: u16, count: u16) -> Result<(), Exception> {
-    if start as u32 + count as u32 > 0x1_0000 { Err(Exception::IllegalDataAddress) } else { Ok(()) }
+    if u32::from(start) + u32::from(count) > 0x1_0000 { Err(Exception::IllegalDataAddress) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -199,6 +220,11 @@ mod tests {
         bad[5] = 3;
         assert_eq!(Request::decode(&bad), Err(Exception::IllegalDataValue));
         assert_eq!(Request::decode(&pdu[..9]), Err(Exception::IllegalDataValue));
+    }
+
+    #[test]
+    fn exceptions_display_code_and_meaning() {
+        assert_eq!(Exception::IllegalDataAddress.to_string(), "exception 02 (illegal data address)");
     }
 
     #[test]

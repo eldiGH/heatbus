@@ -28,7 +28,7 @@ pub struct Meta {
 
 impl Meta {
     pub fn protocol_version(&self) -> u16 {
-        (self.protocol_major as u16) << 8 | self.protocol_minor as u16
+        u16::from(self.protocol_major) << 8 | u16::from(self.protocol_minor)
     }
 }
 
@@ -125,18 +125,21 @@ impl TypeSpec {
     /// Inclusive bounds of the numeric value.
     pub fn bounds(self) -> (i64, i64) {
         match self {
-            TypeSpec::U16 => (0, u16::MAX as i64),
-            TypeSpec::I16 => (i16::MIN as i64, i16::MAX as i64),
-            TypeSpec::U32 => (0, u32::MAX as i64),
-            TypeSpec::I32 => (i32::MIN as i64, i32::MAX as i64),
+            TypeSpec::U16 => (0, i64::from(u16::MAX)),
+            TypeSpec::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            TypeSpec::U32 => (0, i64::from(u32::MAX)),
+            TypeSpec::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
         }
     }
 
-    /// Largest raw bit pattern.
-    pub fn bits_max(self) -> u64 {
-        match self.words() {
-            1 => 0xFFFF,
-            _ => 0xFFFF_FFFF,
+    /// The "not available" sentinel of the type (wire convention): the
+    /// most negative value of a signed type, all ones for an unsigned one.
+    pub fn na(self) -> u64 {
+        match self {
+            TypeSpec::U16 => 0xFFFF,
+            TypeSpec::I16 => 0x8000,
+            TypeSpec::U32 => 0xFFFF_FFFF,
+            TypeSpec::I32 => 0x8000_0000,
         }
     }
 
@@ -144,8 +147,8 @@ impl TypeSpec {
     pub fn value(self, bits: u64) -> i64 {
         match self {
             TypeSpec::U16 | TypeSpec::U32 => bits as i64,
-            TypeSpec::I16 => bits as u16 as i16 as i64,
-            TypeSpec::I32 => bits as u32 as i32 as i64,
+            TypeSpec::I16 => i64::from(bits as u16 as i16),
+            TypeSpec::I32 => i64::from(bits as u32 as i32),
         }
     }
 }
@@ -207,7 +210,7 @@ pub struct RegSpec {
 
 impl RegSpec {
     pub fn last(&self) -> u32 {
-        self.addr as u32 + self.ty.words() as u32 - 1
+        u32::from(self.addr) + u32::from(self.ty.words()) - 1
     }
 }
 
@@ -368,13 +371,13 @@ impl Spec {
         if !is_snake(b) {
             err.push(format!("block `{b}`: name must be snake_case"));
         }
-        if block.len == 0 || block.base as u32 + block.len > 0x1_0000 {
+        if block.len == 0 || u32::from(block.base) + block.len > 0x1_0000 {
             err.push(format!("block `{b}`: len {} does not fit at base {:#06x}", block.len, block.base));
         }
         if block.image && block.len > MAX_READ {
             err.push(format!("block `{b}`: an image block must be ≤{MAX_READ} registers, one read (§5.2)"));
         }
-        let end = block.base as u32 + block.len; // exclusive
+        let end = u32::from(block.base) + block.len; // exclusive
 
         let by_name: HashMap<&str, &RegSpec> = block.registers.iter().map(|r| (r.name.as_str(), r)).collect();
         let mut names = HashSet::new();
@@ -388,10 +391,10 @@ impl Spec {
             if !names.insert(&r.name) {
                 err.push(format!("{at}: name used twice"));
             }
-            if (r.addr as u32) < block.base as u32 || r.last() >= end {
+            if u32::from(r.addr) < u32::from(block.base) || r.last() >= end {
                 err.push(format!("{at}: outside the block"));
             }
-            for word in r.addr as u32..=r.last() {
+            for word in u32::from(r.addr)..=r.last() {
                 if let Some(other) = occupied.insert(word, &r.name) {
                     err.push(format!("{at}: overlaps `{other}` at {word:#06x}"));
                 }
@@ -423,9 +426,9 @@ impl Spec {
                 }
             }
             if let Some(na) = r.na
-                && na > r.ty.bits_max()
+                && na != r.ty.na()
             {
-                err.push(format!("{at}: na {na:#x} does not fit {}", r.ty.name()));
+                err.push(format!("{at}: na must be {:#x}, the {} sentinel, not {na:#x}", r.ty.na(), r.ty.name()));
             }
 
             if r.enum_.is_some() && r.bitfield.is_some() {
@@ -442,7 +445,7 @@ impl Spec {
                     None => err.push(format!("{at}: unknown enum `{e}`")),
                     Some(def) => {
                         if let Some(d) = r.default
-                            && !def.values.iter().any(|v| v.value as i64 == d)
+                            && !def.values.iter().any(|v| i64::from(v.value) == d)
                         {
                             err.push(format!("{at}: default {d} is not a value of `{e}`"));
                         }
@@ -495,7 +498,7 @@ impl Spec {
             if !range_names.insert(&rg.name) {
                 err.push(format!("{at}: name used twice"));
             }
-            if rg.first > rg.last || (rg.first as u32) < block.base as u32 || rg.last as u32 >= end {
+            if rg.first > rg.last || u32::from(rg.first) < u32::from(block.base) || u32::from(rg.last) >= end {
                 err.push(format!("{at}: empty or outside the block"));
             }
             if let Some(p) = prev
@@ -554,6 +557,18 @@ mod tests {
         assert!(e.iter().any(|e| e.contains("type differs")), "{e:?}");
         assert!(e.iter().any(|e| e.contains("must be read-only")), "{e:?}");
         assert!(e.iter().any(|e| e.contains("unknown register `x`")), "{e:?}");
+    }
+
+    #[test]
+    fn na_is_the_sentinel_of_the_type() {
+        let src = format!(
+            "{HEAD}[[block]]\nname='b'\ntitle='B'\ndoc='d'\nbase=0\nlen=10\n\
+             [[block.register]]\naddr=0\nname='t'\ntype='i16'\naccess='r'\nna=0x7FFF\ndoc='d'\n\
+             [[block.register]]\naddr=1\nname='h'\ntype='u16'\naccess='r'\nna=0xFFFF\ndoc='d'\n"
+        );
+        let e = errors_of(&src);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("na must be 0x8000"), "{e:?}");
     }
 
     #[test]

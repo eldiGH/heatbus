@@ -11,6 +11,19 @@ rust-version = "1.95"
 publish = false
 license = "MIT OR Apache-2.0"
 
+# The host workspace's lints (../Cargo.toml), except that unsafe code is
+# denied, not forbidden: each site that needs it allows it with a reason and
+# a SAFETY comment.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+cast_lossless = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
 [profile.release]
 debug = 2
 codegen-units = 1

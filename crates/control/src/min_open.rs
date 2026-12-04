@@ -11,7 +11,7 @@ pub const MAX_ZONES: usize = 32;
 /// open and the length is still short, nothing more can be done.
 pub fn enforce(open: &mut [bool], lengths_m: &[u16], priority: &[usize], l_min_m: u32) -> u32 {
     assert!(open.len() <= MAX_ZONES && lengths_m.len() == open.len());
-    let mut total: u32 = open.iter().zip(lengths_m).filter(|(o, _)| **o).map(|(_, l)| *l as u32).sum();
+    let mut total: u32 = open.iter().zip(lengths_m).filter(|(o, _)| **o).map(|(_, l)| u32::from(*l)).sum();
     let mut forced = 0u32;
     for &zone in priority {
         if total >= l_min_m {
@@ -21,7 +21,7 @@ pub fn enforce(open: &mut [bool], lengths_m: &[u16], priority: &[usize], l_min_m
             && !*o
         {
             *o = true;
-            total += lengths_m[zone] as u32;
+            total += u32::from(lengths_m[zone]);
             forced |= 1 << zone;
         }
     }

@@ -4,6 +4,8 @@
 //! that was sent: unit id, function code, echoed address and count. An
 //! exception response becomes [`MasterError::Exception`].
 
+use core::fmt;
+
 use crate::pdu::{Exception, MAX_READ, MAX_WRITE, Words, function};
 use crate::rtu::{self, Adu, MAX_ADU};
 
@@ -20,6 +22,22 @@ pub enum MasterError {
     /// Length, byte count, or echoed address/value does not match.
     Mismatch,
 }
+
+impl fmt::Display for MasterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            MasterError::Exception(code) => match Exception::from_code(code) {
+                Some(e) => write!(f, "{e}"),
+                None => write!(f, "exception {code:02}"),
+            },
+            MasterError::WrongUnit(unit) => write!(f, "reply from unit {unit}"),
+            MasterError::WrongFunction(fc) => write!(f, "reply with function code {fc:#04x}"),
+            MasterError::Mismatch => f.write_str("reply does not match the request"),
+        }
+    }
+}
+
+impl core::error::Error for MasterError {}
 
 impl MasterError {
     pub fn exception(&self) -> Option<Exception> {

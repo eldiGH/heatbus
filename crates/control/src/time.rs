@@ -72,8 +72,8 @@ impl TimeZone {
             Dst::None => false,
             Dst::Eu => {
                 let (year, _, _) = civil_from_days(utc_s.div_euclid(SECONDS_PER_DAY) as i32);
-                let start = last_sunday(year, 3) as i64 * SECONDS_PER_DAY + 3600;
-                let end = last_sunday(year, 10) as i64 * SECONDS_PER_DAY + 3600;
+                let start = i64::from(last_sunday(year, 3)) * SECONDS_PER_DAY + 3600;
+                let end = i64::from(last_sunday(year, 10)) * SECONDS_PER_DAY + 3600;
                 (start..end).contains(&utc_s)
             }
         }
@@ -81,12 +81,12 @@ impl TimeZone {
 
     /// Offset from UTC at `utc_s`, minutes.
     pub fn offset_min(&self, utc_s: i64) -> i32 {
-        self.std_offset_min as i32 + if self.dst_active(utc_s) { 60 } else { 0 }
+        i32::from(self.std_offset_min) + if self.dst_active(utc_s) { 60 } else { 0 }
     }
 
     /// Local weekday and minute of day at `utc_s` (Unix seconds).
     pub fn local(&self, utc_s: i64) -> LocalTime {
-        let local_s = utc_s + self.offset_min(utc_s) as i64 * 60;
+        let local_s = utc_s + i64::from(self.offset_min(utc_s)) * 60;
         let days = local_s.div_euclid(SECONDS_PER_DAY) as i32;
         let minute = (local_s.rem_euclid(SECONDS_PER_DAY) / 60) as u16;
         LocalTime { weekday: weekday(days), minute }
@@ -120,7 +120,7 @@ mod tests {
 
     /// Unix seconds of a UTC date and time.
     fn utc(y: i32, mo: u32, d: u32, h: i64, mi: i64) -> i64 {
-        days_from_civil(y, mo, d) as i64 * 86_400 + h * 3600 + mi * 60
+        i64::from(days_from_civil(y, mo, d)) * 86_400 + h * 3600 + mi * 60
     }
 
     #[test]

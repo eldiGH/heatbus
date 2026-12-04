@@ -7,6 +7,8 @@
 //! delay it can produce. That discards a partial frame, ends discarding after
 //! an error, and closes a frame whose function code has no known length.
 
+use core::fmt;
+
 use crate::crc;
 use crate::pdu::function;
 
@@ -87,6 +89,18 @@ pub enum FrameError {
     Truncated,
 }
 
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FrameError::Crc => "bad CRC",
+            FrameError::Overflow => "frame too long",
+            FrameError::Truncated => "frame cut short",
+        })
+    }
+}
+
+impl core::error::Error for FrameError {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Collecting,
@@ -152,6 +166,14 @@ impl Receiver {
         }
     }
 
+    /// The frame that [`push`](Self::push) or [`idle`](Self::idle) last
+    /// returned, until the next byte or [`clear`](Self::clear). Lets a caller
+    /// that had to drop the borrow of the result (to leave a loop, say) take
+    /// the frame without copying it.
+    pub fn frame(&self) -> Option<Adu<'_>> {
+        (self.state == State::Done).then(|| self.adu())
+    }
+
     /// Whether a frame is partly received (the transport should keep its
     /// idle timer running).
     pub fn in_frame(&self) -> bool {
@@ -166,13 +188,20 @@ impl Receiver {
     fn finish(&mut self) -> Option<Result<Adu<'_>, FrameError>> {
         if self.len >= 4 && crc::check(&self.buf[..self.len]) {
             self.state = State::Done;
-            Some(Ok(Adu { unit: self.buf[0], pdu: &self.buf[1..self.len - 2] }))
+            Some(Ok(self.adu()))
         } else {
             // Whatever follows a corrupt frame cannot be trusted to start a
             // new one: wait for silence.
             self.state = State::Discarding;
             Some(Err(FrameError::Crc))
         }
+    }
+}
+
+impl Receiver {
+    /// The frame in the buffer: unit id, then the PDU without the CRC.
+    fn adu(&self) -> Adu<'_> {
+        Adu { unit: self.buf[0], pdu: &self.buf[1..self.len - 2] }
     }
 }
 
@@ -256,6 +285,18 @@ mod tests {
         assert!(feed(&mut rx, &good).is_empty());
         assert_eq!(rx.idle().map(|r| r.is_ok()), None);
         assert_eq!(feed(&mut rx, &good).len(), 1);
+    }
+
+    #[test]
+    fn the_last_frame_stays_until_the_next_byte() {
+        let f = frame(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x01]);
+        let mut rx = Receiver::new(Direction::Request);
+        assert_eq!(feed(&mut rx, &f).len(), 1);
+        assert_eq!(rx.frame(), Some(Adu { unit: 1, pdu: &f[1..6] }));
+        rx.push(0x01);
+        assert_eq!(rx.frame(), None);
+        rx.clear();
+        assert_eq!(rx.frame(), None);
     }
 
     #[test]

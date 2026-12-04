@@ -1,15 +1,16 @@
 //! A simulated room: slow, deterministic drift with a little noise, and
 //! values the console can pin.
 
-use heatbus_node::room_unit::{Readings, sensor};
+use heatbus_node::room_unit::Readings;
+use heatbus_registers::bits::sensor_flags;
 
 /// The sensors of a full room unit, with their presence/health bits.
 pub const SENSORS: [(&str, u16, u16); 5] = [
-    ("sht4x", sensor::SHT4X_PRESENT, sensor::SHT4X_HEALTHY),
-    ("scd4x", sensor::SCD4X_PRESENT, sensor::SCD4X_HEALTHY),
-    ("sgp4x", sensor::SGP4X_PRESENT, sensor::SGP4X_HEALTHY),
-    ("bmp390", sensor::BMP390_PRESENT, sensor::BMP390_HEALTHY),
-    ("apds9960", sensor::APDS9960_PRESENT, sensor::APDS9960_HEALTHY),
+    ("sht4x", sensor_flags::SHT4X_PRESENT, sensor_flags::SHT4X_HEALTHY),
+    ("scd4x", sensor_flags::SCD4X_PRESENT, sensor_flags::SCD4X_HEALTHY),
+    ("sgp4x", sensor_flags::SGP4X_PRESENT, sensor_flags::SGP4X_HEALTHY),
+    ("bmp390", sensor_flags::BMP390_PRESENT, sensor_flags::BMP390_HEALTHY),
+    ("apds9960", sensor_flags::APDS9960_PRESENT, sensor_flags::APDS9960_HEALTHY),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

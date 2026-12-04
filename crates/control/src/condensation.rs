@@ -27,9 +27,9 @@ pub fn dew_point(temp: CentiCelsius, rh: CentiPercent) -> Option<CentiCelsius> {
 pub fn floor(t_min: DeciCelsius, dew: Option<CentiCelsius>, margin: DeciCelsius) -> DeciCelsius {
     match dew {
         Some(dew) => {
-            let centi = dew.0 as i32 + margin.0 as i32 * 10;
+            let centi = i32::from(dew.0) + i32::from(margin.0) * 10;
             let deci = centi.div_euclid(10) + i32::from(centi.rem_euclid(10) != 0);
-            t_min.max(DeciCelsius(deci.clamp(i16::MIN as i32, i16::MAX as i32) as i16))
+            t_min.max(DeciCelsius(deci.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
         }
         None => t_min,
     }

@@ -14,7 +14,6 @@
 //! - [`master`]: request encoding and response checking.
 //! - [`path`]: path addressing (§4.3).
 //! - [`units`]: scaled-integer quantities as they travel on the wire.
-//! - [`regs`]: the register map, re-exported from `heatbus-registers`.
 //!
 //! Conventions: holding registers only (function codes 0x03, 0x06, 0x10);
 //! 32-bit values high word first; signed values two's complement; unit id 0
@@ -29,6 +28,5 @@ pub mod rtu;
 pub mod slave;
 pub mod units;
 
-pub use heatbus_registers as regs;
 pub use path::Path;
 pub use pdu::Exception;
