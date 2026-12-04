@@ -31,10 +31,10 @@ Base `0x0000`, 125 registers.
 | `0x0007` | `setpoint_min` | i16 | R/W | 0.1 °C | yes | 50 (5.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | Policy: lowest setpoint the knob or the bus can set. Must stay ≤ setpoint_max. |
 | `0x0008` | `setpoint_max` | i16 | R/W | 0.1 °C | yes | 300 (30.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | Policy: highest setpoint the knob or the bus can set. |
 | `0x0009` | `setpoint_baseline` | i16 | R/W | 0.1 °C | yes | 200 (20.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | The real target. HA and the schedule write here. Clamped to [min, max]. |
-| `0x000a` | `setpoint_override` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long (provisional). |
-| `0x000b` | `override_remaining` | u16 | R/W | s |  |  |  | Seconds left of the hold; counts down. Writing 0 cancels, writing n > 0 holds setpoint_override for n s. |
+| `0x000a` | `setpoint_override` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long. |
+| `0x000b` | `override_remaining` | u16 | R/W | s |  |  |  | Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s. |
 | `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | Length of a hold started by the knob. 0 = local changes are permanent (the default). |
-| `0x000d` | `mode` | u16 | R/W |  |  | 1 (heat) |  | off / heat / hold. Not in NVM per §5.6: reads heat after a reboot. Enum [`Mode`](#mode). |
+| `0x000d` | `mode` | u16 | R/W |  |  | 1 (heat) |  | off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot. Enum [`Mode`](#mode). |
 | `0x000e` | `lock_state` | u16 | R/W |  |  |  | 0 … 0 | Reserved, not implemented (§9.7). Reads 0; only 0 may be written. |
 | `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when setpoint_min, setpoint_max or override_duration changes, so the parent can detect drift. |
 | `0x0010` | `temp_air` | i16 | R | 0.01 °C |  |  |  | Air temperature, offset-corrected. Not available: `0x8000`. |
@@ -42,11 +42,11 @@ Base `0x0000`, 125 registers.
 | `0x0012–0x0013` | `pressure` | u32 | R | Pa |  |  |  | Barometric pressure, offset-corrected. Not available: `0xFFFFFFFF`. |
 | `0x0014` | `co2` | u16 | R | ppm |  |  |  | CO₂, offset-corrected. 0xFFFF = not fitted. Not available: `0xFFFF`. |
 | `0x0015` | `voc_index` | u16 | R |  |  |  |  | VOC index 0–500. 0xFFFF = not fitted. Not available: `0xFFFF`. |
-| `0x0016` | `nox_index` | u16 | R |  |  |  |  | NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC). Not available: `0xFFFF`. *(provisional)* |
-| `0x0017` | `illuminance` | u16 | R | lx |  |  |  | Ambient light. 0xFFFF = not fitted (sentinel provisional). Not available: `0xFFFF`. *(provisional)* |
+| `0x0016` | `nox_index` | u16 | R |  |  |  |  | NOx index 0–500. 0xFFFF = not fitted, as for CO₂ and VOC. Not available: `0xFFFF`. |
+| `0x0017` | `illuminance` | u16 | R | lx |  |  |  | Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC. Not available: `0xFFFF`. |
 | `0x0020` | `temp_mcu` | i16 | R | 0.01 °C |  |  |  | MCU die temperature, for offset modelling. Not available: `0x8000`. |
 | `0x0021` | `v_supply` | u16 | R | mV |  |  |  | Supply voltage measured at the node. Not available: `0xFFFF`. |
-| `0x0022` | `change_counter` | u16 | R |  |  |  |  | Increments on any observable change: setpoints, policy, mode, flags, calibration, a measurement crossing its deadband (§5.4). Wraps. |
+| `0x0022` | `change_counter` | u16 | R |  |  |  |  | Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps. |
 | `0x0023` | `sensor_flags` | u16 | R |  |  |  |  | Present / healthy per sensor. Bitfield [`SensorFlags`](#sensorflags). |
 | `0x0030` | `cal_temp_offset` | i16 | R/W | 0.01 °C | yes | 0 (0.00 °C) |  | Added to the raw air temperature (bench calibration, §11.4). |
 | `0x0031` | `cal_rh_offset` | i16 | R/W | 0.01 %RH | yes | 0 (0.00 %RH) |  | Added to the raw humidity. |
@@ -57,12 +57,12 @@ Base `0x0000`, 125 registers.
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
 | `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Enum [`Command`](#command). |
-| `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of change_counter. *(provisional)* |
-| `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of setpoint_effective. *(provisional)* |
-| `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of temp_air. Not available: `0x8000`. *(provisional)* |
-| `0x0073` | `hot_humidity` | u16 | R | 0.01 %RH |  |  |  | Hot block: alias of humidity. Not available: `0xFFFF`. *(provisional)* |
-| `0x0074` | `hot_error_flags` | u16 | R |  |  |  |  | Hot block: alias of error_flags. Bitfield [`ErrorFlags`](#errorflags). *(provisional)* |
-| `0x0075` | `hot_override_remaining` | u16 | R | s |  |  |  | Hot block: alias of override_remaining. *(provisional)* |
+| `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of change_counter. |
+| `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of setpoint_effective. |
+| `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of temp_air. Not available: `0x8000`. |
+| `0x0073` | `hot_humidity` | u16 | R | 0.01 %RH |  |  |  | Hot block: alias of humidity. Not available: `0xFFFF`. |
+| `0x0074` | `hot_error_flags` | u16 | R |  |  |  |  | Hot block: alias of error_flags. Bitfield [`ErrorFlags`](#errorflags). |
+| `0x0075` | `hot_override_remaining` | u16 | R | s |  |  |  | Hot block: alias of override_remaining. |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -96,7 +96,7 @@ Base `0x0000`, 2048 registers.
 | `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, config_version. TODO: itemise (step 3). |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (day_mask, start_min, setpoint; §8.2), plus mode and away_setpoint per zone. TODO: itemise. |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
-| `0x0500–0x05ff` | `selection` | Selector (0x0500–0x0501), selector status and data age, refresh_now, pending_flags (§4.4, §4.6, §5.7). Sizes in §5.7 do not fit their contents; see CLAUDE.md, design gaps. |
+| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open. |
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers. |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise. |
 
@@ -113,13 +113,12 @@ What answers at this address (§5.6 0x0001).
 
 ### `Mode`
 
-Room unit mode (§5.6 0x000D). What `hold` does is not defined yet; the room unit only stores and reports it.
+Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).
 
 | Value | Name | Meaning |
 |---|---|---|
 | 0 | `off` | Zone off. |
 | 1 | `heat` | Normal heating (default). |
-| 2 | `hold` | Hold. Semantics open (§5.6). |
 
 ### `Command`
 
@@ -133,9 +132,9 @@ Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts 
 | 4 | `baud_115200` | Switch to 115200 baud in 1 s (§5.5). |
 | 5 | `baud_9600` | Restore 9600 baud. |
 
-### `ErrorCode` *(provisional)*
+### `ErrorCode`
 
-Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values.
+Values of `last_error_code` (§5.6 0x0052).
 
 | Value | Name | Meaning |
 |---|---|---|
@@ -147,7 +146,7 @@ Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the registe
 
 ## Bitfields
 
-### `SensorFlags` *(provisional)*
+### `SensorFlags`
 
 Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3).
 
@@ -164,7 +163,7 @@ Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healt
 | 11 | `0x0800` | `bmp390_healthy` | Last pressure read succeeded. |
 | 12 | `0x1000` | `apds9960_healthy` | Last light read succeeded. |
 
-### `ErrorFlags` *(provisional)*
+### `ErrorFlags`
 
 Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`.
 
@@ -179,14 +178,4 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
 
-- `room_unit.nox_index` (`0x0016`): NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC).
-- `room_unit.illuminance` (`0x0017`): Ambient light. 0xFFFF = not fitted (sentinel provisional).
-- `room_unit.hot_change_counter` (`0x0070`): Hot block: alias of change_counter.
-- `room_unit.hot_setpoint_effective` (`0x0071`): Hot block: alias of setpoint_effective.
-- `room_unit.hot_temp_air` (`0x0072`): Hot block: alias of temp_air.
-- `room_unit.hot_humidity` (`0x0073`): Hot block: alias of humidity.
-- `room_unit.hot_error_flags` (`0x0074`): Hot block: alias of error_flags.
-- `room_unit.hot_override_remaining` (`0x0075`): Hot block: alias of override_remaining.
-- enum `ErrorCode`: Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values.
-- bitfield `SensorFlags`: Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3).
-- bitfield `ErrorFlags`: Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`.
+None at present.

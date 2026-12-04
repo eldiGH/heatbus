@@ -6,9 +6,9 @@
 //! measurements read "not available" except the MCU temperature, and
 //! settings written over the bus last until reset (NVM comes later).
 //!
-//! Bench wiring (Pico 2 + Waveshare 4777), provisional: the design does not
-//! fix room unit pins. UART0 (GP0/GP1) stays free for a debug console, and
-//! GP4/GP5 for the sensors' I²C.
+//! Bench wiring (Pico 2 + Waveshare 4777). These are the bench defaults; the
+//! room unit's board will decide the real pins. UART0 (GP0/GP1) stays free
+//! for a debug console, and GP4/GP5 for the sensors' I²C.
 //!
 //! | GPIO | Function  | Transceiver |
 //! |------|-----------|-------------|

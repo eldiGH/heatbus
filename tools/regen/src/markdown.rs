@@ -90,17 +90,19 @@ pub fn generate(spec: &Spec) -> String {
     }
 
     o.push_str("\n## Provisional choices\n\nThe design leaves these open; the spec picks a value so code can exist. Each needs confirmation.\n\n");
+    let mut items = String::new();
     for block in &spec.blocks {
         for r in block.registers.iter().filter(|r| r.provisional) {
-            let _ = writeln!(o, "- `{}.{}` (`{:#06x}`): {}", block.name, r.name, r.addr, r.doc);
+            let _ = writeln!(items, "- `{}.{}` (`{:#06x}`): {}", block.name, r.name, r.addr, r.doc);
         }
     }
     for e in spec.enums.iter().filter(|e| e.provisional) {
-        let _ = writeln!(o, "- enum `{}`: {}", e.name, e.doc);
+        let _ = writeln!(items, "- enum `{}`: {}", e.name, e.doc);
     }
     for b in spec.bitfields.iter().filter(|b| b.provisional) {
-        let _ = writeln!(o, "- bitfield `{}`: {}", b.name, b.doc);
+        let _ = writeln!(items, "- bitfield `{}`: {}", b.name, b.doc);
     }
+    o.push_str(if items.is_empty() { "None at present.\n" } else { &items });
     o
 }
 

@@ -17,7 +17,7 @@ What it does not do yet:
 
 ## Wiring
 
-These pins are provisional: the design does not fix them. UART0 (GP0/GP1) stays free for a debug console, and GP4/GP5 for the sensors' I²C in step 2.
+These are the bench defaults; the room unit's board will decide the real pins. UART0 (GP0/GP1) stays free for a debug console, and GP4/GP5 for the sensors' I²C in step 2.
 
 | Pico 2 (physical pin) | Signal | Waveshare 4777 (SP3485) |
 |---|---|---|

@@ -58,7 +58,7 @@ Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/modb
 - Unit id 1 by default; 0 is broadcast (writes only, never answered). Links are point-to-point, so the id hardly matters (§5.2).
 - **Frames are delimited by length, not by silence.** Request and response lengths follow from the function code. A silence timeout is used only to resynchronise after garbage, and to close a frame with an unknown function code. Real transports hide the 3.5-character gap anyway: the RP2350 UART hands bytes over in FIFO bursts, FTDI adapters in 16 ms USB packets, a pty however it likes.
 - Path addressing (§4.3): 4 bits per hop, **first hop in the least significant nibble**, 0 terminates. `[3,1,5]` = `0x00000513`. A parent strips its own hop with `>> 4`.
-- The hot/cold short block (§5.4) is a read-only alias range at `0x0070` (see "Design gaps").
+- The hot/cold short block (§5.4) is a read-only range of copies at `0x0070–0x0075`: the 1 Hz poll is one 6-register read. Copies, not a rearranged map, so adding to the hot set later is an addition, not an incompatible move.
 
 ## Build and test
 
@@ -90,7 +90,7 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 
 1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
-3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4.
+3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim`, then the PIO UART on the bench.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2).
 
@@ -98,15 +98,8 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 
 ## Design gaps found while implementing
 
-Since 04.12.2026 the design document also records these, as proposals in §5.4, §5.6 and §5.7. Remove an item here once the owner confirms it there.
+The owner decided the earlier items on 04.12.2026, and the design document records them (§5.4, §5.6, §5.7, §13.11). Still open:
 
-- **§5.4 short block is not contiguous.** `change_counter` 0x0022, `setpoint_effective` 0x0005, `temp_air` 0x0010 and `error_flags` 0x0050 cannot be fetched in one Modbus read. The spec therefore adds a read-only **hot block** at `0x0070–0x0075` that aliases them, plus `humidity` and `override_remaining`: one 6-register read at 1 Hz, as §5.4 intends.
-- **§5.7 selector registers do not fit their sizes.** `refresh_now` (0x0503) takes a path, which is 32 bits (two registers). `0x0502` holds both status and data age, and an age in seconds needs a register of its own. `pending_flags` is a 16-bit bitmap without a defined meaning per bit. Only the selector (`0x0500–0x0501`) is in the spec. The rest waits for the coordinator design (step 3).
-- §5.6 leaves open the bit layouts of `sensor_flags` and `error_flags`, the `last_error_code` values, the meaning of `mode = hold`, and the "not fitted" value of measurements other than CO₂ and VOC. The spec defines provisional ones.
-- **`change_counter` (§5.4, §13.4):** §13.4 gives deadbands for temperature, humidity, CO₂ and pressure only. Provisionally:
-  - VOC, NOx, light, MCU temperature and supply voltage do not move it; the 30 s full read collects them.
-  - Neither do `uptime`, the hold countdown, or error ageing.
-  - `bus_errors` stays set for 60 s after the last bad frame.
-  - §13.4 also asks for the deadbands to be registers. They are constants in `heatbus-node` until the spec has room for them.
-- **Writing `setpoint_override` together with `override_remaining`** in one request holds for that many seconds. This is a provisional extension. Written alone, `setpoint_override` takes the knob's path, as in §12.3.
-- **Room unit pins are not in the design.** The bench pins are provisional: GP8 UART1 TX, GP9 RX, GP10 RSE (`firmware/room-unit/src/main.rs`).
+- **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
+
+When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.

@@ -40,11 +40,10 @@ values = [
 
 [[enum]]
 name = "Mode"
-doc = "Room unit mode (§5.6 0x000D). What `hold` does is not defined yet; the room unit only stores and reports it."
+doc = "Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3)."
 values = [
   { name = "off", value = 0, doc = "Zone off." },
   { name = "heat", value = 1, doc = "Normal heating (default)." },
-  { name = "hold", value = 2, doc = "Hold. Semantics open (§5.6)." },
 ]
 
 [[enum]]
@@ -60,8 +59,7 @@ values = [
 
 [[enum]]
 name = "ErrorCode"
-doc = "Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values."
-provisional = true
+doc = "Values of `last_error_code` (§5.6 0x0052)."
 values = [
   { name = "none", value = 0, doc = "No error since boot." },
   { name = "sensor_fault", value = 1, doc = "A fitted sensor stopped answering or returned invalid data." },
@@ -75,7 +73,6 @@ values = [
 [[bitfield]]
 name = "SensorFlags"
 doc = "Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3)."
-provisional = true
 bits = [
   { name = "sht4x_present", bit = 0, doc = "Temperature / humidity sensor answered at boot." },
   { name = "scd4x_present", bit = 1, doc = "CO₂ sensor answered at boot." },
@@ -92,7 +89,6 @@ bits = [
 [[bitfield]]
 name = "ErrorFlags"
 doc = "Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`."
-provisional = true
 bits = [
   { name = "sensor_fault", bit = 0, doc = "A present sensor is not healthy (detail in `sensor_flags`)." },
   { name = "nvm_fault", bit = 1, doc = "NVM unusable; running on defaults." },
@@ -200,7 +196,7 @@ access = "rw"
 unit = "°C"
 decimals = 1
 range = [50, 300]
-doc = "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long (provisional)."
+doc = "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long."
 
 [[block.register]]
 addr = 0x000B
@@ -208,7 +204,7 @@ name = "override_remaining"
 type = "u16"
 access = "rw"
 unit = "s"
-doc = "Seconds left of the hold; counts down. Writing 0 cancels, writing n > 0 holds setpoint_override for n s."
+doc = "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s."
 
 [[block.register]]
 addr = 0x000C
@@ -227,7 +223,7 @@ type = "u16"
 access = "rw"
 enum = "Mode"
 default = 1
-doc = "off / heat / hold. Not in NVM per §5.6: reads heat after a reboot."
+doc = "off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot."
 
 [[block.register]]
 addr = 0x000E
@@ -296,8 +292,7 @@ name = "nox_index"
 type = "u16"
 access = "r"
 na = 0xFFFF
-provisional = true
-doc = "NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC)."
+doc = "NOx index 0–500. 0xFFFF = not fitted, as for CO₂ and VOC."
 
 [[block.register]]
 addr = 0x0017
@@ -306,8 +301,7 @@ type = "u16"
 access = "r"
 unit = "lx"
 na = 0xFFFF
-provisional = true
-doc = "Ambient light. 0xFFFF = not fitted (sentinel provisional)."
+doc = "Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC."
 
 [[block.register]]
 addr = 0x0020
@@ -333,7 +327,7 @@ addr = 0x0022
 name = "change_counter"
 type = "u16"
 access = "r"
-doc = "Increments on any observable change: setpoints, policy, mode, flags, calibration, a measurement crossing its deadband (§5.4). Wraps."
+doc = "Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps."
 
 [[block.register]]
 addr = 0x0023
@@ -428,13 +422,15 @@ doc = "Write a command. Reads 0. A command the device does not support gets exce
 # Hot block (§5.4). The four registers §5.4 polls at 1 Hz are scattered and
 # cannot be read in one transaction, so they are aliased here contiguously,
 # with humidity (condensation guard) and override_remaining (hold countdown).
+# Copies rather than a rearranged map: the map stays grouped by meaning, and
+# adding to the hot set later is an addition at 0x0076, not a move, so a
+# coordinator with older firmware keeps working.
 [[block.register]]
 addr = 0x0070
 name = "hot_change_counter"
 type = "u16"
 access = "r"
 alias_of = "change_counter"
-provisional = true
 doc = "Hot block: alias of change_counter."
 
 [[block.register]]
@@ -445,7 +441,6 @@ access = "r"
 alias_of = "setpoint_effective"
 unit = "°C"
 decimals = 1
-provisional = true
 doc = "Hot block: alias of setpoint_effective."
 
 [[block.register]]
@@ -457,7 +452,6 @@ alias_of = "temp_air"
 unit = "°C"
 decimals = 2
 na = 0x8000
-provisional = true
 doc = "Hot block: alias of temp_air."
 
 [[block.register]]
@@ -469,7 +463,6 @@ alias_of = "humidity"
 unit = "%RH"
 decimals = 2
 na = 0xFFFF
-provisional = true
 doc = "Hot block: alias of humidity."
 
 [[block.register]]
@@ -479,7 +472,6 @@ type = "u16"
 access = "r"
 alias_of = "error_flags"
 bitfield = "ErrorFlags"
-provisional = true
 doc = "Hot block: alias of error_flags."
 
 [[block.register]]
@@ -489,7 +481,6 @@ type = "u16"
 access = "r"
 alias_of = "override_remaining"
 unit = "s"
-provisional = true
 doc = "Hot block: alias of override_remaining."
 
 [[block.range]]
@@ -566,7 +557,7 @@ doc = "Zone state: effective setpoint, current, duty, output, stale flag, last-c
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector (0x0500–0x0501), selector status and data age, refresh_now, pending_flags (§4.4, §4.6, §5.7). Sizes in §5.7 do not fit their contents; see CLAUDE.md, design gaps."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open."
 
 [[block.range]]
 first = 0x0600

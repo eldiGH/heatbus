@@ -58,7 +58,7 @@ pub mod enums {
         }
     }
 
-    /// Room unit mode (§5.6 0x000D). What `hold` does is not defined yet; the room unit only stores and reports it.
+    /// Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
@@ -67,19 +67,16 @@ pub mod enums {
         Off = 0,
         /// Normal heating (default).
         Heat = 1,
-        /// Hold. Semantics open (§5.6).
-        Hold = 2,
     }
 
     impl Mode {
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Mode",
-            doc: "Room unit mode (§5.6 0x000D). What `hold` does is not defined yet; the room unit only stores and reports it.",
+            doc: "Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).",
             provisional: false,
             values: &[
                 crate::EnumValue { name: "off", value: 0, doc: "Zone off." },
                 crate::EnumValue { name: "heat", value: 1, doc: "Normal heating (default)." },
-                crate::EnumValue { name: "hold", value: 2, doc: "Hold. Semantics open (§5.6)." },
             ],
         };
 
@@ -87,7 +84,6 @@ pub mod enums {
             match raw {
                 0 => Some(Self::Off),
                 1 => Some(Self::Heat),
-                2 => Some(Self::Hold),
                 _ => None,
             }
         }
@@ -100,7 +96,6 @@ pub mod enums {
             match self {
                 Self::Off => "off",
                 Self::Heat => "heat",
-                Self::Hold => "hold",
             }
         }
     }
@@ -178,7 +173,7 @@ pub mod enums {
         }
     }
 
-    /// Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values.
+    /// Values of `last_error_code` (§5.6 0x0052).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
@@ -198,8 +193,8 @@ pub mod enums {
     impl ErrorCode {
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ErrorCode",
-            doc: "Values of `last_error_code` (§5.6 0x0052). Provisional: §5.6 names the register but not its values.",
-            provisional: true,
+            doc: "Values of `last_error_code` (§5.6 0x0052).",
+            provisional: false,
             values: &[
                 crate::EnumValue { name: "none", value: 0, doc: "No error since boot." },
                 crate::EnumValue { name: "sensor_fault", value: 1, doc: "A fitted sensor stopped answering or returned invalid data." },
@@ -273,7 +268,7 @@ pub mod bits {
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "SensorFlags",
             doc: "Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3).",
-            provisional: true,
+            provisional: false,
             bits: &[
                 crate::Bit { name: "sht4x_present", bit: 0, doc: "Temperature / humidity sensor answered at boot." },
                 crate::Bit { name: "scd4x_present", bit: 1, doc: "CO₂ sensor answered at boot." },
@@ -303,7 +298,7 @@ pub mod bits {
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ErrorFlags",
             doc: "Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`.",
-            provisional: true,
+            provisional: false,
             bits: &[
                 crate::Bit { name: "sensor_fault", bit: 0, doc: "A present sensor is not healthy (detail in `sensor_flags`)." },
                 crate::Bit { name: "nvm_fault", bit: 1, doc: "NVM unusable; running on defaults." },
@@ -501,7 +496,7 @@ pub mod room_unit {
 
     /// `0x000a` `setpoint_override`: i16, R/W, 0.1 °C.
     ///
-    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long (provisional).
+    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long.
     pub const SETPOINT_OVERRIDE: crate::Reg = crate::Reg {
         name: "setpoint_override",
         addr: 0x000a,
@@ -516,12 +511,12 @@ pub mod room_unit {
         kind: crate::Kind::Plain,
         alias_of: None,
         provisional: false,
-        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long (provisional).",
+        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long.",
     };
 
     /// `0x000b` `override_remaining`: u16, R/W, s.
     ///
-    /// Seconds left of the hold; counts down. Writing 0 cancels, writing n > 0 holds setpoint_override for n s.
+    /// Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s.
     pub const OVERRIDE_REMAINING: crate::Reg = crate::Reg {
         name: "override_remaining",
         addr: 0x000b,
@@ -536,7 +531,7 @@ pub mod room_unit {
         kind: crate::Kind::Plain,
         alias_of: None,
         provisional: false,
-        doc: "Seconds left of the hold; counts down. Writing 0 cancels, writing n > 0 holds setpoint_override for n s.",
+        doc: "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s.",
     };
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
@@ -561,7 +556,7 @@ pub mod room_unit {
 
     /// `0x000d` `mode`: u16, R/W.
     ///
-    /// off / heat / hold. Not in NVM per §5.6: reads heat after a reboot.
+    /// off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot.
     pub const MODE: crate::Reg = crate::Reg {
         name: "mode",
         addr: 0x000d,
@@ -576,7 +571,7 @@ pub mod room_unit {
         kind: crate::Kind::Enum(&crate::enums::Mode::DEF),
         alias_of: None,
         provisional: false,
-        doc: "off / heat / hold. Not in NVM per §5.6: reads heat after a reboot.",
+        doc: "off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot.",
     };
 
     /// `0x000e` `lock_state`: u16, R/W.
@@ -719,9 +714,9 @@ pub mod room_unit {
         doc: "VOC index 0–500. 0xFFFF = not fitted.",
     };
 
-    /// `0x0016` `nox_index`: u16, R, provisional.
+    /// `0x0016` `nox_index`: u16, R.
     ///
-    /// NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC).
+    /// NOx index 0–500. 0xFFFF = not fitted, as for CO₂ and VOC.
     pub const NOX_INDEX: crate::Reg = crate::Reg {
         name: "nox_index",
         addr: 0x0016,
@@ -735,13 +730,13 @@ pub mod room_unit {
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
-        provisional: true,
-        doc: "NOx index 0–500. 0xFFFF = not fitted (sentinel provisional: §5.6 names it only for CO₂ and VOC).",
+        provisional: false,
+        doc: "NOx index 0–500. 0xFFFF = not fitted, as for CO₂ and VOC.",
     };
 
-    /// `0x0017` `illuminance`: u16, R, lx, provisional.
+    /// `0x0017` `illuminance`: u16, R, lx.
     ///
-    /// Ambient light. 0xFFFF = not fitted (sentinel provisional).
+    /// Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC.
     pub const ILLUMINANCE: crate::Reg = crate::Reg {
         name: "illuminance",
         addr: 0x0017,
@@ -755,8 +750,8 @@ pub mod room_unit {
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
-        provisional: true,
-        doc: "Ambient light. 0xFFFF = not fitted (sentinel provisional).",
+        provisional: false,
+        doc: "Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC.",
     };
 
     /// `0x0020` `temp_mcu`: i16, R, 0.01 °C.
@@ -801,7 +796,7 @@ pub mod room_unit {
 
     /// `0x0022` `change_counter`: u16, R.
     ///
-    /// Increments on any observable change: setpoints, policy, mode, flags, calibration, a measurement crossing its deadband (§5.4). Wraps.
+    /// Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps.
     pub const CHANGE_COUNTER: crate::Reg = crate::Reg {
         name: "change_counter",
         addr: 0x0022,
@@ -816,7 +811,7 @@ pub mod room_unit {
         kind: crate::Kind::Plain,
         alias_of: None,
         provisional: false,
-        doc: "Increments on any observable change: setpoints, policy, mode, flags, calibration, a measurement crossing its deadband (§5.4). Wraps.",
+        doc: "Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps.",
     };
 
     /// `0x0023` `sensor_flags`: u16, R.
@@ -1019,7 +1014,7 @@ pub mod room_unit {
         doc: "Write a command. Reads 0. A command the device does not support gets exception 03.",
     };
 
-    /// `0x0070` `hot_change_counter`: u16, R, provisional.
+    /// `0x0070` `hot_change_counter`: u16, R.
     ///
     /// Hot block: alias of change_counter.
     pub const HOT_CHANGE_COUNTER: crate::Reg = crate::Reg {
@@ -1035,11 +1030,11 @@ pub mod room_unit {
         na: None,
         kind: crate::Kind::Plain,
         alias_of: Some("change_counter"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of change_counter.",
     };
 
-    /// `0x0071` `hot_setpoint_effective`: i16, R, 0.1 °C, provisional.
+    /// `0x0071` `hot_setpoint_effective`: i16, R, 0.1 °C.
     ///
     /// Hot block: alias of setpoint_effective.
     pub const HOT_SETPOINT_EFFECTIVE: crate::Reg = crate::Reg {
@@ -1055,11 +1050,11 @@ pub mod room_unit {
         na: None,
         kind: crate::Kind::Plain,
         alias_of: Some("setpoint_effective"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of setpoint_effective.",
     };
 
-    /// `0x0072` `hot_temp_air`: i16, R, 0.01 °C, provisional.
+    /// `0x0072` `hot_temp_air`: i16, R, 0.01 °C.
     ///
     /// Hot block: alias of temp_air.
     pub const HOT_TEMP_AIR: crate::Reg = crate::Reg {
@@ -1075,11 +1070,11 @@ pub mod room_unit {
         na: Some(0x8000),
         kind: crate::Kind::Plain,
         alias_of: Some("temp_air"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of temp_air.",
     };
 
-    /// `0x0073` `hot_humidity`: u16, R, 0.01 %RH, provisional.
+    /// `0x0073` `hot_humidity`: u16, R, 0.01 %RH.
     ///
     /// Hot block: alias of humidity.
     pub const HOT_HUMIDITY: crate::Reg = crate::Reg {
@@ -1095,11 +1090,11 @@ pub mod room_unit {
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: Some("humidity"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of humidity.",
     };
 
-    /// `0x0074` `hot_error_flags`: u16, R, provisional.
+    /// `0x0074` `hot_error_flags`: u16, R.
     ///
     /// Hot block: alias of error_flags.
     pub const HOT_ERROR_FLAGS: crate::Reg = crate::Reg {
@@ -1115,11 +1110,11 @@ pub mod room_unit {
         na: None,
         kind: crate::Kind::Bits(&crate::bits::error_flags::DEF),
         alias_of: Some("error_flags"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of error_flags.",
     };
 
-    /// `0x0075` `hot_override_remaining`: u16, R, s, provisional.
+    /// `0x0075` `hot_override_remaining`: u16, R, s.
     ///
     /// Hot block: alias of override_remaining.
     pub const HOT_OVERRIDE_REMAINING: crate::Reg = crate::Reg {
@@ -1135,7 +1130,7 @@ pub mod room_unit {
         na: None,
         kind: crate::Kind::Plain,
         alias_of: Some("override_remaining"),
-        provisional: true,
+        provisional: false,
         doc: "Hot block: alias of override_remaining.",
     };
 
@@ -1485,12 +1480,12 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector (0x0500–0x0501), selector status and data age, refresh_now, pending_flags (§4.4, §4.6, §5.7). Sizes in §5.7 do not fit their contents; see CLAUDE.md, design gaps.
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector (0x0500–0x0501), selector status and data age, refresh_now, pending_flags (§4.4, §4.6, §5.7). Sizes in §5.7 do not fit their contents; see CLAUDE.md, design gaps.",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers.

@@ -21,10 +21,10 @@ Early: on the bench, nothing installed yet.
   - a simulated room unit.
 
   All of these have host tests.
-- **Step 1, written and waiting for the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
+- **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
 - **Next:**
+  - the coordinator as bus master, polling a room unit;
   - sensors, the display and the knob on the room unit;
-  - the coordinator as bus master;
   - actuator outputs and the hardware failsafe.
 
 Registers marked *provisional* in [`docs/registers.md`](docs/registers.md) are choices made in code where the design was still open. They may change before anything is deployed.

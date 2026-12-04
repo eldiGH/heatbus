@@ -365,8 +365,9 @@ mod tests {
     #[test]
     fn enums_round_trip() {
         use enums::Mode;
-        assert_eq!(Mode::from_raw(2), Some(Mode::Hold));
-        assert_eq!(Mode::Hold.raw(), 2);
+        assert_eq!(Mode::from_raw(1), Some(Mode::Heat));
+        assert_eq!(Mode::Heat.raw(), 1);
+        assert_eq!(Mode::from_raw(2), None, "2 is reserved: `hold` was dropped");
         assert_eq!(Mode::from_raw(9), None);
         assert_eq!(Mode::DEF.name_of(0), Some("off"));
     }

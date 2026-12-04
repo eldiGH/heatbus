@@ -18,7 +18,10 @@
 //! - `setpoint_override` written alone takes the knob's path (§12.3): with
 //!   `override_duration` 0 it becomes the baseline, otherwise a hold of
 //!   `override_duration`; written together with `override_remaining`, the
-//!   hold lasts that long (provisional);
+//!   hold lasts that long;
+//! - `override_remaining` written alone sets the time left of an active hold
+//!   (0 cancels it); with no hold active, a non-zero value gets exception 03,
+//!   because there is nothing to extend;
 //! - `change_counter` moves on every observable change, but not on the
 //!   uptime, the hold countdown, error ageing, or the cold measurements
 //!   (VOC, NOx, light, MCU temperature, supply voltage) that the 30 s full
@@ -33,6 +36,11 @@ use heatbus_registers::enums::{Command, DeviceType, ErrorCode, Mode};
 use heatbus_registers::{Kind, PROTOCOL_VERSION, room_unit as ru};
 
 /// Deadbands for `change_counter` (§13.4), in register units.
+///
+/// Fixed in firmware by design. The thresholds that HA can tune (§13.11)
+/// govern MQTT publishing and live on the coordinator. These only decide when
+/// the coordinator reads the full block early; a change smaller than them
+/// still arrives with the 30 s full read.
 pub mod deadband {
     /// 0.05 °C.
     pub const TEMP_AIR: i32 = 5;
@@ -481,6 +489,7 @@ impl RegisterBank for RoomUnit {
         match (staged.hold, staged.remaining) {
             (Some(v), Some(s)) => _ = sp.set_hold(DeciCelsius(v), s),
             (Some(v), None) => _ = sp.apply_local(DeciCelsius(v)),
+            (None, Some(s)) if s != 0 && !sp.hold_active() => return Err(Exception::IllegalDataValue),
             (None, Some(s)) => sp.set_remaining(s),
             (None, None) => {}
         }
@@ -688,9 +697,35 @@ mod tests {
         // override alone: a hold of override_duration.
         write(&mut ru, ru::SETPOINT_OVERRIDE.addr, &[210]).unwrap();
         assert_eq!(ru.image().override_remaining, 3600);
+        // remaining alone changes the time left of the active hold.
+        write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[600]).unwrap();
+        assert_eq!((ru.image().setpoint_effective, ru.image().override_remaining), (210, 600));
         // remaining 0 cancels.
         write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
         assert_eq!(ru.image().setpoint_effective, 200);
+    }
+
+    #[test]
+    fn remaining_alone_does_not_revive_an_ended_hold() {
+        let mut ru = unit();
+        write(&mut ru, ru::SETPOINT_OVERRIDE.addr, &[230, 90]).unwrap();
+        ru.advance(90);
+        assert_eq!(ru.image().setpoint_effective, 200);
+        let before = ru.image();
+        // The old hold value is still stored, but there is nothing to extend.
+        assert_eq!(exception(write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[3600])), Exception::IllegalDataValue);
+        assert_eq!(ru.image(), before, "a rejected write changes nothing");
+        // 0 with no hold active is a no-op, not an error.
+        write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
+        assert_eq!(ru.image(), before);
+    }
+
+    #[test]
+    fn mode_hold_is_reserved() {
+        let mut ru = unit();
+        assert_eq!(exception(write(&mut ru, ru::MODE.addr, &[2])), Exception::IllegalDataValue);
+        write(&mut ru, ru::MODE.addr, &[0]).unwrap();
+        assert_eq!(ru.image().mode, 0);
     }
 
     #[test]
