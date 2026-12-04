@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-node"
-description = "heatbus device models shared by firmware and simulators: the room unit's register bank. no_std, no I/O."
+description = "heatbus device models shared by firmware and simulators: the room unit's register bank, the coordinator's room-unit poller. no_std, no I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

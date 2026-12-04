@@ -6,8 +6,11 @@
 //! - [`room_unit::RoomUnit`]: the room unit's register block (§5.6) and its
 //!   semantics: setpoint policy and holds, versions, `change_counter`,
 //!   calibration, error state.
+//! - [`poll::RoomUnitPoller`]: the coordinator's side of a room-unit port:
+//!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters.
 #![cfg_attr(not(test), no_std)]
 
+pub mod poll;
 pub mod room_unit;
 
 /// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as

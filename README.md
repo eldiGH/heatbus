@@ -39,7 +39,8 @@ crates/
   protocol/           Modbus RTU: CRC, framing by length, PDUs, slave dispatch, master codec, path addressing
   control/            setpoint policy, schedule and local time, hysteresis, TPI, failsafe ladder,
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
-  node/               the room unit's register bank and behaviour, shared by firmware and simulator
+  node/               the room unit's register bank and behaviour, shared by firmware and simulator;
+                      the coordinator's poller for a room-unit port
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port

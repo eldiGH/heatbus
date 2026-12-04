@@ -29,7 +29,8 @@ heatbus/
 │   ├── protocol/            # heatbus-protocol — no_std, no I/O: CRC, RTU framing, PDUs, slave dispatch, master codec, path encoding, units
 │   ├── control/             # heatbus-control — no_std pure functions: setpoint policy/override, schedule + local time/DST, hysteresis, TPI,
 │   │                        #   failsafe ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
-│   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim
+│   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim;
+│                            #   the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters)
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   └── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
@@ -101,5 +102,11 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 The owner decided the earlier items on 04.12.2026, and the design document records them (§5.4, §5.6, §5.7, §13.11). Still open:
 
 - **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
+- **Room-unit port polling rates (§4.5, §12.4 against §5.4).** §4.5's rate table reads a room unit's full block every second, and §12.4's `mirror` task says "10 s cold". §5.4 and the decision log say hot block every second, full block on a `change_counter` move or every 30 s. `heatbus-node::poll` follows §5.4.
+- **Polling details (`heatbus-node::poll`, provisional):**
+  - a failed request is sent once more at once;
+  - the coordinator waits 100 ms for the first byte of a reply;
+  - a cycle is a failed poll if any of its reads fails after the retry, including a full read after a good hot read;
+  - a device that answers but is incompatible (another `protocol_version` or `device_type`) is not stale, because the link works. Its mirror is dropped, and it is reported once.
 
 When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.

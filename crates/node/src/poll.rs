@@ -1,0 +1,723 @@
+//! The coordinator's side of a room-unit port (§5.4, §4.6, §12.4): what to
+//! read each second, the mirror of the room unit's block, and the health of
+//! the link. `no_std`, no I/O: the platform sends the requests this model
+//! encodes and hands back each reply, or the reason there was none.
+//!
+//! Each cycle, once a second:
+//! - read the hot block (`0x0070–0x0075`: one 6-register read);
+//! - if `change_counter` differs from the last full read, read the full block
+//!   (125 registers) in the same cycle;
+//! - read the full block instead of the hot one when there is no mirror yet,
+//!   after the device was stale, and when the last full read is 30 s old.
+//!
+//! A failed request is sent once more at once ([`RETRIES`]). A cycle whose
+//! read still fails is a failed poll. Three failed polls in a row make the
+//! device stale; 30 min of staleness removes it (§4.6). Polling goes on in
+//! both states, so a device that comes back is found by its next full read.
+//!
+//! The mirror is used only once a full read shows a room unit speaking this
+//! `protocol_version` (§5.2).
+//!
+//! # Platform contract
+//!
+//! - Call [`RoomUnitPoller::request`] whenever the port is idle and
+//!   [`RoomUnitPoller::due_ms`] has come; send the bytes it encodes.
+//! - Collect the reply with a [`Receiver`](heatbus_protocol::rtu::Receiver)
+//!   in `Response` direction. Give up with [`Failure::Timeout`] when no byte
+//!   has arrived [`REPLY_TIMEOUT_MS`] after the request's last byte.
+//! - Hand the outcome to [`RoomUnitPoller::reply`].
+//! - Keep the line silent for t3.5 before every request. After a damaged
+//!   reply, wait until the line is quiet before the retry, as the slave side
+//!   does to resynchronise.
+
+use heatbus_protocol::master::{self, MasterError};
+use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
+use heatbus_registers::enums::DeviceType;
+use heatbus_registers::{PROTOCOL_VERSION, room_unit as ru};
+
+/// One poll cycle.
+pub const CYCLE_MS: u64 = 1_000;
+/// The full block is read at least this often (§5.4).
+pub const FULL_EVERY_MS: u64 = 30_000;
+/// Extra attempts of a failed request within its cycle. Provisional: the
+/// design asks for retries and a retry counter (§12.4, §13.8), not a number.
+pub const RETRIES: u8 = 1;
+/// Failed polls in a row that make a device stale (§4.6).
+pub const STALE_AFTER: u8 = 3;
+/// Staleness after which the device is removed (§4.6).
+pub const REMOVE_AFTER_MS: u64 = 30 * 60 * 1_000;
+/// How long the platform waits for the first byte of a reply, from the end of
+/// the request. Provisional: a room unit answers after ~7 ms (§16, B1), so
+/// this leaves room for a slow child without making a retry expensive.
+pub const REPLY_TIMEOUT_MS: u64 = 100;
+
+const LEN: usize = ru::LEN as usize;
+const CHANGE_COUNTER: usize = (ru::CHANGE_COUNTER.addr - ru::BASE) as usize;
+
+/// What a request reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Read {
+    /// The hot block, 6 registers.
+    Hot,
+    /// The whole device block, 125 registers.
+    Full,
+}
+
+impl Read {
+    /// First register and count.
+    pub const fn span(self) -> (u16, u16) {
+        match self {
+            Read::Hot => (ru::RANGE_HOT.first, ru::RANGE_HOT.len()),
+            Read::Full => (ru::BASE, ru::LEN),
+        }
+    }
+}
+
+/// Why a request got no usable frame back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Failure {
+    /// Nothing arrived within [`REPLY_TIMEOUT_MS`].
+    Timeout,
+    /// A reply arrived damaged.
+    Frame(FrameError),
+}
+
+/// A change in the device's state, to log and to publish (§13.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Event {
+    /// The first good full read, or the first since the device was stale or
+    /// removed.
+    Online,
+    /// [`STALE_AFTER`] polls in a row failed. The mirror keeps its last
+    /// values, and its age keeps growing.
+    Stale,
+    /// Stale for [`REMOVE_AFTER_MS`]: the mirror is dropped.
+    Removed,
+    /// The device answers but is not a room unit speaking this
+    /// `protocol_version`. The mirror is dropped and its data not used.
+    Incompatible { protocol_version: u16, device_type: u16 },
+}
+
+/// Link health (§13.8: the error rate and its trend are the diagnostic).
+/// All counts wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Counters {
+    /// Cycles started.
+    pub polls: u32,
+    /// Polls whose read failed after its retries.
+    pub failed_polls: u32,
+    /// Requests sent again after a failure.
+    pub retries: u32,
+    /// Good hot reads.
+    pub hot_reads: u32,
+    /// Good full reads.
+    pub full_reads: u32,
+    /// No reply at all.
+    pub timeouts: u32,
+    /// A reply with a bad CRC.
+    pub crc_errors: u32,
+    /// A reply cut short, or too long.
+    pub malformed: u32,
+    /// An exception reply.
+    pub exceptions: u32,
+    /// A reply that does not answer the request: another unit id, function
+    /// code or length.
+    pub mismatches: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Until the next cycle.
+    Wait,
+    /// A request is due now: the follow-up full read, or a retry.
+    Send(Read),
+    /// Waiting for the reply to this request.
+    Sent(Read),
+}
+
+/// One room unit on one port, as the coordinator sees it.
+pub struct RoomUnitPoller {
+    unit: u8,
+    image: [u16; LEN],
+    /// `image` holds a compatible device's block.
+    have_image: bool,
+    /// `change_counter` at the last good full read.
+    seen_counter: u16,
+    /// Start of the cycle of the last good full read.
+    last_full_ms: u64,
+    cycle_start_ms: u64,
+    last_ok_ms: u64,
+    next_cycle_ms: u64,
+    step: Step,
+    attempt: u8,
+    failed_in_row: u8,
+    stale_since_ms: Option<u64>,
+    /// Reported online and not removed since.
+    online: bool,
+    /// The last full read identified a compatible device (or none was made).
+    compatible: bool,
+    counters: Counters,
+}
+
+impl RoomUnitPoller {
+    /// Poll the room unit at `unit` (1 by default; the id hardly matters on a
+    /// point-to-point link, §5.2). The first request is due at once.
+    pub const fn new(unit: u8) -> RoomUnitPoller {
+        RoomUnitPoller {
+            unit,
+            image: [0; LEN],
+            have_image: false,
+            seen_counter: 0,
+            last_full_ms: 0,
+            cycle_start_ms: 0,
+            last_ok_ms: 0,
+            next_cycle_ms: 0,
+            step: Step::Wait,
+            attempt: 0,
+            failed_in_row: 0,
+            stale_since_ms: None,
+            online: false,
+            compatible: true,
+            counters: Counters {
+                polls: 0,
+                failed_polls: 0,
+                retries: 0,
+                hot_reads: 0,
+                full_reads: 0,
+                timeouts: 0,
+                crc_errors: 0,
+                malformed: 0,
+                exceptions: 0,
+                mismatches: 0,
+            },
+        }
+    }
+
+    /// When the next request is due, in the platform's milliseconds.
+    /// `u64::MAX` while a reply is awaited.
+    pub fn due_ms(&self) -> u64 {
+        match self.step {
+            Step::Wait => self.next_cycle_ms,
+            Step::Send(_) => 0,
+            Step::Sent(_) => u64::MAX,
+        }
+    }
+
+    /// The request to send now, if one is due: encoded into `out`. Returns
+    /// what it reads and its length.
+    pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Read, usize)> {
+        let read = match self.step {
+            Step::Sent(_) => return None,
+            Step::Send(read) => read,
+            Step::Wait if now_ms < self.next_cycle_ms => return None,
+            Step::Wait => {
+                // Keep a steady 1 s rhythm; after a stall, restart it from now.
+                self.next_cycle_ms = if now_ms - self.next_cycle_ms < CYCLE_MS {
+                    self.next_cycle_ms + CYCLE_MS
+                } else {
+                    now_ms + CYCLE_MS
+                };
+                self.cycle_start_ms = now_ms;
+                bump(&mut self.counters.polls);
+                self.attempt = 0;
+                if self.full_due(now_ms) { Read::Full } else { Read::Hot }
+            }
+        };
+        self.step = Step::Sent(read);
+        let (start, count) = read.span();
+        Some((read, master::read_holding(self.unit, start, count, out)))
+    }
+
+    /// The outcome of the request just sent.
+    pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
+        let Step::Sent(read) = self.step else { return None };
+        let (start, count) = read.span();
+        let words = match outcome {
+            Ok(adu) => master::read_response(adu, self.unit, count),
+            Err(failure) => {
+                let c = &mut self.counters;
+                bump(match failure {
+                    Failure::Timeout => &mut c.timeouts,
+                    Failure::Frame(FrameError::Crc) => &mut c.crc_errors,
+                    Failure::Frame(FrameError::Truncated | FrameError::Overflow) => &mut c.malformed,
+                });
+                return self.failed(read, now_ms);
+            }
+        };
+        let words = match words {
+            Ok(words) => words,
+            Err(e) => {
+                let c = &mut self.counters;
+                bump(match e {
+                    MasterError::Exception(_) => &mut c.exceptions,
+                    MasterError::WrongUnit(_) | MasterError::WrongFunction(_) | MasterError::Mismatch => {
+                        &mut c.mismatches
+                    }
+                });
+                return self.failed(read, now_ms);
+            }
+        };
+
+        self.failed_in_row = 0;
+        match read {
+            Read::Hot => {
+                bump(&mut self.counters.hot_reads);
+                self.last_ok_ms = now_ms;
+                for (i, w) in words.iter().enumerate() {
+                    let addr = start + i as u16;
+                    self.image[(addr - ru::BASE) as usize] = w;
+                    // Keep the original register in step with its copy.
+                    if let Some(orig) = ru::BLOCK.at(addr).and_then(|r| r.alias_of).and_then(|n| ru::BLOCK.by_name(n)) {
+                        self.image[(orig.addr - ru::BASE) as usize] = w;
+                    }
+                }
+                self.step = if self.image[CHANGE_COUNTER] != self.seen_counter {
+                    self.attempt = 0;
+                    Step::Send(Read::Full)
+                } else {
+                    Step::Wait
+                };
+                None
+            }
+            Read::Full => {
+                self.step = Step::Wait;
+                let (pv, ty) = (words.get(0).unwrap_or(0), words.get(1).unwrap_or(0));
+                if pv != PROTOCOL_VERSION || ty != DeviceType::RoomUnit.raw() {
+                    // The link works; the device is the problem.
+                    self.have_image = false;
+                    self.online = false;
+                    self.stale_since_ms = None;
+                    let first = self.compatible;
+                    self.compatible = false;
+                    return first.then_some(Event::Incompatible { protocol_version: pv, device_type: ty });
+                }
+                bump(&mut self.counters.full_reads);
+                words.copy_to(&mut self.image);
+                self.have_image = true;
+                self.compatible = true;
+                self.seen_counter = self.image[CHANGE_COUNTER];
+                self.last_full_ms = self.cycle_start_ms;
+                self.last_ok_ms = now_ms;
+                let event = (!self.online || self.stale_since_ms.is_some()).then_some(Event::Online);
+                self.online = true;
+                self.stale_since_ms = None;
+                event
+            }
+        }
+    }
+
+    /// The mirrored block, register `BASE + i` at index `i`; `None` before
+    /// the first good full read and after removal. Check [`Self::is_stale`]
+    /// and [`Self::age_ms`] before trusting it.
+    pub fn mirror(&self) -> Option<&[u16; LEN]> {
+        self.have_image.then_some(&self.image)
+    }
+
+    /// One mirrored register, if there is a mirror.
+    pub fn word(&self, addr: u16) -> Option<u16> {
+        self.mirror().and_then(|m| m.get(addr.checked_sub(ru::BASE)? as usize).copied())
+    }
+
+    /// Time since the device last answered a read (§4.5: the age travels
+    /// with the data). Measurements outside the hot block can be up to
+    /// [`FULL_EVERY_MS`] older.
+    pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
+        self.have_image.then(|| now_ms.saturating_sub(self.last_ok_ms))
+    }
+
+    pub fn is_stale(&self) -> bool {
+        self.stale_since_ms.is_some()
+    }
+
+    pub fn counters(&self) -> &Counters {
+        &self.counters
+    }
+
+    fn full_due(&self, now_ms: u64) -> bool {
+        !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
+    }
+
+    fn failed(&mut self, read: Read, now_ms: u64) -> Option<Event> {
+        if self.attempt < RETRIES {
+            self.attempt += 1;
+            bump(&mut self.counters.retries);
+            self.step = Step::Send(read);
+            return None;
+        }
+        self.step = Step::Wait;
+        bump(&mut self.counters.failed_polls);
+        self.failed_in_row = self.failed_in_row.saturating_add(1);
+        match self.stale_since_ms {
+            None if self.online && self.failed_in_row >= STALE_AFTER => {
+                self.stale_since_ms = Some(now_ms);
+                Some(Event::Stale)
+            }
+            Some(since) if now_ms - since >= REMOVE_AFTER_MS => {
+                self.stale_since_ms = None;
+                self.online = false;
+                self.have_image = false;
+                Some(Event::Removed)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn bump(c: &mut u32) {
+    *c = c.wrapping_add(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room_unit::{Config, Persistent, Readings, RoomUnit};
+    use heatbus_protocol::Exception;
+    use heatbus_protocol::rtu::{Direction, Receiver};
+    use heatbus_protocol::slave::{self, RegisterBank};
+    use heatbus_protocol::units::DeciCelsius;
+    use heatbus_registers::enums::Command;
+
+    const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
+
+    /// What happens to the next request on the wire.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Line {
+        Good,
+        Drop,
+        /// Lose the replies to full reads only.
+        DropFull,
+        Corrupt,
+    }
+
+    /// A poller and a device on a simulated line, in simulated time.
+    struct Bench<B: RegisterBank> {
+        poller: RoomUnitPoller,
+        device: B,
+        tick: fn(&mut B, u32),
+        now: u64,
+        line: Line,
+        /// Every request sent, with the time it went out.
+        log: std::vec::Vec<(u64, Read)>,
+        events: std::vec::Vec<(u64, Event)>,
+    }
+
+    fn bench() -> Bench<RoomUnit> {
+        let mut ru = RoomUnit::new(CFG, Persistent::DEFAULT);
+        ru.update_readings(Readings { temp_air: Some(2137), humidity: Some(4550), ..Readings::default() });
+        Bench::new(ru, |ru, s| ru.advance(s))
+    }
+
+    impl<B: RegisterBank> Bench<B> {
+        fn new(device: B, tick: fn(&mut B, u32)) -> Bench<B> {
+            Bench {
+                poller: RoomUnitPoller::new(1),
+                device,
+                tick,
+                now: 0,
+                line: Line::Good,
+                log: vec![],
+                events: vec![],
+            }
+        }
+
+        /// Move the clock, ticking the device on whole seconds.
+        fn advance_to(&mut self, t: u64) {
+            if t / 1000 > self.now / 1000 {
+                (self.tick)(&mut self.device, (t / 1000) as u32);
+            }
+            self.now = self.now.max(t);
+        }
+
+        /// Serve every due request until `until` (ms).
+        fn run_until(&mut self, until: u64) {
+            loop {
+                let due = self.poller.due_ms().max(self.now);
+                if due > until {
+                    self.advance_to(until);
+                    return;
+                }
+                self.advance_to(due);
+                let mut req = [0u8; MAX_ADU];
+                let (read, n) = self.poller.request(self.now, &mut req).expect("a request is due");
+                self.log.push((self.now, read));
+                self.now += bytes_ms(n);
+
+                let mut rx = Receiver::new(Direction::Request);
+                let adu = frame(&mut rx, &req[..n]).unwrap();
+                let mut out = [0u8; MAX_ADU];
+                let served = slave::serve(1, adu, &mut self.device, &mut out);
+                let mut reply = out[..served.reply.unwrap()].to_vec();
+
+                let mut rx = Receiver::new(Direction::Response);
+                let lost = match self.line {
+                    Line::Drop => true,
+                    Line::DropFull => read == Read::Full,
+                    Line::Good | Line::Corrupt => false,
+                };
+                let event = match self.line {
+                    _ if lost => {
+                        self.now += REPLY_TIMEOUT_MS;
+                        self.poller.reply(self.now, Err(Failure::Timeout))
+                    }
+                    line => {
+                        if line == Line::Corrupt {
+                            reply[3] ^= 0x10;
+                        }
+                        self.now += 7 + bytes_ms(reply.len());
+                        let frame = frame(&mut rx, &reply).map_err(Failure::Frame);
+                        self.poller.reply(self.now, frame)
+                    }
+                };
+                if let Some(e) = event {
+                    self.events.push((self.now, e));
+                }
+            }
+        }
+
+        fn reads(&self, from: u64) -> std::vec::Vec<Read> {
+            self.log.iter().filter(|(t, _)| *t >= from).map(|&(_, r)| r).collect()
+        }
+
+        fn events(&self) -> std::vec::Vec<Event> {
+            self.events.iter().map(|&(_, e)| e).collect()
+        }
+    }
+
+    impl Bench<RoomUnit> {
+        /// The mirror equals the device's block, except `uptime`, which only
+        /// the full read carries.
+        fn assert_mirror_current(&self) {
+            let mut block = [0u16; LEN];
+            self.device.read(ru::BASE, &mut block).unwrap();
+            let mut mirror = *self.poller.mirror().expect("a mirror");
+            let uptime = (ru::UPTIME.addr - ru::BASE) as usize;
+            mirror[uptime..uptime + 2].copy_from_slice(&block[uptime..uptime + 2]);
+            assert_eq!(mirror, block);
+        }
+    }
+
+    /// Feed a whole frame; it must end, by length, at its last byte.
+    fn frame<'a>(rx: &'a mut Receiver, bytes: &[u8]) -> Result<Adu<'a>, FrameError> {
+        let (last, rest) = bytes.split_last().unwrap();
+        for &b in rest {
+            assert!(rx.push(b).is_none(), "frame ended early");
+        }
+        rx.push(*last).expect("frame did not end at its last byte")
+    }
+
+    /// Time on the wire at 9600 8N1.
+    fn bytes_ms(n: usize) -> u64 {
+        (n as u64 * 1042).div_ceil(1000)
+    }
+
+    #[test]
+    fn first_contact_reads_the_full_block_then_the_hot_block() {
+        let mut b = bench();
+        b.run_until(3_500);
+        assert_eq!(b.reads(0), [Read::Full, Read::Hot, Read::Hot, Read::Hot]);
+        assert_eq!(b.events(), [Event::Online]);
+        b.assert_mirror_current();
+        assert_eq!(b.poller.counters().polls, 4);
+        assert!(!b.poller.is_stale());
+    }
+
+    #[test]
+    fn a_knob_turn_brings_the_full_block_in_the_same_cycle() {
+        let mut b = bench();
+        b.run_until(2_500);
+        b.device.apply_local(DeciCelsius(230));
+        b.run_until(3_500);
+        // The cycle at 3 s: the hot read sees change_counter move, then the full read.
+        assert_eq!(b.reads(2_600), [Read::Hot, Read::Full]);
+        b.assert_mirror_current();
+        assert_eq!(b.poller.word(ru::SETPOINT_EFFECTIVE.addr), Some(230));
+        // Nothing changes after that: hot reads only.
+        b.run_until(6_500);
+        assert_eq!(b.reads(3_600), [Read::Hot; 3]);
+    }
+
+    #[test]
+    fn a_small_change_comes_with_the_hot_block_alone() {
+        let mut b = bench();
+        b.run_until(1_500);
+        // 0.02 °C: below the deadband, so change_counter stays.
+        b.device.update_readings(Readings { temp_air: Some(2139), humidity: Some(4550), ..Readings::default() });
+        b.run_until(2_500);
+        assert_eq!(b.reads(1_600), [Read::Hot]);
+        // The copy and the original both carry the new value.
+        assert_eq!(b.poller.word(ru::HOT_TEMP_AIR.addr), Some(2139));
+        assert_eq!(b.poller.word(ru::TEMP_AIR.addr), Some(2139));
+    }
+
+    #[test]
+    fn the_full_block_is_read_every_30_s() {
+        let mut b = bench();
+        b.run_until(61_500);
+        let full: std::vec::Vec<u64> = b.log.iter().filter(|(_, r)| *r == Read::Full).map(|&(t, _)| t).collect();
+        assert_eq!(full, [0, 30_000, 60_000]);
+        // The 30 s read replaces that cycle's hot read: one request per cycle.
+        assert_eq!(b.log.len(), 62);
+        b.assert_mirror_current();
+    }
+
+    #[test]
+    fn one_lost_reply_is_retried_at_once() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.line = Line::Drop;
+        b.run_until(2_050);
+        b.line = Line::Good;
+        b.run_until(2_500);
+        assert_eq!(b.reads(1_600), [Read::Hot, Read::Hot]);
+        let c = b.poller.counters();
+        assert_eq!((c.timeouts, c.retries, c.failed_polls), (1, 1, 0));
+        assert_eq!(b.events(), [Event::Online]);
+    }
+
+    #[test]
+    fn a_corrupt_reply_is_counted_and_retried() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.line = Line::Corrupt;
+        b.run_until(2_020);
+        b.line = Line::Good;
+        b.run_until(2_500);
+        let c = b.poller.counters();
+        assert_eq!((c.crc_errors, c.retries, c.failed_polls, c.hot_reads), (1, 1, 0, 2));
+    }
+
+    #[test]
+    fn three_failed_polls_make_the_device_stale_and_a_full_read_brings_it_back() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.line = Line::Drop;
+        b.run_until(4_500);
+        // Three cycles, two attempts each.
+        assert_eq!(b.reads(1_600), [Read::Hot; 6]);
+        assert_eq!(b.events(), [Event::Online, Event::Stale]);
+        assert!(b.poller.is_stale());
+        // The mirror stays, ageing: last good read at ~1 s.
+        assert!(b.poller.mirror().is_some());
+        assert!(b.poller.age_ms(b.now).unwrap() >= 3_400);
+
+        // Meanwhile the knob was turned. The first poll after the link heals is a full read.
+        b.device.apply_local(DeciCelsius(225));
+        b.line = Line::Good;
+        b.run_until(5_500);
+        assert_eq!(b.reads(4_600), [Read::Full]);
+        assert_eq!(b.events(), [Event::Online, Event::Stale, Event::Online]);
+        assert!(!b.poller.is_stale());
+        b.assert_mirror_current();
+        assert_eq!(b.poller.counters().failed_polls, 3);
+    }
+
+    #[test]
+    fn a_device_stale_for_30_min_is_removed_and_found_again() {
+        let mut b = bench();
+        b.run_until(500);
+        b.line = Line::Drop;
+        b.run_until(3_500 + REMOVE_AFTER_MS);
+        assert_eq!(b.events(), [Event::Online, Event::Stale, Event::Removed]);
+        let (stale_at, removed_at) = (b.events[1].0, b.events[2].0);
+        assert!(removed_at - stale_at >= REMOVE_AFTER_MS && removed_at - stale_at < REMOVE_AFTER_MS + CYCLE_MS);
+        assert_eq!(b.poller.mirror(), None);
+        assert_eq!(b.poller.age_ms(b.now), None);
+        // Still polled, with full reads, without further events.
+        b.run_until(b.now + 10_000);
+        assert_eq!(b.events.len(), 3);
+        assert!(b.reads(b.now - 9_000).iter().all(|r| *r == Read::Full));
+
+        b.line = Line::Good;
+        b.run_until(b.now + 1_000);
+        assert_eq!(b.events().last(), Some(&Event::Online));
+        b.assert_mirror_current();
+    }
+
+    #[test]
+    fn a_failed_full_read_is_tried_again_next_cycle() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.device.apply_local(DeciCelsius(230));
+        // The hot read gets through; both attempts of the full read are lost.
+        b.line = Line::DropFull;
+        b.run_until(2_500);
+        b.line = Line::Good;
+        b.run_until(3_500);
+        assert_eq!(b.reads(1_600), [Read::Hot, Read::Full, Read::Full, Read::Hot, Read::Full]);
+        b.assert_mirror_current();
+        assert_eq!(b.poller.counters().failed_polls, 1);
+    }
+
+    /// A device that answers with a fixed block.
+    struct Fixed([u16; LEN]);
+
+    impl RegisterBank for Fixed {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            let s = start as usize;
+            out.copy_from_slice(self.0.get(s..s + out.len()).ok_or(Exception::IllegalDataAddress)?);
+            Ok(())
+        }
+        fn write(&mut self, _: u16, _: &[u16]) -> Result<(), Exception> {
+            Err(Exception::IllegalFunction)
+        }
+    }
+
+    #[test]
+    fn an_incompatible_device_is_reported_once_and_not_mirrored() {
+        let mut block = [0u16; LEN];
+        block[0] = PROTOCOL_VERSION + 1;
+        block[1] = DeviceType::RoomUnit.raw();
+        let mut b = Bench::new(Fixed(block), |_, _| {});
+        b.run_until(3_500);
+        assert_eq!(
+            b.events(),
+            [Event::Incompatible { protocol_version: PROTOCOL_VERSION + 1, device_type: DeviceType::RoomUnit.raw() }]
+        );
+        assert_eq!(b.poller.mirror(), None);
+        // It keeps being read in full, in case it is replaced or updated.
+        assert_eq!(b.reads(0), [Read::Full; 4]);
+        assert_eq!(b.poller.counters().failed_polls, 0, "the link itself is fine");
+
+        // Updated to a compatible map: online.
+        b.device.0[0] = PROTOCOL_VERSION;
+        b.run_until(4_500);
+        assert_eq!(b.events().last(), Some(&Event::Online));
+        assert!(b.poller.mirror().is_some());
+    }
+
+    #[test]
+    fn a_coordinator_on_a_room_unit_port_is_incompatible() {
+        let mut block = [0u16; LEN];
+        block[0] = PROTOCOL_VERSION;
+        block[1] = DeviceType::Coordinator.raw();
+        let mut b = Bench::new(Fixed(block), |_, _| {});
+        b.run_until(500);
+        assert_eq!(
+            b.events(),
+            [Event::Incompatible { protocol_version: PROTOCOL_VERSION, device_type: DeviceType::Coordinator.raw() }]
+        );
+    }
+
+    #[test]
+    fn exception_replies_are_counted_as_failures() {
+        // A device whose block is shorter than a room unit's: the full read gets exception 02.
+        struct Short;
+        impl RegisterBank for Short {
+            fn read(&self, _: u16, _: &mut [u16]) -> Result<(), Exception> {
+                Err(Exception::IllegalDataAddress)
+            }
+            fn write(&mut self, _: u16, _: &[u16]) -> Result<(), Exception> {
+                Err(Exception::IllegalFunction)
+            }
+        }
+        let mut b = Bench::new(Short, |_, _| {});
+        b.run_until(2_500);
+        let c = b.poller.counters();
+        assert_eq!((c.exceptions, c.retries, c.failed_polls, c.full_reads), (6, 3, 3, 0));
+        assert!(b.events().is_empty(), "never online, so never stale");
+    }
+}
