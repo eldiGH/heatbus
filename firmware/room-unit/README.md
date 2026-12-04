@@ -13,7 +13,7 @@ What it does not do yet:
 
 - no sensors: measurements read "not available", except `temp_mcu` (the chip's own sensor, accurate only to a few °C);
 - no NVM: values written over the bus last until reset;
-- no display or knob.
+- no display or encoder. A bench knob stands in for the encoder: a push button from GP15 to GND raises the setpoint by 0.5 °C per press (see Wiring).
 
 ## Wiring
 
@@ -26,6 +26,9 @@ These are the bench defaults; the room unit's board will decide the real pins. U
 | GP10 (14) | direction, high = transmit | RSE (DE and /RE tied together) |
 | 3V3 OUT (36) | 3.3 V | VCC |
 | GND (13) | ground | GND |
+| GP15 (20) | bench knob | a push button to GND (18), optional |
+
+The bench knob raises the setpoint by 0.5 °C per press, as a turn of the encoder would, and wraps from `setpoint_max` back to `setpoint_min`. It is debounced, so a jumper wire touched to GND also works. Bench step 3 uses it to move `change_counter` (`firmware/coordinator/README.md`).
 
 The 4777's pin labels were not checked against the board: match them by function. Its SP3485 is a 3.3 V part, so do not power it from VBUS or VSYS.
 
@@ -120,7 +123,7 @@ $M poll                                                  # as the coordinator wi
 
 ## B1: timing on the logic analyser
 
-Put channels on GP8 (TX), GP9 (RX) and GP10 (RSE), with a UART decoder at 9600 8N1 on TX and RX. Poll with `mbpoll $P -r 0 -c 125`. Check:
+Put channels on GP8 (TX), GP9 (RX) and GP10 (RSE), with a UART decoder at 9600 8N1 on TX and RX. Poll with `mbpoll $P -r 0 -c 125`. `tools/bench/b1_timing.py` measures all of the following from a sigrok VCD export with channels named TX, RX and RSE. Check:
 
 - **Gap before the reply ≥ t3.5 (3.65 ms):** time from the stop bit of the request's last byte on RX to RSE going high. The firmware waits t3.5 after the bytes reach it. They reach it up to 32 bit-times (3.3 ms) after the stop bit, so expect about 4–8 ms.
 - **The driver covers the whole reply:** RSE rises before the first start bit on TX, and falls after the last stop bit. It should fall within about 0.2 ms of that stop bit: the firmware polls the UART's BUSY flag every 1/8 character.

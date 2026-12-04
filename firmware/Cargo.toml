@@ -2,7 +2,7 @@
 # The no_std crates in ../crates are shared with the host workspace.
 [workspace]
 resolver = "3"
-members = ["room-unit"]
+members = ["room-unit", "coordinator"]
 
 [workspace.package]
 version = "0.1.0"

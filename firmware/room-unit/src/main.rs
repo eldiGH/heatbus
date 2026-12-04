@@ -15,30 +15,39 @@
 //! | GP8  | UART1 TX  | DI          |
 //! | GP9  | UART1 RX  | RO          |
 //! | GP10 | direction | RSE (DE and /RE; high = transmit) |
+//! | GP15 | bench knob | a push button to GND: +0.5 °C per press |
 //! | GP25 | LED       | toggles on every reply |
+//!
+//! The bench knob stands in for the encoder until step 2: each press raises
+//! the setpoint by 0.5 °C, as a turn of the knob would, and wraps from
+//! `setpoint_max` back to `setpoint_min`. It lets a coordinator on the bench
+//! see `change_counter` move.
 
 #![no_std]
 #![no_main]
 
 use core::task::Poll;
-use defmt::{debug, info, warn};
+use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 
 use embassy_futures::poll_once;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_rp::adc::{self, Adc, Channel};
-use embassy_rp::gpio::{Level, Output};
+use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::peripherals::UART1;
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
 use embassy_rp::{bind_interrupts, pac};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_io_async::{Read, Write};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver, timing};
 use heatbus_protocol::slave::serve;
-use heatbus_registers::DEFAULT_UNIT_ID;
+use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
+use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -78,9 +87,14 @@ const RESYNC: Duration = Duration::from_millis(50);
 const TICK: Duration = Duration::from_secs(1);
 /// Reset if the main loop stops for this long.
 const WATCHDOG: Duration = Duration::from_secs(3);
+/// One press of the bench knob: 0.5 °C.
+const KNOB_STEP: i16 = 5;
+
+/// A press of the bench knob, for the main loop.
+static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     info!(
         "heatbus room unit {=str}, Modbus RTU unit {=u8} at {=u32} 8N1",
@@ -115,6 +129,7 @@ async fn main(_spawner: Spawner) {
     port.discard_input();
 
     let mut led = Output::new(p.PIN_25, Level::Low);
+    spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
 
@@ -127,8 +142,8 @@ async fn main(_spawner: Spawner) {
 
     loop {
         let deadline = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
-        match select(port.uart.read(&mut buf), Timer::at(deadline)).await {
-            Either::First(Ok(n)) => {
+        match select3(port.uart.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
+            Either3::First(Ok(n)) => {
                 last_rx = Instant::now();
                 for &byte in &buf[..n] {
                     let reply = match rx.push(byte) {
@@ -143,14 +158,25 @@ async fn main(_spawner: Spawner) {
                     after_reply(&mut unit).await;
                 }
             }
-            Either::First(Err(e)) => {
+            Either3::First(Err(e)) => {
                 // Framing, break, parity or overrun: line noise, a wrong baud
                 // rate, or swapped A/B. Drop the frame in progress.
                 warn!("UART error: {}", e);
                 unit.bus_error();
                 rx.clear();
             }
-            Either::Second(()) => {
+            Either3::Third(()) => {
+                let img = unit.image();
+                let up = img.setpoint_effective + KNOB_STEP;
+                let next = if up > img.setpoint_max { img.setpoint_min } else { up };
+                let applied = unit.apply_local(DeciCelsius(next));
+                info!(
+                    "bench knob: {} ({=str})",
+                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(applied.value.0 as u16 as u32)),
+                    if applied.hold { "hold" } else { "baseline" }
+                );
+            }
+            Either3::Second(()) => {
                 let now = Instant::now();
                 if rx.in_frame() && now >= last_rx + RESYNC {
                     // Silence closes a frame of unknown length or drops a truncated one.
@@ -171,6 +197,21 @@ async fn main(_spawner: Spawner) {
                 }
             }
         }
+    }
+}
+
+/// The bench knob: a push button from GP15 to GND. Debounced; one signal
+/// per press.
+#[embassy_executor::task]
+async fn bench_knob(mut pin: Input<'static>) {
+    loop {
+        pin.wait_for_falling_edge().await;
+        Timer::after_millis(30).await;
+        if pin.is_low() {
+            KNOB.signal(());
+            pin.wait_for_high().await;
+        }
+        Timer::after_millis(30).await;
     }
 }
 

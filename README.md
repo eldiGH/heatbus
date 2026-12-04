@@ -23,8 +23,8 @@ Early: on the bench, nothing installed yet.
 
   All of these have host tests.
 - **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
+- **Step 3, written, waiting for the bench:** coordinator firmware that polls a room unit over RS-485 from a PIO UART. It builds, but has not run on hardware yet. The bench plan and the logic-analyser checks are in [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Next:**
-  - the coordinator as bus master, polling a room unit;
   - sensors, the display and the knob on the room unit;
   - actuator outputs and the hardware failsafe.
 
@@ -47,8 +47,10 @@ tools/
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
   modbus-cli/         a Modbus master: registers by name, and the coordinator's poll loop
+  bench/              bench scripts: B1 timing from a logic-analyser capture
 firmware/
   room-unit/          RP2350 room unit firmware
+  coordinator/        RP2350 coordinator firmware (so far: polls one room unit)
 ```
 
 The `crates/*` libraries are `no_std`, contain no I/O, and are tested on the host. There are two Cargo workspaces:
@@ -94,8 +96,13 @@ cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll                        # e
 ```sh
 cd firmware
 cargo build --release
-cargo run --release -p heatbus-room-unit   # flash over a debug probe (probe-rs) and stream the defmt log
+cargo run --release -p heatbus-room-unit     # flash over a debug probe (probe-rs) and stream the defmt log
+cargo run --release -p heatbus-coordinator   # the same for the coordinator
 ```
+
+With two probes attached, choose one with `PROBE_RS_PROBE=VID:PID:serial` (see `probe-rs list`).
+
+`tools/bench/b1_timing.py` checks Modbus RTU timing in a sigrok VCD capture, on the slave side, the master side, or both. `python3 tools/bench/test_b1_timing.py` tests it against synthetic captures.
 
 ## Wire conventions
 

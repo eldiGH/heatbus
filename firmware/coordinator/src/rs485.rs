@@ -1,0 +1,220 @@
+//! One RS-485 line on PIO: a state machine transmits, another receives, and
+//! a GPIO switches the transceiver's direction (DE and /RE tied together,
+//! high = transmit).
+//!
+//! The PIO programs are embassy-rp's 8N1 UART programs
+//! (`embassy_rp::pio_programs::uart`). They are copied here because the line
+//! needs their state machines: the transmitter's stall flag tells when the
+//! last bit has left, and the receiver is stopped while the transceiver
+//! transmits, then restarted clean.
+
+use embassy_futures::select::{Either, select};
+use embassy_rp::Peri;
+use embassy_rp::clocks::clk_sys_freq;
+use embassy_rp::gpio::{Level, Output};
+use embassy_rp::pac;
+use embassy_rp::pio::{
+    Common, Config, Direction, FifoJoin, Instance, IrqFlags, LoadedProgram, PioPin, ShiftDirection, StateMachine,
+};
+use embassy_time::{Duration, Instant, Timer};
+use fixed::FixedU32;
+use fixed::types::extra::U8;
+
+/// An RS-485 line driven by two state machines of one PIO block.
+pub struct Rs485<'d, PIO: Instance, const TX: usize, const RX: usize> {
+    tx: StateMachine<'d, PIO, TX>,
+    rx: StateMachine<'d, PIO, RX>,
+    rx_start: u8,
+    irq: IrqFlags<'d, PIO>,
+    de: Output<'d>,
+    baud: u32,
+    /// One bit time, rounded up.
+    bit: Duration,
+    framing_errors: u32,
+}
+
+impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX> {
+    /// Set up the line at `baud`, 8N1. `rx_gpio` is the GPIO number of
+    /// `rx_pin`, for its pull-up. `de` must already be low (receive), so the
+    /// transceiver does not drive the bus while the PIO starts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        common: &mut Common<'d, PIO>,
+        irq: IrqFlags<'d, PIO>,
+        mut tx: StateMachine<'d, PIO, TX>,
+        mut rx: StateMachine<'d, PIO, RX>,
+        tx_pin: Peri<'d, impl PioPin>,
+        rx_pin: Peri<'d, impl PioPin>,
+        rx_gpio: usize,
+        de: Output<'d>,
+        baud: u32,
+    ) -> Self {
+        // 8 PIO cycles per bit. The divider has 8 fractional bits.
+        let divider = FixedU32::<U8>::from_bits(((clk_sys_freq() as u64 * 256) / (8 * baud as u64)) as u32);
+
+        let tx_program = pio::pio_asm!(
+            r#"
+                .side_set 1 opt
+
+                ; An 8n1 UART transmit program.
+                ; OUT pin 0 and side-set pin 0 are both mapped to UART TX pin.
+
+                    pull       side 1 [7]  ; Assert stop bit, or stall with line in idle state
+                    set x, 7   side 0 [7]  ; Preload bit counter, assert start bit for 8 clocks
+                bitloop:                   ; This loop will run 8 times (8n1 UART)
+                    out pins, 1            ; Shift 1 bit from OSR to the first OUT pin
+                    jmp x-- bitloop   [6]  ; Each loop iteration is 8 cycles.
+            "#
+        );
+        let tx_program: LoadedProgram<'d, PIO> = common.load_program(&tx_program.program);
+        let tx_pin = common.make_pio_pin(tx_pin);
+        tx.set_pins(Level::High, &[&tx_pin]);
+        tx.set_pin_dirs(Direction::Out, &[&tx_pin]);
+        let mut cfg = Config::default();
+        cfg.set_out_pins(&[&tx_pin]);
+        cfg.use_program(&tx_program, &[&tx_pin]);
+        cfg.shift_out.auto_fill = false;
+        cfg.shift_out.direction = ShiftDirection::Right;
+        cfg.fifo_join = FifoJoin::TxOnly;
+        cfg.clock_divider = divider;
+        tx.set_config(&cfg);
+        tx.set_enable(true);
+
+        let rx_program = pio::pio_asm!(
+            r#"
+                ; Slightly more fleshed-out 8n1 UART receiver which handles framing errors and
+                ; break conditions more gracefully.
+                ; IN pin 0 and JMP pin are both mapped to the GPIO used as UART RX.
+
+                start:
+                    wait 0 pin 0        ; Stall until start bit is asserted
+                    set x, 7    [10]    ; Preload bit counter, then delay until halfway through
+                rx_bitloop:             ; the first data bit (12 cycles incl wait, set).
+                    in pins, 1          ; Shift data bit into ISR
+                    jmp x-- rx_bitloop [6] ; Loop 8 times, each loop iteration is 8 cycles
+                    jmp pin good_rx_stop   ; Check stop bit (should be high)
+
+                    irq 4 rel           ; Either a framing error or a break. Set a sticky flag,
+                    wait 1 pin 0        ; and wait for line to return to idle state.
+                    jmp start           ; Don't push data if we didn't see good framing.
+
+                good_rx_stop:           ; No delay before returning to start; a little slack is
+                    in null 24
+                    push                ; important in case the TX clock is slightly too fast.
+            "#
+        );
+        let rx_program: LoadedProgram<'d, PIO> = common.load_program(&rx_program.program);
+        let rx_pin = common.make_pio_pin(rx_pin);
+        rx.set_pin_dirs(Direction::In, &[&rx_pin]);
+        let mut cfg = Config::default();
+        cfg.use_program(&rx_program, &[]);
+        cfg.set_in_pins(&[&rx_pin]);
+        cfg.set_jmp_pin(&rx_pin);
+        cfg.shift_in.auto_fill = false;
+        cfg.shift_in.direction = ShiftDirection::Right;
+        cfg.shift_in.threshold = 32;
+        cfg.fifo_join = FifoJoin::RxOnly;
+        cfg.clock_divider = divider;
+        rx.set_config(&cfg);
+        // While the transceiver transmits, its receiver is off and RO floats:
+        // hold RX at idle (high). make_pio_pin leaves the pad without a pull.
+        pac::PADS_BANK0.gpio(rx_gpio).modify(|w| {
+            w.set_pue(true);
+            w.set_pde(false);
+        });
+        rx.set_enable(true);
+
+        let bit = Duration::from_micros(1_000_000u64.div_ceil(baud as u64));
+        let line = Rs485 { tx, rx, rx_start: rx_program.origin, irq, de, baud, bit, framing_errors: 0 };
+        line.irq.clear(line.framing_flag());
+        line
+    }
+
+    /// Send one frame. The driver is on from one bit time before the first
+    /// start bit until the last stop bit is out, and the receiver is stopped
+    /// meanwhile: the transceiver's own receiver is off, and what RO shows
+    /// then is not the bus.
+    pub async fn transmit(&mut self, frame: &[u8]) {
+        if frame.is_empty() {
+            return;
+        }
+        self.rx.set_enable(false);
+        self.de.set_high();
+        let start = Instant::now();
+        for &byte in frame {
+            self.tx.tx().wait_push(byte as u32).await;
+        }
+        // Each byte takes 10 bit times from its `pull`: one high (the lead in
+        // front of the first start bit, or the previous byte's stop bit), the
+        // start bit and 8 data bits. So the machine takes the last byte about
+        // 10 × (len − 1) bit times in, and stalls at the next `pull` 9 bit
+        // times later, once its last data bit is out. The stop bit is the
+        // line idling high.
+        //
+        // The stall flag is sticky, and already set by the idle stall before
+        // the frame (or by a stall mid-frame, had the FIFO run dry). Clear it
+        // once the machine holds the last byte: the next stall ends the frame.
+        Timer::at(start + self.bits(10 * (frame.len() as u64 - 1) + 1)).await;
+        while !self.tx.tx().empty() {
+            Timer::after(self.bit / 4).await;
+        }
+        self.tx.tx().stalled();
+        while !self.tx.tx().stalled() {
+            Timer::after(self.bit / 4).await;
+        }
+        Timer::after(self.bit).await;
+        self.de.set_low();
+
+        self.rx.restart();
+        self.rx.clear_fifos();
+        let jmp = pio::InstructionOperands::JMP { condition: pio::JmpCondition::Always, address: self.rx_start };
+        // SAFETY: the state machine is disabled; jumping to the start of its
+        // program only makes it wait for the next start bit.
+        unsafe { self.rx.exec_instr(jmp.encode()) };
+        self.irq.clear(self.framing_flag());
+        self.rx.set_enable(true);
+    }
+
+    /// The next received byte, or `None` once `deadline` passes.
+    pub async fn receive(&mut self, deadline: Instant) -> Option<u8> {
+        self.count_framing_error();
+        match select(self.rx.rx().wait_pull(), Timer::at(deadline)).await {
+            // The byte arrives in the top 8 bits and `in null 24` shifts it down.
+            Either::First(word) => Some(word as u8),
+            Either::Second(()) => None,
+        }
+    }
+
+    /// Drop received bytes. Returns how many there were.
+    pub fn discard_input(&mut self) -> usize {
+        self.count_framing_error();
+        let mut n = 0;
+        while self.rx.rx().try_pull().is_some() {
+            n += 1;
+        }
+        n
+    }
+
+    /// Characters dropped for a bad stop bit (noise, a break, or a baud
+    /// mismatch), since start. Wraps.
+    pub fn framing_errors(&self) -> u32 {
+        self.framing_errors
+    }
+
+    fn bits(&self, n: u64) -> Duration {
+        Duration::from_micros(n * 1_000_000 / self.baud as u64)
+    }
+
+    /// `irq 4 rel`: flag 4 + the receiving state machine's index.
+    fn framing_flag(&self) -> usize {
+        4 + RX % 4
+    }
+
+    fn count_framing_error(&mut self) {
+        let flag = self.framing_flag();
+        if self.irq.check(flag as u8) {
+            self.irq.clear(flag);
+            self.framing_errors = self.framing_errors.wrapping_add(1);
+        }
+    }
+}

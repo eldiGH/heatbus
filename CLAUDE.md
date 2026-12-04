@@ -35,10 +35,12 @@ heatbus/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
 │   ├── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
-│   └── modbus-cli/          # heatbus-modbus-cli — host Modbus master: registers by name, and the coordinator's poll loop
+│   ├── modbus-cli/          # heatbus-modbus-cli — host Modbus master: registers by name, and the coordinator's poll loop
+│   └── bench/               # Python bench scripts: b1_timing.py (RTU timing from a sigrok VCD) and its synthetic tests
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 └── firmware/
-    └── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1)
+    ├── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1)
+    └── coordinator/         # heatbus-coordinator — RP2350 coordinator (step 3: polls one room unit from a PIO UART)
 ```
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
@@ -50,6 +52,7 @@ Still to come, per §12.2: `crates/sensors`, `firmware/coordinator`, `tools/repl
 - `spec/registers.toml` is the only place the map is written down. After editing it, run `cargo run -p heatbus-regen`; it rewrites `crates/registers/src/generated.rs` and `docs/registers.md`. `cargo test` fails while either is stale (`tools/regen/tests/fresh.rs`). Never edit the generated files by hand.
 - Registers marked `provisional` are choices made in code where the design was silent. They are listed in `docs/registers.md`, and they need the owner's confirmation before anything is deployed.
 - `protocol_version` (`0x0000`) is major.minor, `major << 8 | minor` (`protocol_major`, `protocol_minor` in the spec; owner, 04.12.2026). Bump the major when a register moves or changes meaning, the minor when registers are added. A coordinator accepts any device of its own major (`heatbus_registers::compatible`). When the first register is added after 1.0, give the spec a way to record the minor that added it, so a coordinator treats it as absent on an older unit, where the gap reads 0. That is not built yet.
+- **Every release bumps `fw_version`** (§12.7, owner 04.12.2026). A parent updates a child whose `fw_version` differs from its own, so a release that kept the old number would never spread, and one that reused a number would be mistaken for another.
 - **Never move or change** the header (`0x0000–0x0002`: `protocol_version`, `device_type`, `fw_version`) or `cmd` (`0x0060`) with its `reboot`, `bootloader` and baud values, on any device type. Every deployed device is identified and updated through them (§12.7). A test in `crates/registers` guards this.
 
 ## Wire conventions (also in the `heatbus-protocol` crate docs)
@@ -75,11 +78,14 @@ cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (pri
 cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
+cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
+python3 tools/bench/test_b1_timing.py        # the timing script against synthetic captures (not part of cargo test)
 ```
 
 - Toolchain pinned in `rust-toolchain.toml` (includes the `thumbv8m.main-none-eabihf` target).
 - `cargo check` is not enough for firmware: `heapless` and `const` assertions fail only at codegen. Run `cargo build` before calling a firmware change done.
 - Bench step 1 (wiring, mbpoll commands, what to check on the logic analyser): `firmware/room-unit/README.md`.
+- Bench step 3 (second probe, wiring both boards, the tests, the two-sided analyser capture): `firmware/coordinator/README.md`. `tools/bench/b1_timing.py` measures both steps' captures.
 
 ## Firmware notes (embassy-rp 0.10, RP2350)
 
@@ -89,13 +95,20 @@ cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream def
 - `read_ready()` sees neither a pending RX error nor bytes still in the FIFO. Drain with `poll_once(read)`.
 - After a software reset (`cmd = reboot`, or the watchdog), the UART reads one stray byte during init. The PC side confirmed the byte is not on the bus. Its cause is not pinned down: driving RSE low before the UART init did not stop it. Start-up drops all input for the first 5 character times.
 - `probe-rs run` ends with "Exception" on any target reset unless `--no-catch-reset` is set, which the runner in `firmware/.cargo/config.toml` does.
+- **The PIO UART (coordinator, `firmware/coordinator/src/rs485.rs`)** uses copies of embassy-rp's 8N1 programs, because the line needs their state machines:
+  - The transmitter's sticky stall flag (FDEBUG TXSTALL, `tx().stalled()` reads and clears it) marks the start of the last stop bit. It is cleared once the machine holds the last byte; the direction pin drops one bit after the next stall.
+  - The `pull side 1 [7]` puts one bit of idle line between RSE rising and the first start bit.
+  - The receiver is disabled while transmitting, then restarted, its FIFO cleared, and jumped to its program's start.
+  - A framing error sets `irq 4 rel`, which is flag 4 + the state machine's index.
+  - `make_pio_pin` leaves the pad without a pull, so the RX pull-up is set through `pac::PADS_BANK0`.
+  - None of this has run on hardware yet.
 - **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware enables defmt-rtt's `disable-blocking-mode`, which drops log lines instead.
 
 ## Order of work (§16) and state
 
 1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
 2. Sensors, OLED, encoder, the interaction state machine (§9.5); B7, B8, B9. Tranches 2–3.
-3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`, run in real time by `heatbus-modbus-cli poll`), then the PIO UART on the bench.
+3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`, run in real time by `heatbus-modbus-cli poll`), then the PIO UART on the bench. **Firmware written (04.12.2026), not yet run:** `firmware/coordinator` polls one room unit from PIO0. The room unit has a bench knob on GP15 to move `change_counter`. The bench plan, five tests and the two-sided analyser capture are in `firmware/coordinator/README.md`; the owner sets up the rig on return.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2).
 
@@ -103,9 +116,8 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 
 ## Design gaps found while implementing
 
-The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §13.11), including how the room-unit port is polled and how versions work. Still open:
+The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §12.7, §13.11), including how the room-unit port is polled, how versions work, and how releases spread down the tree. Still open:
 
 - **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
-- **Firmware updates down the tree (§12.7):** how coordinators carry and push images, being settled with the owner (04.12.2026).
 
 When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.
