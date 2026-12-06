@@ -115,23 +115,25 @@ The room unit logs each request it answers at debug level.
 
 ## 5. The logic analyser: B1, master side
 
-The analyser now watches both ends of the link. That also shows whether the two drivers are ever on at the same time.
+The analyser now watches both ends of the link. That also shows whether the two drivers are ever on at the same time. The room unit keeps D0–D2 from step 1; the coordinator's pins go on D3–D5.
 
 | Channel | Name | Pin |
 |---|---|---|
-| D0 | `CTX` | coordinator GP8 |
-| D1 | `CRX` | coordinator GP9 |
-| D2 | `CRSE` | coordinator GP10 |
-| D3 | `RTX` | room unit GP8 |
-| D4 | `RRX` | room unit GP9 |
-| D5 | `RRSE` | room unit GP10 |
+| D0 | `RTX` | room unit GP8 |
+| D1 | `RRX` | room unit GP9 |
+| D2 | `RRSE` | room unit GP10 |
+| D3 | `CTX` | coordinator GP8 |
+| D4 | `CRX` | coordinator GP9 |
+| D5 | `CRSE` | coordinator GP10 |
 | GND | | common ground |
+
+The room unit's channels alone would show the requests only as they arrive. The coordinator's show what is new in this step: its PIO driver, meaning when CRSE rises and falls around its frames, and whether it overlaps RRSE.
 
 Capture 70 s at 2 MHz. That covers at least two of the 30 s full reads; press the bench knob twice meanwhile. Then analyse it:
 
 ```sh
 sigrok-cli -d fx2lafw --config samplerate=2m --time 70000 \
-    --channels D0=CTX,D1=CRX,D2=CRSE,D3=RTX,D4=RRX,D5=RRSE -O vcd -o b1-master.vcd
+    --channels D0=RTX,D1=RRX,D2=RRSE,D3=CTX,D4=CRX,D5=CRSE -O vcd -o b1-master.vcd
 python3 tools/bench/b1_timing.py b1-master.vcd --master C --slave R
 ```
 
@@ -173,3 +175,9 @@ Record the results here and in the design document, as for step 1.
 - **`Incompatible { protocol_version: 1, … }`:** the room unit still runs the old firmware. Reflash it.
 - **`Crc` or `Malformed` on the coordinator, or `frame dropped` on the room unit:** look on the analyser for both RSE lines high at once, or for edges on an idle bus (see **Bias** above).
 - **probe-rs reports more than one probe:** set `PROBE_RS_PROBE`, as in section 3.
+- **`Connecting to the chip was unsuccessful … Target device did not respond`:** the probe works, but nothing answers on SWD. `probe-rs info --probe <serial> --speed 100` failing as well rules out the clock speed. Check:
+  - that the target Pico is powered;
+  - the cable on the probe Pico: GND on pin 3, SWCLK (orange) on pin 4 = GP2, SWDIO (yellow) on pin 5 = GP3;
+  - the JST plug seated fully in the target's DEBUG connector.
+
+  To tell the target from the cable, move the Debug Probe's cable to the same Pico. If that probe answers, the target is fine.
