@@ -9,3 +9,8 @@ target = "thumbv8m.main-none-eabihf"
 
 [env]
 DEFMT_LOG = "debug"
+# With disable-blocking-mode, defmt-rtt overwrites lines the host has not
+# read yet once its ring is full, and the host loses everything since its
+# last read. probe-rs reads every few ms; the largest burst, a coordinator
+# listing every register after its first full read, is about 2 KiB.
+DEFMT_RTT_BUFFER_SIZE = "8192"

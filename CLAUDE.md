@@ -161,7 +161,7 @@ The lint list in both workspace manifests enforces part of this. Add to it rathe
   - A framing error sets `irq 4 rel`, which is flag 4 + the state machine's index.
   - `make_pio_pin` leaves the pad without a pull, so the RX pull-up is set through `pac::PADS_BANK0`.
   - None of this has run on hardware yet.
-- **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware enables defmt-rtt's `disable-blocking-mode`, which drops log lines instead.
+- **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware enables defmt-rtt's `disable-blocking-mode`. It never waits, but once its ring is full it writes over lines the host has not read yet, and the host loses everything since its last read. The first coordinator run on the bench lost its first full read's register list that way, about 2 KiB written at once into the default 1 KiB ring. The ring is therefore 8 KiB (`DEFMT_RTT_BUFFER_SIZE` in `firmware/.cargo/config.toml`), above the largest burst.
 
 ## Order of work (§16) and state
 
