@@ -2,7 +2,7 @@
 //! (§13.7): the registers that differ between two mirrors, and what each
 //! good full read brought.
 
-use heatbus_registers::{Reg, room_unit as ru};
+use heatbus_registers::{Access, Reg, room_unit as ru};
 
 use super::{LEN, Read, RoomUnitPoller, index};
 
@@ -25,15 +25,16 @@ pub fn is_ticking(reg: &Reg) -> bool {
 }
 
 /// The registers whose value differs between two mirrors, in address order;
-/// every register when there was no mirror before. The hot block's copies
-/// are left out: they repeat other registers.
+/// every register when there was no mirror before. Two kinds are left out:
+/// the hot block's copies, which repeat other registers, and write-only
+/// registers such as `cmd`, which read 0 whatever was written.
 pub fn between<'a>(before: Option<&'a [u16; LEN]>, after: &'a [u16; LEN]) -> impl Iterator<Item = Change> + 'a {
     diff(before, after)
 }
 
 /// [`between`], for a `before` that is borrowed or owned.
 fn diff<'a, B: AsRef<[u16]> + 'a>(before: Option<B>, after: &'a [u16; LEN]) -> impl Iterator<Item = Change> + 'a {
-    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none()).filter_map(move |reg| {
+    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none() && r.access != Access::Write).filter_map(move |reg| {
         let at = index(reg.addr);
         let new = reg.bits_from_words(&after[at..])?;
         let old = before.as_ref().and_then(|b| reg.bits_from_words(&b.as_ref()[at..]));
@@ -43,9 +44,9 @@ fn diff<'a, B: AsRef<[u16]> + 'a>(before: Option<B>, after: &'a [u16; LEN]) -> i
 
 /// What each good full read changed, for a log (§5.4: the full read is
 /// where everything outside the hot block arrives). The first read lists
-/// every register; later ones leave out the [`TICKING`] registers, which
-/// change on every read. Once the poller drops its mirror (removed, or
-/// incompatible), the next full read is listed whole again.
+/// every register [`between`] shows; later ones leave out the [`TICKING`]
+/// registers, which change on every read. Once the poller drops its mirror
+/// (removed, or incompatible), the next full read is listed whole again.
 #[derive(Clone, Debug, Default)]
 pub struct FullReadLog {
     last: Option<[u16; LEN]>,

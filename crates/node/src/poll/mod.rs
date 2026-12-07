@@ -731,6 +731,15 @@ mod tests {
     }
 
     #[test]
+    fn changes_leave_out_write_only_registers() {
+        // `cmd` reads 0, which is no command at all: nothing to list.
+        let mut b = bench();
+        b.run_until(500);
+        let first = *b.poller.mirror().unwrap();
+        assert!(changes::between(None, &first).all(|c| c.reg.access != heatbus_registers::Access::Write));
+    }
+
+    #[test]
     fn changes_lists_what_differs_and_leaves_out_the_copies() {
         let mut b = bench();
         b.run_until(500);
