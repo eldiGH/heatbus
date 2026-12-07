@@ -155,7 +155,8 @@ The cycle list should show:
 
 - `header + full` once, at first contact;
 - `hot` in most cycles;
-- `hot + full` once for each knob press, and every 30 s.
+- `hot + full` once for each knob press;
+- `full` alone every 30 s: the periodic full read replaces that cycle's hot read.
 
 **Slave side:** the same checks as step 1, now with the coordinator as master.
 
@@ -165,6 +166,53 @@ The cycle list should show:
 - the margin from one driver switching off to the other switching on is about 7 ms in one direction, and 4–5 ms or about 1 s in the other.
 
 Record the results here and in the design document, as for step 1.
+
+## Results, 2026-12-07
+
+Both boards ran the firmware of this repository at the time; the coordinator's poller fix (below) was flashed before test 4.
+
+| # | Result |
+|---|---|
+| 1 | **Pass.** 29 min instead of 5: 1,741 polls (1,683 hot, 59 full, 1 header). Every counter was 0: failed polls, retries, timeouts, CRC, malformed, exceptions, mismatches and framing errors. The full reads every 30 s showed only `temp_mcu` noise. |
+| 2 | **Pass.** One touch of GP15 to GND gave one step. 0.74 s later, in the next cycle, the hot read saw `change_counter` move. The full read that followed showed `setpoint_effective`, `setpoint_baseline`, `setpoint_version` and `change_counter` changed. |
+| 3 | **Pass.** The A wire made and broke contact a few times, a harsher test than a clean pull. The coordinator showed timeouts and retries, and `Stale` after 3 failed polls. It then sent header reads until the room unit answered, followed by a full read and `Online`. The garbled frames were counted on both sides: the room unit's `bus_frame` error, and the coordinator's CRC (1), malformed (1) and framing (2) counters. This test found the second firmware bug below. |
+| 4 | **Pass.** The room unit was off for 9 s. The coordinator showed timeouts, `Stale` after 3 s, header reads, then `header ok`, `full block ok` and `Online`. The setpoint went back to 20.0 °C and `change_counter` to 0, because the room unit has no NVM yet. Before this test the coordinator was power-cycled by mistake. It came back `Online` 0.32 s after boot. The room unit saw one break condition and one truncated frame, and dropped the frame. |
+| 5 | Running overnight. Baseline after test 4: 121 polls, 11 failed, 12 retries, 23 timeouts, 1 framing error, all from test 4. |
+
+**The capture:** 75 s at 2 MHz with two knob presses. All 77 requests were answered with valid CRCs: 72 hot reads, 2 `hot + full` cycles (the presses), and one periodic `full`.
+
+| Coordinator (master) | Min | Median | Max | Requirement |
+|---|---|---|---|---|
+| Poll cycle period | 1000.10 ms | 1000.11 ms | 1000.12 ms | 1000 ms |
+| Gap before a request | 4.78 ms | 967 ms | 967 ms | ≥ t3.5 = 3.65 ms |
+| CRSE high → first start bit | 107 µs | 109 µs | 115 µs | > 0 |
+| Last stop bit → CRSE low | 8 µs | 14 µs | 18 µs | ≥ 0, well under t3.5 |
+| Longest gap inside a request | 0 | 0 | 0 | ≤ t1.5 = 1.56 ms |
+| CRX edges while CRSE is high | 0 | 0 | 0 | none |
+| Request end → reply | 6.99 ms | 7.00 ms | 7.06 ms | < 100 ms |
+
+| Room unit (slave) | Min | Median | Max | Requirement |
+|---|---|---|---|---|
+| Gap before the reply | 6.99 ms | 7.00 ms | 7.06 ms | ≥ t3.5 = 3.65 ms |
+| RRSE high → first start bit | 6.5 µs | 11 µs | 15.5 µs | > 0 |
+| Last stop bit → RRSE low | 39 µs | 111 µs | 117 µs | ≥ 0, well under t3.5 |
+| Longest gap inside a reply | 0 | 0 | 0 | ≤ t1.5 = 1.56 ms |
+| RRX edges while RRSE is high | 0 | 0 | 0 | none |
+
+| Both drivers | Min | Median | Max | Requirement |
+|---|---|---|---|---|
+| Both RSE lines high at once | 0 | 0 | 0 | 0 |
+| Coordinator off → room unit on | 6.97 ms | 6.97 ms | 7.03 ms | > 0 |
+| Room unit off → coordinator on | 4.56 ms | 967 ms | 967 ms | > 0 |
+
+Every metric passes:
+- The tightest master-side gap, 4.78 ms, is the full read that follows a hot read. That is t3.5 plus the character of margin the coordinator adds, plus its wake-up.
+- The cycle period's 0.1 ‰ above 1000 ms is within the tolerance of the analyser's own clock.
+- The room unit's figures match step 1.
+
+**Firmware findings, both fixed:**
+- **Lost log lines.** The coordinator's log lacked the first full read's register list. With `disable-blocking-mode`, defmt-rtt writes over lines the host has not read yet; that list is about 2 KiB, and the ring was 1 KiB. The ring is now 8 KiB.
+- **No full read after a garbled one.** In test 3, the room unit answered the header after being stale, but both tries at the full read were garbled. The poller then read the hot block, so the device stayed stale until `change_counter` moved or 30 s passed. A stale device now gets a full read every cycle until one succeeds.
 
 ## When it does not work
 
