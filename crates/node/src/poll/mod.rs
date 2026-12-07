@@ -10,7 +10,8 @@
 //! - if `change_counter` differs from the last full read, read the full block
 //!   (125 registers) in the same cycle;
 //! - read the full block instead of the hot one when there is no mirror yet,
-//!   and when the last full read is 30 s old.
+//!   while the device is stale (its full read after the header failed), and
+//!   when the last full read is 30 s old.
 //!
 //! A failed request is sent once more at once ([`RETRIES`]). A cycle whose
 //! read still fails is a failed poll. Three failed polls in a row make the
@@ -502,8 +503,10 @@ impl RoomUnitPoller {
         &self.counters
     }
 
+    /// Only a good full read ends staleness, so a stale device gets one
+    /// every cycle until it succeeds.
     fn full_due(&self, now_ms: u64) -> bool {
-        !self.have_image || now_ms - self.last_full_ms >= FULL_EVERY_MS
+        !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
     }
 
     /// The link works; the device is the problem. Reported once, until a
@@ -852,6 +855,31 @@ mod tests {
         assert!(!b.poller.is_stale());
         b.assert_mirror_current();
         assert_eq!(b.poller.counters().failed_polls, 3);
+    }
+
+    #[test]
+    fn a_device_that_answers_again_is_read_in_full_before_its_hot_block() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.line = Line::Drop;
+        b.run_until(4_500);
+        assert!(b.poller.is_stale());
+
+        // It answers the header, but loses the full read and its retry.
+        b.line = Line::DropFull;
+        b.run_until(5_500);
+        assert_eq!(b.reads(4_600), [Read::Header, Read::Full, Read::Full]);
+        assert!(b.poller.is_stale());
+
+        // The next cycle tries the full read again: a hot read alone would
+        // keep the device stale, its mirror partly from before, for up to
+        // 30 s.
+        b.line = Line::Good;
+        b.run_until(6_500);
+        assert_eq!(b.reads(5_600), [Read::Full]);
+        assert!(!b.poller.is_stale());
+        assert_eq!(b.events(), [Event::Online, Event::Stale, Event::Online]);
+        b.assert_mirror_current();
     }
 
     #[test]
