@@ -40,7 +40,9 @@ heatbus/
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 └── firmware/
     ├── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1)
-    └── coordinator/         # heatbus-coordinator — RP2350 coordinator (step 3: polls one room unit from a PIO UART)
+    ├── coordinator/         # heatbus-coordinator — RP2350 coordinator (step 3: polls one room unit from a PIO UART)
+    └── display-bench/       # heatbus-display-bench — step 2 bench: the round AMOLED (CO5300, quad-SPI from PIO) and touch
+                             #   on Waveshare's RP2350-Touch-AMOLED-1.43; flashed and logged over USB (the board has no SWD)
 ```
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
@@ -95,6 +97,8 @@ cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's 
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
+cd firmware && picotool load -x target/thumbv8m.main-none-eabihf/release/heatbus-display-bench -t elf -f   # AMOLED board, over USB
+cd firmware && defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-display-bench serial --path /dev/serial/by-id/usb-heatbus_heatbus_display_bench_*-if00
 python3 tools/bench/test_b1_timing.py        # the timing script against synthetic captures (not part of cargo test)
 ```
 
@@ -102,6 +106,7 @@ python3 tools/bench/test_b1_timing.py        # the timing script against synthet
 - `cargo check` is not enough for firmware: `heapless` and `const` assertions fail only at codegen. Run `cargo build` before calling a firmware change done.
 - Bench step 1 (wiring, mbpoll commands, what to check on the logic analyser): `firmware/room-unit/README.md`.
 - Bench step 3 (second probe, wiring both boards, the tests, the two-sided analyser capture): `firmware/coordinator/README.md`. `tools/bench/b1_timing.py` measures both steps' captures.
+- Bench step 2, the display (flashing over USB, the log, the checks): `firmware/display-bench/README.md`.
 
 ## Code quality
 
@@ -162,12 +167,17 @@ The lint list in both workspace manifests enforces part of this. Add to it rathe
   - `make_pio_pin` leaves the pad without a pull, so the RX pull-up is set through `pac::PADS_BANK0`.
   - On the bench (2026-12-07): RSE rises 107–115 µs before the first start bit, falls 8–18 µs after the last stop bit, and the receiver hears no echo.
 - **Attaching probe-rs can halt the core briefly,** and the RP2350's timer stops with it. On the bench (2026-12-07), an attach in the middle of a transaction cost the coordinator one reply: a timeout, then a good retry. Do not attach during a test that counts retries.
-- **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware enables defmt-rtt's `disable-blocking-mode`. It never waits, but once its ring is full it writes over lines the host has not read yet, and the host loses everything since its last read. The first coordinator run on the bench lost its first full read's register list that way, about 2 KiB written at once into the default 1 KiB ring. The ring is therefore 8 KiB (`DEFMT_RTT_BUFFER_SIZE` in `firmware/.cargo/config.toml`), above the largest burst.
+- **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware that logs over RTT enables defmt-rtt's `disable-blocking-mode`. It never waits, but once its ring is full it writes over lines the host has not read yet, and the host loses everything since its last read. The first coordinator run on the bench lost its first full read's register list that way, about 2 KiB written at once into the default 1 KiB ring. The ring is therefore 8 KiB (`DEFMT_RTT_BUFFER_SIZE` in `firmware/.cargo/config.toml`), above the largest burst.
+- **The AMOLED board (`firmware/display-bench`) has only USB,** so the firmware carries the log and picotool's reset interface itself (`src/usb.rs`, `src/log.rs`). What the bench taught (2026-12-10):
+  - picotool finds a running device only under 2e8a:0009 (RP2350) or 000a, and sends its reset as a *class* request to the interface (class 0xFF, subclass 0, protocol 1), not a vendor request. The reboot goes through the boot ROM with `NO_RETURN_ON_SUCCESS`, as the Pico SDK does.
+  - `picotool load -f` follows the board through the reboot by its USB serial number, so the firmware's serial is the chip id in hex, as the boot ROM gives it. `-f` goes after the file name.
+  - Linux reads a CDC-ACM IN endpoint only while the tty is open. A packet armed at enumeration never reached the first opener, and the start-up log was lost. The log task now arms packets only while DTR is set, from 100 ms after it rises, and ends a full 64-byte packet with a zero-length one.
+  - A panic saves the unread log in `.uninit` RAM and reboots; the next run sends it first.
 
 ## Order of work (§16) and state
 
 1. ✅ Pico 2 as a Modbus RTU slave; `mbpoll` reads it over USB ↔ RS-485 (B1, slave side). Tranche 1. **Done on the bench (2026-12-04):** reads, writes, clamping, holds, exceptions and `cmd = reboot` behave as specified. The logic analyser shows the B1 timing passing over 122 transactions: gap before the reply 6.97–7.09 ms (≥ t3.5), driver released 10–132 µs after the last stop bit, no gaps inside replies, no echo. Results are in `firmware/room-unit/README.md`.
-2. Sensors, the round AMOLED with touch, encoder, the interaction state machine (§9.5); B7, B8, B9, B10. Tranches 2–3, ordered 2026-12-07. The display is a round 1.43" 466×466 AMOLED (owner, 2026-12-07): a full 16 bpp frame (434 KB) does not fit beside the firmware, so drawing is partial or through a 4-bit frame (§7.1, a proposal). Touch is a second input; the §9.5 state machine is unchanged.
+2. Sensors, the round AMOLED with touch, encoder, the interaction state machine (§9.5); B7, B8, B9, B10. Tranches 2–3, ordered 2026-12-07. The display is a round 1.43" 466×466 AMOLED (owner, 2026-12-07): a full 16 bpp frame (434 KB) does not fit beside the firmware, so drawing is partial or through a 4-bit frame (§7.1, a proposal). Touch is a second input; the §9.5 state machine is unchanged. **On the bench (2026-12-10):** `firmware/display-bench` drives the panel and the touch layer of Waveshare's board, revision V2.0 (FT6146 touch at 0x38). Fills and the test pattern show, a full 16 bpp frame takes 12.8 ms at 75 MHz, and a touch leaves a dot under the finger. Results are in `firmware/display-bench/README.md`.
 3. Coordinator as master on a **PIO** UART at 1 Hz: short block, full block on `change_counter`, error counters (B1, master side). Tranche 4. **Moved ahead of step 2 (owner, 04.12.2026):** tranche 1 already has what it needs (a second Pico 2 H as the coordinator, the third as its debug probe, a second 4777), while step 2 waits for tranches 2–3. First the poll loop as a host-tested model developed against `node-sim` (done: `heatbus-node::poll`, run in real time by `heatbus-modbus-cli poll`), then the PIO UART on the bench. **On the bench (2026-12-07):** `firmware/coordinator` polls one room unit from PIO0. The room unit has a bench knob on GP15 to move `change_counter`. Tests 1–5 and the two-sided analyser capture pass. Overnight, 24,720 polls had one retry, caused by attaching the debugger. The bench found two firmware bugs, both fixed: the defmt RTT ring was too small, and a stale device's garbled full read was not retried. The results are in `firmware/coordinator/README.md`.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2).
