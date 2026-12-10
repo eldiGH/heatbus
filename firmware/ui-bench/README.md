@@ -43,7 +43,7 @@ The room unit's sensors (§7.5) go on the board's I²C1, the bus the touch contr
 | BMP390 | Waveshare | 0x77 or 0x76 (the firmware tries both) | 3V3 | pressure, every second |
 | APDS-9960 | Adafruit | 0x39 | 3V3 | light, every second (the log only; the glass does not show it) |
 | SGP41 | Adafruit | 0x59 | 3V3 | VOC and NOx, every second |
-| SCD41 | M5Stack U104 | 0x62 | **5 V** | CO₂, every 30 s (§11.2) |
+| SCD41 | M5Stack U104 | 0x62 | 3V3 (its input says 5 V) | CO₂, every 30 s (§11.2) |
 
 The board's own devices are at 0x38 (touch), 0x51 (RTC) and 0x6b (IMU), so nothing clashes.
 
@@ -53,7 +53,7 @@ Where the bus comes out, from Waveshare's schematic:
 |---|---|
 | J8, SH1.0 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
 | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND (13 is 3V3 too) |
-| J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB, for the SCD41), 6 GND |
+| J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB), 6 GND |
 
 **J8 is the way in:** an SH1.0 4-pin connector (Waveshare: "UART and I2C SH1.0 4PIN"), the size of STEMMA QT and Qwiic, and the board comes with two SH1.0 4-pin cables. Along the connector the order is GND, 3V3, SDA, SCL, as on STEMMA QT, but the schematic numbers it from the other end, so whether a cable lands the right way round depends on the cable. **Find the wires by measuring, not by number or colour.** With the cable in J8, the board on USB and nothing at the far end:
 
@@ -63,14 +63,14 @@ Where the bus comes out, from Waveshare's schematic:
 
 Swapping SDA and SCL harms nothing; the sensors just do not answer. Do not plug a cable from J8 straight into a breakout's STEMMA QT socket until those measurements show that it lands the right way round. To reach a breadboard, use a cable whose far end is 2.54 mm (female: male jumpers into it), or cut an SH1.0 cable in half and solder each wire to a male jumper wire, with nothing connected to either.
 
-J3's sockets are 1.27 mm, and 2.54 mm jumper pins do not fit. Do not force them: they spread the contacts. A jumper wire with its pin cut off, 2–3 mm stripped, twisted and tinned, fits instead, and its insulation keeps the neighbouring wires, 1.27 mm apart, from touching. Push them in with the board unplugged.
+J3's and J1's sockets are 1.27 mm, and 2.54 mm jumper pins do not fit. Do not force them: they spread the contacts. A jumper wire with its pin cut off and its end tinned goes in, but it falls out easily (tried on the bench), and a loose wire 1.27 mm from its neighbours can short them. Nothing here needs those sockets.
 
 On a breadboard:
 
 1. From the board: 3V3 and GND to the two power rails, SDA and SCL to a row each.
 2. Each Adafruit breakout: VIN to 3V3, GND to GND, SDA to SDA, SCL to SCL. Leave 3Vo and INT open.
 3. The BMP390 (Waveshare): supply to 3V3, GND, SDA and SCL by its silkscreen. If it has a CS pin, tie it to 3V3: CS high keeps the chip in I²C mode. Its address pin (SDO or ADDR) may stay open or go to GND.
-4. The SCD41 (M5Stack U104), with its Grove → 2.54 mm cable: 5 V from J1 pin 4 (a tinned wire, as for J3 below), or from the bench supply at 5.00 V with its current limit at 0.3 A, its negative terminal on the board's GND (its earth terminal left free), switched on after the board is powered and off before it is unplugged; GND; SDA and SCL by the unit's silkscreen (M5Stack's Grove colours are usually black GND, red 5 V, yellow SDA, white SCL; the silkscreen decides). **First power it alone,** 5 V and GND only, and measure its SDA and SCL against GND: about 3.3 V, or nothing, is fine. Close to 5 V means its pull-ups go to 5 V; then keep it off this bus until there is a level shifter. Keep the 5 V on a rail of its own, away from 3V3, and only the SCD41 on it: an Adafruit breakout fed 5 V on VIN pulls SDA and SCL up to 5 V.
+4. The SCD41 (M5Stack U104), with its Grove → 2.54 mm cable (black GND, red "5V", yellow SDA, white SCL; the unit's silkscreen decides): red to **3V3**, like the others. The unit's 5 V input only feeds its own 3.3 V regulator (M5Stack: "Integrated 5V -> 3.3V LDO"), which passes a little under 3.3 V on, inside the SCD41's 2.4–5.5 V; so its bus can never rise above 3.3 V. On the bench it runs this way (2026-12-10).
 
 The bus: the board pulls SDA and SCL up with 10 kΩ, and each breakout adds its own pull-ups (10 kΩ on Adafruit's). With all five the bus sees about 2 kΩ or a little less, within I²C's 3 mA at 3.3 V and fine at 400 kHz. Keep the whole bus short, under about 30 cm of wire.
 
@@ -196,3 +196,5 @@ The condensation guard on the glass, 2026-12-10 (owner: a warning that the setpo
 The room on home's ring, 2026-12-10 (owner: the ring showed only the setpoint; a bigger and a smaller dot so that both show where they overlap, the room's white one the larger, as it matters more, with the setpoint's on top): the room's dot is white, 11 px, and the setpoint's amber, 5 px (it was 9). The frame keeps the brighter of two values, and the full accent counts as bright as full white, so the room's dot is a step below full white (`screen::ROOM_DOT`, white 7 of 8), which the eye does not tell apart, and the setpoint's full amber wins inside it. A room change redraws with the digits' roll: 12 frames of at most 18 ms.
 
 Transitions, 2026-12-10, from the console (check 15 by eye still to do): every frame of a slide or a fade takes 11 ms, the time to send about 436 × 418 pixels, so both run at the 16 ms pacing, 60 fps: a slide 19 frames, a fade 14. The transition's clock starts once the new screen is drawn, or its first frame would skip a third of a slide. The first composition took 24 ms a frame for slides and 18 ms for fades; copying bytes that are alike in both pictures straight through, and composing the slide's window as three runs, made both as cheap as plain sending. Drawing the new screen before the first frame takes 23–36 ms. The two frames take 212 KiB of RAM, in `.bss`: a frame's default clip is now all zeros, so the frames no longer sit in `.data`, which had cost 106 KiB of flash each and their copying at start-up.
+
+The sensors, 2026-12-10, the first run (checks 26 and 27 in part): all five on a breadboard, the bus from J8 through the board's SH1.0 cable, the SCD41 on 3V3. Each was found at the first probe, 1.3 s after start, and over 5.5 minutes none failed; touch kept working on the shared bus, taps and swipes through all five pages, each showing what its sensor measures. Temperature 23.6–24.0 °C; humidity 37–45 %, 71 % after a breath; pressure 964.4–964.7 hPa; light 14 lx, then about 207 lx, then 0 lx from the second minute on (to explain: the light turned off, or the lux formula subtracting infrared in dim light). The CO₂ read 2080–3000 ppm, moving by a few hundred ppm between its 30 s readings with someone at the board, and its page red, over 1500; a check in outside air (about 420 ppm) is still to do. The first CO₂ came at once after the restart, probably the measurement the sensor, which stays powered, still held; the first new one came about 40 s after start. The VOC index started at 1 after 50 s and reached about 100 within 5 minutes, as Sensirion's algorithm starts; the NOx index stayed at 1.
