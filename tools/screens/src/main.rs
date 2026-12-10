@@ -35,6 +35,8 @@ fn main() -> Result<()> {
         setpoint: DeciCelsius(215),
         baseline: DeciCelsius(215),
         hold_remaining_min: 0,
+        hold_end_min: None,
+        clock_min: Some(21 * 60 + 47),
         holds: false,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
@@ -46,15 +48,23 @@ fn main() -> Result<()> {
         pressure: Some(101_320),
     };
     let child = View { min: DeciCelsius(180), max: DeciCelsius(220), ..base };
-    let held =
-        View { setpoint: DeciCelsius(230), baseline: DeciCelsius(200), hold_remaining_min: 170, holds: true, ..base };
+    // A hold of 2h50 from 21:47.
+    let held = View {
+        setpoint: DeciCelsius(230),
+        baseline: DeciCelsius(200),
+        hold_remaining_min: 170,
+        hold_end_min: Some(37),
+        ..base
+    };
+    let child = View { holds: true, ..child };
     let page = |page| View { screen: Screen::Display { page }, ..base };
-    let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(225), span }, ..held };
+    let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
     let views = [
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
         ("03-home-hold", held),
+        ("03-home-hold-no-clock", View { clock_min: None, hold_end_min: None, ..held }),
         ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
         ("05-humidity", page(Page::Humidity)),
         ("06-co2", page(Page::Co2)),
@@ -62,7 +72,7 @@ fn main() -> Result<()> {
         ("08-pressure", page(Page::Pressure)),
         ("09-co2-stale", View { co2: Some(1_650), ..page(Page::Co2) }),
         ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
-        ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..held }),
+        ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         (
             "12-adjust-max",
             View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
@@ -71,9 +81,10 @@ fn main() -> Result<()> {
             "13-adjust-min",
             View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
         ),
-        ("14-duration", duration(Span::For(9_000))),
-        ("15-duration-30m", duration(Span::For(1_800))),
-        ("16-duration-always", duration(Span::Always)),
+        ("14-duration-always", duration(Span::Always)),
+        ("15-duration-night", duration(Span::For(8 * 3_600))),
+        ("16-duration-30m", duration(Span::For(1_800))),
+        ("16-duration-no-clock", View { clock_min: None, ..duration(Span::For(8 * 3_600)) }),
         ("17-timer", timer(None)),
         ("18-timer-turned", timer(Some(Span::For(3_600)))),
         ("19-timer-end", timer(Some(Span::End))),

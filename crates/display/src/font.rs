@@ -51,6 +51,7 @@ fn glyph(c: char) -> Option<Glyph> {
         '8' => (56, &[Arc(28, 24, 24, 0, 360), Arc(28, 74, 26, 0, 360)]),
         '9' => (56, &[Arc(28, 28, 28, 0, 360), Line(54, 38, 12, 100)]),
         '.' => (8, &[Dot(4, 96)]),
+        ':' => (8, &[Dot(4, 30), Dot(4, 78)]),
         '°' => (24, &[Arc(12, 12, 12, 0, 360)]),
         '-' => (30, &[Line(0, 54, 30, 54)]),
         ' ' => (20, &[]),
@@ -202,7 +203,7 @@ mod tests {
 
     #[test]
     fn every_glyph_the_screens_use_exists() {
-        for c in "0123456789.°- hmpaxACDEHILMNOPRSTUVXY₂%→∞".chars() {
+        for c in "0123456789.:°- hmpaxACDEHILMNOPRSTUVXY₂%→∞".chars() {
             assert!(glyph(c).is_some(), "{c}");
         }
         assert!(glyph('?').is_none());

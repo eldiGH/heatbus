@@ -1,21 +1,24 @@
 //! What each state of the interaction (§9.5) puts on the round panel.
 //!
+//! - **The clock,** small and dim at the top of every lit screen, once the
+//!   coordinator has set the time (`local_time`).
 //! - **DISPLAY, home:** the room's temperature large in white, the effective
-//!   setpoint below it in amber, and during a hold its time left and the
-//!   value that returns after it (§9.6, "2h50 → 20.0°"). A ring of the
-//!   policy's range runs round the edge, with an amber dot at the setpoint.
+//!   setpoint below it in amber, and during a hold when it ends and the
+//!   value that returns then (§9.6): "05:30 → 20.0°", or the time left,
+//!   "2h50 → 20.0°", without a clock. A ring of the policy's range runs
+//!   round the edge, with an amber dot at the setpoint.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
 //!   its unit below, and the ring as its gauge: a brighter band where the
 //!   reading is comfortable, a white dot at the value.
 //! - Dots in the ring's gap at the bottom show which page is up, where
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it,
-//!   `HOLD` above it when confirming will start a hold, and `MAX` or `MIN`
+//!   `HOLD` above it where the zone's default is a hold, and `MAX` or `MIN`
 //!   when it stands at a limit (§9.6).
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
-//!   time left large, or `END`, or `∞` for good; and below, the value that
-//!   returns when the hold ends. The ring is filled up to the length out of
-//!   12 h.
+//!   time left large, or `END`, or `∞` for good; and below, as on home,
+//!   when the hold would end and the value that returns then. The ring is
+//!   filled up to the length out of 12 h.
 //! - **IDLE:** nothing.
 //!
 //! White is what is measured; amber is what can be set, or has not been
@@ -51,6 +54,7 @@ const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::AMBER };
 const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::AMBER };
 const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::AMBER };
 const NAME: Style = Style { height: 24, weight: 10, ink: Ink::white(4) };
+const CLOCK: Style = NAME;
 const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
 
 /// A reading's scale on the ring, in the units the page shows: its ends,
@@ -84,8 +88,14 @@ pub struct View {
     /// A hold's time left in whole minutes, rounded up as the screen shows
     /// it, so a view changes once a minute during a hold; 0 without one.
     pub hold_remaining_min: u16,
-    /// Whether confirming a new value starts a hold (`override_duration` >
-    /// 0), rather than changing the baseline.
+    /// When the running hold ends, in minutes since local midnight; `None`
+    /// without a hold or a clock.
+    pub hold_end_min: Option<u16>,
+    /// The local time in minutes since midnight; `None` until the
+    /// coordinator sets it.
+    pub clock_min: Option<u16>,
+    /// Whether the zone's default is a hold (`override_duration` > 0), so
+    /// that confirming a value and walking away holds it.
     pub holds: bool,
     /// The policy's range, the ring's scale.
     pub min: DeciCelsius,
@@ -108,12 +118,20 @@ impl View {
     pub fn of(ui: &Interaction, unit: &RoomUnit) -> View {
         let img = unit.image();
         let some = |v: u16| (v != na::U16).then_some(v);
+        let minutes = |s: u32| (s / 60 % MINUTES_A_DAY) as u16;
+        let now_s = unit.local_time_s();
         View {
             screen: ui.screen(),
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
             setpoint: DeciCelsius(img.setpoint_effective),
             baseline: DeciCelsius(img.setpoint_baseline),
             hold_remaining_min: img.override_remaining.div_ceil(60),
+            // The clock and the countdown run off the same uptime, so the
+            // end stays put while the hold runs.
+            hold_end_min: now_s
+                .filter(|_| img.override_remaining > 0)
+                .map(|s| minutes(s + u32::from(img.override_remaining))),
+            clock_min: now_s.map(minutes),
             holds: img.override_duration != 0,
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
@@ -127,9 +145,19 @@ impl View {
     }
 }
 
+/// Minutes in a day, where the clock wraps round.
+const MINUTES_A_DAY: u32 = 24 * 60;
+
 /// Draws `view` into `frame`, which must be clear.
 pub fn draw(frame: &mut Frame, view: &View) {
     let mut text = Text::new();
+    if view.screen != Screen::Off
+        && let Some(now) = view.clock_min
+    {
+        text.clock(now);
+        font::draw_centred(frame, text.as_str(), at_px(233, 66), &CLOCK);
+        text.clear();
+    }
     match view.screen {
         Screen::Off => {}
         Screen::Display { page } => {
@@ -180,11 +208,12 @@ pub fn draw(frame: &mut Frame, view: &View) {
                 font::draw_centred(frame, word, at_px(233, 345), &LIMIT);
             }
         }
-        Screen::Duration { value, span } => hold(frame, value, span, view),
-        Screen::Timer { span } => {
+        Screen::Duration { value, span } => hold(frame, value, span, ends_in(span, view), view),
+        Screen::Timer { span: None } => {
             let left = Span::For(view.hold_remaining_min.saturating_mul(60));
-            hold(frame, view.setpoint, span.unwrap_or(left), view);
+            hold(frame, view.setpoint, left, view.hold_end_min, view);
         }
+        Screen::Timer { span: Some(span) } => hold(frame, view.setpoint, span, ends_in(span, view), view),
     }
 }
 
@@ -204,10 +233,25 @@ fn home(frame: &mut Frame, view: &View) {
     font::draw_centred(frame, text.as_str(), at_px(233, 318), &TARGET);
     if view.hold_remaining_min > 0 {
         text.clear();
-        text.duration(view.hold_remaining_min);
+        match view.hold_end_min {
+            Some(end) => text.clock(end),
+            None => text.duration(view.hold_remaining_min),
+        }
         text.push(" → ");
         text.degrees(i32::from(view.baseline.0));
         font::draw_centred(frame, text.as_str(), at_px(233, 376), &HOLD);
+    }
+}
+
+/// When a hold of `span` started now would end, in minutes since local
+/// midnight: `None` for one that does not end, or without a clock.
+fn ends_in(span: Span, view: &View) -> Option<u16> {
+    match span {
+        Span::For(seconds) => view.clock_min.map(|now| {
+            let end = (u32::from(now) + u32::from(seconds) / 60) % MINUTES_A_DAY;
+            end as u16
+        }),
+        Span::End | Span::Always => None,
     }
 }
 
@@ -233,9 +277,10 @@ impl Gauge {
     }
 }
 
-/// DURATION and TIMER: `value` held, small; `span` large; what returns when
-/// the hold ends below; and the ring filled up to `span` out of 12 h.
-fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, view: &View) {
+/// DURATION and TIMER: `value` held, small; `span` large; below, when the
+/// hold ends (`end`, minutes since midnight, if known) and what returns
+/// then; and the ring filled up to `span` out of 12 h.
+fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, end: Option<u16>, view: &View) {
     let mut text = Text::new();
     ring_track(frame);
     let share = match span {
@@ -257,6 +302,10 @@ fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, view: &View) {
     font::draw_centred(frame, text.as_str(), at_px(233, 250), &LENGTH);
     if span != Span::Always {
         text.clear();
+        if let Some(end) = end {
+            text.clock(end);
+            text.push(" ");
+        }
         text.push("→ ");
         text.degrees(i32::from(view.baseline.0));
         font::draw_centred(frame, text.as_str(), at_px(233, 350), &HOLD);
@@ -351,6 +400,11 @@ impl Text {
         };
     }
 
+    /// A time of day in minutes since midnight, as "05:30".
+    fn clock(&mut self, minutes: u16) {
+        let _ = write!(self, "{:02}:{:02}", minutes / 60 % 24, minutes % 60);
+    }
+
     /// A length of time in minutes as "30m", "2h", "2h30".
     fn duration(&mut self, minutes: u16) {
         let (h, m) = (minutes / 60, minutes % 60);
@@ -375,6 +429,8 @@ impl Write for Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heatbus_protocol::slave::RegisterBank;
+    use heatbus_registers::room_unit as ru;
 
     fn text(f: impl FnOnce(&mut Text)) -> String {
         let mut t = Text::new();
@@ -390,6 +446,8 @@ mod tests {
         assert_eq!(text(|t| t.duration(120)), "2h");
         assert_eq!(text(|t| t.duration(30)), "30m");
         assert_eq!(text(|t| t.duration(721)), "12h01");
+        assert_eq!(text(|t| t.clock(5 * 60 + 7)), "05:07");
+        assert_eq!(text(|t| t.clock(23 * 60 + 59)), "23:59");
         assert_eq!(tenths(CentiCelsius(2_146)), 215);
         assert_eq!(tenths(CentiCelsius(-2_146)), -215);
     }
@@ -405,6 +463,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_hold_ends_at_a_time_that_stays_put() {
+        use heatbus_node::room_unit::{Config, Persistent};
+        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let ui = Interaction::new();
+        unit.apply_local_hold(DeciCelsius(180), 8 * 3600);
+        assert_eq!((View::of(&ui, &unit).clock_min, View::of(&ui, &unit).hold_end_min), (None, None), "no clock");
+        unit.write(ru::LOCAL_TIME.addr, &[21 * 60 + 47]).unwrap();
+        unit.advance(40);
+        let v = View::of(&ui, &unit);
+        assert_eq!((v.clock_min, v.hold_end_min), (Some(21 * 60 + 47), Some(5 * 60 + 47)), "round midnight");
+        unit.advance(3 * 3600 + 25);
+        assert_eq!(View::of(&ui, &unit).hold_end_min, Some(5 * 60 + 47), "while the hold runs");
+    }
+
+    #[test]
+    fn a_chosen_length_ends_from_now() {
+        let v = view(Screen::Off);
+        assert_eq!(ends_in(Span::For(8 * 3600), &v), Some(5 * 60 + 47));
+        assert_eq!(ends_in(Span::Always, &v), None);
+        assert_eq!(ends_in(Span::End, &v), None);
+        assert_eq!(ends_in(Span::For(1_800), &View { clock_min: None, ..v }), None);
+    }
+
+    #[test]
+    fn the_clock_shows_on_every_lit_screen() {
+        let top = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            (50..82).flat_map(|y| (180..290).map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) != 0).count()
+        };
+        for screen in screens() {
+            let v = view(screen);
+            assert!(top(&v) > 50, "{screen:?}");
+            assert_eq!(top(&View { clock_min: None, ..v }), 0, "{screen:?} without a clock");
+        }
+    }
+
     fn view(screen: Screen) -> View {
         View {
             screen,
@@ -412,6 +508,8 @@ mod tests {
             setpoint: DeciCelsius(215),
             baseline: DeciCelsius(200),
             hold_remaining_min: 0,
+            hold_end_min: None,
+            clock_min: Some(21 * 60 + 47),
             holds: false,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -512,6 +610,8 @@ mod tests {
             let mut v = view(screen);
             v.temp_air = Some(CentiCelsius(-1_999));
             v.hold_remaining_min = 720;
+            v.hold_end_min = Some(23 * 60 + 58);
+            v.clock_min = Some(23 * 60 + 58);
             v.holds = true;
             v.baseline = DeciCelsius(-50);
             v.pressure = Some(108_000);

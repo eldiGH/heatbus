@@ -17,11 +17,12 @@ pub const ABS_MAX: DeciCelsius = DeciCelsius(300);
 pub struct Policy {
     pub min: DeciCelsius,
     pub max: DeciCelsius,
-    /// Length of a hold started by the knob; 0 = local changes are permanent.
+    /// The hold length the knob offers first, and the length of a hold the
+    /// bus starts through the knob's path; 0 = permanent.
     pub override_duration_s: u16,
-    /// With holds on, whether the room unit may still keep a local change
-    /// for good: its hold lengths end in ∞ (§9.5, provisional). `false`
-    /// unless set: the wall then only ever holds.
+    /// Where `override_duration_s` is not 0, whether the room unit may still
+    /// keep a local change for good: its hold lengths end in ∞ (§9.5,
+    /// provisional). `false` unless set: the wall then only ever holds.
     pub override_permanent: bool,
 }
 

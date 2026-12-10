@@ -4,7 +4,7 @@ The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touc
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
-- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), of which only the rectangle that changed goes to the panel;
+- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), of which only the rectangle that changed goes to the panel, with the clock at the top;
 - the fade (`heatbus_display::fade`): the panel lights up over 0.2 s as the screen wakes, and dims over 0.5 s before it goes dark.
 
 What stands in for what the board lacks:
@@ -14,11 +14,11 @@ What stands in for what the board lacks:
 | The ring (EC11) | A drag that starts near the edge of the glass (`room_unit::gesture`) turns the ring: 24 detents a turn, clockwise warmer. Also keys typed into the log's serial port (below). The product turns a real ring; the glass only taps, holds and swipes there. |
 | The sensors | Simulated readings of the full variant (§7.5), all sensors present: the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂. |
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
-| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus. |
+| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus, and `@HHMM` writes `local_time` as the coordinator would. `ui_console.py` sends the PC's time when it starts, as the next minute starts, and hourly. |
 
 The glass taps (a press), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one).
 
-The spec's defaults make every confirmed change permanent, so DURATION and TIMER never show, and ∞ is not offered. Press `h` to turn holds on, and `k` to offer ∞.
+DURATION follows every confirmed change. With the spec's defaults it starts at ∞, so a tap, or 8 s, keeps the change for good, and turning down chooses a hold instead. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there too.
 
 ## Flash, watch the log, drive it
 
@@ -41,8 +41,9 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_be
 | `>`, `<` | a swipe to the next page, the page before |
 | `]`, `[` | the simulated room 0.1 °C warmer, cooler |
 | `}`, `{` | the simulated CO₂ 100 ppm higher, lower |
-| `h` | holds on (2 h) or off: writes `override_duration` |
-| `k` | ∞ offered or not: writes `override_permanent` |
+| `h` | the zone's default, a 2 h hold or ∞: writes `override_duration` |
+| `k` | ∞ offered where the default is a hold, or not: writes `override_permanent` |
+| `@HHMM` | the clock set to HH:MM: writes `local_time` (the script sends it; `--no-clock` does not) |
 
 For a repeatable run, give the keys with their times instead: `ui_console.py PORT --seconds 12 1:p 2:++ 4:p`.
 
@@ -59,17 +60,18 @@ INFO  frame: drawn in 26887 us, 436x376 sent in 9982 us
 | # | Do | Expect |
 |---|---|---|
 | 1 | Start | The panel stays dark: IDLE. |
-| 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the room, 21.0°, large in white; the setpoint, 20.0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
+| 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the PC's time small at the top; the room, 21.0°, large in white; the setpoint, 20.0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
 | 3 | Swipe right to left across the middle, or `>` | The pages in turn: HUMIDITY 45%, CO₂ 840 ppm, VOC 102 with NOx 1, PRESSURE 1013 hPa, then home again; the ring is each reading's gauge, a brighter band where it is comfortable, a white dot at the value. Left to right, or `<`, goes back. `}` moves the CO₂ dot along. |
 | 4 | On any page, drag round the edge, or `+` and `-` | ADJUST: the candidate in large amber figures, 0.5 °C a detent, the ring filled to it. MAX or MIN at 30.0 and 5.0. |
-| 5 | Tap | The candidate becomes the setpoint (logged as "would store"), back to home. |
+| 5 | Tap | DURATION: the value small at the top, ∞ large, the ring full, nothing below. A tap, or 8 s, keeps the value as the new setpoint (logged as "would store"), no hold, back to home. |
 | 6 | Wait 8 s in ADJUST | Back to home, the setpoint unchanged. |
-| 7 | `h`, then adjust | HOLD above the candidate: confirming will start a hold. |
-| 8 | Tap | DURATION: the value small at the top, the hold's length large, starting at 2h, "→ 20.0°" below (what returns after it); the ring filled in proportion to 12 h. Turning steps 30 min to 3 h, then 1 h to 12 h, and stops there. A tap starts the hold; home shows "2h → 20.0°" under the setpoint. |
-| 9 | Tap on home | TIMER: the hold's time left, counting down. Turning changes it, down to END; a tap applies it, END ends the hold. Untouched for 8 s, or a tap before turning, changes nothing. |
-| 10 | `k`, then adjust, tap, and turn DURATION past 12h | ∞, with nothing returning below it; a tap keeps the value as the new setpoint, no hold. TIMER also reaches ∞ past 12h. Waiting 8 s on ∞ holds for the default 2 h instead. |
+| 7 | Adjust, tap, and turn down in DURATION | 12h, then 1 h steps to 3h, then 30 min steps to 30m, where it stops. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "05:47 → 20.0°". A tap starts the hold, and home shows "05:47 → 20.0°" under the setpoint; without a clock (`--no-clock`), the time left, "8h → 20.0°". No "would store": a hold is not kept over a restart. |
+| 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to END; a tap applies it, END ends the hold. Untouched for 8 s, or a tap before turning, changes nothing. |
+| 9 | `h`, then adjust | HOLD above the candidate: the zone's default is now a hold. A tap opens DURATION at 2h; turning up stops at 12h. Untouched for 8 s, it holds for 2 h. |
+| 10 | `k`, then as 9 | Turning past 12h reaches ∞ again, and TIMER does too; waiting 8 s on ∞ still holds for the default 2 h. |
 | 11 | Hold a finger still for 2 s, or `l` | A running hold ends; the setpoint goes back to the baseline. |
-| 12 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |
+| 12 | Watch the clock; type `@2359` | It turns over with the PC's minute; `@2359` sets 23:59, and a minute later it shows 00:00. |
+| 13 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |
 
 ## Results
 
@@ -81,3 +83,7 @@ First run, 2026-12-10, from the console only (nobody at the board, so touch and 
 - What is left of the drawing time is mostly per-pixel cost while the code runs from flash. If it matters with the real knob: put the drawing loop in RAM, or draw on the second core while the first sends.
 
 Pages, TIMER, ∞ and the fade, 2026-12-10, from the console only: checks 2–11 behave as expected in the log. The swipes visit the five pages and wrap both ways; a turn on the pressure page goes to ADJUST; ∞ keeps 21.0 as the baseline with no hold; TIMER shortens a 2 h hold to 1h30 and END ends one; the screen goes dark 0.5 s after its timeout, once the fade is out. A page takes 24–28 ms to draw and 11 ms to send. Touch swipes and the look are not checked yet.
+
+DURATION after every confirm, the clock and when a hold ends, 2026-12-10, from the console: checks 2, 5, 7–11 behave as expected in the log. DURATION opens at ∞, five detents down reach 8h, and a tap holds 18.0 for 480 min; TIMER turns it to 7h; a long press ends it; ∞ tapped keeps 21.0 as the baseline ("would store"). After `h`, DURATION opens at 2h and stops at 12h, and waiting 8 s holds for 2 h even after turning to 12h, as §9.5 decides. The clock redraws as the minute turns.
+
+The owner's first touches, the same day: taps, swipes both ways and the drag round the edge through DURATION work. Two of eight swipes became ring turns: they began near the side edge, and a drag that starts more than `RING_FROM_PX` (150 px) from the centre counts as the ring.

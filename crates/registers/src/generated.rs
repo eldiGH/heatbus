@@ -551,7 +551,7 @@ pub mod room_unit {
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
     ///
-    /// Length of a hold started by the knob. 0 = local changes are permanent (the default).
+    /// The hold length the room unit offers first when a change is confirmed at the wall (§9.5), and the one a timeout applies. 0, the default: ∞ first, so a change is permanent unless a length is chosen. Changes written over the bus follow it as setpoint_override says.
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x000c,
@@ -567,7 +567,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Length of a hold started by the knob. 0 = local changes are permanent (the default).",
+        doc: "The hold length the room unit offers first when a change is confirmed at the wall (§9.5), and the one a timeout applies. 0, the default: ∞ first, so a change is permanent unless a length is chosen. Changes written over the bus follow it as setpoint_override says.",
     };
 
     /// `0x000d` `mode`: u16, R/W.
@@ -950,7 +950,7 @@ pub mod room_unit {
 
     /// `0x0040` `override_permanent`: u16, R/W, NVM, since protocol 1.1, provisional.
     ///
-    /// Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4).
+    /// Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, ∞ is always offered, as the default.
     pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
         name: "override_permanent",
         addr: 0x0040,
@@ -966,7 +966,28 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4).",
+        doc: "Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, ∞ is always offered, as the default.",
+    };
+
+    /// `0x0041` `local_time`: u16, R/W, min, since protocol 1.1, provisional.
+    ///
+    /// Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.
+    pub const LOCAL_TIME: crate::Reg = crate::Reg {
+        name: "local_time",
+        addr: 0x0041,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "min",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 1439)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.",
     };
 
     /// `0x0050` `error_flags`: u16, R.
@@ -1233,6 +1254,7 @@ pub mod room_unit {
         CAL_CO2_OFFSET,
         CAL_PRESSURE_OFFSET,
         OVERRIDE_PERMANENT,
+        LOCAL_TIME,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -1304,6 +1326,7 @@ pub mod room_unit {
         pub cal_co2_offset: i16,
         pub cal_pressure_offset: i16,
         pub override_permanent: u16,
+        pub local_time: u16,
         pub error_flags: u16,
         pub error_count: u16,
         pub last_error_code: u16,
@@ -1347,6 +1370,7 @@ pub mod room_unit {
                 0x0032 => Some(self.cal_co2_offset as u16),
                 0x0033 => Some(self.cal_pressure_offset as u16),
                 0x0040 => Some(self.override_permanent),
+                0x0041 => Some(self.local_time),
                 0x0050 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -1400,6 +1424,7 @@ pub mod room_unit {
                 0x0032 => self.cal_co2_offset = word as i16,
                 0x0033 => self.cal_pressure_offset = word as i16,
                 0x0040 => self.override_permanent = word,
+                0x0041 => self.local_time = word,
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,

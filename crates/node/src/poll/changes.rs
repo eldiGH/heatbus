@@ -16,8 +16,8 @@ pub struct Change {
 }
 
 /// Registers that change by themselves and do not move `change_counter`
-/// (§5.4): uptime, the hold countdown, error ageing.
-pub const TICKING: [&Reg; 3] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE];
+/// (§5.4): uptime, the hold countdown, error ageing, the clock.
+pub const TICKING: [&Reg; 4] = [&ru::UPTIME, &ru::OVERRIDE_REMAINING, &ru::LAST_ERROR_AGE, &ru::LOCAL_TIME];
 
 /// Whether `reg` is one of the [`TICKING`] registers.
 pub fn is_ticking(reg: &Reg) -> bool {

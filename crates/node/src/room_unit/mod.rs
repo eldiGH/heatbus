@@ -25,9 +25,16 @@
 //!   (0 cancels it); with no hold active, a non-zero value gets exception 03,
 //!   because there is nothing to extend;
 //! - `change_counter` moves on every observable change, but not on the
-//!   uptime, the hold countdown, error ageing, or the cold measurements
-//!   (VOC, NOx, light, MCU temperature, supply voltage) that the 30 s full
-//!   read collects anyway.
+//!   uptime, the hold countdown, error ageing, the clock, or the cold
+//!   measurements (VOC, NOx, light, MCU temperature, supply voltage) that
+//!   the 30 s full read collects anyway;
+//! - `local_time` sets the unit's clock, which then counts on with the
+//!   uptime; writing its "not available" value clears it, as the one
+//!   writable register that has one.
+//!
+//! The clock counts on from [`RoomUnit::advance`]'s uptime, which the
+//! platform's crystal keeps: tens of ppm, a fraction of a second between
+//! the coordinator's hourly writes.
 
 use heatbus_control::setpoint::{Applied, Policy, Setpoint};
 use heatbus_protocol::Exception;
@@ -59,6 +66,17 @@ pub mod deadband {
 
 /// `bus_errors` stays set this long after the last malformed frame.
 pub const BUS_ERROR_HOLD_S: u32 = 60;
+
+/// Seconds in a day, for the clock.
+const DAY_S: u32 = 24 * 3600;
+
+/// The wall clock as the coordinator last set it: `day_s` seconds since
+/// local midnight, at uptime `at_s`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Clock {
+    day_s: u32,
+    at_s: u32,
+}
 
 /// Raw sensor readings, before calibration, in register units. `None`: not
 /// fitted, or the last read failed.
@@ -191,6 +209,7 @@ pub struct RoomUnit {
     last_bus_error_at: Option<u32>,
     command: Option<Command>,
     persist: bool,
+    clock: Option<Clock>,
 }
 
 impl RoomUnit {
@@ -218,6 +237,7 @@ impl RoomUnit {
             last_bus_error_at: None,
             command: None,
             persist: false,
+            clock: None,
         }
     }
 
@@ -231,6 +251,12 @@ impl RoomUnit {
 
     pub fn change_counter(&self) -> u16 {
         self.change_counter
+    }
+
+    /// Local time in seconds since midnight, counted on from the last
+    /// `local_time` written; `None` before one, or after 0xFFFF.
+    pub fn local_time_s(&self) -> Option<u32> {
+        self.clock.map(|c| (c.day_s + self.uptime_s.saturating_sub(c.at_s) % DAY_S) % DAY_S)
     }
 
     /// Which sensors are present and healthy, as `sensor_flags` reads.
@@ -442,6 +468,7 @@ impl RoomUnit {
             override_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
             override_permanent: u16::from(p.override_permanent),
+            local_time: self.local_time_s().map_or(na::U16, |s| (s / 60) as u16),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -480,6 +507,8 @@ struct Staged {
     duration: Option<u16>,
     permanent: Option<bool>,
     mode: Option<Mode>,
+    /// `local_time`: `Some(None)` clears the clock.
+    clock: Option<Option<u16>>,
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
 }
@@ -502,7 +531,7 @@ impl RegisterBank for RoomUnit {
             if reg.words() != 1 {
                 return Err(Exception::IllegalDataAddress);
             }
-            if !reg.in_range(reg.ty.value(u32::from(v))) {
+            if !reg.in_range(reg.ty.value(u32::from(v))) && reg.na != Some(u32::from(v)) {
                 return Err(Exception::IllegalDataValue);
             }
             if let Kind::Enum(def) = reg.kind
@@ -519,6 +548,7 @@ impl RegisterBank for RoomUnit {
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
                 a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
+                a if a == ru::LOCAL_TIME.addr => staged.clock = Some((v != na::U16).then_some(v)),
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v as i16),
                 a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v as i16),
@@ -592,6 +622,9 @@ impl RegisterBank for RoomUnit {
         }
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
+        }
+        if let Some(minutes) = staged.clock {
+            self.clock = minutes.map(|m| Clock { day_s: u32::from(m) * 60, at_s: self.uptime_s });
         }
         if staged.cmd.is_some() {
             self.command = staged.cmd;
@@ -837,6 +870,29 @@ mod tests {
         let img = ru.image();
         assert_eq!((img.setpoint_baseline, img.setpoint_effective, img.override_remaining), (225, 225, 0));
         assert!(ru.take_persist_request(), "a kept value is a new baseline");
+    }
+
+    #[test]
+    fn the_clock_counts_on_from_the_coordinators_time() {
+        let mut ru = unit();
+        assert_eq!((ru.local_time_s(), ru.image().local_time), (None, na::U16), "no time after boot");
+        ru.advance(100);
+        let cc = ru.change_counter();
+        write(&mut ru, ru::LOCAL_TIME.addr, &[23 * 60 + 59]).unwrap();
+        assert_eq!(ru.local_time_s(), Some((23 * 60 + 59) * 60));
+        ru.advance(159);
+        assert_eq!(ru.image().local_time, 23 * 60 + 59);
+        ru.advance(160);
+        assert_eq!((ru.local_time_s(), ru.image().local_time), (Some(0), 0), "round midnight");
+        assert_eq!(ru.change_counter(), cc, "the clock is not a change");
+        assert_eq!(exception(write(&mut ru, ru::LOCAL_TIME.addr, &[1_440])), Exception::IllegalDataValue);
+        write(&mut ru, ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
+        assert_eq!(ru.local_time_s(), None, "0xFFFF clears it");
+        assert_eq!(
+            exception(write(&mut ru, ru::SETPOINT_BASELINE.addr, &[0xFFFF])),
+            Exception::IllegalDataValue,
+            "only a register with a sentinel takes it"
+        );
     }
 
     #[test]

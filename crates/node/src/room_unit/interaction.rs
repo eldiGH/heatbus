@@ -13,10 +13,9 @@
 //!  │ rotate, on any page
 //! ADJUST    a candidate setpoint, not applied; 8 s → dropped, DISPLAY
 //!  │ press
-//!  ├─ holds off (override_duration 0): the candidate becomes the baseline → DISPLAY
-//!  └─ holds on
-//! DURATION  the hold's length, up to ∞ where the policy allows;
-//!  │        8 s → held for override_duration, DISPLAY
+//! DURATION  how long: a hold's length, or ∞ where the policy offers it;
+//!  │        starts at the zone's default: override_duration, or ∞ where
+//!  │        that is 0; 8 s → the default applies, DISPLAY
 //!  │ press
 //!  └─ held for the chosen length, or kept for good (∞) → DISPLAY
 //! ```
@@ -40,7 +39,12 @@
 //! - a press on the home page while a hold runs opens TIMER, where the hold
 //!   can be changed or ended (END), visibly rather than only by the long
 //!   press;
-//! - a hold can be turned into a permanent change (∞), but not by default:
+//! - a hold can be chosen at the wall in every zone, an evening's 8 h at
+//!   18 °C for one: DURATION follows every confirmed change. The zone's
+//!   `override_duration` is only where DURATION starts, and what a timeout
+//!   applies; 0, the default, starts at ∞, so a change the user does not
+//!   time stays for good, as the design's default has it (§9.4);
+//! - where the zone's default is a hold (a child's room), ∞ is offered
 //!   only where `override_permanent` allows it (provisional), and never by
 //!   a timeout.
 //!
@@ -50,9 +54,8 @@
 //! - a long press in ADJUST or DURATION drops the candidate as well;
 //! - a detent adds [`STEP`] to the value as it stands; a value off the half
 //!   degree, such as 20.3 °C from HA, is not rounded first;
-//! - DURATION starts at the zone's `override_duration`, TIMER at the time
-//!   left. A length between two steps of the ladder moves to the next step
-//!   in the direction turned;
+//! - TIMER starts at the time left. A length between two steps of the
+//!   ladder moves to the next step in the direction turned;
 //! - pages run home, humidity, CO₂, air (VOC and NOx), pressure, each only
 //!   where its sensor answered at boot; a swipe wraps round, and waking
 //!   always starts at home;
@@ -153,8 +156,9 @@ impl Page {
     }
 }
 
-/// A hold's length as the wall chooses it: a step of [`DURATIONS_S`], or
-/// what lies beyond its ends. Ordered from shortest to longest.
+/// How long a change lasts, as the wall chooses it: a step of
+/// [`DURATIONS_S`], or what lies beyond its ends. Ordered from shortest to
+/// longest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Span {
@@ -212,7 +216,7 @@ pub enum Screen {
     /// confirm", and the end of the policy range it stands at (§9.6:
     /// "22.0 MAX").
     Adjust { candidate: DeciCelsius, limit: Option<Limit> },
-    /// DURATION: how long `value` will be held, not applied yet.
+    /// DURATION: how long `value` will last, not applied yet.
     Duration { value: DeciCelsius, span: Span },
     /// TIMER: the running hold's time left. `None` until the ring turns:
     /// the screen shows the time counting down, and a press changes
@@ -274,7 +278,7 @@ impl Interaction {
                 Screen::Off | Screen::Display { .. } => self.screen = Screen::Off,
                 Screen::Adjust { .. } | Screen::Timer { .. } => self.show(HOME, deadline),
                 Screen::Duration { value, .. } => {
-                    commit(unit, value, Span::For(unit.setpoint().policy().override_duration_s));
+                    commit(unit, value, default_span(unit.setpoint().policy()));
                     self.show(HOME, deadline);
                 }
             }
@@ -303,12 +307,7 @@ impl Interaction {
             (Screen::Display { .. }, Input::Rotate(detents)) => adjust(unit.setpoint().effective(), detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Rotate(detents)) => adjust(candidate, detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Press) => {
-                if policy.override_duration_s == 0 {
-                    unit.apply_local(candidate);
-                    HOME
-                } else {
-                    Screen::Duration { value: candidate, span: Span::For(policy.override_duration_s) }
-                }
+                Screen::Duration { value: candidate, span: default_span(policy) }
             }
             (Screen::Duration { value, span }, Input::Rotate(detents)) => {
                 Screen::Duration { value, span: span.step(detents, SHORTEST, longest(policy)) }
@@ -356,32 +355,44 @@ fn adjust(from: DeciCelsius, detents: i16, policy: Policy) -> Screen {
     Screen::Adjust { candidate, limit }
 }
 
-/// The longest hold the ring offers: ∞ where the policy allows it.
+/// Whether the ring offers ∞: always where the zone's default is ∞, and
+/// where it is a hold only if `override_permanent` allows it.
+const fn offers_always(policy: Policy) -> bool {
+    policy.override_duration_s == 0 || policy.override_permanent
+}
+
+/// Where DURATION starts, and what its timeout applies.
+const fn default_span(policy: Policy) -> Span {
+    match policy.override_duration_s {
+        0 => Span::Always,
+        seconds => Span::For(seconds),
+    }
+}
+
+/// The longest the ring offers: ∞ where the policy offers it.
 const fn longest(policy: Policy) -> Span {
-    if policy.override_permanent { Span::Always } else { LONGEST }
+    if offers_always(policy) { Span::Always } else { LONGEST }
 }
 
 /// Applies `value` for `span`: held that long, or kept for good. If the
-/// policy changed while DURATION was open, it wins: with holds off the
-/// value becomes the baseline, and ∞ no longer allowed holds for the
-/// default length.
+/// policy stopped offering ∞ while DURATION was open, the value is held for
+/// the zone's default length instead.
 fn commit(unit: &mut RoomUnit, value: DeciCelsius, span: Span) {
     let policy = unit.setpoint().policy();
     match span {
-        _ if policy.override_duration_s == 0 => _ = unit.apply_local(value),
-        Span::Always if policy.override_permanent => _ = unit.keep_local(value),
         Span::For(seconds) => _ = unit.apply_local_hold(value, seconds),
+        Span::Always if offers_always(policy) => _ = unit.keep_local(value),
         Span::Always | Span::End => _ = unit.apply_local_hold(value, policy.override_duration_s),
     }
 }
 
 /// Applies TIMER's choice to the running hold: a new time left, its end, or
-/// its value kept for good (if the policy still allows it).
+/// its value kept for good (if the policy still offers ∞).
 fn retime(unit: &mut RoomUnit, span: Span) {
     match span {
         Span::End => _ = unit.cancel_hold(),
         Span::For(seconds) => _ = unit.set_hold_remaining(seconds),
-        Span::Always if unit.setpoint().policy().override_permanent && unit.setpoint().hold_active() => {
+        Span::Always if offers_always(unit.setpoint().policy()) && unit.setpoint().hold_active() => {
             _ = unit.keep_local(unit.setpoint().hold());
         }
         Span::Always => {}
@@ -435,17 +446,48 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_turn_sets_the_baseline_when_holds_are_off() {
+    fn by_default_a_confirmed_turn_is_for_good() {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 1_000, &mut u);
         assert_eq!(ui.screen(), Screen::Adjust { candidate: DeciCelsius(210), limit: None });
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200, "nothing applies before the press");
         ui.input(Input::Press, 2_000, &mut u);
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Span::Always }, "∞ first");
+        ui.input(Input::Press, 3_000, &mut u);
         assert_eq!(ui.screen(), HOME);
         assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 210);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 210);
         assert!(u.take_persist_request(), "a new baseline is persisted");
+    }
+
+    #[test]
+    fn by_default_walking_away_keeps_the_value_too() {
+        let mut u = unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(2), 1_000, &mut u);
+        ui.input(Input::Press, 2_000, &mut u);
+        ui.tick(2_000 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_BASELINE), reg(&mut u, ru::OVERRIDE_REMAINING)), (210, 0));
+    }
+
+    #[test]
+    fn any_zone_can_lower_the_room_for_the_night() {
+        let mut u = unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(-4), 100, &mut u);
+        ui.input(Input::Press, 200, &mut u);
+        ui.input(Input::Rotate(-5), 300, &mut u);
+        assert_eq!(
+            ui.screen(),
+            Screen::Duration { value: DeciCelsius(180), span: Span::For(8 * 3600) },
+            "∞ → 12h … 8h"
+        );
+        ui.input(Input::Press, 400, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 180);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 8 * 3600);
+        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200, "20.0 comes back in the morning");
+        assert!(!u.take_persist_request(), "a hold is not stored");
     }
 
     #[test]
@@ -609,6 +651,7 @@ mod tests {
         ui.input(Input::Swipe(Swipe::Next), 400, &mut u);
         assert!(matches!(ui.screen(), Screen::Adjust { .. }), "no pages while adjusting");
         ui.input(Input::Press, 500, &mut u);
+        ui.input(Input::Press, 600, &mut u);
         assert_eq!(ui.screen(), HOME, "a confirmed value is shown at home");
     }
 

@@ -9,8 +9,9 @@
 //! across the middle turns the page), and keys typed into the log's serial
 //! port (`console`). No sensor is fitted either, so the readings are
 //! simulated, every sensor of the full variant present, and the room
-//! temperature and CO₂ move from the console. There is no bus: what the
-//! model would store or report is logged.
+//! temperature and CO₂ move from the console. There is no bus: the console
+//! writes the policy and the clock through the model instead, and what the
+//! model would store is logged.
 //!
 //! Each change of what the screen shows is drawn into a 4-bit frame, and only
 //! the rectangle that changed goes to the panel. The log gives both times.
@@ -95,7 +96,7 @@ const SENSORS: u16 = sensors::SHT4X_PRESENT
     | sensors::SCD4X_HEALTHY
     | sensors::SGP4X_HEALTHY
     | sensors::BMP390_HEALTHY;
-/// The hold length the console's `h` sets, in seconds.
+/// The default hold the console's `h` sets, in seconds.
 const HOLD_S: u16 = 2 * 3600;
 
 /// Touch readings, from the touch task.
@@ -161,7 +162,7 @@ async fn main(spawner: Spawner) {
     show(&mut panel, frame, &shown).await;
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
-         or type + - p l > < [ ] {{ }} h k into this port"
+         or type + - p l > < [ ] {{ }} h k @HHMM into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;
@@ -288,18 +289,19 @@ impl Bench {
             }
             Key::Holds => {
                 let seconds = if self.unit.persistent().policy.override_duration_s == 0 { HOLD_S } else { 0 };
-                self.policy(ru::OVERRIDE_DURATION, seconds);
+                self.bus_write(ru::OVERRIDE_DURATION, seconds);
             }
             Key::Permanent => {
                 let allowed = !self.unit.persistent().policy.override_permanent;
-                self.policy(ru::OVERRIDE_PERMANENT, u16::from(allowed));
+                self.bus_write(ru::OVERRIDE_PERMANENT, u16::from(allowed));
             }
+            Key::Clock(minutes) => self.bus_write(ru::LOCAL_TIME, minutes),
         }
     }
 
-    /// Writes `value` to a policy register, as Home Assistant would,
-    /// through the same model.
-    fn policy(&mut self, reg: Reg, value: u16) {
+    /// Writes `value` to `reg` through the model, as Home Assistant or the
+    /// coordinator would over the bus.
+    fn bus_write(&mut self, reg: Reg, value: u16) {
         match self.unit.write(reg.addr, &[value]) {
             Ok(()) => info!("{=str} = {=u16}", reg.name, value),
             Err(e) => warn!("{=str} write refused: {}", reg.name, e),

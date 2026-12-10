@@ -226,7 +226,7 @@ access = "rw"
 unit = "s"
 nvm = true
 default = 0
-doc = "Length of a hold started by the knob. 0 = local changes are permanent (the default)."
+doc = "The hold length the room unit offers first when a change is confirmed at the wall (§9.5), and the one a timeout applies. 0, the default: ∞ first, so a change is permanent unless a length is chosen. Changes written over the bus follow it as setpoint_override says."
 
 [[block.register]]
 addr = 0x000D
@@ -401,7 +401,19 @@ default = 0
 range = [0, 1]
 since_minor = 1
 provisional = true
-doc = "Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4)."
+doc = "Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, ∞ is always offered, as the default."
+
+[[block.register]]
+addr = 0x0041
+name = "local_time"
+type = "u16"
+access = "rw"
+unit = "min"
+range = [0, 1439]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first."
 
 [[block.register]]
 addr = 0x0050
