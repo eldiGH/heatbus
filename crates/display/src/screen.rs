@@ -7,9 +7,11 @@
 //!   a warning sign before the clock on every lit screen, and home says so
 //!   where the date goes. The readings carry on: the sensors are the unit's.
 //! - **DISPLAY, home:** the room's temperature large in white, the effective
-//!   setpoint below it in amber, and during a hold when it ends and the
-//!   value that returns then (§9.6): "05:30 → 20,0°", or the time left,
-//!   "2h50 → 20,0°", without a clock. A ring of the policy's range runs
+//!   setpoint below it in amber, and during a hold two lines that read on
+//!   from it (§9.6; owner, 2026-12-10: three temperatures must say which is
+//!   which): when it ends, "◷ DO 05:30" (until), or the time left, "◷ 2h50",
+//!   without a clock; and dimmer, what returns then, "POTEM 20,0°" (then).
+//!   A ring of the policy's range runs
 //!   round the edge, with an amber dot at the setpoint. Below the clock,
 //!   the date, as `date_format` says, where `clock_show` asks for it.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
@@ -23,9 +25,11 @@
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it;
 //!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
-//!   "NA 2h" where a press holds for the zone's default; and the hold
-//!   button at the bottom, where a tap is the button (`gesture`). At the
-//!   baseline, which is never held, the button is grey and "NA 2h" gone.
+//!   "NA 2h" where a press holds for the zone's default, or during a hold
+//!   its end as on home (a press keeps it), or `KONIEC` where a press ends
+//!   it; and the hold button at the bottom, a clock, where a tap is the
+//!   button (`gesture`). At the baseline, which is never held, the button
+//!   is grey and "NA 2h" gone.
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
 //!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
 //!   home, when the hold would end and the value that returns then. The
@@ -95,16 +99,19 @@ const WARNING: Style = Style { height: 24, weight: 10, ink: Ink::ACCENT };
 const WARNING_SIGN: &str = "⚠";
 /// Between the sign and the clock, in pixels.
 const WARNING_GAP_PX: i32 = 8;
-/// The widest a hold's end line may be: home's, low where the ring closes
-/// in, and DURATION's and TIMER's, higher up.
+/// The widest a hold's end lines may be, where the ring closes in.
 const HOLD_LINE_MAX_PX: i32 = 260;
-const END_LINE_MAX_PX: i32 = 300;
-/// The hold button, a clock in a round border: their centre, the border's
-/// radius, the clock's, and the width of their strokes, in pixels.
+/// From a hold's end line to the line of what returns then, in pixels.
+const THEN_STEP_PX: i32 = 33;
+/// What returns when a hold ends: dimmer than the hold, not in effect yet.
+const THEN: Style = Style { height: 24, weight: 10, ink: Ink::accent(2) };
+/// Home's setpoint, under the room's temperature, in pixels.
+const TARGET_Y: i32 = 304;
+/// The hold button, a clock: its centre, its radius, and the width of its
+/// strokes, in pixels.
 const BUTTON_Y: i32 = 386;
 const BUTTON_RADIUS_PX: i32 = 34;
-const BUTTON_CLOCK_PX: i32 = 18;
-const BUTTON_STROKE_PX: i32 = 3;
+const BUTTON_STROKE_PX: i32 = 4;
 /// Between the small clock and the hold's end line, in pixels.
 const CLOCK_GAP_PX: i32 = 11;
 
@@ -444,33 +451,52 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
         s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::ACCENT);
     }
     text.degrees(i32::from(view.setpoint.0), words.decimal);
-    s.text(text.as_str(), at_px(233, 318), &TARGET);
+    s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET);
     if view.hold_remaining_min > 0 {
-        hold_end(s, view, 376, words);
+        hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), TARGET_Y + 46, words);
     }
 }
 
-/// A running hold's end, at `y_px`: "05:47 → 20,0°", when it ends and what
-/// returns then, or the time left without a clock; a small clock before it,
-/// the hold button's, centred together.
-fn hold_end(s: &mut Scene, view: &View, y_px: i32, words: &Words) {
+/// A hold's end, in two lines that read on from the held value above them
+/// ("23,0°, until 05:47, then 20,0°"): "◷ DO 05:47" centred on `y_px`, when
+/// it ends (`end`, minutes since midnight), or "◷ 2h50", the time left,
+/// without a clock (`left_min`), or neither; then "POTEM 20,0°", what returns.
+fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>, y_px: i32, words: &Words) {
     let mut text = Text::new();
-    match view.hold_end_min {
-        Some(end) => text.time(end, view.appearance.time_format, words),
-        None => text.duration(view.hold_remaining_min, words),
+    match (end, left_min) {
+        (Some(end), _) => {
+            text.push(words.until);
+            text.push(" ");
+            text.time(end, view.appearance.time_format, words);
+        }
+        (None, Some(left)) => text.duration(left, words),
+        (None, None) => {}
     }
-    text.push(" → ");
+    let mut y = y_px;
+    if !text.as_str().is_empty() {
+        clocked(s, text.as_str(), y);
+        y += THEN_STEP_PX;
+    }
+    text.clear();
+    text.push(words.then);
+    text.push(" ");
     text.degrees(i32::from(view.baseline.0), words.decimal);
+    let style = font::fitted(text.as_str(), &THEN, HOLD_LINE_MAX_PX * SUB);
+    s.text(text.as_str(), at_px(233, y), &style);
+}
+
+/// `text` centred on `y_px` with a small clock before it, the hold button's,
+/// as tall as the digits and in their stroke.
+fn clocked(s: &mut Scene, text: &str, y_px: i32) {
     let gap = CLOCK_GAP_PX * SUB;
     let room = HOLD_LINE_MAX_PX * SUB - HOLD.height * SUB - HOLD.stroke() - gap;
-    let style = font::fitted(text.as_str(), &HOLD, room);
-    // The clock as tall as the digits, in their stroke.
+    let style = font::fitted(text, &HOLD, room);
     let (radius, stroke) = (style.height * SUB / 2, style.stroke());
-    let (icon, width) = (2 * radius + stroke, font::width(text.as_str(), &style));
+    let (icon, width) = (2 * radius + stroke, font::width(text, &style));
     let left = CENTRE.x - (icon + gap + width) / 2;
     let y = y_px * SUB;
     clock(s, Point { x: left + icon / 2, y }, radius, stroke, style.ink);
-    s.text(text.as_str(), Point { x: left + icon + gap + width / 2, y }, &style);
+    s.text(text, Point { x: left + icon + gap + width / 2, y }, &style);
 }
 
 /// When a hold of `span` started now would end, in minutes since local
@@ -540,7 +566,9 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
     match limit {
         Some(Limit::Max) => s.text(words.max, at_px(233, 118), &LIMIT),
         Some(Limit::Min) => s.text(words.min, at_px(233, 118), &LIMIT),
-        None if view.hold_remaining_min > 0 && holds => hold_end(s, view, 118, words),
+        None if view.hold_remaining_min > 0 && holds => {
+            hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), 101, words);
+        }
         None if view.hold_remaining_min > 0 => s.text(words.end, at_px(233, 118), &HOLD),
         None if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
@@ -574,26 +602,16 @@ fn hold(
     text.degrees(i32::from(value.0), words.decimal);
     s.text(text.as_str(), at_px(233, 118), &HELD_VALUE);
     if span != Span::Always {
-        text.clear();
-        if let Some(end) = end {
-            text.time(end, view.appearance.time_format, words);
-            text.push(" ");
-        }
-        text.push("→ ");
-        text.degrees(i32::from(view.baseline.0), words.decimal);
-        let style = font::fitted(text.as_str(), &HOLD, END_LINE_MAX_PX * SUB);
-        s.text(text.as_str(), at_px(233, 350), &style);
+        hold_end(s, view, end, None, 340, words);
     }
 }
 
-/// ADJUST's hold button: a clock in a round border at the bottom of the
-/// glass, in the ring's gap, inside the zone where a tap is the button (a
-/// picture, not a word: owner, 2026-12-10); grey where it does nothing.
+/// ADJUST's hold button: a clock at the bottom of the glass, in the ring's
+/// gap, inside the zone where a tap is the button (a picture, not a word:
+/// owner, 2026-12-10); grey where it does nothing.
 fn hold_button(s: &mut Scene, active: bool) {
-    let (border, ink) = if active { (Ink::ACCENT, Ink::ACCENT) } else { (Ink::white(2), Ink::white(3)) };
-    let (centre, stroke) = (at_px(233, BUTTON_Y), BUTTON_STROKE_PX * SUB);
-    s.arc(centre, BUTTON_RADIUS_PX * SUB, 0, 360, stroke, border);
-    clock(s, centre, BUTTON_CLOCK_PX * SUB, stroke, ink);
+    let ink = if active { Ink::ACCENT } else { Ink::white(3) };
+    clock(s, at_px(233, BUTTON_Y), BUTTON_RADIUS_PX * SUB, BUTTON_STROKE_PX * SUB, ink);
 }
 
 /// A clock face of `radius` round `centre`, its strokes `stroke` wide
@@ -708,11 +726,12 @@ mod tests {
         let bottom = |v: &View| {
             let mut f = Frame::new();
             draw(&mut f, v);
-            (370..410).flat_map(|y| (150..316).map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) != 0).count()
+            // Below the lines of a hold's end, above the page dots.
+            (398..417).flat_map(|y| (150..316).map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) != 0).count()
         };
         for screen in screens() {
             let lit = bottom(&view(screen));
-            assert_eq!(lit > 200, matches!(screen, Screen::Adjust { .. }), "{screen:?}: {lit}");
+            assert_eq!(lit > 100, matches!(screen, Screen::Adjust { .. }), "{screen:?}: {lit}");
         }
     }
 
@@ -777,9 +796,9 @@ mod tests {
             default_hold_min: 120,
             ..view(Screen::Adjust { candidate: DeciCelsius(candidate), limit: None })
         };
-        // The line above the figure, inside the ring.
+        // The lines above the figure, inside the ring.
         let line = |f: &Frame| -> Vec<u8> {
-            (100..136).flat_map(|y| (150..316).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
+            (84..152).flat_map(|y| (150..316).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
         };
         let drawn = |v: &View| {
             let mut f = Frame::new();
@@ -794,13 +813,14 @@ mod tests {
         };
         let words = words::of(view(Screen::Off).appearance.language);
         let (changed, back) = (in_hold(240), in_hold(200));
-        assert_eq!(drawn(&changed), alone(&|s| hold_end(s, &changed, 118, words)), "00:37 → 20,0°, not NA 2h");
+        let end = |s: &mut Scene| hold_end(s, &changed, Some(37), Some(170), 101, words);
+        assert_eq!(drawn(&changed), alone(&end), "until 00:37, then 20,0°; not NA 2h");
         assert_eq!(drawn(&back), alone(&|s| s.text(words.end, at_px(233, 118), &HOLD)), "KONIEC at the baseline");
         assert!(drawn(&changed).iter().any(|&p| p != 0));
     }
 
     #[test]
-    fn a_holds_end_fits_with_its_clock() {
+    fn a_holds_end_fits_with_its_clock_under_the_target() {
         use heatbus_registers::enums::{Language, TimeFormat};
         let held = View {
             setpoint: DeciCelsius(230),
@@ -813,8 +833,8 @@ mod tests {
         for v in [held, english, View { clock_min: None, hold_end_min: None, ..held }] {
             let mut f = Frame::new();
             draw(&mut f, &v);
-            // The line's rows, inside the ring.
-            let lit: Vec<u16> = (90..376).filter(|&x| (360..394).any(|y| f.get(x, y) != 0)).collect();
+            // The two lines' rows, inside the ring.
+            let lit: Vec<u16> = (90..376).filter(|&x| (334..400).any(|y| f.get(x, y) != 0)).collect();
             let (left, right) = (i32::from(lit[0]), i32::from(lit[lit.len() - 1]));
             assert!(right - left <= HOLD_LINE_MAX_PX, "{left}..{right} for {:?}", v.appearance);
             assert!(((left + right) / 2 - 233).abs() <= 2, "centred: {left}..{right}");
@@ -954,6 +974,7 @@ mod tests {
     fn every_screen_fits_its_scene() {
         let mut v = view(Screen::Off);
         (v.hold_remaining_min, v.hold_end_min, v.default_hold_min) = (170, Some(5 * 60 + 30), 120);
+        v.link_lost = true;
         let mut all = screens();
         all.push(Screen::Adjust { candidate: DeciCelsius(215), limit: None });
         for screen in all {

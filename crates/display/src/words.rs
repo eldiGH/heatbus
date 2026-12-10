@@ -21,6 +21,10 @@ pub struct Words {
     /// Before a length: "NA 2h" above ADJUST's candidate where a press
     /// holds for the zone's default.
     pub for_: &'static str,
+    /// Before the hour a hold ends: "DO 05:47" under the held value.
+    pub until: &'static str,
+    /// Before what returns when a hold ends: "POTEM 20,0°" under "DO 05:47".
+    pub then: &'static str,
     /// The hold ends: TIMER turned below its shortest length, and above
     /// ADJUST's candidate where a press ends the running hold.
     pub end: &'static str,
@@ -57,9 +61,11 @@ pub const POLISH: Words = Words {
     air: "POWIETRZE",
     // "Pressure".
     pressure: "CIŚNIENIE",
-    // "For a while".
     // "For".
     for_: "NA",
+    // "Until 05:47", "then 20,0°": a hold's end and what returns.
+    until: "DO",
+    then: "POTEM",
     // "End".
     end: "KONIEC",
     // "Max.", "min.".
@@ -86,6 +92,8 @@ pub const ENGLISH: Words = Words {
     air: "AIR",
     pressure: "PRESSURE",
     for_: "FOR",
+    until: "UNTIL",
+    then: "THEN",
     end: "END",
     max: "MAX",
     min: "MIN",
@@ -122,6 +130,8 @@ mod tests {
                 w.air,
                 w.pressure,
                 w.for_,
+                w.until,
+                w.then,
                 w.end,
                 w.max,
                 w.min,
