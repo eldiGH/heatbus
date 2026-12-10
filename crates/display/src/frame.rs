@@ -27,20 +27,18 @@ pub(crate) const WHITE_BASE: u8 = 8;
 pub(crate) const ACCENT_LEVELS: u8 = 7;
 pub(crate) const WHITE_LEVELS: u8 = 8;
 
-/// The light of each value, twice 0–255, so a fainter edge never covers a
-/// brighter stroke where two shapes meet; white one more, so it wins where
-/// it is as bright as the accent: home's white dot for the room shows inside
-/// the setpoint's amber one.
-const LIGHT: [u16; 16] = {
-    let mut light = [0u16; 16];
+/// The light of each value, 0–255, so a fainter edge never covers a
+/// brighter stroke where two shapes meet.
+const LIGHT: [u8; 16] = {
+    let mut light = [0u8; 16];
     let mut i = 0;
     while i < 16 {
         light[i] = if i == 0 {
             0
         } else if i < WHITE_BASE as usize {
-            2 * ((i as u16 - ACCENT_BASE as u16 + 1) * 255 / ACCENT_LEVELS as u16)
+            ((i as u32 - ACCENT_BASE as u32 + 1) * 255 / ACCENT_LEVELS as u32) as u8
         } else {
-            2 * ((i as u16 - WHITE_BASE as u16 + 1) * 255 / WHITE_LEVELS as u16) + 1
+            ((i as u32 - WHITE_BASE as u32 + 1) * 255 / WHITE_LEVELS as u32) as u8
         };
         i += 1;
     }
@@ -267,19 +265,6 @@ mod tests {
         f.plot(11, 10, Ink::accent(3), COVERED);
         f.plot(11, 10, Ink::WHITE, COVERED);
         assert_eq!((f.get(11, 10), f.get(10, 10)), (15, 15), "neighbours in one byte");
-    }
-
-    #[test]
-    fn white_wins_over_an_accent_as_bright() {
-        let mut f = Frame::new();
-        f.plot(10, 10, Ink::ACCENT, COVERED);
-        f.plot(10, 10, Ink::WHITE, COVERED);
-        f.plot(11, 10, Ink::WHITE, COVERED);
-        f.plot(11, 10, Ink::ACCENT, COVERED);
-        assert_eq!((f.get(10, 10), f.get(11, 10)), (15, 15), "drawn after or before");
-        f.plot(12, 10, Ink::accent(5), COVERED);
-        f.plot(12, 10, Ink::white(2), COVERED);
-        assert_eq!(f.get(12, 10), Ink::accent(5).shade(COVERED), "a fainter white does not");
     }
 
     #[test]
