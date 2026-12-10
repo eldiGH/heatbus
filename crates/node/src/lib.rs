@@ -7,7 +7,8 @@
 //!   semantics: setpoint policy and holds, versions, `change_counter`,
 //!   calibration, error state.
 //! - [`room_unit::interaction::Interaction`]: what the knob and the screen
-//!   do (§9.5).
+//!   do (§9.5), and [`room_unit::gesture::Gestures`], touch on the round
+//!   glass as the knob's inputs.
 //! - [`poll::RoomUnitPoller`]: the coordinator's side of a room-unit port:
 //!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters.
 #![cfg_attr(not(test), no_std)]

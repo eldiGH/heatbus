@@ -37,6 +37,7 @@ use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{Command, DeviceType, ErrorCode, Mode};
 use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
 
+pub mod gesture;
 pub mod interaction;
 
 /// Deadbands for `change_counter` (§13.4), in register units.

@@ -30,7 +30,7 @@ heatbus/
 │   ├── control/             # heatbus-control — no_std pure functions: setpoint policy/override, schedule + local time/DST, hysteresis, TPI,
 │   │                        #   failsafe ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
 │   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim,
-│                            #   and its interaction state machine (§9.5); the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
+│                            #   its interaction state machine (§9.5) and touch gestures; the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
