@@ -8,14 +8,16 @@
 //!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
 //!  │  TIMER     the hold's time left; rotate to change it, down to END and up
-//!  │            to ∞ where the policy allows; press → applied, DISPLAY;
-//!  │            8 s → unchanged, DISPLAY
+//!  │            to ∞ where the policy allows; press, or 8 s → applied
+//!  │            (never ∞ by the timeout where the default is a hold),
+//!  │            DISPLAY; untouched, nothing changes
 //!  │ rotate, on any page: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
-//!  │        rotate to change it; 8 s → dropped, DISPLAY
-//!  ├─ press → during a hold, the hold takes it and keeps its end; else
-//!  │          the zone's default: kept for good where override_duration
-//!  │          is 0, else held that long → DISPLAY
+//!  │        rotate to change it
+//!  ├─ press, or 8 s → during a hold, the hold takes it and keeps its end;
+//!  │          else the zone's default: kept for good where override_duration
+//!  │          is 0, else held that long → DISPLAY. The timeout applies
+//!  │          nothing where the candidate is the setpoint as it is
 //!  │ the hold button
 //! DURATION  how long: a hold's length, or ∞ where the policy offers it;
 //!  │        starts at a running hold's time left, else at
@@ -55,6 +57,11 @@
 //!   a timeout;
 //! - the first detent from DISPLAY only opens ADJUST, showing the setpoint
 //!   as it is; the detents after it change it;
+//! - left alone for 8 s, a screen applies what it was turned to, as a press
+//!   would (§9.5 dropped ADJUST's and TIMER's): someone who turns the ring
+//!   and walks away gets what they turned to. The first detent only shows
+//!   the setpoint, so a bump changes nothing; turning back, or a long
+//!   press, cancels;
 //! - the hold lengths step by 30 minutes, from 30 min to 12 h ([`DURATIONS_S`];
 //!   §9.5 had 1 h steps above 3 h);
 //! - a hold of the baseline makes no sense (owner, 2026-12-10, who met
@@ -323,7 +330,21 @@ impl Interaction {
         {
             match self.screen {
                 Screen::Off | Screen::Display { .. } => self.screen = Screen::Off,
-                Screen::Adjust { .. } | Screen::Timer { .. } => self.show(HOME, deadline),
+                Screen::Adjust { candidate, .. } => {
+                    if candidate != unit.setpoint().effective() {
+                        confirm(unit, candidate);
+                    }
+                    self.show(HOME, deadline);
+                }
+                Screen::Timer { span } => {
+                    let never_always = unit.setpoint().policy().override_duration_s != 0;
+                    match span {
+                        Some(Span::Always) if never_always => {}
+                        Some(span) => retime(unit, span),
+                        None => {}
+                    }
+                    self.show(HOME, deadline);
+                }
                 Screen::Duration { value, span } => {
                     let policy = unit.setpoint().policy();
                     let span = match (chosen(span, unit), policy.override_duration_s) {
@@ -365,7 +386,7 @@ impl Interaction {
             }
             (Screen::Adjust { candidate, .. }, Input::Rotate(detents)) => adjust(candidate, detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Press) => {
-                commit(unit, candidate, time_left(unit).unwrap_or(default_span(policy)));
+                confirm(unit, candidate);
                 HOME
             }
             // Holding the baseline would change nothing until the hold
@@ -431,7 +452,7 @@ const fn offers_always(policy: Policy) -> bool {
     policy.override_duration_s == 0 || policy.override_permanent
 }
 
-/// What a press in ADJUST applies: the zone's default.
+/// What ADJUST applies outside a hold: the zone's default.
 const fn default_span(policy: Policy) -> Span {
     match policy.override_duration_s {
         0 => Span::Always,
@@ -464,6 +485,13 @@ fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
 /// The longest the ring offers: ∞ where the policy offers it.
 const fn longest(policy: Policy) -> Span {
     if offers_always(policy) { Span::Always } else { LONGEST }
+}
+
+/// Applies ADJUST's `value` as a press does: during a hold, held until the
+/// hold's end; else for the zone's default.
+fn confirm(unit: &mut RoomUnit, value: DeciCelsius) {
+    let span = time_left(unit).unwrap_or(default_span(unit.setpoint().policy()));
+    commit(unit, value, span);
 }
 
 /// Applies `value` for `span`: held that long, or kept for good. If the
@@ -714,29 +742,68 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_turn_heals_itself() {
+    fn an_unconfirmed_turn_applies_as_a_press_would() {
+        // Someone who turns the ring and walks away gets what they turned
+        // to (owner, 2026-12-10; §9.5 dropped it), as DURATION's length.
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(4), 1_000, &mut u);
-        let counter = u.change_counter();
         ui.tick(8_999, &mut u);
-        assert!(matches!(ui.screen(), Screen::Adjust { .. }));
+        assert_eq!(ui.screen(), adjusting(215));
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200, "nothing before the timeout");
         ui.tick(9_000, &mut u);
         assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(19_000)));
-        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200);
-        assert_eq!(u.change_counter(), counter);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::SETPOINT_BASELINE)), (215, 215));
+        assert!(u.take_persist_request(), "for good, the zone's default");
         ui.tick(19_000, &mut u);
         assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None));
+
+        // Where the default is a hold, held that long.
+        let mut u = holding_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(3), 100, &mut u);
+        ui.tick(100 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 210);
+        assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_BASELINE)), (7_200, 200));
+
+        // During a hold, the hold takes the value and keeps its end.
+        let mut u = held_unit(false);
+        u.advance(1_000);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(-3), 100, &mut u);
+        ui.tick(100 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (220, 6_200));
     }
 
     #[test]
-    fn a_press_after_a_missed_tick_finds_the_candidate_gone() {
+    fn a_look_at_the_setpoint_changes_nothing() {
+        // The first detent alone, or a turn back to where it started, left
+        // alone: nothing to apply, not even a change to count.
+        for mut u in [unit(), holding_unit(), held_unit(false)] {
+            let before = (reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING));
+            let counter = u.change_counter();
+            _ = u.take_persist_request();
+            let mut ui = awake(&mut u, 0);
+            ui.input(Input::Rotate(1), 100, &mut u);
+            ui.tick(100 + EDIT_TIMEOUT_MS, &mut u);
+            ui.input(Input::Rotate(3), 10_000, &mut u);
+            ui.input(Input::Rotate(-2), 10_100, &mut u);
+            ui.tick(10_100 + EDIT_TIMEOUT_MS, &mut u);
+            assert_eq!(ui.screen(), HOME);
+            assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), before);
+            assert_eq!(u.change_counter(), counter);
+            assert!(!u.take_persist_request());
+        }
+    }
+
+    #[test]
+    fn a_press_after_a_missed_tick_applies_the_candidate_once() {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 1_000, &mut u);
         ui.input(Input::Press, 9_500, &mut u);
-        assert_eq!(ui.screen(), HOME);
-        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200);
+        assert_eq!(ui.screen(), HOME, "the timeout applied it; the press finds home");
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 205);
     }
 
     #[test]
@@ -935,14 +1002,40 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_timer_changes_nothing() {
+    fn an_untouched_timer_changes_nothing() {
         let mut u = held_unit(false);
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Press, 100, &mut u);
-        ui.input(Input::Rotate(-30), 200, &mut u);
-        ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
+        ui.tick(100 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!(ui.screen(), HOME);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200);
+    }
+
+    #[test]
+    fn an_unconfirmed_timer_applies_what_it_shows() {
+        let mut u = held_unit(false);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Press, 100, &mut u);
+        ui.input(Input::Rotate(2), 200, &mut u);
+        ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), reg(&mut u, ru::OVERRIDE_REMAINING)), (HOME, 10_800), "2 h, two half hours on");
+        let mut ui = awake(&mut u, 10_000);
+        ui.input(Input::Press, 10_100, &mut u);
+        ui.input(Input::Rotate(-30), 10_200, &mut u);
+        ui.tick(10_200 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_EFFECTIVE)), (0, 200), "KONIEC");
+    }
+
+    #[test]
+    fn infinity_is_never_a_timers_timeout_where_the_default_holds() {
+        let mut u = held_unit(true);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Press, 100, &mut u);
+        ui.input(Input::Rotate(30), 200, &mut u);
+        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::Always) });
+        ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200, "the hold runs on unchanged");
+        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200);
     }
 
     #[test]
