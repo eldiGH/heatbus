@@ -58,18 +58,15 @@ impl Controller {
 /// A touch, in the controller's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 pub struct Point {
+    /// Across, from the left edge.
     pub x: u16,
+    /// Down, from the top edge.
     pub y: u16,
 }
 
-/// The other devices on the bus, by address, for the scan's log.
-const KNOWN: [(u8, &str); 5] = [
-    (0x15, "touch, CST820B"),
-    (0x38, "touch, FT6146"),
-    (0x51, "RTC, PCF85063"),
-    (0x6a, "IMU, QMI8658"),
-    (0x6b, "IMU, QMI8658"),
-];
+/// The bus's devices other than the touch controller, by address, for the
+/// scan's log.
+const OTHERS: [(u8, &str); 3] = [(0x51, "RTC, PCF85063"), (0x6a, "IMU, QMI8658"), (0x6b, "IMU, QMI8658")];
 
 /// Resets the touch controller, logs every device on the bus, and returns
 /// the controller that answers. The CST820B stops answering when it sleeps,
@@ -86,10 +83,15 @@ pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> O
         if i2c.read_async(address, &mut [0u8; 1]).await.is_err() {
             continue;
         }
-        let name = KNOWN.iter().find(|(a, _)| *a == address).map_or("unknown", |(_, name)| *name);
-        info!("I2C1 0x{=u8:02x}: {=str}", address, name);
-        if let Some(controller) = Controller::ALL.into_iter().find(|c| c.address() == address) {
-            found = Some(controller);
+        match Controller::ALL.into_iter().find(|c| c.address() == address) {
+            Some(controller) => {
+                info!("I2C1 0x{=u8:02x}: touch, {}", address, controller);
+                found = Some(controller);
+            }
+            None => {
+                let name = OTHERS.iter().find(|(a, _)| *a == address).map_or("unknown", |(_, name)| *name);
+                info!("I2C1 0x{=u8:02x}: {=str}", address, name);
+            }
         }
     }
     found

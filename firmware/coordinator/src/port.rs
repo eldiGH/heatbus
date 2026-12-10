@@ -16,18 +16,21 @@ pub type Line = Rs485<'static, PIO0, 0, 1>;
 /// the characters of a frame; this is ten.
 const GAP_CHARS: u64 = 10;
 
+/// A room-unit port: the line, and the reply being assembled.
 pub struct Port {
     line: Line,
     /// Assembles the reply, and holds it until the next request.
     rx: Receiver,
     /// Silence kept before a request.
     quiet: Duration,
+    /// Silence that ends a reply cut short.
     gap: Duration,
     /// When the line last carried a byte, as far as the port knows.
     busy_until: Instant,
 }
 
 impl Port {
+    /// The port on `line`, at `baud`.
     pub fn new(line: Line, baud: u32) -> Port {
         let char_us = u64::from(timing::char_us(baud, timing::BITS_8N1));
         Port {

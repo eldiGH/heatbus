@@ -23,6 +23,7 @@ use embassy_usb::{Builder, Handler, UsbDevice};
 use static_cell::StaticCell;
 
 use crate::log;
+use crate::rom::{NO_RETURN_ON_SUCCESS, REBOOT_TYPE_BOOTSEL, REBOOT_TYPE_NORMAL};
 
 /// Raspberry Pi.
 const VID: u16 = 0x2e8a;
@@ -47,10 +48,6 @@ const RESET_REQUEST_FLASH: u8 = 0x02;
 /// the terminal's mode just after opening it (about 1 ms for defmt-print).
 const OPEN_SETTLE: Duration = Duration::from_millis(100);
 
-/// Flags of the boot ROM's `reboot` function.
-const REBOOT_TYPE_NORMAL: u32 = 0x0000;
-const REBOOT_TYPE_BOOTSEL: u32 = 0x0002;
-const NO_RETURN_ON_SUCCESS: u32 = 0x0100;
 /// The Pico SDK's delay before the reboot.
 const REBOOT_DELAY_MS: u32 = 10;
 

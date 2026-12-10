@@ -15,26 +15,16 @@
 //! stand-in for the coordinator tells the model each second that it was
 //! polled, until the console silences it and the link is lost.
 //!
-//! The frames hold palette values; the colours are applied as rows go to
-//! the panel (`heatbus_display::palette`), each frame with its screen's
-//! (`screen::tint`: red on a reading far off), so a new accent resends
-//! what is lit without drawing it again.
-//!
-//! Each screen is a list of what it draws (`heatbus_display::scene`). A
-//! change is drawn into a 4-bit frame only where the new list differs from
-//! the one on the panel, and only those rectangles go to the panel. Within a
-//! screen, a changed figure rolls and the ring glides
-//! (`heatbus_display::motion`). A new screen is drawn whole into a second
-//! frame, and frames composed of the old and the new go to the panel while
-//! pages slide and other screens fade (`heatbus_display::transition`).
-//! Frames follow each other while anything moves, and the log sums each run
-//! of them up. The panel fades in as the screen wakes and out before it goes
-//! dark (`heatbus_display::fade`).
+//! The screens reach the panel through `display`: drawn into 4-bit frames
+//! only where they changed, sent in each screen's colours (red on a
+//! reading far off), with figures rolling, pages sliding, screens fading
+//! into each other and the panel fading in and out.
 
 #![no_std]
 #![no_main]
 
 mod console;
+mod display;
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -49,18 +39,13 @@ use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::ConstStaticCell;
 
-use heatbus_amoled_board::co5300::{Area, Co5300, QspiPins, Rgb565};
+use heatbus_amoled_board::co5300::{self, Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{panic, usb};
-use heatbus_display::fade::{Aim, Fade};
-use heatbus_display::frame::{Frame, Rect};
-use heatbus_display::motion::Motion;
-use heatbus_display::palette::Palette;
-use heatbus_display::scene::Scene;
-use heatbus_display::screen::{self, View};
-use heatbus_display::transition::{Kind, Transition};
+use heatbus_display::frame::{self, Frame};
+use heatbus_display::screen::View;
 use heatbus_node::room_unit::gesture::{self, Gestures};
-use heatbus_node::room_unit::interaction::{Interaction, Screen};
+use heatbus_node::room_unit::interaction::Interaction;
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
@@ -71,7 +56,9 @@ use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
 
 use console::Key;
+use display::Display;
 
+/// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
 #[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
@@ -99,13 +86,8 @@ const CONFIG: Config = Config {
     commands: &[],
 };
 
-/// Brightness at full light, out of 255 (Waveshare's default).
-const BRIGHTNESS: u8 = 0xa0;
 /// The model's clock: holds count down in seconds.
 const SECOND: Duration = Duration::from_secs(1);
-/// The shortest time between two frames while something moves: about the
-/// panel's 60 Hz.
-const FRAME: Duration = Duration::from_millis(16);
 /// The simulated room at start, in 0.01 °C.
 const ROOM_START: i16 = 2_100;
 /// The simulated CO₂ at start, in ppm.
@@ -134,6 +116,8 @@ static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
 /// stack: the picture, and the one a transition leaves behind.
 static PICTURES: ConstStaticCell<[Frame; 2]> = ConstStaticCell::new([Frame::new(), Frame::new()]);
 
+const _: () = assert!(co5300::WIDTH == frame::SIZE && co5300::HEIGHT == frame::SIZE, "a frame covers the panel");
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let after_panic = panic::restore();
@@ -161,7 +145,7 @@ async fn main(spawner: Spawner) {
             let int = embassy_rp::gpio::Input::new(p.PIN_20, Pull::Up);
             spawner.spawn(touch::task(i2c, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
         }
-        None => warn!("no touch controller answered at 0x15 or 0x38: the console is the only knob"),
+        None => warn!("no touch controller answered: the console is the only knob"),
     }
 
     let mut power = Output::new(p.PIN_19, Level::Low);
@@ -184,31 +168,17 @@ async fn main(spawner: Spawner) {
     panel.display_on().await;
 
     let mut bench = Bench::new();
-    let [mut front, mut back] = PICTURES.take().each_mut();
-    let mut changing: Option<Changing> = None;
-    let mut fade = Fade::new(BRIGHTNESS);
-    let mut motion = Motion::new();
-    let mut shown = bench.view();
-    // The colours of `front` and of `back`, swapped with them.
-    let mut palette = Palette::new(screen::tint(&shown));
-    let mut back_palette = palette.clone();
-    // The panel is black: the first pass of the loop draws the screen.
-    let mut on_panel = Scene::new();
-    let mut frames = Frames::default();
+    let mut display = Display::new(panel, PICTURES.take(), &bench.view());
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < [ ] {{ }} h k g d f y a c @HHMM #YYYYMMDD into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;
-    let mut last_frame = Instant::now();
     loop {
-        let moving = (motion.busy(Instant::now().as_millis()) || changing.is_some()).then_some(last_frame + FRAME);
-        let wake = [bench.ui.deadline_ms(), fade.next_ms()]
+        let wake = [bench.ui.deadline_ms().map(Instant::from_millis), display.due()]
             .into_iter()
             .flatten()
-            .map(Instant::from_millis)
-            .chain(moving)
             .fold(next_second, Instant::min);
         let event = select3(TOUCHES.receive(), KEYS.receive(), Timer::at(wake)).await;
         let now = Instant::now();
@@ -234,99 +204,7 @@ async fn main(spawner: Spawner) {
             // The bench has no NVM: a restart starts from the spec's defaults.
             info!("would store {}", bench.unit.persistent());
         }
-
-        // A waking screen is drawn first and then fades in; a screen going
-        // dark fades out first, and its last picture stays until it has.
-        let view = bench.view();
-        let dark = view.screen == Screen::Off;
-        if dark {
-            fade.aim(Aim::Dark, now.as_millis());
-        }
-        if !dark || fade.is_dark() {
-            if view.screen != shown.screen {
-                info!("screen {}", view.screen);
-            }
-            if view.setpoint != shown.setpoint || view.hold_remaining_min > shown.hold_remaining_min {
-                info!("setpoint {} (0.1 °C), hold {=u16} min", view.setpoint.0, view.hold_remaining_min);
-            }
-            if view.link_lost != shown.link_lost {
-                info!("link to the coordinator {=str}", if view.link_lost { "lost" } else { "back" });
-            }
-            let kind = Kind::between(&shown, &view);
-            if kind.is_some() {
-                // The old picture stays behind for the transition to leave,
-                // in its own colours.
-                core::mem::swap(&mut front, &mut back);
-                core::mem::swap(&mut palette, &mut back_palette);
-            }
-            // New colours for what is on the panel already (a new accent, a
-            // reading crossing into far off): sent again whole, unless a
-            // transition's frames send it anyway.
-            let tint = screen::tint(&view);
-            let recolour = tint != palette.tint();
-            if recolour {
-                palette = Palette::new(tint);
-            }
-            shown = view;
-            let at = Instant::now();
-            motion.aim(&view, at.as_millis());
-            let scene = screen::scene(&view, &motion.pose(at.as_millis()));
-            if let Some(kind) = kind {
-                front.clear();
-                scene.render(front);
-                info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());
-                // Everything either picture lit, and what a transition
-                // still running had on the panel.
-                let area = [changing.map(|c| c.area), scene.bounds(), on_panel.bounds()]
-                    .into_iter()
-                    .flatten()
-                    .reduce(Rect::union)
-                    .map(Rect::to_even);
-                // From now: drawing took a frame's time or two, and a clock
-                // started before it would skip the transition's first steps.
-                let start = Instant::now().as_millis();
-                changing = area.map(|area| Changing { transition: Transition::new(kind, start), area });
-                on_panel = scene;
-            } else if scene != on_panel {
-                last_frame = at;
-                let drawn = scene.redraw(front, &on_panel);
-                on_panel = scene;
-                match &mut changing {
-                    // The transition's next frame sends it.
-                    Some(c) => c.area = drawn.rects().fold(c.area, Rect::union),
-                    None => send(&mut panel, front, &palette, drawn.rects(), at, &mut frames).await,
-                }
-            }
-            if recolour
-                && kind.is_none()
-                && changing.is_none()
-                && let Some(lit) = on_panel.bounds()
-            {
-                send(&mut panel, front, &palette, core::iter::once(lit.to_even()), at, &mut frames).await;
-            }
-        }
-        if let Some(c) = changing {
-            let at = Instant::now();
-            last_frame = at;
-            let blend = c.transition.blend(at.as_millis(), &back_palette, &palette);
-            let a = c.area;
-            if let Some(area) = Area::new(a.x, a.y, a.width, a.height) {
-                panel.draw(area, |y, row| blend.row(back, front, a.y + y, a.x, row)).await;
-            }
-            frames.record(0, at.elapsed().as_micros(), u32::from(a.width) * u32::from(a.height));
-            if c.transition.done(at.as_millis()) {
-                changing = None;
-            }
-        }
-        if changing.is_none() && !motion.busy(Instant::now().as_millis()) {
-            frames.log();
-        }
-        if !dark {
-            fade.aim(Aim::Lit, Instant::now().as_millis());
-        }
-        if let Some(level) = fade.step(Instant::now().as_millis()) {
-            panel.set_brightness(level).await;
-        }
+        display.show(bench.view()).await;
     }
 }
 
@@ -456,69 +334,4 @@ impl Bench {
 /// gaps, back to 0 after the last.
 fn next<T>(raw: u16, from_raw: fn(u16) -> Option<T>) -> u16 {
     if from_raw(raw + 1).is_some() { raw + 1 } else { 0 }
-}
-
-/// A transition under way, and the panel's area its frames cover.
-#[derive(Clone, Copy)]
-struct Changing {
-    transition: Transition,
-    area: Rect,
-}
-
-/// Sends `rects` of `frame`, drawn from `start` on, to the panel in
-/// `palette`'s colours.
-async fn send(
-    panel: &mut Co5300<'_, PIO2, 0>,
-    frame: &Frame,
-    palette: &Palette,
-    rects: impl Iterator<Item = Rect>,
-    start: Instant,
-    frames: &mut Frames,
-) {
-    let drawn_us = start.elapsed().as_micros();
-    let mut pixels = 0;
-    for r in rects {
-        let Some(area) = Area::new(r.x, r.y, r.width, r.height) else {
-            warn!("rectangle {} is not a panel area", r);
-            continue;
-        };
-        panel.draw(area, |y, row| frame.row_rgb565(palette, r.y + y, r.x, row)).await;
-        pixels += u32::from(r.width) * u32::from(r.height);
-    }
-    frames.record(drawn_us, start.elapsed().as_micros(), pixels);
-}
-
-/// A run of frames, summed up in one log line: a change, or a motion's
-/// frames until it settles.
-#[derive(Default)]
-struct Frames {
-    count: u32,
-    /// Pixels sent, all frames together.
-    pixels: u32,
-    /// The longest drawing of one frame, and the longest frame with its
-    /// sending, µs.
-    drawn_us_max: u64,
-    total_us_max: u64,
-}
-
-impl Frames {
-    /// One frame: drawn in `drawn_us`, sent `total_us` after it began,
-    /// `pixels` sent.
-    fn record(&mut self, drawn_us: u64, total_us: u64, pixels: u32) {
-        self.count += 1;
-        self.pixels += pixels;
-        self.drawn_us_max = self.drawn_us_max.max(drawn_us);
-        self.total_us_max = self.total_us_max.max(total_us);
-    }
-
-    /// Logs the run, if any, and starts the next.
-    fn log(&mut self) {
-        if self.count > 0 {
-            info!(
-                "frames: {=u32}, {=u32} px sent, longest drawn in {=u64} us, with sending {=u64} us",
-                self.count, self.pixels, self.drawn_us_max, self.total_us_max
-            );
-        }
-        *self = Frames::default();
-    }
 }

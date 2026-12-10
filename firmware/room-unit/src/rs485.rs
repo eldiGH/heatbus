@@ -12,6 +12,7 @@ use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
 use heatbus_protocol::rtu::timing;
 
+/// The link: the UART, and the transceiver's direction pin.
 pub struct Port {
     uart: BufferedUart,
     rse: Output<'static>,

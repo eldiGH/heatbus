@@ -12,14 +12,10 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::log;
+use crate::rom::{NO_RETURN_ON_SUCCESS, REBOOT_TYPE_NORMAL};
 
 /// Marks a saved log; a cold start leaves arbitrary bits in this RAM.
 const MAGIC: u32 = 0x6865_6174;
-
-/// Flags of the boot ROM's `reboot` function (RP2350 datasheet, boot ROM
-/// API).
-const REBOOT_TYPE_NORMAL: u32 = 0x0000;
-const NO_RETURN_ON_SUCCESS: u32 = 0x0100;
 
 /// The log of a run that panicked. Every bit pattern is a valid value, so
 /// reading it after a cold start is sound; the magic and its check tell
@@ -54,13 +50,7 @@ pub fn restore() -> bool {
     let valid = saved.magic == MAGIC && saved.check == !MAGIC ^ saved.len && len <= log::CAPACITY;
     saved.magic = 0;
     if valid {
-        let mut rest = &saved.bytes[..len];
-        while !rest.is_empty() {
-            match log::PIPE.try_write(rest) {
-                Ok(n) => rest = &rest[n..],
-                Err(_) => break,
-            }
-        }
+        log::write(&saved.bytes[..len]);
     }
     valid
 }

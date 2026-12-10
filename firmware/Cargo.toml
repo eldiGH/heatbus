@@ -16,6 +16,8 @@ license = "MIT OR Apache-2.0"
 # a SAFETY comment.
 [workspace.lints.rust]
 unsafe_code = "deny"
+# Every public item has a doc comment (CLAUDE.md, "Docs and tests").
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 cast_lossless = "warn"

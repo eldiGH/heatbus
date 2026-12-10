@@ -30,6 +30,7 @@ use heatbus_amoled_board::co5300::{Area, Co5300, HEIGHT, QspiPins, Rgb565, WIDTH
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{panic, usb};
 
+/// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
 #[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]

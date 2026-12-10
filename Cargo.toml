@@ -44,6 +44,8 @@ toml = "1.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Every public item has a doc comment (CLAUDE.md, "Docs and tests").
+missing_docs = "warn"
 
 # On top of clippy's defaults (CLAUDE.md, "Code quality"). The firmware
 # workspace has the same list.

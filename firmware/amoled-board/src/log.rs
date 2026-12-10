@@ -67,14 +67,18 @@ impl Frame {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        // The pipe is a ring: one write stops at its end, the next goes on
-        // from its start.
-        let mut rest = &self.bytes[..self.len];
-        while !rest.is_empty() {
-            match PIPE.try_write(rest) {
-                Ok(n) => rest = &rest[n..],
-                Err(_) => break,
-            }
+        write(&self.bytes[..self.len]);
+    }
+}
+
+/// Moves as much of `bytes` into the pipe as fits, without waiting. The
+/// pipe is a ring: one write stops at its end, the next goes on from its
+/// start.
+pub(crate) fn write(mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        match PIPE.try_write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(_) => break,
         }
     }
 }

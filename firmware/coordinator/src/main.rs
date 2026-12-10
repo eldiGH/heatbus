@@ -43,6 +43,7 @@ use {defmt_rtt as _, panic_probe as _};
 use port::Port;
 use rs485::Rs485;
 
+/// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
 #[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]

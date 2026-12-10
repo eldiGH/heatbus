@@ -126,7 +126,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
 
         let bit = Duration::from_micros(1_000_000u64.div_ceil(u64::from(baud)));
         let line = Rs485 { tx, rx, rx_start: rx_program.origin, irq, de, baud, bit, framing_errors: 0 };
-        line.irq.clear(line.framing_flag());
+        line.irq.clear(Self::FRAMING_FLAG);
         line
     }
 
@@ -174,7 +174,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         unsafe {
             self.rx.exec_instr(jmp.encode());
         }
-        self.irq.clear(self.framing_flag());
+        self.irq.clear(Self::FRAMING_FLAG);
         self.rx.set_enable(true);
     }
 
@@ -209,14 +209,12 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     }
 
     /// `irq 4 rel`: flag 4 + the receiving state machine's index.
-    fn framing_flag(&self) -> usize {
-        4 + RX % 4
-    }
+    const FRAMING_FLAG: usize = 4 + RX % 4;
 
     fn count_framing_error(&mut self) {
-        let flag = self.framing_flag();
-        if self.irq.check(flag as u8) {
-            self.irq.clear(flag);
+        // A flag number, 4 to 7.
+        if self.irq.check(Self::FRAMING_FLAG as u8) {
+            self.irq.clear(Self::FRAMING_FLAG);
             self.framing_errors = self.framing_errors.wrapping_add(1);
         }
     }

@@ -67,14 +67,23 @@ const SPI_MODE: u8 = 0xc4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 pub struct Rgb565(pub u16);
 
+/// The display bench's test colours, each channel off or full.
 impl Rgb565 {
+    /// Off.
     pub const BLACK: Self = Self(0x0000);
+    /// Every channel full.
     pub const WHITE: Self = Self(0xffff);
+    /// Red full.
     pub const RED: Self = Self(0xf800);
+    /// Green full.
     pub const GREEN: Self = Self(0x07e0);
+    /// Blue full.
     pub const BLUE: Self = Self(0x001f);
+    /// Red and green full.
     pub const YELLOW: Self = Self(0xffe0);
+    /// Green and blue full.
     pub const CYAN: Self = Self(0x07ff);
+    /// Red and blue full.
     pub const MAGENTA: Self = Self(0xf81f);
     /// The amber of §7.1: 255, 176, 0.
     pub const AMBER: Self = Self(0xfd80);
@@ -112,7 +121,9 @@ impl Area {
 
 /// The bus pins, as PIO pins: SCLK, then D0–D3 on consecutive GPIOs.
 pub struct QspiPins<'d, PIO: Instance> {
+    /// The bus clock.
     pub sclk: Pin<'d, PIO>,
+    /// D0–D3, in order.
     pub data: [Pin<'d, PIO>; 4],
 }
 

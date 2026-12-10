@@ -35,5 +35,6 @@
 pub mod co5300;
 pub mod log;
 pub mod panic;
+mod rom;
 pub mod touch;
 pub mod usb;
