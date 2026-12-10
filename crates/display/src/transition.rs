@@ -135,8 +135,8 @@ impl Transition {
 /// old and new pixels mixed that far.
 pub struct Blend<'a> {
     kind: Kind,
-    /// The colours of the old frame and of the new: a screen warning of a
-    /// reading far off has its own (`screen::tint`).
+    /// The colours of the old frame and of the new: a screen that warns
+    /// has its own (`screen::tint`).
     old: &'a Palette,
     new: &'a Palette,
     /// Whether the two give every value the same colour, as they do but

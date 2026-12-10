@@ -10,10 +10,11 @@ use heatbus_registers::enums::{DateFormat, TimeFormat};
 use crate::words::Words;
 
 /// The longest line, in bytes.
-const CAPACITY: usize = 24;
+pub(crate) const CAPACITY: usize = 24;
 
-/// A short line of text on the stack: up to [`CAPACITY`] bytes; a longer one
-/// is cut, which no line the screens write is.
+/// A short line of text on the stack: up to [`CAPACITY`] bytes. A write
+/// that would not fit is dropped whole, which no line the screens write is
+/// (`every_word_fits_a_line`).
 #[derive(Clone, Copy)]
 pub(crate) struct Text {
     buf: [u8; CAPACITY],
@@ -25,7 +26,7 @@ impl Text {
         Text { buf: [0; CAPACITY], len: 0 }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(crate) const fn clear(&mut self) {
         self.len = 0;
     }
 

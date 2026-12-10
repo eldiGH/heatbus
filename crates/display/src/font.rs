@@ -1,7 +1,7 @@
 //! A geometric stroke font, drawn with [`crate::shape`] at any size: the
 //! digits, and the letters and signs the screens need: the Polish words of
 //! [`crate::words`] with their accents (`Ś`, `Ć`), `h` and `min` for
-//! durations, `∞` and `→` for holds, the units, and the decimal comma.
+//! durations, `∞` for a hold for good, the units, and the decimal comma.
 //! Capitals and digits fill the grid's height, and accents rise above it;
 //! the small letters stand on the baseline at about half of it, and `p` and
 //! the comma reach below. Each glyph is a handful of lines and
@@ -41,7 +41,9 @@ struct Glyph {
 /// The glyph for `c`; `None` for a character the font does not have.
 fn glyph(c: char) -> Option<Glyph> {
     let (width, strokes): (i16, &'static [Stroke]) = match c {
-        '0' => (56, &[Line(0, 28, 0, 72), Line(56, 28, 56, 72), Arc(28, 28, 28, 180, 360), Arc(28, 72, 28, 0, 180)]),
+        '0' | 'O' => {
+            (56, &[Line(0, 28, 0, 72), Line(56, 28, 56, 72), Arc(28, 28, 28, 180, 360), Arc(28, 72, 28, 0, 180)])
+        }
         '1' => (16, &[Line(16, 0, 16, 100), Line(16, 0, 0, 16)]),
         '2' => (56, &[Arc(28, 28, 28, 180, 390), Line(52, 42, 0, 100), Line(0, 100, 56, 100)]),
         '3' => (56, &[Arc(28, 24, 24, 200, 450), Arc(28, 74, 26, 270, 520)]),
@@ -73,8 +75,6 @@ fn glyph(c: char) -> Option<Glyph> {
         'i' => (0, &[Dot(0, 20), Line(0, 42, 0, 100)]),
         'n' => (38, &[Line(0, 40, 0, 100), Arc(19, 59, 19, 180, 360), Line(38, 59, 38, 100)]),
         'x' => (44, &[Line(0, 48, 44, 100), Line(44, 48, 0, 100)]),
-        '!' => (8, &[Line(4, 0, 4, 68), Dot(4, 96)]),
-        '/' => (40, &[Line(40, 0, 0, 100)]),
         'A' => (56, &[Line(0, 100, 28, 0), Line(28, 0, 56, 100), Line(10, 64, 46, 64)]),
         // An ogonek: a hook under the right foot.
         'Ą' => (56, &[Line(0, 100, 28, 0), Line(28, 0, 56, 100), Line(10, 64, 46, 64), Arc(46, 104, 10, 0, 160)]),
@@ -135,7 +135,6 @@ fn glyph(c: char) -> Option<Glyph> {
         'M' => (56, &[Line(0, 100, 0, 0), Line(0, 0, 28, 64), Line(28, 64, 56, 0), Line(56, 0, 56, 100)]),
         'N' => (52, &[Line(0, 100, 0, 0), Line(0, 0, 52, 100), Line(52, 100, 52, 0)]),
         'Ń' => (52, &[Line(0, 100, 0, 0), Line(0, 0, 52, 100), Line(52, 100, 52, 0), Line(20, -12, 34, -30)]),
-        'O' => (56, &[Line(0, 28, 0, 72), Line(56, 28, 56, 72), Arc(28, 28, 28, 180, 360), Arc(28, 72, 28, 0, 180)]),
         'Ó' => (
             56,
             &[
@@ -185,7 +184,6 @@ fn glyph(c: char) -> Option<Glyph> {
         // A subscript 2, for CO₂.
         '₂' => (34, &[Arc(17, 62, 17, 180, 390), Line(32, 71, 0, 100), Line(0, 100, 34, 100)]),
         '%' => (60, &[Arc(12, 14, 12, 0, 360), Arc(48, 86, 12, 0, 360), Line(54, 0, 6, 100)]),
-        '→' => (60, &[Line(0, 50, 60, 50), Line(60, 50, 38, 28), Line(60, 50, 38, 72)]),
         '∞' => (116, &[Arc(29, 50, 29, 0, 360), Arc(87, 50, 29, 0, 360)]),
         _ => return None,
     };
@@ -200,23 +198,24 @@ pub struct Style {
     pub height: i32,
     /// The stroke's width, in grid units.
     pub weight: i32,
+    /// What the strokes are drawn in.
     pub ink: Ink,
 }
 
 impl Style {
     /// Grid units to subpixels.
-    fn scale(&self, units: i32) -> i32 {
+    const fn scale(&self, units: i32) -> i32 {
         units * self.height * SUB / EM
     }
 
     /// The stroke's width, in subpixels.
-    pub(crate) fn stroke(&self) -> i32 {
+    pub(crate) const fn stroke(&self) -> i32 {
         self.scale(self.weight)
     }
 
     /// The gap between two glyphs' strokes, in grid units: wider for a
     /// heavier stroke, so the ink between them stays the same.
-    fn gap(&self) -> i32 {
+    const fn gap(&self) -> i32 {
         16 + self.weight
     }
 }
@@ -265,7 +264,7 @@ pub(crate) fn top(centre: Point, style: &Style) -> i32 {
 /// Each character of `text` the font has, with where its grid starts
 /// across, for the text centred on `centre_x` subpixels.
 pub(crate) fn lefts<'a>(text: &'a str, centre_x: i32, style: &'a Style) -> impl Iterator<Item = (char, i32)> + 'a {
-    let mut x = centre_x - width(text, style) / 2 + style.scale(style.weight) / 2;
+    let mut x = centre_x - width(text, style) / 2 + style.stroke() / 2;
     text.chars().filter_map(move |c| {
         let g = glyph(c)?;
         let left = x;
@@ -279,7 +278,7 @@ pub(crate) fn draw_glyph(frame: &mut Frame, c: char, at: Point, style: &Style) {
     let Some(g) = glyph(c) else {
         return;
     };
-    let stroke = style.scale(style.weight);
+    let stroke = style.stroke();
     let p = |ux: i16, uy: i16| Point { x: at.x + style.scale(i32::from(ux)), y: at.y + style.scale(i32::from(uy)) };
     for &s in g.strokes {
         match s {
@@ -319,7 +318,7 @@ pub(crate) fn glyph_bounds(c: char, at: Point, style: &Style) -> Option<Rect> {
     let y = |v: i16| at.y + style.scale(i32::from(v));
     // A stroke reaches half its width past its spine and a dot two thirds;
     // the edge pixel's anti-aliasing one subpixel more.
-    let reach = style.scale(style.weight) + SUB;
+    let reach = style.stroke() + SUB;
     let px = |v: i32| v.div_euclid(SUB).clamp(0, i32::from(SIZE)) as u16;
     let (left, top) = (px(x(x0) - reach), px(y(y0) - reach));
     let (right, bottom) = ((px(x(x1) + reach) + 1).min(SIZE), (px(y(y1) + reach) + 1).min(SIZE));
@@ -378,7 +377,7 @@ mod tests {
 
     #[test]
     fn every_glyph_the_screens_use_exists() {
-        for c in "0123456789.,:°- hmpaxinACĆDEGHIKLMNOPRSŚTUVWXYZ₂%→∞".chars() {
+        for c in "0123456789.,:°- hmpaxinACĆDEGHIKLMNOPRSŚTUVWXYZ₂%∞".chars() {
             assert!(glyph(c).is_some(), "{c}");
         }
         assert!(glyph('?').is_none());

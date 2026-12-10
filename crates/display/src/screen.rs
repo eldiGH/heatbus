@@ -87,6 +87,24 @@ const CENTRE: Point = Point { x: SIZE as i32 * SUB / 2, y: SIZE as i32 * SUB / 2
 const RING_RADIUS: i32 = 213 * SUB;
 const RING_FROM: i32 = 135;
 const RING_SWEEP: i32 = 270;
+/// The ring's dim track, and ADJUST's fill along it: their widths, pixels.
+const TRACK_PX: i32 = 4;
+const FILL_PX: i32 = 8;
+/// The panel's middle across, on which every line is centred, in pixels.
+const MIDDLE_PX: i32 = SIZE as i32 / 2;
+/// The large figures' centre lines: home's room, a reading, ADJUST's
+/// candidate; in pixels.
+const ROOM_Y: i32 = 200;
+const READING_Y: i32 = 215;
+const CANDIDATE_Y: i32 = 222;
+/// ADJUST's line above the candidate (a limit, KONIEC, "NA 2h"), and the
+/// first of two lines there (a hold's end, the condensation warning).
+const ABOVE_Y: i32 = 118;
+const ABOVE_TWO_Y: i32 = 101;
+/// The page dots' centre line, in the ring's gap, and how far apart they
+/// stand; in pixels.
+const DOTS_Y: i32 = 424;
+const DOTS_SPACING_PX: i32 = 22;
 /// The longest hold the ring's ladder offers, for the ring's scale.
 const LONGEST_HOLD_S: i32 = DURATIONS_S[DURATIONS_S.len() - 1] as i32;
 
@@ -99,7 +117,15 @@ const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::ACCENT };
 const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::ACCENT };
 /// The widest the length may be, clear of the ring on either side.
 const LENGTH_MAX_PX: i32 = 330;
+/// A reading page's name above its figure, and its unit below; their
+/// centre lines, in pixels.
 const NAME: Style = Style { height: 24, weight: 10, ink: Ink::white(4) };
+const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
+const NAME_Y: i32 = 112;
+const UNIT_Y: i32 = 318;
+/// A reading's dot on its gauge, and the comfortable band's width, pixels.
+const READING_DOT_PX: i32 = 9;
+const BAND_PX: i32 = 7;
 const CLOCK: Style = NAME;
 /// The clock's centre line, and home's date's below it, in pixels.
 const CLOCK_Y: i32 = 66;
@@ -128,8 +154,10 @@ const SETPOINT_DOT_PX: i32 = 5;
 /// two values, so the setpoint's full accent wins over it, and the eye does
 /// not tell it from full white.
 const ROOM_DOT: Ink = Ink::white(7);
-/// Home's setpoint, under the room's temperature, in pixels.
+/// Home's setpoint, under the room's temperature, and the lines of a
+/// hold's end under it, in pixels.
 const TARGET_Y: i32 = 304;
+const HOME_HOLD_Y: i32 = TARGET_Y + 46;
 /// The buttons' centre line, in the ring's gap: ADJUST's hold button, a
 /// clock, its radius and the width of its strokes; TIMER's end button, half
 /// its height, the room beside its word, and its outline's width; in pixels.
@@ -188,7 +216,7 @@ const _: () = assert!(
     TIMER_LAYOUT.end_y + THEN_STEP_PX + THEN.height / 2 < gesture::BUTTON_FROM_Y_PX as i32,
     "TIMER's lines stay above the zone where a tap ends the hold"
 );
-const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
+const _: () = assert!(gesture::PANEL_PX == SIZE, "touch and drawing share one panel");
 
 /// A reading's scale on the ring, in the units the page shows: its ends,
 /// the band where the reading is comfortable, and the range outside which
@@ -273,6 +301,7 @@ impl View {
         let some = |v: u16| (v != na::U16).then_some(v);
         let minutes = |s: u32| (s / 60 % MINUTES_A_DAY) as u16;
         let now_s = unit.local_time_s();
+        let link_lost = unit.link_lost();
         View {
             screen: ui.screen(),
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
@@ -287,8 +316,8 @@ impl View {
             clock_min: now_s.map(minutes),
             date: unit.local_date(),
             appearance: unit.appearance(),
-            link_lost: unit.link_lost(),
-            floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !unit.link_lost()),
+            link_lost,
+            floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !link_lost),
             default_hold_min: img.override_duration.div_ceil(60),
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
@@ -432,12 +461,12 @@ pub(crate) fn moving(view: &View) -> Moving {
     let (kind, order, style, centre, ring) = match view.screen {
         Screen::Off => return Moving { figure: None, ring: None },
         Screen::Display { page: Page::Home } => {
-            let room = view.temp_air.map(tenths);
+            let room = view.temp_air.map(|t| i32::from(t.to_deci().0));
             match room {
                 Some(t) => text.degrees(t, words.decimal),
                 None => text.push("--"),
             }
-            (Kind::Room, room.unwrap_or(i32::MIN), ROOM, at_px(233, 200), Some(ring_angle(view.setpoint, view)))
+            (Kind::Room, room.unwrap_or(i32::MIN), ROOM, middle(ROOM_Y), Some(ring_angle(view.setpoint, view)))
         }
         Screen::Display { page } => {
             let (value, gauge) = page_value(view, page);
@@ -447,11 +476,11 @@ pub(crate) fn moving(view: &View) -> Moving {
             }
             let ring = value.map(|v| gauge.angle(v));
             let style = if far_off(view, page) { FAR_OFF } else { ROOM };
-            (Kind::Reading(page), value.unwrap_or(i32::MIN), style, at_px(233, 215), ring)
+            (Kind::Reading(page), value.unwrap_or(i32::MIN), style, middle(READING_Y), ring)
         }
         Screen::Adjust { candidate, .. } => {
             text.degrees(i32::from(candidate.0), words.decimal);
-            (Kind::Candidate, i32::from(candidate.0), CANDIDATE, at_px(233, 222), Some(ring_angle(candidate, view)))
+            (Kind::Candidate, i32::from(candidate.0), CANDIDATE, middle(CANDIDATE_Y), Some(ring_angle(candidate, view)))
         }
         Screen::Duration { span, .. } => length(&mut text, shown(span, view).0, &DURATION_LAYOUT, words),
         Screen::Timer { span } => length(&mut text, shown(span, view).0, &TIMER_LAYOUT, words),
@@ -461,7 +490,7 @@ pub(crate) fn moving(view: &View) -> Moving {
 
 /// TIMER, and DURATION during a hold, before they are turned: the hold's
 /// time left.
-fn timer_left(view: &View) -> Span {
+const fn timer_left(view: &View) -> Span {
     Span::For(view.hold_remaining_min.saturating_mul(60))
 }
 
@@ -484,7 +513,7 @@ fn length(text: &mut Text, span: Span, layout: &HoldLayout, words: &Words) -> (K
     };
     let style = font::fitted(text.as_str(), &layout.length, LENGTH_MAX_PX * SUB);
     let ring = share.map(|s| RING_FROM + RING_SWEEP * s / LONGEST_HOLD_S);
-    (Kind::Length, order, style, at_px(233, layout.length_y), ring)
+    (Kind::Length, order, style, middle(layout.length_y), ring)
 }
 
 /// A reading page's value, in the units it shows, and its gauge.
@@ -518,28 +547,27 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let a = &view.appearance;
     if view.link_lost {
         let style = font::fitted(words.link_lost, &WARNING, DATE_MAX_PX * SUB);
-        s.text(words.link_lost, at_px(233, DATE_Y), &style);
+        s.text(words.link_lost, middle(DATE_Y), &style);
     } else if a.clock_show == ClockShow::DateAndTime
         && view.clock_min.is_some()
         && let Some(date) = view.date
     {
         text.date(date, a.date_format, words);
         let style = font::fitted(text.as_str(), &DATE, DATE_MAX_PX * SUB);
-        s.text(text.as_str(), at_px(233, DATE_Y), &style);
+        s.text(text.as_str(), middle(DATE_Y), &style);
         text.clear();
     }
     ring_track(s);
     // The room large, the setpoint small inside it where they meet.
     if let Some(room) = view.temp_air {
-        let room = DeciCelsius(i16::try_from(tenths(room)).unwrap_or(i16::MAX));
-        s.disc(CENTRE.at(RING_RADIUS, ring_angle(room, view)), ROOM_DOT_PX * SUB, ROOM_DOT);
+        s.disc(CENTRE.at(RING_RADIUS, ring_angle(room.to_deci(), view)), ROOM_DOT_PX * SUB, ROOM_DOT);
     }
     if let Some(at) = ring {
         s.disc(CENTRE.at(RING_RADIUS, at), SETPOINT_DOT_PX * SUB, Ink::ACCENT);
     }
     text.degrees(i32::from(view.setpoint.0), words.decimal);
     match below_floor(view.setpoint, view) {
-        None => s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET),
+        None => s.text(text.as_str(), middle(TARGET_Y), &TARGET),
         Some(floor) => {
             // "17,0°  💧19,5°": the setpoint dimmed and struck through, as
             // the guard overrides it, and after a drop what it heats to.
@@ -559,7 +587,7 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
         }
     }
     if view.hold_remaining_min > 0 {
-        hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), TARGET_Y + 46, words);
+        hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), HOME_HOLD_Y, words);
     }
 }
 
@@ -580,7 +608,7 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
     }
     let mut y = y_px;
     if !text.as_str().is_empty() {
-        iconned(s, Icon::Clock, text.as_str(), at_px(233, y), &HOLD, HOLD_LINE_MAX_PX);
+        iconned(s, Icon::Clock, text.as_str(), middle(y), &HOLD, HOLD_LINE_MAX_PX);
         y += THEN_STEP_PX;
     }
     text.clear();
@@ -588,7 +616,7 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
     text.push(" ");
     text.degrees(i32::from(view.baseline.0), words.decimal);
     let style = font::fitted(text.as_str(), &THEN, HOLD_LINE_MAX_PX * SUB);
-    s.text(text.as_str(), at_px(233, y), &style);
+    s.text(text.as_str(), middle(y), &style);
 }
 
 /// A small picture before a line, as tall as its capitals and in their
@@ -673,20 +701,20 @@ fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>, words: &Wo
     };
     ring_track(s);
     if let Some((from, to)) = gauge.band {
-        s.arc(CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), 7 * SUB, Ink::white(6));
+        s.arc(CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), BAND_PX * SUB, Ink::white(6));
     }
     if let Some(at) = ring {
         let ink = if far_off(view, page) { Ink::ACCENT } else { Ink::WHITE };
-        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, ink);
+        s.disc(CENTRE.at(RING_RADIUS, at), READING_DOT_PX * SUB, ink);
     }
-    s.text(name, at_px(233, 112), &NAME);
-    s.text(unit.as_str(), at_px(233, 318), &UNIT);
+    s.text(name, middle(NAME_Y), &NAME);
+    s.text(unit.as_str(), middle(UNIT_Y), &UNIT);
 }
 
 impl Gauge {
     /// Where `v` falls on the ring, in degrees.
-    fn angle(&self, v: i32) -> i32 {
-        RING_FROM + RING_SWEEP * (v.clamp(self.from, self.to) - self.from) / (self.to - self.from)
+    const fn angle(&self, v: i32) -> i32 {
+        on_ring(v, self.from, self.to)
     }
 }
 
@@ -709,18 +737,18 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
     let holds = candidate != view.baseline;
     match (below_floor(candidate, view), limit) {
         (Some(floor), _) => caution(s, floor, words),
-        (None, Some(Limit::Max)) => s.text(words.max, at_px(233, 118), &LIMIT),
-        (None, Some(Limit::Min)) => s.text(words.min, at_px(233, 118), &LIMIT),
+        (None, Some(Limit::Max)) => s.text(words.max, middle(ABOVE_Y), &LIMIT),
+        (None, Some(Limit::Min)) => s.text(words.min, middle(ABOVE_Y), &LIMIT),
         (None, None) if view.hold_remaining_min > 0 && holds => {
-            hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), 101, words);
+            hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), ABOVE_TWO_Y, words);
         }
-        (None, None) if view.hold_remaining_min > 0 => s.text(words.end, at_px(233, 118), &HOLD),
+        (None, None) if view.hold_remaining_min > 0 => s.text(words.end, middle(ABOVE_Y), &HOLD),
         (None, None) if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
             text.push(" ");
             text.duration(view.default_hold_min, words);
-            s.text(text.as_str(), at_px(233, 118), &HOLD);
+            s.text(text.as_str(), middle(ABOVE_Y), &HOLD);
         }
         (None, None) => {}
     }
@@ -737,9 +765,9 @@ fn caution(s: &mut Scene, floor: DeciCelsius, words: &Words) {
     text.push(words.heats_to);
     text.push(" ");
     text.degrees(i32::from(floor.0), words.decimal);
-    iconned(s, Icon::Drop, text.as_str(), at_px(233, 101), &WARNING, CAUTION_MAX_PX);
+    iconned(s, Icon::Drop, text.as_str(), middle(ABOVE_TWO_Y), &WARNING, CAUTION_MAX_PX);
     let style = font::fitted(words.condensation, &THEN, CAUTION_WHY_MAX_PX * SUB);
-    s.text(words.condensation, at_px(233, 101 + THEN_STEP_PX), &style);
+    s.text(words.condensation, middle(ABOVE_TWO_Y + THEN_STEP_PX), &style);
 }
 
 /// DURATION and TIMER, but for the length (the figure): `value` held,
@@ -760,7 +788,7 @@ fn hold(
         ring_fill(s, to);
     }
     text.degrees(i32::from(value.0), words.decimal);
-    s.text(text.as_str(), at_px(233, layout.value_y), &HELD_VALUE);
+    s.text(text.as_str(), middle(layout.value_y), &HELD_VALUE);
     let (span, end) = shown(span, view);
     if span != Span::Always {
         hold_end(s, view, end, None, layout.end_y, words);
@@ -783,7 +811,7 @@ fn shown(span: Option<Span>, view: &View) -> (Span, Option<u16>) {
 fn end_button(s: &mut Scene, words: &Words) {
     let radius = END_BUTTON_HALF_HEIGHT_PX * SUB;
     let reach = font::width(words.end_now, &END_BUTTON) / 2 + END_BUTTON_PAD_PX * SUB;
-    let centre = at_px(233, BUTTON_Y);
+    let centre = middle(BUTTON_Y);
     let left = Point { x: centre.x - reach, y: centre.y };
     let right = Point { x: centre.x + reach, y: centre.y };
     let (width, ink) = (END_BUTTON_STROKE_PX * SUB, Ink::accent(4));
@@ -800,7 +828,7 @@ fn end_button(s: &mut Scene, words: &Words) {
 /// owner, 2026-12-10); grey where it does nothing.
 fn hold_button(s: &mut Scene, active: bool) {
     let ink = if active { Ink::ACCENT } else { Ink::white(3) };
-    clock(s, at_px(233, BUTTON_Y), BUTTON_RADIUS_PX * SUB, BUTTON_STROKE_PX * SUB, ink);
+    clock(s, middle(BUTTON_Y), BUTTON_RADIUS_PX * SUB, BUTTON_STROKE_PX * SUB, ink);
 }
 
 /// A clock face of `radius` round `centre`, its strokes `stroke` wide
@@ -835,15 +863,14 @@ fn floor_mark(s: &mut Scene, floor: DeciCelsius, view: &View) {
 /// One dot per page shown in the ring's gap at the bottom, the current one
 /// brighter; nothing where home is the only page.
 fn page_dots(s: &mut Scene, current: Page, sensors: u16) {
-    const SPACING: i32 = 22;
     let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
     let count = shown().count() as i32;
     if count < 2 {
         return;
     }
-    let left = 233 - SPACING * (count - 1) / 2;
+    let left = MIDDLE_PX - DOTS_SPACING_PX * (count - 1) / 2;
     for (i, page) in shown().enumerate() {
-        let centre = at_px(left + SPACING * i as i32, 424);
+        let centre = at_px(left + DOTS_SPACING_PX * i as i32, DOTS_Y);
         if page == current {
             s.disc(centre, 6 * SUB, Ink::WHITE);
         } else {
@@ -852,33 +879,46 @@ fn page_dots(s: &mut Scene, current: Page, sensors: u16) {
     }
 }
 
+/// (`x`, `y`) in pixels, as a point in subpixels.
 const fn at_px(x: i32, y: i32) -> Point {
     Point { x: x * SUB, y: y * SUB }
 }
 
+/// The point in the middle across, `y_px` down.
+const fn middle(y_px: i32) -> Point {
+    at_px(MIDDLE_PX, y_px)
+}
+
 /// The ring's dim track.
 fn ring_track(s: &mut Scene) {
-    s.arc(CENTRE, RING_RADIUS, RING_FROM, RING_FROM + RING_SWEEP, 4 * SUB, Ink::white(2));
+    s.arc(CENTRE, RING_RADIUS, RING_FROM, RING_FROM + RING_SWEEP, TRACK_PX * SUB, Ink::white(2));
 }
 
-/// The ring filled in amber from its start to `to` degrees.
+/// The ring filled in the accent from its start to `to` degrees.
 fn ring_fill(s: &mut Scene, to: i32) {
-    s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), 8 * SUB, Ink::ACCENT);
+    s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), FILL_PX * SUB, Ink::ACCENT);
 }
 
-/// Where `v` falls on the ring, in degrees.
+/// Where `v` falls on the ring, whose scale is the policy's range, in
+/// degrees.
 fn ring_angle(v: DeciCelsius, view: &View) -> i32 {
-    let (min, max) = (i32::from(view.min.0), i32::from(view.max.0));
-    if max <= min {
+    on_ring(i32::from(v.0), i32::from(view.min.0), i32::from(view.max.0))
+}
+
+/// Where `v` falls on a ring whose scale runs from `from` to `to`, in
+/// degrees: held to the scale, and at the ring's end where it is empty.
+const fn on_ring(v: i32, from: i32, to: i32) -> i32 {
+    if to <= from {
         return RING_FROM + RING_SWEEP;
     }
-    RING_FROM + RING_SWEEP * (i32::from(v.0).clamp(min, max) - min) / (max - min)
-}
-
-/// `t` in tenths of a degree, rounded half away from zero.
-fn tenths(t: CentiCelsius) -> i32 {
-    let c = i32::from(t.0);
-    (c + 5 * c.signum()) / 10
+    let v = if v < from {
+        from
+    } else if v > to {
+        to
+    } else {
+        v
+    };
+    RING_FROM + RING_SWEEP * (v - from) / (to - from)
 }
 
 #[cfg(test)]
@@ -888,12 +928,6 @@ mod tests {
     use heatbus_protocol::slave::RegisterBank;
     use heatbus_registers::enums::Accent;
     use heatbus_registers::room_unit as ru;
-
-    #[test]
-    fn the_room_rounds_to_tenths() {
-        assert_eq!(tenths(CentiCelsius(2_146)), 215);
-        assert_eq!(tenths(CentiCelsius(-2_146)), -215);
-    }
 
     #[test]
     fn a_hold_shows_its_minutes_rounded_up() {
@@ -1024,7 +1058,7 @@ mod tests {
         let (changed, back) = (in_hold(240), in_hold(200));
         let end = |s: &mut Scene| hold_end(s, &changed, Some(37), Some(170), 101, words);
         assert_eq!(drawn(&changed), alone(&end), "until 00:37, then 20,0°; not NA 2h");
-        assert_eq!(drawn(&back), alone(&|s| s.text(words.end, at_px(233, 118), &HOLD)), "KONIEC at the baseline");
+        assert_eq!(drawn(&back), alone(&|s| s.text(words.end, middle(118), &HOLD)), "KONIEC at the baseline");
         assert!(drawn(&changed).iter().any(|&p| p != 0));
     }
 
@@ -1046,7 +1080,7 @@ mod tests {
             let lit: Vec<u16> = (90..376).filter(|&x| (334..400).any(|y| f.get(x, y) != 0)).collect();
             let (left, right) = (i32::from(lit[0]), i32::from(lit[lit.len() - 1]));
             assert!(right - left <= HOLD_LINE_MAX_PX, "{left}..{right} for {:?}", v.appearance);
-            assert!(((left + right) / 2 - 233).abs() <= 2, "centred: {left}..{right}");
+            assert!(((left + right) / 2 - MIDDLE_PX).abs() <= 2, "centred: {left}..{right}");
         }
     }
 
@@ -1118,7 +1152,7 @@ mod tests {
             let mut f = Frame::new();
             draw(&mut f, v);
             let row = TARGET_Y as u16;
-            (60..233)
+            (60..MIDDLE_PX as u16)
                 .fold((0, 0), |(run, longest), x| {
                     let run = if f.get(x, row) != 0 { run + 1 } else { 0 };
                     (run, longest.max(run))

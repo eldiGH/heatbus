@@ -22,7 +22,7 @@ use crate::shape::{self, Point, SUB};
 use crate::text::Text;
 
 /// Room for the most elements a screen draws: home during a hold, its
-/// setpoint below the condensation guard's floor, draws 20
+/// setpoint below the condensation guard's floor, draws 21
 /// (`every_screen_fits_its_scene`).
 pub(crate) const CAPACITY: usize = 24;
 
@@ -89,7 +89,9 @@ impl Scene {
     }
 
     fn push(&mut self, item: Item) {
-        // CAPACITY holds every screen (`every_screen_fits_its_scene`).
+        // CAPACITY holds every screen (`every_screen_fits_its_scene`); a
+        // release build drops what does not fit rather than stop.
+        debug_assert!(self.len < CAPACITY, "a scene holds at most {CAPACITY} elements");
         if let Some(slot) = self.items.get_mut(self.len) {
             *slot = Some(item);
             self.len += 1;
@@ -307,10 +309,7 @@ impl Item {
             return None;
         };
         if !by_glyph(&from, &from_style, &to, &to_style) {
-            return [font::bounds(from.as_str(), centre, &from_style), font::bounds(to.as_str(), centre, &to_style)]
-                .into_iter()
-                .flatten()
-                .reduce(Rect::union);
+            return either_bounds((&from, &from_style), (&to, &to_style), centre);
         }
         let top = font::top(centre, &to_style);
         glyphs(&from, &to, centre, &to_style)
@@ -335,10 +334,7 @@ impl Item {
             // Where either text stands: a roll draws what moves inside its
             // band, which lies within them, and the rest where it stands.
             Item::Roll { from, from_style, to, to_style, centre, .. } => {
-                [font::bounds(from.as_str(), centre, &from_style), font::bounds(to.as_str(), centre, &to_style)]
-                    .into_iter()
-                    .flatten()
-                    .reduce(Rect::union)
+                either_bounds((&from, &from_style), (&to, &to_style), centre)
             }
         }
     }
@@ -377,6 +373,14 @@ impl Item {
             _ => false,
         }
     }
+}
+
+/// The pixels either text may light, both centred on `centre`.
+fn either_bounds(from: (&Text, &Style), to: (&Text, &Style), centre: Point) -> Option<Rect> {
+    [font::bounds(from.0.as_str(), centre, from.1), font::bounds(to.0.as_str(), centre, to.1)]
+        .into_iter()
+        .flatten()
+        .reduce(Rect::union)
 }
 
 /// Whether `from` rolls into `to` glyph by glyph: in one style, and

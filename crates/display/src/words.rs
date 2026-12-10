@@ -173,6 +173,21 @@ mod tests {
     }
 
     #[test]
+    fn every_word_fits_a_line() {
+        // A scene keeps each line as a `Text`, which drops a write that does
+        // not fit: the words written alone, and those a figure follows.
+        let figure = " -19,5°";
+        for w in [&POLISH, &ENGLISH] {
+            for alone in [w.humidity, w.air, w.pressure, w.end, w.end_now, w.condensation, w.link_lost] {
+                assert!(alone.len() <= crate::text::CAPACITY, "{alone}");
+            }
+            for before in [w.for_, w.until, w.then, w.heats_to] {
+                assert!(before.len() + figure.len() <= crate::text::CAPACITY, "{before}");
+            }
+        }
+    }
+
+    #[test]
     fn the_languages_defaults_are_formats_not_by_language() {
         for w in [&POLISH, &ENGLISH] {
             assert_ne!(w.time_format, TimeFormat::ByLanguage);

@@ -2,9 +2,10 @@
 //! the accent and eight of white. White is what is measured; the accent is
 //! what can be set, or is not confirmed yet, amber unless `accent` chooses
 //! another (a proposal, as are the other accents' colours). A screen may
-//! show its accent values in red instead, to warn of a reading far off
-//! ([`Tint::Alert`], chosen by `screen::tint`): a palette per screen, so a
-//! warning costs the other colours none of their levels. Each level is a
+//! show its accent values in red instead, to warn of a reading far off or
+//! of a setpoint the condensation guard overrides ([`Tint::Alert`], chosen
+//! by `screen::tint`): a palette per screen, so a warning costs the other
+//! colours none of their levels. Each level is a
 //! fraction of full light encoded with gamma 2.2, so an edge pixel half
 //! covered emits half the light. Integers only: the fractions are a table.
 
@@ -25,7 +26,8 @@ const _: () = assert!(ACCENT_LEVELS as usize == GAMMA_7.len() && WHITE_LEVELS as
 pub enum Tint {
     /// The accent the coordinator chose (`accent`).
     Accent(Accent),
-    /// Red: the screen warns of a reading far off.
+    /// Red: the screen warns, of a reading far off or of a setpoint the
+    /// condensation guard overrides.
     Alert,
 }
 
