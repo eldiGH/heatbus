@@ -54,7 +54,8 @@ tools/
 firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls one room unit)
-  display-bench/      the round AMOLED and its touch on Waveshare's RP2350 board (bench step 2)
+  amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
+  display-bench/      the round AMOLED and its touch on that board (bench step 2)
 ```
 
 The `crates/*` libraries are `no_std`, contain no I/O, and are tested on the host. There are two Cargo workspaces:

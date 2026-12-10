@@ -71,7 +71,7 @@ To go back to Waveshare's demo, load `factory.uf2` from their repository (`firmw
 
 First run, 2026-12-10:
 
-- **Flashing and the log.** The first flash needed BOOT and RST; every later one was `picotool load -f`, with no button. The whole start-up log reaches a port opened seconds after boot. Two bugs found on the way, both fixed: picotool's reset arrives as a class request, not a vendor request, and a log packet armed at enumeration never reached the PC (see the notes in `src/usb.rs`).
+- **Flashing and the log.** The first flash needed BOOT and RST; every later one was `picotool load -f`, with no button. The whole start-up log reaches a port opened seconds after boot. Two bugs found on the way, both fixed: picotool's reset arrives as a class request, not a vendor request, and a log packet armed at enumeration never reached the PC (see the notes in `firmware/amoled-board/src/usb.rs`).
 - **Check 1.** Board revision V2.0: the FT6146 at 0x38, the RTC at 0x51, the IMU at 0x6b.
 - **Check 2.** A full frame takes 12.83–12.85 ms, against 11.6 ms for the pixels alone at 37.5 MB/s. The rest is probably the window commands and the gaps between rows' DMA transfers (not measured). The test pattern takes 55.7 ms: computing a row of it takes longer than sending one.
 - **Check 3.** The colour bars and the white cross show.

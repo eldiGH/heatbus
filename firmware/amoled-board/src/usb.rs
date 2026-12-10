@@ -70,10 +70,12 @@ fn serial_number() -> &'static str {
 }
 
 /// Builds the device: the log port, then the reset interface.
-pub fn new(driver: Driver<'static, USB>) -> (Device, LogPort) {
+/// `product` names the firmware; the serial port's name in
+/// `/dev/serial/by-id` carries it.
+pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogPort) {
     let mut config = embassy_usb::Config::new(VID, PID);
     config.manufacturer = Some("heatbus");
-    config.product = Some("heatbus display bench");
+    config.product = Some(product);
     config.serial_number = Some(serial_number());
     config.max_power = 250;
 

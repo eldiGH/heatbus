@@ -735,6 +735,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "heatbus-amoled-board"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "critical-section",
+ "defmt",
+ "embassy-executor",
+ "embassy-rp",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb",
+ "fixed",
+ "pio",
+ "static_cell",
+]
+
+[[package]]
 name = "heatbus-control"
 version = "0.1.0"
 dependencies = [
@@ -767,18 +784,13 @@ dependencies = [
 name = "heatbus-display-bench"
 version = "0.1.0"
 dependencies = [
- "cortex-m",
  "cortex-m-rt",
- "critical-section",
  "defmt",
  "embassy-executor",
  "embassy-rp",
  "embassy-sync",
  "embassy-time",
- "embassy-usb",
- "fixed",
- "pio",
- "static_cell",
+ "heatbus-amoled-board",
 ]
 
 [[package]]

@@ -44,8 +44,9 @@ heatbus/
 └── firmware/
     ├── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1)
     ├── coordinator/         # heatbus-coordinator — RP2350 coordinator (step 3: polls one room unit from a PIO UART)
-    └── display-bench/       # heatbus-display-bench — step 2 bench: the round AMOLED (CO5300, quad-SPI from PIO) and touch
-                             #   on Waveshare's RP2350-Touch-AMOLED-1.43; flashed and logged over USB (the board has no SWD)
+    ├── amoled-board/        # heatbus-amoled-board — board support for Waveshare's RP2350-Touch-AMOLED-1.43: the round AMOLED
+    │                        #   (CO5300, quad-SPI from PIO), touch, and USB as its only link (defmt log, picotool reset; no SWD)
+    └── display-bench/       # heatbus-display-bench — step 2 bench: brings the panel and touch up, measures frame times (B8)
 ```
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
@@ -172,7 +173,7 @@ The lint list in both workspace manifests enforces part of this. Add to it rathe
   - On the bench (2026-12-07): RSE rises 107–115 µs before the first start bit, falls 8–18 µs after the last stop bit, and the receiver hears no echo.
 - **Attaching probe-rs can halt the core briefly,** and the RP2350's timer stops with it. On the bench (2026-12-07), an attach in the middle of a transaction cost the coordinator one reply: a timeout, then a good retry. Do not attach during a test that counts retries.
 - **defmt-rtt must not block.** probe-rs switches RTT to blocking mode when it attaches. If the probe then drops (a cable knocked loose, probe-rs killed), the 1 KiB log buffer fills and the next log call spins forever in a critical section. The bench showed it: the hang came after about 110 transactions, and the watchdog reset the unit. Every firmware that logs over RTT enables defmt-rtt's `disable-blocking-mode`. It never waits, but once its ring is full it writes over lines the host has not read yet, and the host loses everything since its last read. The first coordinator run on the bench lost its first full read's register list that way, about 2 KiB written at once into the default 1 KiB ring. The ring is therefore 8 KiB (`DEFMT_RTT_BUFFER_SIZE` in `firmware/.cargo/config.toml`), above the largest burst.
-- **The AMOLED board (`firmware/display-bench`) has only USB,** so the firmware carries the log and picotool's reset interface itself (`src/usb.rs`, `src/log.rs`). What the bench taught (2026-12-10):
+- **The AMOLED board has only USB,** so its firmware carries the log and picotool's reset interface itself (`firmware/amoled-board`: `src/usb.rs`, `src/log.rs`). What the bench taught (2026-12-10):
   - picotool finds a running device only under 2e8a:0009 (RP2350) or 000a, and sends its reset as a *class* request to the interface (class 0xFF, subclass 0, protocol 1), not a vendor request. The reboot goes through the boot ROM with `NO_RETURN_ON_SUCCESS`, as the Pico SDK does.
   - `picotool load -f` follows the board through the reboot by its USB serial number, so the firmware's serial is the chip id in hex, as the boot ROM gives it. `-f` goes after the file name.
   - Linux reads a CDC-ACM IN endpoint only while the tty is open. A packet armed at enumeration never reached the first opener, and the start-up log was lost. The log task now arms packets only while DTR is set, from 100 ms after it rises, and ends a full 64-byte packet with a zero-length one.

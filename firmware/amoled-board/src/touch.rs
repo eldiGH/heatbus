@@ -5,9 +5,10 @@
 //! reader serves both; which one answers tells the board's revision.
 //!
 //! Contract: [`detect`] resets the controller, so call it once, before
-//! [`task`]. The task reads on the interrupt line and polls while a finger
-//! stays down: a CST820B pulses INT for every report, an FT6146 may hold it
-//! low for the whole touch.
+//! [`task`]. The task reads on the interrupt line and polls every 20 ms
+//! while a finger stays down: a CST820B pulses INT for every report, an
+//! FT6146 may hold it low for the whole touch. It sends each reading, and
+//! `None` once the finger lifts, which is what a gesture recogniser takes.
 
 use defmt::{info, warn};
 use embassy_rp::gpio::{Input, Output};
@@ -107,13 +108,14 @@ async fn read(i2c: &mut I2c<'_, I2C1, Async>, controller: Controller) -> Result<
     Ok(Some(Point { x, y }))
 }
 
-/// Sends every touch point to `out`, dropping points while it is full.
+/// Sends every reading to `out`: the point while a finger is down, `None`
+/// once it lifts. While `out` is full the readings wait, so none is lost.
 #[embassy_executor::task]
 pub async fn task(
     mut i2c: I2c<'static, I2C1, Async>,
     mut int: Input<'static>,
     controller: Controller,
-    out: Sender<'static, CriticalSectionRawMutex, Point, 8>,
+    out: Sender<'static, CriticalSectionRawMutex, Option<Point>, 8>,
 ) -> ! {
     let mut down = false;
     loop {
@@ -128,16 +130,20 @@ pub async fn task(
                     info!("touch down at {}", point);
                 }
                 down = true;
-                let _ = out.try_send(point);
+                out.send(Some(point)).await;
             }
             Ok(None) => {
                 if down {
                     info!("touch up");
+                    out.send(None).await;
                 }
                 down = false;
             }
             Err(e) => {
                 warn!("touch read failed: {}", e);
+                if down {
+                    out.send(None).await;
+                }
                 down = false;
             }
         }

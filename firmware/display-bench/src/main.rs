@@ -4,35 +4,16 @@
 //! over quad-SPI, colours, the panel's centre.
 //!
 //! The board has no SWD, so everything goes over its USB-C port: picotool
-//! flashes it, and the defmt log arrives as a USB serial port (`usb`, `log`).
-//! A panic is logged after the reboot it causes (`panic`).
+//! flashes it, and the defmt log arrives as a USB serial port. The board
+//! support, pins included, is `heatbus-amoled-board`.
 //!
 //! What it does: scans the I²C bus (the touch controller tells the board's
 //! revision), fills the panel red, green, blue, white and black and logs how
 //! long each full frame took, draws a test pattern, then marks every touch
 //! with an amber dot and logs where touches start and end.
-//!
-//! The board's pins, from Waveshare's schematic:
-//!
-//! | GPIO  | Function |
-//! |-------|----------|
-//! | 6, 7  | I²C1 SDA, SCL: touch, IMU (0x6b), RTC (0x51) |
-//! | 10    | panel SCLK |
-//! | 11–14 | panel D0–D3 |
-//! | 15    | panel CS, low = selected |
-//! | 16    | panel reset, low = reset |
-//! | 17    | touch reset, low = reset |
-//! | 19    | panel power, high = on |
-//! | 20    | touch interrupt, low = data |
 
 #![no_std]
 #![no_main]
-
-mod co5300;
-mod log;
-mod panic;
-mod touch;
-mod usb;
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -45,8 +26,9 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer};
 
-use co5300::{Area, Co5300, HEIGHT, QspiPins, Rgb565, WIDTH};
-use touch::Point;
+use heatbus_amoled_board::co5300::{Area, Co5300, HEIGHT, QspiPins, Rgb565, WIDTH};
+use heatbus_amoled_board::touch::{self, Point};
+use heatbus_amoled_board::{panic, usb};
 
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
@@ -76,15 +58,15 @@ const COLOUR_TIME: Duration = Duration::from_millis(700);
 /// A touch mark's side, in pixels (even, see `Area`).
 const DOT: u16 = 12;
 
-/// Touch points, from the touch task to the display.
-static TOUCHES: Channel<CriticalSectionRawMutex, Point, 8> = Channel::new();
+/// Touch readings, from the touch task to the display.
+static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let after_panic = panic::restore();
     let p = embassy_rp::init(Default::default());
 
-    let (device, log_port) = usb::new(rp_usb::Driver::new(p.USB, Irqs));
+    let (device, log_port) = usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus display bench");
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
     spawner.spawn(usb::log_task(log_port).expect("the log task is spawned once"));
     info!("heatbus display bench {=str}", env!("CARGO_PKG_VERSION"));
@@ -150,7 +132,9 @@ async fn main(spawner: Spawner) {
         info!("touch the panel: each touch leaves an amber dot");
     }
     loop {
-        let point = TOUCHES.receive().await;
+        let Some(point) = TOUCHES.receive().await else {
+            continue;
+        };
         if let Some(area) = dot(point) {
             display.fill(area, Rgb565::AMBER).await;
         }
