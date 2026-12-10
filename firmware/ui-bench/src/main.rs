@@ -171,7 +171,7 @@ async fn main(spawner: Spawner) {
     let mut display = Display::new(panel, PICTURES.take(), &bench.view());
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
-         or type + - p t l > < [ ] {{ }} h k g d f y a c @HHMM #YYYYMMDD into this port"
+         or type + - p t l > < [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;

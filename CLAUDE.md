@@ -150,7 +150,7 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
 
 **Docs and tests**
 
-- Every public item has a doc comment. It gives units and § references, and says why when the code alone does not.
+- Every public item has a doc comment (lint `missing_docs`). It gives units and § references, and says why when the code alone does not.
 - A model's behaviour is tested on the host through the wire, master codec → `serve` → model, as the `room_unit` and `poll` tests do. A bug gets a regression test before its fix.
 - Firmware glue cannot be tested on the host, so it stays thin. Its bench README says how it is verified.
 

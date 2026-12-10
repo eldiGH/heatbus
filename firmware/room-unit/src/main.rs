@@ -182,7 +182,7 @@ async fn main(spawner: Spawner) {
                 if now >= next_tick {
                     next_tick += TICK;
                     watchdog.feed(WATCHDOG);
-                    unit.advance(Instant::now().as_secs() as u32);
+                    unit.advance(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
                     let temp_mcu = adc.read(&mut temp_sensor).await.ok().map(mcu_centi_celsius);
                     unit.update_readings(Readings { temp_mcu, ..Readings::default() });
                 }

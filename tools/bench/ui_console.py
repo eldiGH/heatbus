@@ -13,7 +13,7 @@ seconds after the start, and the run ends after --seconds:
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
 The keys are listed in firmware/ui-bench/src/console.rs:
-+ - p t l > < [ ] { } h k g d f y a c @HHMM #YYYYMMDD.
++ - p t l > < [ ] { } h k g d f y a w c @HHMM #YYYYMMDD.
 
 The script sets the board's clock as a coordinator would: it sends the PC's
 local time and date as @HHMM#YYYYMMDD when it starts, again as the next
