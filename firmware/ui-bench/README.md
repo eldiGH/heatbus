@@ -4,7 +4,9 @@ The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touc
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
-- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel;
+- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top and the date below it on home. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel;
+- the glass's appearance, which the coordinator chooses (all provisional, protocol 1.1): the language (`language`: Polish or English), whether the clock and the date show (`clock_show`), how they are written (`time_format`, `date_format`, by default as the language writes them), and the accent colour (`accent`: amber, blue, green, rose, violet). The accent is applied as rows go to the panel (`heatbus_display::palette`), so a new one only resends what is lit;
+- the link: while the coordinator is silent for 10 s (`RoomUnit::link_lost`), a warning sign before the clock on every screen, and BRAK ŁĄCZNOŚCI (no connection) on home where the date goes. The readings carry on. A stand-in coordinator tells the model each second that it was polled;
 - motion (`heatbus_display::motion`): within a screen, a changed figure rolls, its new value coming in from below as it rises and from above as it falls, only the changed digits where the rest stays; the ring's moving end (ADJUST's fill, home's dot, a hold's length, a reading's dot) glides. Rolls take 180 ms and glides 220 ms, easing out;
 - transitions (`heatbus_display::transition`): pages slide sideways through a round window inside the ring, from the right for the next page, while the ring, the clock and the page dots stay and fade to the new page's (280 ms); the other screens fade into each other (200 ms). The new screen is drawn whole into a second frame, and each frame sent meanwhile is composed of the two as it goes out, so it costs only its sending;
 - the fade (`heatbus_display::fade`): the panel lights up over 0.2 s as the screen wakes, and dims over 0.5 s before it goes dark.
@@ -16,9 +18,10 @@ What stands in for what the board lacks:
 | The ring (EC11) | A drag that starts near the edge of the glass (`room_unit::gesture`) turns the ring: 24 detents a turn, clockwise warmer. Also keys typed into the log's serial port (below). The product turns a real ring; the glass only taps, holds and swipes there. |
 | The sensors | Simulated readings of the full variant (§7.5), all sensors present: the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂. |
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
-| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus, and `@HHMM` writes `local_time` as the coordinator would. `ui_console.py` sends the PC's time when it starts, as the next minute starts, and hourly. |
+| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@HHMM`, `#YYYYMMDD` and the appearance keys write `local_time`, `local_date` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's time and date when it starts, as the next minute starts, and hourly. |
+| The coordinator | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
-The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one). The words on it are Polish.
+The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
 With the spec's defaults, a tap in ADJUST keeps the change for good, and the hold button (CZASOWO) leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
 
@@ -47,6 +50,13 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_be
 | `h` | the zone's default, a 2 h hold or for good: writes `override_duration` |
 | `k` | ∞ offered where the default is a hold, or not: writes `override_permanent` |
 | `@HHMM` | the clock set to HH:MM: writes `local_time` (the script sends it; `--no-clock` does not) |
+| `#YYYYMMDD` | the date: writes `local_date`, refused until the clock is set (the script sends it after the time) |
+| `g` | the next language (Polish, English): writes `language` |
+| `d` | date and time, time only, neither: writes `clock_show` |
+| `f` | the next date format: writes `date_format` |
+| `y` | the next time format (the language's, 24 h, 12 h): writes `time_format` |
+| `a` | the next accent colour: writes `accent` |
+| `c` | the stand-in coordinator stops polling, or starts again |
 
 For a repeatable run, give the keys with their times instead: `ui_console.py PORT --seconds 12 1:p 2:++ 4:p`.
 
@@ -77,6 +87,11 @@ INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 | 13 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |
 | 14 | Turn slowly in ADJUST, then quickly; `]` on home; turn in DURATION | Each detent rolls the changed digits up (warmer) or down (cooler), and the fill glides after; a quick turn keeps up without jumps in the ring. The room's figure rolls when it changes; the hold's length rolls, into KONIEC and ∞ as a whole. No tearing, nothing left behind. |
 | 15 | Swipe both ways through the pages; turn from home; tap to confirm; CZASOWO | The page slides out and the next one in, in the swipe's direction, clipped to a disc inside the ring; the ring's band and dot and the page dots fade across, the clock stays. Home → ADJUST, ADJUST → DURATION and back home fade; the ring's track and the clock stay still, and a turn during the fade already rolls. Nothing left behind when a swipe comes mid-slide. |
+| 16 | Look at home; `f` seven times; `y` twice | Under the clock, the date: CZ 10 GRU on Thursday 10 December 2026. `f` steps through CZ 10.12, 10.12, 10.12.2026, 2026-12-10, CZ GRU 10 and back; `y` through 24 h and 12 h ("9:47 PM"), the hold's end time with it. |
+| 17 | `d` three times | Time only (no date); neither (nothing at the top); both again. |
+| 18 | `g`, then pages, ADJUST, CZASOWO, TIMER; `g` again | Everything in English: THU 10 DEC, HUMIDITY, FOR 2h, HOLD, END, MAX, decimal points; then Polish again. |
+| 19 | `a` five times | The accent goes blue, green, rose, violet and back to amber at once, on every amber thing (setpoint, ring dot, ADJUST); white stays white. |
+| 20 | `c`, wait 10 s; `c` again | A warning sign before the clock, and BRAK ŁĄCZNOŚCI in amber where the date was; the readings carry on. With `c` again, gone within a second. |
 
 ## Results
 
@@ -96,5 +111,9 @@ The owner's first touches, the same day: taps, swipes both ways and the drag rou
 The hold button, the previewing first detent, half-hour steps and Polish, 2026-12-10, from the console: checks 2, 4, 5, 7–9 behave as expected in the log. The first detent opens ADJUST at 20,0° unchanged; two more and a tap keep 21,0° for good; CZASOWO opens DURATION at 2h, twelve detents reach 8h, and a tap holds 18,0° for 480 min; TIMER turns it to 7h30; after `h` a tap holds for 2 h; and a DURATION turned to 3h30 and left alone holds for 3h30. ADJUST now takes 33–37 ms to draw, the button's outline about 8 ms of it; the other screens 22–30 ms, and sending 10–11 ms.
 
 Rolling figures, the gliding ring, and drawing only what changed, 2026-12-10, from the console (check 14 by eye still to do): a detent that changes the last digit (20,0 → 20,5) takes 13 frames of at most 6 ms to draw and 8 ms with sending, an 88 × 136 px column and a 14 px sliver of ring each; one where a narrow 1 comes or goes, so that every glyph slides (20,5 → 21,0), 12 frames of at most 14 and 18 ms. Six detents in one burst roll once. A whole new screen takes 24–39 ms to draw and 35–51 ms with sending, as before. The screens at rest are pixel for pixel those of the previous build (`heatbus-screens`).
+
+The owner's look at motion and transitions, 2026-12-10: "looks and feels phenomenal"; speed is nice, no tearing anywhere, the round window feels really nice. They are kept as built.
+
+The date, the appearance and the link, 2026-12-10, from the console (checks 16–20 by eye still to do): every key writes its register and each appearance change is logged as stored; `#20270229` is ignored and `#20261231` sets day 9861. The link is lost 10 s after the stand-in's last poll and back with its next. A new accent is one frame: the lit area, about 180,000 px, resent in 11.5 ms without drawing. The warning comes and goes in one frame of 17,568 px, 8–11 ms; the scenes' diff first redrew everything (162,520 px, 42 ms) when an item came or went, and now redraws only between the items alike at either end. A new language rolls the figure's decimal separator: 11 frames of at most 23 ms. The screens of the earlier build are pixel for pixel the same, but for the date on home (`heatbus-screens`, whose views 21–25 show the new variants).
 
 Transitions, 2026-12-10, from the console (check 15 by eye still to do): every frame of a slide or a fade takes 11 ms, the time to send about 436 × 418 pixels, so both run at the 16 ms pacing, 60 fps: a slide 19 frames, a fade 14. The transition's clock starts once the new screen is drawn, or its first frame would skip a third of a slide. The first composition took 24 ms a frame for slides and 18 ms for fades; copying bytes that are alike in both pictures straight through, and composing the slide's window as three runs, made both as cheap as plain sending. Drawing the new screen before the first frame takes 23–36 ms. The two frames take 212 KiB of RAM, in `.bss`: a frame's default clip is now all zeros, so the frames no longer sit in `.data`, which had cost 106 KiB of flash each and their copying at start-up.

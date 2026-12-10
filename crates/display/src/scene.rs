@@ -165,13 +165,23 @@ impl Scene {
     /// Where the picture of `self` differs from that of `before`.
     pub fn changes(&self, before: &Scene) -> Changes {
         let mut changes = Changes::default();
-        if self.len != before.len {
-            self.items().chain(before.items()).filter_map(Item::bounds).for_each(|r| changes.add(r));
-        } else {
+        let (new, old) = (&self.items[..self.len], &before.items[..before.len]);
+        if new.len() == old.len() {
             self.items()
                 .zip(before.items())
                 .filter(|(a, b)| a != b)
                 .filter_map(|(a, b)| a.changed_from(b))
+                .for_each(|r| changes.add(r));
+        } else {
+            // An item came or went: the items alike at either end stay, and
+            // everything between them is redrawn, where it was and is.
+            let front = new.iter().zip(old).take_while(|(a, b)| a == b).count();
+            let back = new[front..].iter().rev().zip(old[front..].iter().rev()).take_while(|(a, b)| a == b).count();
+            new[front..new.len() - back]
+                .iter()
+                .chain(&old[front..old.len() - back])
+                .flatten()
+                .filter_map(Item::bounds)
                 .for_each(|r| changes.add(r));
         }
         changes
@@ -396,7 +406,7 @@ fn digits_roll_alone(from: &str, to: &str) -> bool {
 mod tests {
     use super::*;
 
-    const STYLE: Style = Style { height: 100, weight: 7, ink: Ink::AMBER };
+    const STYLE: Style = Style { height: 100, weight: 7, ink: Ink::ACCENT };
     const CENTRE: Point = Point { x: 233 * SUB, y: 233 * SUB };
 
     #[test]
@@ -421,7 +431,7 @@ mod tests {
     fn a_moved_arc_end_changes_only_the_stretch_between() {
         let arc = |to| {
             let mut s = Scene::new();
-            s.arc(CENTRE, 213 * SUB, 135, to, 8 * SUB, Ink::AMBER);
+            s.arc(CENTRE, 213 * SUB, 135, to, 8 * SUB, Ink::ACCENT);
             s
         };
         let changes = arc(200).changes(&arc(205));

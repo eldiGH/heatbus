@@ -3,8 +3,10 @@
 //! person or a script, without a finger on the glass or an encoder fitted.
 //! More keys move the simulated readings, as no sensor is fitted yet, set
 //! the zone's policy as Home Assistant would (where DURATION starts, and
-//! whether ∞ is offered where it starts at a hold), and set the clock as
-//! the coordinator would; `ui_console.py` sends the PC's time.
+//! whether ∞ is offered where it starts at a hold), set the clock, the date
+//! and the glass's appearance as the coordinator would (`ui_console.py`
+//! sends the PC's time and date), and silence the bench's stand-in for the
+//! coordinator, whose polls otherwise keep the link alive.
 //!
 //! | Key          | Meaning |
 //! |--------------|---------|
@@ -19,14 +21,23 @@
 //! | `h`          | the zone's default, a 2 h hold or for good: writes `override_duration` |
 //! | `k`          | ∞ offered where the default is a hold, or not: writes `override_permanent` |
 //! | `@HHMM`      | the clock set to HH:MM: writes `local_time` |
+//! | `#YYYYMMDD`  | the date: writes `local_date` (refused until the clock is set) |
+//! | `g`          | the next language: writes `language` |
+//! | `d`          | date and time, time only, neither: writes `clock_show` |
+//! | `f`          | the next date format: writes `date_format` |
+//! | `y`          | the next time format (the language's, 24 h, 12 h): writes `time_format` |
+//! | `a`          | the next accent colour: writes `accent` |
+//! | `c`          | the stand-in coordinator stops polling, or starts again |
 //!
-//! Other bytes are ignored, and so is an `@` not followed by a valid time.
+//! Other bytes are ignored, and so is an `@` or `#` not followed by a valid
+//! time or date.
 //! Contract: [`task`] owns the port's receiving side; the log keeps the
 //! sending side.
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
 use heatbus_amoled_board::usb::Console;
+use heatbus_control::time;
 use heatbus_node::room_unit::interaction::{Input, Swipe};
 
 /// What a key stands for.
@@ -45,6 +56,16 @@ pub enum Key {
     Permanent,
     /// The clock set to this many minutes since midnight.
     Clock(u16),
+    /// The date set to this many days since 2000-01-01.
+    Date(u16),
+    /// The next value of an appearance register.
+    Language,
+    ClockShow,
+    DateFormat,
+    TimeFormat,
+    Accent,
+    /// The stand-in coordinator stops polling, or starts again.
+    Coordinator,
 }
 
 impl Key {
@@ -63,38 +84,80 @@ impl Key {
             b'{' => Some(Key::Co2(-100)),
             b'h' => Some(Key::Holds),
             b'k' => Some(Key::Permanent),
+            b'g' => Some(Key::Language),
+            b'd' => Some(Key::ClockShow),
+            b'f' => Some(Key::DateFormat),
+            b'y' => Some(Key::TimeFormat),
+            b'a' => Some(Key::Accent),
+            b'c' => Some(Key::Coordinator),
             _ => None,
         }
     }
 }
 
+/// A key spelt as a mark and digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    /// `@HHMM`.
+    Clock,
+    /// `#YYYYMMDD`.
+    Date,
+}
+
+impl Field {
+    const fn digits(self) -> u8 {
+        match self {
+            Field::Clock => 4,
+            Field::Date => 8,
+        }
+    }
+
+    /// The key its digits spell, if they are a time or a date.
+    fn key(self, value: u32) -> Option<Key> {
+        match self {
+            Field::Clock => {
+                let (hours, minutes) = (value / 100, value % 100);
+                (hours < 24 && minutes < 60).then(|| Key::Clock((hours * 60 + minutes) as u16))
+            }
+            Field::Date => {
+                let (year, month, day) = ((value / 10_000) as i32, value / 100 % 100, value % 100);
+                let days = time::days_from_civil(year, month, day);
+                // Not a date that exists (31.02), or outside `local_date`.
+                let real = time::civil_from_days(days) == (year, month, day);
+                let since_2000 = u16::try_from(days - time::days_from_civil(2000, 1, 1)).ok();
+                since_2000.filter(|&d| real && d != u16::MAX).map(Key::Date)
+            }
+        }
+    }
+}
+
 /// Reads the bytes typed as keys, one at a time: most stand alone, and
-/// `@HHMM` spans five.
+/// `@HHMM` spans five, `#YYYYMMDD` nine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Decoder {
-    /// Inside `@HHMM`: how many digits are read, and their value.
-    clock: Option<(u8, u16)>,
+    /// Inside a field: which, how many digits are read, and their value.
+    field: Option<(Field, u8, u32)>,
 }
 
 impl Decoder {
     fn feed(&mut self, byte: u8) -> Option<Key> {
-        if let Some((digits, value)) = self.clock.take()
+        if let Some((field, digits, value)) = self.field.take()
             && byte.is_ascii_digit()
         {
-            let value = value * 10 + u16::from(byte - b'0');
-            if digits < 3 {
-                self.clock = Some((digits + 1, value));
+            let value = value * 10 + u32::from(byte - b'0');
+            if digits + 1 < field.digits() {
+                self.field = Some((field, digits + 1, value));
                 return None;
             }
-            let (hours, minutes) = (value / 100, value % 100);
-            return (hours < 24 && minutes < 60).then_some(Key::Clock(hours * 60 + minutes));
+            return field.key(value);
         }
-        // Outside `@HHMM`, or a byte that ends one early and stands alone.
-        if byte == b'@' {
-            self.clock = Some((0, 0));
-            return None;
+        // Outside a field, or a byte that ends one early and stands alone.
+        match byte {
+            b'@' => self.field = Some((Field::Clock, 0, 0)),
+            b'#' => self.field = Some((Field::Date, 0, 0)),
+            _ => return Key::of(byte),
         }
-        Key::of(byte)
+        None
     }
 }
 

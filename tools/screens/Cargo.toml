@@ -12,6 +12,7 @@ heatbus-display.workspace = true
 heatbus-node.workspace = true
 heatbus-control.workspace = true
 heatbus-protocol.workspace = true
+heatbus-registers.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 png.workspace = true

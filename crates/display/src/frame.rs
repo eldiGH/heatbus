@@ -1,14 +1,16 @@
 //! The frame the room unit draws into (§7.1): 466×466 pixels at 4 bits
 //! each, 106 KiB, where a 16-bit frame (434 KB) does not fit beside the
-//! firmware. Each value indexes [`PALETTE`]: black, seven levels of amber
-//! and eight of white, the only colours the design draws in. The levels
-//! carry anti-aliasing; [`Frame::row_rgb565`] expands a row through the
-//! palette on its way to the panel.
+//! firmware. Each value is black, one of seven levels of the accent or one
+//! of eight of white, the only colours the design draws in; the levels
+//! carry anti-aliasing. [`Frame::row_rgb565`] expands a row through a
+//! [`Palette`] on its way to the panel.
 //!
 //! The frame does not track what changed: the screens' scenes do
 //! ([`crate::scene`]). To draw a change, clear the rectangles where the
 //! pictures differ ([`Frame::clear_rect`]), draw the new picture clipped to
 //! each ([`Frame::set_clip`]), and send them to the panel.
+
+use crate::palette::Palette;
 
 /// The panel's side, in pixels.
 pub const SIZE: u16 = 466;
@@ -19,32 +21,11 @@ const _: () = assert!(SIZE.is_multiple_of(2), "two pixels to a byte");
 /// Full coverage of a pixel by a shape, in [`Ink::shade`]'s units.
 pub const COVERED: u8 = 16;
 
-/// RGB565 for each 4-bit value: 0 is black, 1–7 amber (255, 176, 0) and
-/// 8–15 white, each level a fraction of full light encoded with gamma 2.2,
-/// so an edge pixel half covered emits half the light.
-pub const PALETTE: [u16; 16] = [
-    0x0000, 0x6a40, 0x9320, 0xabc0, 0xc440, 0xdca0, 0xed20, 0xfd60, 0x630c, 0x8c51, 0xa514, 0xbdd7, 0xce79, 0xdefb,
-    0xef7d, 0xffff,
-];
-/// The first value of each colour.
-const AMBER_BASE: u8 = 1;
-const WHITE_BASE: u8 = 8;
-const AMBER_LEVELS: u8 = 7;
-const WHITE_LEVELS: u8 = 8;
-
-/// The RGB565 bytes, big-endian as the panel takes them, of the two pixels
-/// a frame byte holds, left one first.
-pub(crate) const PAIRS: [[u8; 4]; 256] = {
-    let mut pairs = [[0u8; 4]; 256];
-    let mut i = 0;
-    while i < 256 {
-        let [a0, a1] = PALETTE[i >> 4].to_be_bytes();
-        let [b0, b1] = PALETTE[i & 0x0f].to_be_bytes();
-        pairs[i] = [a0, a1, b0, b1];
-        i += 1;
-    }
-    pairs
-};
+/// The first value of each colour, and how many levels each has.
+pub(crate) const ACCENT_BASE: u8 = 1;
+pub(crate) const WHITE_BASE: u8 = 8;
+pub(crate) const ACCENT_LEVELS: u8 = 7;
+pub(crate) const WHITE_LEVELS: u8 = 8;
 
 /// The light of each value, 0–255, so a fainter edge never covers a
 /// brighter stroke where two shapes meet.
@@ -55,7 +36,7 @@ const LIGHT: [u8; 16] = {
         light[i] = if i == 0 {
             0
         } else if i < WHITE_BASE as usize {
-            ((i as u32 - AMBER_BASE as u32 + 1) * 255 / AMBER_LEVELS as u32) as u8
+            ((i as u32 - ACCENT_BASE as u32 + 1) * 255 / ACCENT_LEVELS as u32) as u8
         } else {
             ((i as u32 - WHITE_BASE as u32 + 1) * 255 / WHITE_LEVELS as u32) as u8
         };
@@ -64,7 +45,7 @@ const LIGHT: [u8; 16] = {
     light
 };
 
-/// What a shape is drawn in: amber or white, and how bright.
+/// What a shape is drawn in: the accent or white, and how bright.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Ink {
@@ -75,14 +56,14 @@ pub struct Ink {
 }
 
 impl Ink {
-    /// Full amber: what can be changed, or has not been confirmed.
-    pub const AMBER: Ink = Ink::amber(AMBER_LEVELS);
+    /// The full accent: what can be changed, or has not been confirmed.
+    pub const ACCENT: Ink = Ink::accent(ACCENT_LEVELS);
     /// Full white: what is measured.
     pub const WHITE: Ink = Ink::white(WHITE_LEVELS);
 
-    /// Amber at `level` of 7; higher values are full amber.
-    pub const fn amber(level: u8) -> Ink {
-        Ink { base: AMBER_BASE, level: if level > AMBER_LEVELS { AMBER_LEVELS } else { level } }
+    /// The accent at `level` of 7; higher values are the full accent.
+    pub const fn accent(level: u8) -> Ink {
+        Ink { base: ACCENT_BASE, level: if level > ACCENT_LEVELS { ACCENT_LEVELS } else { level } }
     }
 
     /// White at `level` of 8; higher values are full white.
@@ -254,11 +235,11 @@ impl Frame {
         }
     }
 
-    /// Row `y` from column `x` as the panel takes it: RGB565, high byte
-    /// first, `out.len() / 2` pixels. `x` must be even.
-    pub fn row_rgb565(&self, y: u16, x: u16, out: &mut [u8]) {
+    /// Row `y` from column `x` as the panel takes it, through `palette`:
+    /// RGB565, high byte first, `out.len() / 2` pixels. `x` must be even.
+    pub fn row_rgb565(&self, palette: &Palette, y: u16, x: u16, out: &mut [u8]) {
         for (pair, &two) in out.chunks_exact_mut(4).zip(&self.row(y)[usize::from(x / 2)..]) {
-            pair.copy_from_slice(&PAIRS[usize::from(two)]);
+            pair.copy_from_slice(palette.pair(two));
         }
     }
 
@@ -272,28 +253,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The palette is the formula in its doc, to the nearest RGB565 step.
-    #[test]
-    fn the_palette_is_gamma_encoded_amber_and_white() {
-        let rgb565 = |r: f64, g: f64, b: f64| {
-            ((r * 31.0 / 255.0).round() as u16) << 11
-                | ((g * 63.0 / 255.0).round() as u16) << 5
-                | (b * 31.0 / 255.0).round() as u16
-        };
-        let gamma = |k: u8, n: u8| (f64::from(k) / f64::from(n)).powf(1.0 / 2.2);
-        assert_eq!(PALETTE[0], 0);
-        for k in 1..=AMBER_LEVELS {
-            let f = gamma(k, AMBER_LEVELS);
-            let want = rgb565(255.0 * f, 176.0 * f, 0.0);
-            let got = PALETTE[usize::from(AMBER_BASE + k - 1)];
-            assert!(want.abs_diff(got) <= 0x20, "amber {k}: {got:#06x}, want {want:#06x}");
-        }
-        for k in 1..=WHITE_LEVELS {
-            let f = gamma(k, WHITE_LEVELS);
-            assert_eq!(PALETTE[usize::from(WHITE_BASE + k - 1)], rgb565(255.0 * f, 255.0 * f, 255.0 * f), "white {k}");
-        }
-    }
+    use heatbus_registers::enums::Accent;
 
     #[test]
     fn a_brighter_pixel_stays() {
@@ -301,7 +261,7 @@ mod tests {
         f.plot(10, 10, Ink::WHITE, COVERED);
         f.plot(10, 10, Ink::WHITE, COVERED / 2);
         assert_eq!(f.get(10, 10), 15);
-        f.plot(11, 10, Ink::amber(3), COVERED);
+        f.plot(11, 10, Ink::accent(3), COVERED);
         f.plot(11, 10, Ink::WHITE, COVERED);
         assert_eq!((f.get(11, 10), f.get(10, 10)), (15, 15), "neighbours in one byte");
     }
@@ -335,9 +295,9 @@ mod tests {
     fn rows_expand_through_the_palette() {
         let mut f = Frame::new();
         f.plot(2, 1, Ink::WHITE, COVERED);
-        f.plot(3, 1, Ink::AMBER, COVERED);
+        f.plot(3, 1, Ink::ACCENT, COVERED);
         let mut out = [0u8; 8];
-        f.row_rgb565(1, 2, &mut out);
+        f.row_rgb565(&Palette::new(Accent::Amber), 1, 2, &mut out);
         assert_eq!(out, [0xff, 0xff, 0xfd, 0x60, 0, 0, 0, 0]);
     }
 

@@ -101,6 +101,9 @@ impl Sim {
     /// Serve one frame; the reply (if any) is in `out`.
     pub fn handle(&mut self, adu: Adu<'_>, out: &mut [u8; MAX_ADU]) -> Reply {
         let served = serve(self.unit_id, adu, &mut self.ru, out);
+        if !served.ignored {
+            self.ru.heard();
+        }
         let mut len = served.reply;
         let mut note = "";
         if let Some(n) = len {

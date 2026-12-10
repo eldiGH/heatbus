@@ -56,6 +56,12 @@ Base `0x0000`, 125 registers.
 | `0x0033` | `cal_pressure_offset` | i16 | R/W | Pa | yes | 0 |  | Added to the raw pressure. |
 | `0x0040` | `override_permanent` | u16 | R/W |  | yes | 0 | 0 … 1 | Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0041` | `local_time` | u16 | R/W | min |  |  | 0 … 1439 | Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0042` | `local_date` | u16 | R/W | d |  |  | 0 … 65534 | The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0043` | `language` | u16 | R/W |  | yes | 0 (polish) |  | The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit. Enum [`Language`](#language). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0044` | `clock_show` | u16 | R/W |  | yes | 0 (date_and_time) |  | Whether the screens show the time and, on home, the date. Enum [`ClockShow`](#clockshow). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0045` | `time_format` | u16 | R/W |  | yes | 0 (by_language) |  | How times of day are written: the clock and a hold's end. Enum [`TimeFormat`](#timeformat). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0046` | `date_format` | u16 | R/W |  | yes | 0 (by_language) |  | How the date on home is written. Enum [`DateFormat`](#dateformat). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0047` | `accent` | u16 | R/W |  | yes | 0 (amber) |  | The primary colour of the screens. Enum [`Accent`](#accent). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0050` | `error_flags` | u16 | R |  |  |  |  | Currently active conditions. Bitfield [`ErrorFlags`](#errorflags). |
 | `0x0051` | `error_count` | u16 | R |  |  |  |  | Error events since boot. Saturates. |
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
@@ -149,6 +155,61 @@ Values of `last_error_code` (§5.6 0x0052).
 | 3 | `supply_low` | Supply voltage at the node below its threshold. |
 | 4 | `bus_frame` | A malformed frame arrived (bad CRC, overflow). |
 
+### `Language` *(provisional)*
+
+The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `polish` | Polish, the default. |
+| 1 | `english` | English. |
+
+### `ClockShow` *(provisional)*
+
+What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `date_and_time` | The time on every lit screen, and the date on home below it; the default. |
+| 1 | `time` | The time only. |
+| 2 | `hidden` | Neither. A hold's end time still shows. |
+
+### `TimeFormat` *(provisional)*
+
+How the room unit writes a time of day: the clock and a hold's end.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `by_language` | The language's custom: 24 hours in Polish and in English. |
+| 1 | `h24` | 21:47. |
+| 2 | `h12` | 9:47 PM. |
+
+### `DateFormat` *(provisional)*
+
+How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `by_language` | The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC. |
+| 1 | `weekday_day_month_name` | CZ 10 GRU, THU 10 DEC. |
+| 2 | `weekday_day_month` | CZ 10.12, THU 10.12. |
+| 3 | `day_month` | 10.12. |
+| 4 | `day_month_year` | 10.12.2026. |
+| 5 | `iso` | 2026-12-10. |
+| 6 | `weekday_month_name_day` | CZ GRU 10, THU DEC 10. |
+
+### `Accent` *(provisional)*
+
+The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `amber` | Amber, the default. |
+| 1 | `blue` | Blue. |
+| 2 | `green` | Green. |
+| 3 | `rose` | Rose. |
+| 4 | `violet` | Violet. |
+
 ## Bitfields
 
 ### `SensorFlags`
@@ -185,3 +246,14 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 
 - `room_unit.override_permanent` (`0x0040`): Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.
 - `room_unit.local_time` (`0x0041`): Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.
+- `room_unit.local_date` (`0x0042`): The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.
+- `room_unit.language` (`0x0043`): The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.
+- `room_unit.clock_show` (`0x0044`): Whether the screens show the time and, on home, the date.
+- `room_unit.time_format` (`0x0045`): How times of day are written: the clock and a hold's end.
+- `room_unit.date_format` (`0x0046`): How the date on home is written.
+- `room_unit.accent` (`0x0047`): The primary colour of the screens.
+- enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
+- enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
+- enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.
+- enum `DateFormat`: How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
+- enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.

@@ -1,9 +1,13 @@
 //! A short line of text on the stack, and how the screens write numbers,
-//! times and lengths into it (Polish conventions, [`crate::words`]).
+//! times, dates and lengths into it, in the words and conventions of a
+//! language ([`crate::words`]).
 
 use core::fmt::Write;
 
-use crate::words;
+use heatbus_control::time;
+use heatbus_registers::enums::{DateFormat, TimeFormat};
+
+use crate::words::Words;
 
 /// The longest line, in bytes.
 const CAPACITY: usize = 24;
@@ -40,11 +44,11 @@ impl Text {
         t
     }
 
-    /// `tenths` of a degree, as "21,5°".
-    pub(crate) fn degrees(&mut self, tenths: i32) {
+    /// `tenths` of a degree, as "21,5°" with `decimal`.
+    pub(crate) fn degrees(&mut self, tenths: i32, decimal: char) {
         let sign = if tenths < 0 { "-" } else { "" };
         let a = tenths.unsigned_abs();
-        let _ = write!(self, "{sign}{}{}{}°", a / 10, words::DECIMAL, a % 10);
+        let _ = write!(self, "{sign}{}{decimal}{}°", a / 10, a % 10);
     }
 
     /// A whole number, or "--" without one.
@@ -55,20 +59,59 @@ impl Text {
         };
     }
 
-    /// A time of day in minutes since midnight, as "05:30".
-    pub(crate) fn clock(&mut self, minutes: u16) {
-        let _ = write!(self, "{:02}:{:02}", minutes / 60 % 24, minutes % 60);
+    /// A time of day in minutes since midnight: "05:30" in 24 hours, "5:30 AM"
+    /// in 12; `format` resolved by `words` where it is by language.
+    pub(crate) fn time(&mut self, minutes: u16, format: TimeFormat, words: &Words) {
+        let (h, m) = (minutes / 60 % 24, minutes % 60);
+        let _ = match resolve_time(format, words) {
+            TimeFormat::H12 => {
+                let half = if h < 12 { words.am } else { words.pm };
+                write!(self, "{}:{m:02} {half}", (h + 11) % 12 + 1)
+            }
+            _ => write!(self, "{h:02}:{m:02}"),
+        };
+    }
+
+    /// A date in days since 2000-01-01, as `format` (resolved by `words`
+    /// where it is by language) writes it: "CZ 10 GRU", "10.12.2026", …
+    pub(crate) fn date(&mut self, days: u16, format: DateFormat, words: &Words) {
+        let days = i32::from(days) + DAYS_1970_TO_2000;
+        let (year, month, day) = time::civil_from_days(days);
+        let weekday = words.weekdays[usize::from(time::weekday(days))];
+        let month_name = words.months[(month as usize + 11) % 12];
+        let _ = match resolve_date(format, words) {
+            DateFormat::WeekdayDayMonth => write!(self, "{weekday} {day}.{month:02}"),
+            DateFormat::DayMonth => write!(self, "{day}.{month:02}"),
+            DateFormat::DayMonthYear => write!(self, "{day}.{month:02}.{year}"),
+            DateFormat::Iso => write!(self, "{year}-{month:02}-{day:02}"),
+            DateFormat::WeekdayMonthNameDay => write!(self, "{weekday} {month_name} {day}"),
+            DateFormat::WeekdayDayMonthName | DateFormat::ByLanguage => write!(self, "{weekday} {day} {month_name}"),
+        };
     }
 
     /// A length of time in minutes as "30 min", "2h", "2h30".
-    pub(crate) fn duration(&mut self, minutes: u16) {
+    pub(crate) fn duration(&mut self, minutes: u16, words: &Words) {
         let (h, m) = (minutes / 60, minutes % 60);
         let _ = match (h, m) {
-            (0, m) => write!(self, "{m} {}", words::MINUTES),
+            (0, m) => write!(self, "{m} {}", words.minutes),
             (h, 0) => write!(self, "{h}h"),
             (h, m) => write!(self, "{h}h{m:02}"),
         };
     }
+}
+
+/// Days from 1970-01-01, where `heatbus_control::time` counts from, to
+/// 2000-01-01, where `local_date` does.
+const DAYS_1970_TO_2000: i32 = time::days_from_civil(2000, 1, 1);
+
+/// `format`, or the language's where it is by language.
+fn resolve_time(format: TimeFormat, words: &Words) -> TimeFormat {
+    if format == TimeFormat::ByLanguage { words.time_format } else { format }
+}
+
+/// `format`, or the language's where it is by language.
+fn resolve_date(format: DateFormat, words: &Words) -> DateFormat {
+    if format == DateFormat::ByLanguage { words.date_format } else { format }
 }
 
 impl Write for Text {
@@ -98,6 +141,7 @@ impl core::fmt::Debug for Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::words::{ENGLISH, POLISH};
 
     fn text(f: impl FnOnce(&mut Text)) -> String {
         let mut t = Text::new();
@@ -107,14 +151,43 @@ mod tests {
 
     #[test]
     fn numbers_read_as_the_design_writes_them() {
-        assert_eq!(text(|t| t.degrees(215)), "21,5°");
-        assert_eq!(text(|t| t.degrees(-5)), "-0,5°");
-        assert_eq!(text(|t| t.duration(170)), "2h50");
-        assert_eq!(text(|t| t.duration(120)), "2h");
-        assert_eq!(text(|t| t.duration(30)), "30 min");
-        assert_eq!(text(|t| t.duration(721)), "12h01");
-        assert_eq!(text(|t| t.clock(5 * 60 + 7)), "05:07");
-        assert_eq!(text(|t| t.clock(23 * 60 + 59)), "23:59");
+        assert_eq!(text(|t| t.degrees(215, ',')), "21,5°");
+        assert_eq!(text(|t| t.degrees(-5, '.')), "-0.5°");
+        assert_eq!(text(|t| t.duration(170, &POLISH)), "2h50");
+        assert_eq!(text(|t| t.duration(120, &POLISH)), "2h");
+        assert_eq!(text(|t| t.duration(30, &POLISH)), "30 min");
+        assert_eq!(text(|t| t.duration(721, &ENGLISH)), "12h01");
+    }
+
+    #[test]
+    fn times_in_24_and_12_hours() {
+        let at = |minutes, format| text(|t| t.time(minutes, format, &ENGLISH));
+        assert_eq!(at(5 * 60 + 7, TimeFormat::ByLanguage), "05:07");
+        assert_eq!(at(23 * 60 + 59, TimeFormat::H24), "23:59");
+        assert_eq!(at(0, TimeFormat::H12), "12:00 AM");
+        assert_eq!(at(9 * 60 + 47, TimeFormat::H12), "9:47 AM");
+        assert_eq!(at(12 * 60 + 5, TimeFormat::H12), "12:05 PM");
+        assert_eq!(at(21 * 60 + 47, TimeFormat::H12), "9:47 PM");
+    }
+
+    #[test]
+    fn dates_in_every_format() {
+        // Thursday 10 December 2026.
+        let day = (time::days_from_civil(2026, 12, 10) - DAYS_1970_TO_2000) as u16;
+        let pl = |format| text(|t| t.date(day, format, &POLISH));
+        assert_eq!(pl(DateFormat::ByLanguage), "CZ 10 GRU");
+        assert_eq!(pl(DateFormat::WeekdayDayMonth), "CZ 10.12");
+        assert_eq!(pl(DateFormat::DayMonth), "10.12");
+        assert_eq!(pl(DateFormat::DayMonthYear), "10.12.2026");
+        assert_eq!(pl(DateFormat::Iso), "2026-12-10");
+        assert_eq!(pl(DateFormat::WeekdayMonthNameDay), "CZ GRU 10");
+        assert_eq!(text(|t| t.date(day, DateFormat::ByLanguage, &ENGLISH)), "THU 10 DEC");
+        assert_eq!(text(|t| t.date(0, DateFormat::Iso, &ENGLISH)), "2000-01-01");
+        assert_eq!(text(|t| t.date(0, DateFormat::ByLanguage, &ENGLISH)), "SAT 1 JAN");
+        let march = (time::days_from_civil(2027, 3, 1) - DAYS_1970_TO_2000) as u16;
+        assert_eq!(text(|t| t.date(march, DateFormat::WeekdayDayMonth, &POLISH)), "PN 1.03");
+        let wednesday = day - 1;
+        assert_eq!(text(|t| t.date(wednesday, DateFormat::WeekdayDayMonth, &POLISH)), "ŚR 9.12");
     }
 
     #[test]

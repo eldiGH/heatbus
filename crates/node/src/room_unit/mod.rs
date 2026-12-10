@@ -29,19 +29,29 @@
 //!   measurements (VOC, NOx, light, MCU temperature, supply voltage) that
 //!   the 30 s full read collects anyway;
 //! - `local_time` sets the unit's clock, which then counts on with the
-//!   uptime; writing its "not available" value clears it, as the one
-//!   writable register that has one.
+//!   uptime; writing its "not available" value clears it, as one of the two
+//!   writable registers that have one. `local_date`, the other, gives the
+//!   clock's date, which counts on past midnight; written alone it needs a
+//!   running clock;
+//! - the appearance (`language`, `clock_show`, `time_format`,
+//!   `date_format`, `accent`) is kept in NVM and moves `change_counter`.
 //!
 //! The clock counts on from [`RoomUnit::advance`]'s uptime, which the
 //! platform's crystal keeps: tens of ppm, a fraction of a second between
 //! the coordinator's hourly writes.
+//!
+//! The platform calls [`RoomUnit::heard`] for every frame addressed to the
+//! unit; [`RoomUnit::link_lost`] says when the coordinator has been silent
+//! too long, which the screens show (§9.6).
 
 use heatbus_control::setpoint::{Applied, Policy, Setpoint};
 use heatbus_protocol::Exception;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::error_flags;
-use heatbus_registers::enums::{Command, DeviceType, ErrorCode, Mode};
+use heatbus_registers::enums::{
+    Accent, ClockShow, Command, DateFormat, DeviceType, ErrorCode, Language, Mode, TimeFormat,
+};
 use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
 
 pub mod gesture;
@@ -70,12 +80,37 @@ pub const BUS_ERROR_HOLD_S: u32 = 60;
 /// Seconds in a day, for the clock.
 const DAY_S: u32 = 24 * 3600;
 
+/// The coordinator polls every second (§5.4), and calls itself a unit stale
+/// after 3 failed polls (§4.6); the unit, which sees no retries, calls the
+/// link lost after this long without a frame for it. Also from boot.
+/// A proposal (§9.6 is silent).
+pub const LINK_LOST_S: u32 = 10;
+
 /// The wall clock as the coordinator last set it: `day_s` seconds since
-/// local midnight, at uptime `at_s`.
+/// local midnight, at uptime `at_s`, on `date` (days since 2000-01-01), if
+/// the coordinator gave one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Clock {
     day_s: u32,
     at_s: u32,
+    date: Option<u16>,
+}
+
+/// How the screens look: what the coordinator sets centrally and the unit
+/// keeps in NVM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Appearance {
+    /// The words on the glass (`language`).
+    pub language: Language,
+    /// Whether the clock and home's date show (`clock_show`).
+    pub clock_show: ClockShow,
+    /// How times are written (`time_format`).
+    pub time_format: TimeFormat,
+    /// How home's date is written (`date_format`).
+    pub date_format: DateFormat,
+    /// The colour of what can be set or is not confirmed yet (`accent`).
+    pub accent: Accent,
 }
 
 /// Raw sensor readings, before calibration, in register units. `None`: not
@@ -122,6 +157,17 @@ pub struct Persistent {
     pub policy: Policy,
     pub baseline: DeciCelsius,
     pub cal: Calibration,
+    pub appearance: Appearance,
+}
+
+/// The spec's default of an enum register, as the enum.
+macro_rules! enum_default {
+    ($reg:expr, $enum:ident) => {
+        match $enum::from_raw(default_of($reg) as u16) {
+            Some(v) => v,
+            None => panic!("the spec's default is not a value of the register's enum"),
+        }
+    };
 }
 
 const fn default_of(r: heatbus_registers::Reg) -> i32 {
@@ -142,6 +188,13 @@ impl Persistent {
         },
         baseline: DeciCelsius(default_of(ru::SETPOINT_BASELINE) as i16),
         cal: Calibration { temp: 0, rh: 0, co2: 0, pressure: 0 },
+        appearance: Appearance {
+            language: enum_default!(ru::LANGUAGE, Language),
+            clock_show: enum_default!(ru::CLOCK_SHOW, ClockShow),
+            time_format: enum_default!(ru::TIME_FORMAT, TimeFormat),
+            date_format: enum_default!(ru::DATE_FORMAT, DateFormat),
+            accent: enum_default!(ru::ACCENT, Accent),
+        },
     };
 }
 
@@ -210,6 +263,9 @@ pub struct RoomUnit {
     command: Option<Command>,
     persist: bool,
     clock: Option<Clock>,
+    appearance: Appearance,
+    /// When a frame for the unit last arrived; `None` since boot.
+    heard_at: Option<u32>,
 }
 
 impl RoomUnit {
@@ -238,6 +294,8 @@ impl RoomUnit {
             command: None,
             persist: false,
             clock: None,
+            appearance: stored.appearance,
+            heard_at: None,
         }
     }
 
@@ -259,13 +317,44 @@ impl RoomUnit {
         self.clock.map(|c| (c.day_s + self.uptime_s.saturating_sub(c.at_s) % DAY_S) % DAY_S)
     }
 
+    /// The local date in days since 2000-01-01, counted on past midnight
+    /// from the last `local_date` written; `None` without one or without a
+    /// clock.
+    pub fn local_date(&self) -> Option<u16> {
+        let c = self.clock?;
+        let days = (u64::from(c.day_s) + u64::from(self.uptime_s.saturating_sub(c.at_s))) / u64::from(DAY_S);
+        u16::try_from(u64::from(c.date?) + days).ok().filter(|&d| d != na::U16)
+    }
+
+    /// How the screens look.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// A frame addressed to the unit arrived (`serve` did not ignore it):
+    /// the coordinator is there.
+    pub fn heard(&mut self) {
+        self.heard_at = Some(self.uptime_s);
+    }
+
+    /// No frame for the unit for [`LINK_LOST_S`], counted from boot before
+    /// the first.
+    pub fn link_lost(&self) -> bool {
+        self.uptime_s.saturating_sub(self.heard_at.unwrap_or(0)) >= LINK_LOST_S
+    }
+
     /// Which sensors are present and healthy, as `sensor_flags` reads.
     pub fn sensor_flags(&self) -> u16 {
         self.sensor_flags
     }
 
     pub fn persistent(&self) -> Persistent {
-        Persistent { policy: self.setpoint.policy(), baseline: self.setpoint.baseline(), cal: self.cal }
+        Persistent {
+            policy: self.setpoint.policy(),
+            baseline: self.setpoint.baseline(),
+            cal: self.cal,
+            appearance: self.appearance,
+        }
     }
 
     /// `true` once after anything persistent changed. Debounce before writing
@@ -469,6 +558,12 @@ impl RoomUnit {
             override_duration: p.override_duration_s,
             override_permanent: u16::from(p.override_permanent),
             local_time: self.local_time_s().map_or(na::U16, |s| (s / 60) as u16),
+            local_date: self.local_date().unwrap_or(na::U16),
+            language: self.appearance.language.raw(),
+            clock_show: self.appearance.clock_show.raw(),
+            time_format: self.appearance.time_format.raw(),
+            date_format: self.appearance.date_format.raw(),
+            accent: self.appearance.accent.raw(),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -509,6 +604,13 @@ struct Staged {
     mode: Option<Mode>,
     /// `local_time`: `Some(None)` clears the clock.
     clock: Option<Option<u16>>,
+    /// `local_date`: `Some(None)` clears the date.
+    date: Option<Option<u16>>,
+    language: Option<Language>,
+    clock_show: Option<ClockShow>,
+    time_format: Option<TimeFormat>,
+    date_format: Option<DateFormat>,
+    accent: Option<Accent>,
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
 }
@@ -549,6 +651,12 @@ impl RegisterBank for RoomUnit {
                 a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
                 a if a == ru::LOCAL_TIME.addr => staged.clock = Some((v != na::U16).then_some(v)),
+                a if a == ru::LOCAL_DATE.addr => staged.date = Some((v != na::U16).then_some(v)),
+                a if a == ru::LANGUAGE.addr => staged.language = Language::from_raw(v),
+                a if a == ru::CLOCK_SHOW.addr => staged.clock_show = ClockShow::from_raw(v),
+                a if a == ru::TIME_FORMAT.addr => staged.time_format = TimeFormat::from_raw(v),
+                a if a == ru::DATE_FORMAT.addr => staged.date_format = DateFormat::from_raw(v),
+                a if a == ru::ACCENT.addr => staged.accent = Accent::from_raw(v),
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v as i16),
                 a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v as i16),
@@ -564,6 +672,12 @@ impl RegisterBank for RoomUnit {
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
+        }
+
+        // A date alone moves the running clock's: without one, there is no
+        // day to count on from.
+        if let (None, Some(Some(_)), None) = (staged.clock, staged.date, self.clock) {
+            return Err(Exception::IllegalDataValue);
         }
 
         // 2. Policy first, so setpoints in the same request clamp against it.
@@ -617,14 +731,34 @@ impl RegisterBank for RoomUnit {
             self.persist = true;
             changed = true;
         }
+        let a = self.appearance;
+        let appearance = Appearance {
+            language: staged.language.unwrap_or(a.language),
+            clock_show: staged.clock_show.unwrap_or(a.clock_show),
+            time_format: staged.time_format.unwrap_or(a.time_format),
+            date_format: staged.date_format.unwrap_or(a.date_format),
+            accent: staged.accent.unwrap_or(a.accent),
+        };
+        if appearance != self.appearance {
+            self.appearance = appearance;
+            self.persist = true;
+            changed = true;
+        }
         if changed {
             self.changed();
         }
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
         }
-        if let Some(minutes) = staged.clock {
-            self.clock = minutes.map(|m| Clock { day_s: u32::from(m) * 60, at_s: self.uptime_s });
+        // The clock is anchored anew at the time written, or at the time it
+        // shows now, on the date written or the date it shows now.
+        let day_s = match staged.clock {
+            Some(minutes) => minutes.map(|m| u32::from(m) * 60),
+            None => self.local_time_s(),
+        };
+        if staged.clock.is_some() || staged.date.is_some() {
+            let date = staged.date.unwrap_or_else(|| self.local_date());
+            self.clock = day_s.map(|day_s| Clock { day_s, at_s: self.uptime_s, date });
         }
         if staged.cmd.is_some() {
             self.command = staged.cmd;
@@ -893,6 +1027,66 @@ mod tests {
             Exception::IllegalDataValue,
             "only a register with a sentinel takes it"
         );
+    }
+
+    #[test]
+    fn the_date_counts_on_past_midnight() {
+        let mut ru = unit();
+        ru.advance(100);
+        assert_eq!(exception(write(&mut ru, ru::LOCAL_DATE.addr, &[9_840])), Exception::IllegalDataValue, "no clock");
+        let cc = ru.change_counter();
+        // 2026-12-10 is day 9840 since 2000-01-01.
+        write(&mut ru, ru::LOCAL_TIME.addr, &[23 * 60 + 59, 9_840]).unwrap();
+        assert_eq!(ru.local_date(), Some(9_840));
+        ru.advance(160);
+        assert_eq!((ru.image().local_time, ru.image().local_date), (0, 9_841), "past midnight");
+        ru.advance(160 + 2 * 86_400);
+        assert_eq!(ru.local_date(), Some(9_843));
+        write(&mut ru, ru::LOCAL_TIME.addr, &[12 * 60]).unwrap();
+        assert_eq!(ru.local_date(), Some(9_843), "a time alone keeps the date");
+        ru.advance(160 + 2 * 86_400 + 30);
+        write(&mut ru, ru::LOCAL_DATE.addr, &[9_900]).unwrap();
+        assert_eq!(
+            (ru.local_date(), ru.local_time_s()),
+            (Some(9_900), Some(12 * 3600 + 30)),
+            "a date alone keeps the time"
+        );
+        write(&mut ru, ru::LOCAL_DATE.addr, &[na::U16]).unwrap();
+        assert_eq!((ru.local_date(), ru.image().local_date), (None, na::U16));
+        write(&mut ru, ru::LOCAL_TIME.addr, &[600, 9_000]).unwrap();
+        write(&mut ru, ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
+        assert_eq!(ru.local_date(), None, "clearing the time clears the date");
+        assert_eq!(ru.change_counter(), cc, "the date is not a change");
+    }
+
+    #[test]
+    fn the_appearance_is_kept_and_counted() {
+        let mut ru = unit();
+        assert_eq!(read(&mut ru, ru::LANGUAGE.addr, 5).unwrap(), [0; 5], "Polish, date and time, by language, amber");
+        let cc = ru.change_counter();
+        write(&mut ru, ru::LANGUAGE.addr, &[Language::English.raw(), ClockShow::Time.raw()]).unwrap();
+        write(&mut ru, ru::ACCENT.addr, &[Accent::Violet.raw()]).unwrap();
+        assert_eq!(exception(write(&mut ru, ru::DATE_FORMAT.addr, &[99])), Exception::IllegalDataValue);
+        let a = ru.appearance();
+        assert_eq!((a.language, a.clock_show, a.accent), (Language::English, ClockShow::Time, Accent::Violet));
+        assert_eq!(ru.change_counter(), cc.wrapping_add(2));
+        assert!(ru.take_persist_request());
+        assert_eq!(RoomUnit::new(CFG, ru.persistent()).appearance(), a, "kept over a restart");
+    }
+
+    #[test]
+    fn the_link_is_lost_when_the_coordinator_falls_silent() {
+        let mut ru = unit();
+        ru.advance(LINK_LOST_S - 1);
+        assert!(!ru.link_lost(), "a grace after boot");
+        ru.advance(LINK_LOST_S);
+        assert!(ru.link_lost(), "and never heard");
+        ru.heard();
+        assert!(!ru.link_lost());
+        ru.advance(2 * LINK_LOST_S - 1);
+        assert!(!ru.link_lost());
+        ru.advance(2 * LINK_LOST_S);
+        assert!(ru.link_lost());
     }
 
     #[test]

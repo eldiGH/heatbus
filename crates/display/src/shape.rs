@@ -447,7 +447,7 @@ mod tests {
     fn an_arc_lies_on_its_circle_between_its_ends() {
         let mut f = Frame::new();
         let c = px(100, 100);
-        arc(&mut f, c, 50 * SUB, 180, 360, 3 * SUB, Ink::AMBER);
+        arc(&mut f, c, 50 * SUB, 180, 360, 3 * SUB, Ink::ACCENT);
         assert_eq!(f.get(100, 50), 7, "top of the circle, inside the arc");
         assert_eq!(f.get(50, 100), 7, "its start");
         assert_eq!(f.get(100, 150), 0, "bottom, outside the arc");

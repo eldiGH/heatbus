@@ -172,8 +172,11 @@ mod tests {
     use crate::scene::Scene;
     use crate::screen::scene;
     use heatbus_control::setpoint::Limit;
+    use heatbus_node::room_unit::Appearance;
+    use heatbus_node::room_unit::Persistent;
     use heatbus_node::room_unit::interaction::{Page, Screen, Span};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+    use heatbus_registers::enums::Language;
 
     fn view(screen: Screen) -> View {
         View {
@@ -184,6 +187,9 @@ mod tests {
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
+            date: Some(9_840),
+            appearance: Persistent::DEFAULT.appearance,
+            link_lost: false,
             default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -325,6 +331,10 @@ mod tests {
                 co2.co2 = None;
                 co2
             },
+            View { link_lost: true, ..home(1_996) },
+            View { link_lost: true, clock_min: None, ..home(1_996) },
+            home(1_996),
+            View { appearance: Appearance { language: Language::English, ..home(1_996).appearance }, ..home(1_996) },
             view(Screen::Off),
         ];
         let mut frame = Frame::new();

@@ -4,8 +4,10 @@
 //! the same on the host, where tests and `heatbus-screens` draw it, as in
 //! the firmware.
 //!
-//! - [`frame`]: the 4-bit frame, its palette of amber and white, and what
-//!   changed since the panel last saw it.
+//! - [`frame`]: the 4-bit frame, its values the accent's and white's
+//!   levels.
+//! - [`palette`]: the colours of those values, with the accent the
+//!   coordinator chose.
 //! - [`shape`]: anti-aliased lines, arcs and discs.
 //! - [`font`]: a geometric stroke font.
 //! - [`screen`]: the layouts, as [`scene`]s.
@@ -17,13 +19,14 @@
 //!   other screens fade into each other.
 //! - [`fade`]: the panel's brightness fading in on waking and out before
 //!   dark.
-//! - [`words`]: the words on the glass, in Polish.
+//! - [`words`]: the words on the glass, in Polish and English.
 #![cfg_attr(not(test), no_std)]
 
 pub mod fade;
 pub mod font;
 pub mod frame;
 pub mod motion;
+pub mod palette;
 pub mod scene;
 pub mod screen;
 pub mod shape;

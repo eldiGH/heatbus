@@ -1,7 +1,8 @@
 //! Draws the room unit's screens (`heatbus-display`) to PNG files, one per
 //! state of the interaction (§9.5) and its variants, exactly as the
-//! firmware draws them, so the look can be reviewed without a board. The
-//! corners outside the round panel are dark grey, to show its edge.
+//! firmware draws them, in the accent each view's appearance chooses, so
+//! the look can be reviewed without a board. The corners outside the round
+//! panel are dark grey, to show its edge.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -11,9 +12,12 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use heatbus_control::setpoint::Limit;
 use heatbus_display::frame::{Frame, SIZE};
+use heatbus_display::palette::Palette;
 use heatbus_display::screen::{self, View};
 use heatbus_node::room_unit::interaction::{Page, Screen, Span};
+use heatbus_node::room_unit::{Appearance, Persistent};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 
 /// Draws every screen of the room unit to a PNG file.
 #[derive(Parser)]
@@ -37,6 +41,10 @@ fn main() -> Result<()> {
         hold_remaining_min: 0,
         hold_end_min: None,
         clock_min: Some(21 * 60 + 47),
+        // Thursday 10 December 2026.
+        date: Some(9_840),
+        appearance: Persistent::DEFAULT.appearance,
+        link_lost: false,
         default_hold_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
@@ -60,6 +68,11 @@ fn main() -> Result<()> {
     let page = |page| View { screen: Screen::Display { page }, ..base };
     let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
+    let look = |appearance: Appearance, view: View| View { appearance, ..view };
+    let default = base.appearance;
+    let english = Appearance { language: Language::English, ..default };
+    let dated = |date_format| look(Appearance { date_format, ..default }, base);
+    let accent = |accent| look(Appearance { accent, ..default }, held);
     let views = [
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
@@ -90,26 +103,56 @@ fn main() -> Result<()> {
         ("18-timer-turned", timer(Some(Span::For(3_600)))),
         ("19-timer-end", timer(Some(Span::End))),
         ("20-timer-always", timer(Some(Span::Always))),
+        ("21-home-time-only", look(Appearance { clock_show: ClockShow::Time, ..default }, base)),
+        ("21-home-no-clock", look(Appearance { clock_show: ClockShow::Hidden, ..default }, held)),
+        ("22-date-weekday-day-month", dated(DateFormat::WeekdayDayMonth)),
+        ("22-date-day-month", dated(DateFormat::DayMonth)),
+        ("22-date-day-month-year", dated(DateFormat::DayMonthYear)),
+        ("22-date-iso", dated(DateFormat::Iso)),
+        ("22-date-weekday-month-name-day", dated(DateFormat::WeekdayMonthNameDay)),
+        ("23-link-lost-home", View { link_lost: true, ..held }),
+        ("23-link-lost-co2", View { link_lost: true, ..page(Page::Co2) }),
+        ("23-link-lost-no-clock", View { link_lost: true, clock_min: None, hold_end_min: None, ..held }),
+        ("24-english-home", look(english, held)),
+        ("24-english-home-12h", look(Appearance { time_format: TimeFormat::H12, ..english }, held)),
+        ("24-english-humidity", look(english, page(Page::Humidity))),
+        (
+            "24-english-adjust",
+            look(english, View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
+        ),
+        ("24-english-timer-12h", look(Appearance { time_format: TimeFormat::H12, ..english }, timer(None))),
+        ("24-english-link-lost", look(english, View { link_lost: true, ..base })),
+        ("25-accent-blue", accent(Accent::Blue)),
+        ("25-accent-green", accent(Accent::Green)),
+        ("25-accent-rose", accent(Accent::Rose)),
+        ("25-accent-violet", accent(Accent::Violet)),
+        (
+            "25-accent-violet-adjust",
+            look(
+                Appearance { accent: Accent::Violet, ..default },
+                View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child },
+            ),
+        ),
     ];
     let mut frame = Frame::new();
     for (name, view) in views {
         frame.clear();
         screen::draw(&mut frame, &view);
         let path = args.out.join(format!("{name}.png"));
-        write_png(&frame, &path)?;
+        write_png(&frame, &Palette::new(view.appearance.accent), &path)?;
         println!("{}", path.display());
     }
     Ok(())
 }
 
-/// The frame as an RGB PNG, through the panel's palette.
-fn write_png(frame: &Frame, path: &Path) -> Result<()> {
+/// The frame as an RGB PNG, through `palette`, as the panel shows it.
+fn write_png(frame: &Frame, palette: &Palette, path: &Path) -> Result<()> {
     let side = usize::from(SIZE);
     let radius = f64::from(SIZE) / 2.0;
     let mut rgb = Vec::with_capacity(side * side * 3);
     let mut row = vec![0u8; side * 2];
     for y in 0..SIZE {
-        frame.row_rgb565(y, 0, &mut row);
+        frame.row_rgb565(palette, y, 0, &mut row);
         for (x, px) in (0..SIZE).zip(row.chunks_exact(2)) {
             let (dx, dy) = (f64::from(x) + 0.5 - radius, f64::from(y) + 0.5 - radius);
             if dx.hypot(dy) > radius {

@@ -241,6 +241,306 @@ pub mod enums {
             Self::from_raw(raw).ok_or(raw)
         }
     }
+
+    /// The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum Language {
+        /// Polish, the default.
+        Polish = 0,
+        /// English.
+        English = 1,
+    }
+
+    impl Language {
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "Language",
+            doc: "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "polish", value: 0, doc: "Polish, the default." },
+                crate::EnumValue { name: "english", value: 1, doc: "English." },
+            ],
+        };
+
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Polish),
+                1 => Some(Self::English),
+                _ => None,
+            }
+        }
+
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Polish => "polish",
+                Self::English => "english",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for Language {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ClockShow {
+        /// The time on every lit screen, and the date on home below it; the default.
+        DateAndTime = 0,
+        /// The time only.
+        Time = 1,
+        /// Neither. A hold's end time still shows.
+        Hidden = 2,
+    }
+
+    impl ClockShow {
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ClockShow",
+            doc: "What the top of the room unit's screens shows once the coordinator has set the time (§9.5).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "date_and_time", value: 0, doc: "The time on every lit screen, and the date on home below it; the default." },
+                crate::EnumValue { name: "time", value: 1, doc: "The time only." },
+                crate::EnumValue { name: "hidden", value: 2, doc: "Neither. A hold's end time still shows." },
+            ],
+        };
+
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::DateAndTime),
+                1 => Some(Self::Time),
+                2 => Some(Self::Hidden),
+                _ => None,
+            }
+        }
+
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::DateAndTime => "date_and_time",
+                Self::Time => "time",
+                Self::Hidden => "hidden",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ClockShow {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// How the room unit writes a time of day: the clock and a hold's end.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum TimeFormat {
+        /// The language's custom: 24 hours in Polish and in English.
+        ByLanguage = 0,
+        /// 21:47.
+        H24 = 1,
+        /// 9:47 PM.
+        H12 = 2,
+    }
+
+    impl TimeFormat {
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "TimeFormat",
+            doc: "How the room unit writes a time of day: the clock and a hold's end.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "by_language", value: 0, doc: "The language's custom: 24 hours in Polish and in English." },
+                crate::EnumValue { name: "h24", value: 1, doc: "21:47." },
+                crate::EnumValue { name: "h12", value: 2, doc: "9:47 PM." },
+            ],
+        };
+
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::ByLanguage),
+                1 => Some(Self::H24),
+                2 => Some(Self::H12),
+                _ => None,
+            }
+        }
+
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::ByLanguage => "by_language",
+                Self::H24 => "h24",
+                Self::H12 => "h12",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for TimeFormat {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum DateFormat {
+        /// The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC.
+        ByLanguage = 0,
+        /// CZ 10 GRU, THU 10 DEC.
+        WeekdayDayMonthName = 1,
+        /// CZ 10.12, THU 10.12.
+        WeekdayDayMonth = 2,
+        /// 10.12.
+        DayMonth = 3,
+        /// 10.12.2026.
+        DayMonthYear = 4,
+        /// 2026-12-10.
+        Iso = 5,
+        /// CZ GRU 10, THU DEC 10.
+        WeekdayMonthNameDay = 6,
+    }
+
+    impl DateFormat {
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "DateFormat",
+            doc: "How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "by_language", value: 0, doc: "The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC." },
+                crate::EnumValue { name: "weekday_day_month_name", value: 1, doc: "CZ 10 GRU, THU 10 DEC." },
+                crate::EnumValue { name: "weekday_day_month", value: 2, doc: "CZ 10.12, THU 10.12." },
+                crate::EnumValue { name: "day_month", value: 3, doc: "10.12." },
+                crate::EnumValue { name: "day_month_year", value: 4, doc: "10.12.2026." },
+                crate::EnumValue { name: "iso", value: 5, doc: "2026-12-10." },
+                crate::EnumValue { name: "weekday_month_name_day", value: 6, doc: "CZ GRU 10, THU DEC 10." },
+            ],
+        };
+
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::ByLanguage),
+                1 => Some(Self::WeekdayDayMonthName),
+                2 => Some(Self::WeekdayDayMonth),
+                3 => Some(Self::DayMonth),
+                4 => Some(Self::DayMonthYear),
+                5 => Some(Self::Iso),
+                6 => Some(Self::WeekdayMonthNameDay),
+                _ => None,
+            }
+        }
+
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::ByLanguage => "by_language",
+                Self::WeekdayDayMonthName => "weekday_day_month_name",
+                Self::WeekdayDayMonth => "weekday_day_month",
+                Self::DayMonth => "day_month",
+                Self::DayMonthYear => "day_month_year",
+                Self::Iso => "iso",
+                Self::WeekdayMonthNameDay => "weekday_month_name_day",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for DateFormat {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum Accent {
+        /// Amber, the default.
+        Amber = 0,
+        /// Blue.
+        Blue = 1,
+        /// Green.
+        Green = 2,
+        /// Rose.
+        Rose = 3,
+        /// Violet.
+        Violet = 4,
+    }
+
+    impl Accent {
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "Accent",
+            doc: "The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "amber", value: 0, doc: "Amber, the default." },
+                crate::EnumValue { name: "blue", value: 1, doc: "Blue." },
+                crate::EnumValue { name: "green", value: 2, doc: "Green." },
+                crate::EnumValue { name: "rose", value: 3, doc: "Rose." },
+                crate::EnumValue { name: "violet", value: 4, doc: "Violet." },
+            ],
+        };
+
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Amber),
+                1 => Some(Self::Blue),
+                2 => Some(Self::Green),
+                3 => Some(Self::Rose),
+                4 => Some(Self::Violet),
+                _ => None,
+            }
+        }
+
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Amber => "amber",
+                Self::Blue => "blue",
+                Self::Green => "green",
+                Self::Rose => "rose",
+                Self::Violet => "violet",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for Accent {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
 }
 
 /// One module of masks per `[[bitfield]]` of the spec.
@@ -990,6 +1290,132 @@ pub mod room_unit {
         doc: "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.",
     };
 
+    /// `0x0042` `local_date`: u16, R/W, d, since protocol 1.1, provisional.
+    ///
+    /// The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.
+    pub const LOCAL_DATE: crate::Reg = crate::Reg {
+        name: "local_date",
+        addr: 0x0042,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "d",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 65534)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.",
+    };
+
+    /// `0x0043` `language`: u16, R/W, NVM, since protocol 1.1, provisional.
+    ///
+    /// The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.
+    pub const LANGUAGE: crate::Reg = crate::Reg {
+        name: "language",
+        addr: 0x0043,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: true,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::Language::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.",
+    };
+
+    /// `0x0044` `clock_show`: u16, R/W, NVM, since protocol 1.1, provisional.
+    ///
+    /// Whether the screens show the time and, on home, the date.
+    pub const CLOCK_SHOW: crate::Reg = crate::Reg {
+        name: "clock_show",
+        addr: 0x0044,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: true,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::ClockShow::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Whether the screens show the time and, on home, the date.",
+    };
+
+    /// `0x0045` `time_format`: u16, R/W, NVM, since protocol 1.1, provisional.
+    ///
+    /// How times of day are written: the clock and a hold's end.
+    pub const TIME_FORMAT: crate::Reg = crate::Reg {
+        name: "time_format",
+        addr: 0x0045,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: true,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::TimeFormat::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How times of day are written: the clock and a hold's end.",
+    };
+
+    /// `0x0046` `date_format`: u16, R/W, NVM, since protocol 1.1, provisional.
+    ///
+    /// How the date on home is written.
+    pub const DATE_FORMAT: crate::Reg = crate::Reg {
+        name: "date_format",
+        addr: 0x0046,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: true,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::DateFormat::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How the date on home is written.",
+    };
+
+    /// `0x0047` `accent`: u16, R/W, NVM, since protocol 1.1, provisional.
+    ///
+    /// The primary colour of the screens.
+    pub const ACCENT: crate::Reg = crate::Reg {
+        name: "accent",
+        addr: 0x0047,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: true,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::Accent::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The primary colour of the screens.",
+    };
+
     /// `0x0050` `error_flags`: u16, R.
     ///
     /// Currently active conditions.
@@ -1255,6 +1681,12 @@ pub mod room_unit {
         CAL_PRESSURE_OFFSET,
         OVERRIDE_PERMANENT,
         LOCAL_TIME,
+        LOCAL_DATE,
+        LANGUAGE,
+        CLOCK_SHOW,
+        TIME_FORMAT,
+        DATE_FORMAT,
+        ACCENT,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -1327,6 +1759,12 @@ pub mod room_unit {
         pub cal_pressure_offset: i16,
         pub override_permanent: u16,
         pub local_time: u16,
+        pub local_date: u16,
+        pub language: u16,
+        pub clock_show: u16,
+        pub time_format: u16,
+        pub date_format: u16,
+        pub accent: u16,
         pub error_flags: u16,
         pub error_count: u16,
         pub last_error_code: u16,
@@ -1371,6 +1809,12 @@ pub mod room_unit {
                 0x0033 => Some(self.cal_pressure_offset as u16),
                 0x0040 => Some(self.override_permanent),
                 0x0041 => Some(self.local_time),
+                0x0042 => Some(self.local_date),
+                0x0043 => Some(self.language),
+                0x0044 => Some(self.clock_show),
+                0x0045 => Some(self.time_format),
+                0x0046 => Some(self.date_format),
+                0x0047 => Some(self.accent),
                 0x0050 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -1425,6 +1869,12 @@ pub mod room_unit {
                 0x0033 => self.cal_pressure_offset = word as i16,
                 0x0040 => self.override_permanent = word,
                 0x0041 => self.local_time = word,
+                0x0042 => self.local_date = word,
+                0x0043 => self.language = word,
+                0x0044 => self.clock_show = word,
+                0x0045 => self.time_format = word,
+                0x0046 => self.date_format = word,
+                0x0047 => self.accent = word,
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,

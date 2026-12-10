@@ -295,6 +295,7 @@ dependencies = [
  "heatbus-display",
  "heatbus-node",
  "heatbus-protocol",
+ "heatbus-registers",
  "png",
 ]
 

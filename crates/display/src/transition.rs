@@ -22,8 +22,9 @@
 
 use heatbus_node::room_unit::interaction::{Page, Screen};
 
-use crate::frame::{Frame, PAIRS, PALETTE, SIZE};
+use crate::frame::{Frame, SIZE};
 use crate::motion::eased;
+use crate::palette::Palette;
 use crate::scene::DONE;
 use crate::screen::View;
 
@@ -117,9 +118,9 @@ impl Transition {
         self.kind
     }
 
-    /// How to compose the frame at `now_ms`.
-    pub fn blend(&self, now_ms: u64) -> Blend {
-        Blend::new(self.kind, eased(now_ms, self.start_ms, self.kind.length_ms()))
+    /// How to compose the frame at `now_ms`, in `palette`'s colours.
+    pub fn blend<'a>(&self, now_ms: u64, palette: &'a Palette) -> Blend<'a> {
+        Blend::new(self.kind, eased(now_ms, self.start_ms, self.kind.length_ms()), palette)
     }
 
     /// Whether it is over at `now_ms`: the frame composed then shows the
@@ -131,8 +132,9 @@ impl Transition {
 
 /// One frame of a transition: how far it has got, and the colours of the
 /// old and new pixels mixed that far.
-pub struct Blend {
+pub struct Blend<'a> {
     kind: Kind,
+    palette: &'a Palette,
     /// How far a slide has moved, pixels, even.
     shift: i32,
     /// RGB565 high byte first, for the old value `i >> 4` mixed with the
@@ -140,16 +142,16 @@ pub struct Blend {
     mixed: [[u8; 2]; 256],
 }
 
-impl Blend {
-    /// `kind`, `progress` of [`DONE`] of the way.
-    pub fn new(kind: Kind, progress: u16) -> Blend {
+impl<'a> Blend<'a> {
+    /// `kind`, `progress` of [`DONE`] of the way, in `palette`'s colours.
+    pub fn new(kind: Kind, progress: u16, palette: &'a Palette) -> Blend<'a> {
         let progress = u32::from(progress.min(DONE));
         let mut mixed = [[0; 2]; 256];
         for (i, m) in mixed.iter_mut().enumerate() {
-            *m = mix(PALETTE[i >> 4], PALETTE[i & 0x0f], progress).to_be_bytes();
+            *m = mix(palette.colour((i >> 4) as u8), palette.colour(i as u8), progress).to_be_bytes();
         }
         let shift = (SLIDE_PX * progress as i32 / i32::from(DONE)) & !1;
-        Blend { kind, shift, mixed }
+        Blend { kind, palette, shift, mixed }
     }
 
     /// Row `y` from column `x` as the panel takes it ([`Frame::row_rgb565`]),
@@ -167,13 +169,13 @@ impl Blend {
         // window are black, so each run ends where its source leaves it.
         let (s, rest) = (self.shift, SLIDE_PX - self.shift);
         if forward {
-            copy(out, start, (left, right - s), Some((old_row, s)));
-            copy(out, start, ((right - s).max(left), (left + rest).min(right)), None);
-            copy(out, start, ((left + rest).max(left), right), Some((new_row, -rest)));
+            self.copy(out, start, (left, right - s), Some((old_row, s)));
+            self.copy(out, start, ((right - s).max(left), (left + rest).min(right)), None);
+            self.copy(out, start, ((left + rest).max(left), right), Some((new_row, -rest)));
         } else {
-            copy(out, start, (left, right - rest), Some((new_row, rest)));
-            copy(out, start, ((right - rest).max(left), (left + s).min(right)), None);
-            copy(out, start, ((left + s).max(left), right), Some((old_row, -s)));
+            self.copy(out, start, (left, right - rest), Some((new_row, rest)));
+            self.copy(out, start, ((right - rest).max(left), (left + s).min(right)), None);
+            self.copy(out, start, ((left + s).max(left), right), Some((old_row, -s)));
         }
         self.fade(out, start, (right, end), old_row, new_row);
     }
@@ -187,7 +189,7 @@ impl Blend {
         for ((quad, &o), &n) in dst.chunks_exact_mut(4).zip(&old_row[first..]).zip(&new_row[first..]) {
             if o == n {
                 // Black, or what both draw alike: most of the panel.
-                quad.copy_from_slice(&PAIRS[usize::from(o)]);
+                quad.copy_from_slice(self.palette.pair(o));
             } else {
                 let left = self.mixed[usize::from((o & 0xf0) | (n >> 4))];
                 let right = self.mixed[usize::from((o << 4) | (n & 0x0f))];
@@ -195,23 +197,23 @@ impl Blend {
             }
         }
     }
-}
 
-/// Pixels `from..to` of `out`, which starts at pixel `start`, from `source`
-/// shifted (the source's pixel is the output's plus the shift), or black.
-/// All even.
-fn copy(out: &mut [u8], start: i32, (from, to): (i32, i32), source: Option<(&[u8], i32)>) {
-    let Some((dst, first)) = span(out, start, from, to) else {
-        return;
-    };
-    match source {
-        Some((row, shift)) => {
-            let first = (2 * first as i32 + shift) as usize / 2;
-            for (quad, &two) in dst.chunks_exact_mut(4).zip(&row[first..]) {
-                quad.copy_from_slice(&PAIRS[usize::from(two)]);
+    /// Pixels `from..to` of `out`, which starts at pixel `start`, from `source`
+    /// shifted (the source's pixel is the output's plus the shift), or black.
+    /// All even.
+    fn copy(&self, out: &mut [u8], start: i32, (from, to): (i32, i32), source: Option<(&[u8], i32)>) {
+        let Some((dst, first)) = span(out, start, from, to) else {
+            return;
+        };
+        match source {
+            Some((row, shift)) => {
+                let first = (2 * first as i32 + shift) as usize / 2;
+                for (quad, &two) in dst.chunks_exact_mut(4).zip(&row[first..]) {
+                    quad.copy_from_slice(self.palette.pair(two));
+                }
             }
+            None => dst.fill(0),
         }
-        None => dst.fill(0),
     }
 }
 
@@ -254,6 +256,10 @@ fn mix(a: u16, b: u16, t: u32) -> u16 {
 mod tests {
     use super::*;
     use crate::frame::{COVERED, Ink};
+    use heatbus_node::room_unit::Persistent;
+    use heatbus_registers::enums::Accent;
+
+    const AMBER: Palette = Palette::new(Accent::Amber);
     use crate::motion::Pose;
     use crate::screen::scene;
     use heatbus_node::room_unit::interaction::Span;
@@ -268,6 +274,9 @@ mod tests {
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
+            date: Some(9_840),
+            appearance: Persistent::DEFAULT.appearance,
+            link_lost: false,
             default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -298,7 +307,7 @@ mod tests {
 
     fn plain(f: &Frame, y: u16) -> Vec<u8> {
         let mut out = vec![0; usize::from(SIZE) * 2];
-        f.row_rgb565(y, 0, &mut out);
+        f.row_rgb565(&AMBER, y, 0, &mut out);
         out
     }
 
@@ -344,8 +353,12 @@ mod tests {
             let (old, new) = (drawn(&a), drawn(&b));
             let t = Transition::new(kind, 100);
             for y in (0..SIZE).step_by(7) {
-                assert_eq!(row(&t.blend(100), &old, &new, y), plain(&old, y), "{kind:?} row {y} at the start");
-                assert_eq!(row(&t.blend(100 + kind.length_ms()), &old, &new, y), plain(&new, y), "{kind:?} row {y}");
+                assert_eq!(row(&t.blend(100, &AMBER), &old, &new, y), plain(&old, y), "{kind:?} row {y} at the start");
+                assert_eq!(
+                    row(&t.blend(100 + kind.length_ms(), &AMBER), &old, &new, y),
+                    plain(&new, y),
+                    "{kind:?} row {y}"
+                );
             }
             assert!(!t.done(99 + kind.length_ms()) && t.done(100 + kind.length_ms()));
         }
@@ -355,7 +368,7 @@ mod tests {
     fn what_both_screens_draw_alike_stays_still() {
         let (a, b) = (page(Page::Home), view(Screen::Adjust { candidate: DeciCelsius(215), limit: None }));
         let (old, new) = (drawn(&a), drawn(&b));
-        let blend = Blend::new(Kind::Fade, DONE / 2);
+        let blend = Blend::new(Kind::Fade, DONE / 2, &AMBER);
         for y in [66, 233, 300] {
             let (mixed, before, after) = (row(&blend, &old, &new, y), plain(&old, y), plain(&new, y));
             for x in 0..usize::from(SIZE) {
@@ -371,15 +384,15 @@ mod tests {
         let (mut old, new) = (Frame::new(), Frame::new());
         old.plot(250, 233, Ink::WHITE, COVERED);
         old.plot(450, 233, Ink::WHITE, COVERED);
-        let blend = Blend::new(Kind::Slide { forward: true }, DONE / 4);
+        let blend = Blend::new(Kind::Slide { forward: true }, DONE / 4, &AMBER);
         let shift = blend.shift as usize;
         assert!(shift > 0 && shift.is_multiple_of(2));
         let out = row(&blend, &old, &new, 233);
         let lit = |x: usize| out[2 * x..2 * x + 2] != [0, 0];
         assert!(lit(250 - shift) && !lit(250), "inside the window it moved left");
         assert!(lit(450), "the ring's zone does not move");
-        assert_ne!(out[900..902], PALETTE[15].to_be_bytes(), "but fades");
-        let back = row(&Blend::new(Kind::Slide { forward: false }, DONE / 4), &old, &new, 233);
+        assert_ne!(out[900..902], AMBER.colour(15).to_be_bytes(), "but fades");
+        let back = row(&Blend::new(Kind::Slide { forward: false }, DONE / 4, &AMBER), &old, &new, 233);
         assert!(back[2 * (250 + shift)..2 * (250 + shift) + 2] != [0, 0], "and right going back");
     }
 
@@ -391,7 +404,7 @@ mod tests {
         let (old, new) = (drawn(&page(Page::Co2)), drawn(&page(Page::Pressure)));
         for kind in [Kind::Fade, Kind::Slide { forward: true }, Kind::Slide { forward: false }] {
             for progress in [0, 1, 137, 500, 862, 999, DONE] {
-                let blend = Blend::new(kind, progress);
+                let blend = Blend::new(kind, progress, &AMBER);
                 let s = blend.shift;
                 for y in (0..SIZE).step_by(3) {
                     let (x, width) = (14, 436);
@@ -411,7 +424,7 @@ mod tests {
                                 } else {
                                     0
                                 };
-                                PALETTE[usize::from(v)].to_be_bytes()
+                                AMBER.colour(v).to_be_bytes()
                             }
                             _ => blend.mixed[usize::from(old.get(px, y) << 4 | new.get(px, y))],
                         };
@@ -437,8 +450,8 @@ mod tests {
 
     #[test]
     fn mixing_runs_from_one_colour_to_the_other() {
-        assert_eq!(mix(PALETTE[7], PALETTE[15], 0), PALETTE[7]);
-        assert_eq!(mix(PALETTE[7], PALETTE[15], u32::from(DONE)), PALETTE[15]);
+        assert_eq!(mix(AMBER.colour(7), AMBER.colour(15), 0), AMBER.colour(7));
+        assert_eq!(mix(AMBER.colour(7), AMBER.colour(15), u32::from(DONE)), AMBER.colour(15));
         assert_eq!(mix(0, 0xffff, u32::from(DONE) / 2), 0x8410, "half of each channel");
     }
 }

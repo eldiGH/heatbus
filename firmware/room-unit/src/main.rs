@@ -211,6 +211,7 @@ fn handle(frame: Result<Adu<'_>, FrameError>, unit: &mut RoomUnit, out: &mut [u8
         Ok(adu) => {
             let served = serve(DEFAULT_UNIT_ID, adu, unit, out);
             if !served.ignored {
+                unit.heard();
                 match served.exception {
                     None => debug!("fn {=u8:#04x} {=u16:#06x}+{=u16} ok", served.function, served.start, served.count),
                     Some(e) => {

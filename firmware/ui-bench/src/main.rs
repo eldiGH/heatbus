@@ -10,8 +10,14 @@
 //! port (`console`). No sensor is fitted either, so the readings are
 //! simulated, every sensor of the full variant present, and the room
 //! temperature and CO₂ move from the console. There is no bus: the console
-//! writes the policy and the clock through the model instead, and what the
-//! model would store is logged.
+//! writes the policy, the clock, the date and the glass's appearance
+//! through the model instead, and what the model would store is logged. A
+//! stand-in for the coordinator tells the model each second that it was
+//! polled, until the console silences it and the link is lost.
+//!
+//! The frames hold palette values; the accent's colours are applied as rows
+//! go to the panel (`heatbus_display::palette`), so a new accent resends
+//! what is lit without drawing it again.
 //!
 //! Each screen is a list of what it draws (`heatbus_display::scene`). A
 //! change is drawn into a 4-bit frame only where the new list differs from
@@ -48,6 +54,7 @@ use heatbus_amoled_board::{panic, usb};
 use heatbus_display::fade::{Aim, Fade};
 use heatbus_display::frame::{Frame, Rect};
 use heatbus_display::motion::Motion;
+use heatbus_display::palette::Palette;
 use heatbus_display::scene::Scene;
 use heatbus_display::screen::{self, View};
 use heatbus_display::transition::{Kind, Transition};
@@ -57,6 +64,7 @@ use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_registers::Reg;
 use heatbus_registers::bits::sensor_flags as sensors;
+use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 use heatbus_registers::room_unit as ru;
 
 use console::Key;
@@ -174,12 +182,13 @@ async fn main(spawner: Spawner) {
     let mut fade = Fade::new(BRIGHTNESS);
     let mut motion = Motion::new();
     let mut shown = bench.view();
+    let mut palette = Palette::new(shown.appearance.accent);
     // The panel is black: the first pass of the loop draws the screen.
     let mut on_panel = Scene::new();
     let mut frames = Frames::default();
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
-         or type + - p t l > < [ ] {{ }} h k @HHMM into this port"
+         or type + - p t l > < [ ] {{ }} h k g d f y a c @HHMM #YYYYMMDD into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;
@@ -209,7 +218,7 @@ async fn main(spawner: Spawner) {
         }
         if now >= next_second {
             next_second += SECOND;
-            bench.unit.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX));
+            bench.second(now);
         }
         bench.ui.tick(now.as_millis(), &mut bench.unit);
         if bench.unit.take_persist_request() {
@@ -230,6 +239,15 @@ async fn main(spawner: Spawner) {
             }
             if view.setpoint != shown.setpoint || view.hold_remaining_min > shown.hold_remaining_min {
                 info!("setpoint {} (0.1 °C), hold {=u16} min", view.setpoint.0, view.hold_remaining_min);
+            }
+            if view.link_lost != shown.link_lost {
+                info!("link to the coordinator {=str}", if view.link_lost { "lost" } else { "back" });
+            }
+            // A new accent colours what is on the panel already: it is sent
+            // again whole, unless a transition's frames send it anyway.
+            let recolour = view.appearance.accent != palette.accent();
+            if recolour {
+                palette = Palette::new(view.appearance.accent);
             }
             let kind = Kind::between(&shown, &view);
             shown = view;
@@ -261,14 +279,20 @@ async fn main(spawner: Spawner) {
                 match &mut changing {
                     // The transition's next frame sends it.
                     Some(c) => c.area = drawn.rects().fold(c.area, Rect::union),
-                    None => send(&mut panel, front, drawn.rects(), at, &mut frames).await,
+                    None => send(&mut panel, front, &palette, drawn.rects(), at, &mut frames).await,
                 }
+            }
+            if recolour
+                && changing.is_none()
+                && let Some(lit) = on_panel.bounds()
+            {
+                send(&mut panel, front, &palette, core::iter::once(lit.to_even()), at, &mut frames).await;
             }
         }
         if let Some(c) = changing {
             let at = Instant::now();
             last_frame = at;
-            let blend = c.transition.blend(at.as_millis());
+            let blend = c.transition.blend(at.as_millis(), &palette);
             let a = c.area;
             if let Some(area) = Area::new(a.x, a.y, a.width, a.height) {
                 panel.draw(area, |y, row| blend.row(back, front, a.y + y, a.x, row)).await;
@@ -300,6 +324,9 @@ struct Bench {
     room: i16,
     /// The simulated CO₂, ppm.
     co2: u16,
+    /// The stand-in coordinator polls once a second; off, the link is lost
+    /// after `heatbus_node::room_unit::LINK_LOST_S`.
+    coordinator: bool,
 }
 
 impl Bench {
@@ -310,6 +337,7 @@ impl Bench {
             gestures: Gestures::new(),
             room: ROOM_START,
             co2: CO2_START,
+            coordinator: true,
         };
         bench.unit.set_sensor_flags(SENSORS);
         bench.measure();
@@ -332,6 +360,15 @@ impl Bench {
 
     fn view(&self) -> View {
         View::of(&self.ui, &self.unit)
+    }
+
+    /// A second has passed: the model's uptime moves on, and the stand-in
+    /// coordinator, while on, polls.
+    fn second(&mut self, now: Instant) {
+        self.unit.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX));
+        if self.coordinator {
+            self.unit.heard();
+        }
     }
 
     fn touch(&mut self, now: Instant, reading: Option<Point>) {
@@ -363,6 +400,24 @@ impl Bench {
                 self.bus_write(ru::OVERRIDE_PERMANENT, u16::from(allowed));
             }
             Key::Clock(minutes) => self.bus_write(ru::LOCAL_TIME, minutes),
+            Key::Date(days) => self.bus_write(ru::LOCAL_DATE, days),
+            Key::Language => {
+                self.bus_write(ru::LANGUAGE, next(self.unit.appearance().language.raw(), Language::from_raw))
+            }
+            Key::ClockShow => {
+                self.bus_write(ru::CLOCK_SHOW, next(self.unit.appearance().clock_show.raw(), ClockShow::from_raw))
+            }
+            Key::DateFormat => {
+                self.bus_write(ru::DATE_FORMAT, next(self.unit.appearance().date_format.raw(), DateFormat::from_raw))
+            }
+            Key::TimeFormat => {
+                self.bus_write(ru::TIME_FORMAT, next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw))
+            }
+            Key::Accent => self.bus_write(ru::ACCENT, next(self.unit.appearance().accent.raw(), Accent::from_raw)),
+            Key::Coordinator => {
+                self.coordinator = !self.coordinator;
+                info!("the stand-in coordinator {=str} polling", if self.coordinator { "starts" } else { "stops" });
+            }
         }
     }
 
@@ -376,6 +431,12 @@ impl Bench {
     }
 }
 
+/// The raw value after `raw` of an enum whose values run from 0 without
+/// gaps, back to 0 after the last.
+fn next<T>(raw: u16, from_raw: fn(u16) -> Option<T>) -> u16 {
+    if from_raw(raw + 1).is_some() { raw + 1 } else { 0 }
+}
+
 /// A transition under way, and the panel's area its frames cover.
 #[derive(Clone, Copy)]
 struct Changing {
@@ -383,10 +444,12 @@ struct Changing {
     area: Rect,
 }
 
-/// Sends `rects` of `frame`, drawn from `start` on, to the panel.
+/// Sends `rects` of `frame`, drawn from `start` on, to the panel in
+/// `palette`'s colours.
 async fn send(
     panel: &mut Co5300<'_, PIO2, 0>,
     frame: &Frame,
+    palette: &Palette,
     rects: impl Iterator<Item = Rect>,
     start: Instant,
     frames: &mut Frames,
@@ -398,7 +461,7 @@ async fn send(
             warn!("rectangle {} is not a panel area", r);
             continue;
         };
-        panel.draw(area, |y, row| frame.row_rgb565(r.y + y, r.x, row)).await;
+        panel.draw(area, |y, row| frame.row_rgb565(palette, r.y + y, r.x, row)).await;
         pixels += u32::from(r.width) * u32::from(r.height);
     }
     frames.record(drawn_us, start.elapsed().as_micros(), pixels);

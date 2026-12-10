@@ -1,12 +1,17 @@
 //! What each state of the interaction (§9.5) puts on the round panel.
 //!
 //! - **The clock,** small and dim at the top of every lit screen, once the
-//!   coordinator has set the time (`local_time`).
+//!   coordinator has set the time (`local_time`), unless `clock_show` hides
+//!   it; written as `time_format` says.
+//! - **The link:** while the coordinator is silent (`RoomUnit::link_lost`),
+//!   a warning sign before the clock on every lit screen, and home says so
+//!   where the date goes. The readings carry on: the sensors are the unit's.
 //! - **DISPLAY, home:** the room's temperature large in white, the effective
 //!   setpoint below it in amber, and during a hold when it ends and the
 //!   value that returns then (§9.6): "05:30 → 20,0°", or the time left,
 //!   "2h50 → 20,0°", without a clock. A ring of the policy's range runs
-//!   round the edge, with an amber dot at the setpoint.
+//!   round the edge, with an amber dot at the setpoint. Below the clock,
+//!   the date, as `date_format` says, where `clock_show` asks for it.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
 //!   its unit below, and the ring as its gauge: a brighter band where the
 //!   reading is comfortable, a white dot at the value.
@@ -37,10 +42,11 @@
 use core::fmt::Write;
 
 use heatbus_control::setpoint::Limit;
-use heatbus_node::room_unit::RoomUnit;
 use heatbus_node::room_unit::gesture;
 use heatbus_node::room_unit::interaction::{DURATIONS_S, Interaction, Page, Screen, Span};
+use heatbus_node::room_unit::{Appearance, RoomUnit};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+use heatbus_registers::enums::ClockShow;
 use heatbus_registers::na;
 
 use crate::font::{self, Style};
@@ -49,7 +55,7 @@ use crate::motion::Pose;
 use crate::scene::Scene;
 use crate::shape::{Point, SUB};
 use crate::text::Text;
-use crate::words;
+use crate::words::{self, Words};
 
 /// The panel's centre, in subpixels.
 const CENTRE: Point = Point { x: SIZE as i32 * SUB / 2, y: SIZE as i32 * SUB / 2 };
@@ -61,17 +67,33 @@ const RING_SWEEP: i32 = 270;
 const LONGEST_HOLD_S: i32 = DURATIONS_S[DURATIONS_S.len() - 1] as i32;
 
 const ROOM: Style = Style { height: 112, weight: 7, ink: Ink::WHITE };
-const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::AMBER };
-const HOLD: Style = Style { height: 26, weight: 10, ink: Ink::amber(4) };
-const CANDIDATE: Style = Style { height: 116, weight: 7, ink: Ink::AMBER };
-const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::AMBER };
-const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::AMBER };
-const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::AMBER };
+const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::ACCENT };
+const HOLD: Style = Style { height: 26, weight: 10, ink: Ink::accent(4) };
+const CANDIDATE: Style = Style { height: 116, weight: 7, ink: Ink::ACCENT };
+const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::ACCENT };
+const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::ACCENT };
+const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::ACCENT };
 /// The widest the length may be, clear of the ring on either side.
 const LENGTH_MAX_PX: i32 = 330;
 const NAME: Style = Style { height: 24, weight: 10, ink: Ink::white(4) };
 const CLOCK: Style = NAME;
-const BUTTON: Style = Style { height: 26, weight: 10, ink: Ink::AMBER };
+/// The clock's centre line, and home's date's below it, in pixels.
+const CLOCK_Y: i32 = 66;
+const DATE_Y: i32 = 102;
+const DATE: Style = NAME;
+/// The widest home's date line may be, clear of the ring.
+const DATE_MAX_PX: i32 = 280;
+/// The warning sign before the clock, and home's line, while the
+/// coordinator is silent.
+const WARNING: Style = Style { height: 24, weight: 10, ink: Ink::ACCENT };
+const WARNING_SIGN: &str = "⚠";
+/// Between the sign and the clock, in pixels.
+const WARNING_GAP_PX: i32 = 8;
+/// The widest a hold's end line may be: home's, low where the ring closes
+/// in, and DURATION's and TIMER's, higher up.
+const HOLD_LINE_MAX_PX: i32 = 260;
+const END_LINE_MAX_PX: i32 = 300;
+const BUTTON: Style = Style { height: 26, weight: 10, ink: Ink::ACCENT };
 /// The hold button's centre line and half its height, in pixels.
 const BUTTON_Y: i32 = 382;
 const BUTTON_HALF_HEIGHT: i32 = 26;
@@ -119,6 +141,13 @@ pub struct View {
     /// The local time in minutes since midnight; `None` until the
     /// coordinator sets it.
     pub clock_min: Option<u16>,
+    /// The local date in days since 2000-01-01; `None` until the
+    /// coordinator sets it.
+    pub date: Option<u16>,
+    /// Language, clock, formats and accent, as the coordinator set them.
+    pub appearance: Appearance,
+    /// The coordinator has been silent too long (`RoomUnit::link_lost`).
+    pub link_lost: bool,
     /// What a press in ADJUST applies, the zone's default: 0 keeps the
     /// value for good, else holds it this many minutes (`override_duration`).
     pub default_hold_min: u16,
@@ -157,6 +186,9 @@ impl View {
                 .filter(|_| img.override_remaining > 0)
                 .map(|s| minutes(s + u32::from(img.override_remaining))),
             clock_min: now_s.map(minutes),
+            date: unit.local_date(),
+            appearance: unit.appearance(),
+            link_lost: unit.link_lost(),
             default_hold_min: img.override_duration.div_ceil(60),
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
@@ -188,19 +220,18 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
     }
     let moving = moving(view);
     let ring = pose.ring.or(moving.ring);
-    if let Some(now) = view.clock_min {
-        let mut text = Text::new();
-        text.clock(now);
-        s.text(text.as_str(), at_px(233, 66), &CLOCK);
-    }
+    let words = words::of(view.appearance.language);
+    top_line(&mut s, view, words);
     match view.screen {
         Screen::Off => {}
-        Screen::Display { page: Page::Home } => home(&mut s, view, ring),
-        Screen::Display { page } => reading(&mut s, view, page, ring),
-        Screen::Adjust { limit, .. } => adjust(&mut s, view, limit, ring),
-        Screen::Duration { value, span } => hold(&mut s, value, span, ends_in(span, view), view, ring),
-        Screen::Timer { span: None } => hold(&mut s, view.setpoint, timer_left(view), view.hold_end_min, view, ring),
-        Screen::Timer { span: Some(span) } => hold(&mut s, view.setpoint, span, ends_in(span, view), view, ring),
+        Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
+        Screen::Display { page } => reading(&mut s, view, page, ring, words),
+        Screen::Adjust { limit, .. } => adjust(&mut s, view, limit, ring, words),
+        Screen::Duration { value, span } => hold(&mut s, value, span, ends_in(span, view), view, ring, words),
+        Screen::Timer { span: None } => {
+            hold(&mut s, view.setpoint, timer_left(view), view.hold_end_min, view, ring, words)
+        }
+        Screen::Timer { span: Some(span) } => hold(&mut s, view.setpoint, span, ends_in(span, view), view, ring, words),
     }
     if let Some(f) = moving.figure {
         figure(&mut s, &f, pose);
@@ -209,6 +240,32 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
         page_dots(&mut s, page, view.sensors);
     }
     s
+}
+
+/// The top of every lit screen: the time, where `clock_show` shows it and
+/// the coordinator has set it; and while the coordinator is silent, a
+/// warning sign before it, the two centred together.
+fn top_line(s: &mut Scene, view: &View, words: &Words) {
+    let mut time = Text::new();
+    if view.appearance.clock_show != ClockShow::Hidden
+        && let Some(now) = view.clock_min
+    {
+        time.time(now, view.appearance.time_format, words);
+    }
+    let y = CLOCK_Y * SUB;
+    let (sign, gap) = if view.link_lost {
+        (font::width(WARNING_SIGN, &WARNING), if time.as_str().is_empty() { 0 } else { WARNING_GAP_PX * SUB })
+    } else {
+        (0, 0)
+    };
+    let width = font::width(time.as_str(), &CLOCK);
+    let left = CENTRE.x - (sign + gap + width) / 2;
+    if view.link_lost {
+        s.text(WARNING_SIGN, Point { x: left + sign / 2, y }, &WARNING);
+    }
+    if !time.as_str().is_empty() {
+        s.text(time.as_str(), Point { x: left + sign + gap + width / 2, y }, &CLOCK);
+    }
 }
 
 /// What moves on a screen: its large figure, and the ring's moving end in
@@ -242,13 +299,14 @@ pub(crate) enum Kind {
 
 /// What moves on `view`'s screen, where it stands at rest.
 pub(crate) fn moving(view: &View) -> Moving {
+    let words = words::of(view.appearance.language);
     let mut text = Text::new();
     let (kind, order, style, centre, ring) = match view.screen {
         Screen::Off => return Moving { figure: None, ring: None },
         Screen::Display { page: Page::Home } => {
             let room = view.temp_air.map(tenths);
             match room {
-                Some(t) => text.degrees(t),
+                Some(t) => text.degrees(t, words.decimal),
                 None => text.push("--"),
             }
             (Kind::Room, room.unwrap_or(i32::MIN), ROOM, at_px(233, 200), Some(ring_angle(view.setpoint, view)))
@@ -263,11 +321,11 @@ pub(crate) fn moving(view: &View) -> Moving {
             (Kind::Reading(page), value.unwrap_or(i32::MIN), ROOM, at_px(233, 215), ring)
         }
         Screen::Adjust { candidate, .. } => {
-            text.degrees(i32::from(candidate.0));
+            text.degrees(i32::from(candidate.0), words.decimal);
             (Kind::Candidate, i32::from(candidate.0), CANDIDATE, at_px(233, 222), Some(ring_angle(candidate, view)))
         }
-        Screen::Duration { span, .. } | Screen::Timer { span: Some(span) } => length(&mut text, span),
-        Screen::Timer { span: None } => length(&mut text, timer_left(view)),
+        Screen::Duration { span, .. } | Screen::Timer { span: Some(span) } => length(&mut text, span, words),
+        Screen::Timer { span: None } => length(&mut text, timer_left(view), words),
     };
     Moving { figure: Some(Figure { kind, order, text, style, centre }), ring }
 }
@@ -279,14 +337,14 @@ fn timer_left(view: &View) -> Span {
 
 /// DURATION's and TIMER's figure: `span` as a length, or KONIEC, or ∞; and
 /// the ring filled up to it out of 12 h.
-fn length(text: &mut Text, span: Span) -> (Kind, i32, Style, Point, Option<i32>) {
+fn length(text: &mut Text, span: Span, words: &Words) -> (Kind, i32, Style, Point, Option<i32>) {
     let (order, share) = match span {
         Span::End => {
-            text.push(words::END);
+            text.push(words.end);
             (-1, None)
         }
         Span::For(seconds) => {
-            text.duration(seconds.div_ceil(60));
+            text.duration(seconds.div_ceil(60), words);
             (i32::from(seconds), Some(i32::from(seconds).min(LONGEST_HOLD_S)))
         }
         Span::Always => {
@@ -319,24 +377,39 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 }
 
 /// DISPLAY's home page, but for the room's temperature (the figure): the
-/// setpoint's dot at `ring`, the setpoint, and a hold's end.
-fn home(s: &mut Scene, view: &View, ring: Option<i32>) {
+/// date, or that the coordinator is silent; the setpoint's dot at `ring`,
+/// the setpoint, and a hold's end.
+fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let mut text = Text::new();
+    let a = &view.appearance;
+    if view.link_lost {
+        let style = font::fitted(words.link_lost, &WARNING, DATE_MAX_PX * SUB);
+        s.text(words.link_lost, at_px(233, DATE_Y), &style);
+    } else if a.clock_show == ClockShow::DateAndTime
+        && view.clock_min.is_some()
+        && let Some(date) = view.date
+    {
+        text.date(date, a.date_format, words);
+        let style = font::fitted(text.as_str(), &DATE, DATE_MAX_PX * SUB);
+        s.text(text.as_str(), at_px(233, DATE_Y), &style);
+        text.clear();
+    }
     ring_track(s);
     if let Some(at) = ring {
-        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::AMBER);
+        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::ACCENT);
     }
-    text.degrees(i32::from(view.setpoint.0));
+    text.degrees(i32::from(view.setpoint.0), words.decimal);
     s.text(text.as_str(), at_px(233, 318), &TARGET);
     if view.hold_remaining_min > 0 {
         text.clear();
         match view.hold_end_min {
-            Some(end) => text.clock(end),
-            None => text.duration(view.hold_remaining_min),
+            Some(end) => text.time(end, a.time_format, words),
+            None => text.duration(view.hold_remaining_min, words),
         }
         text.push(" → ");
-        text.degrees(i32::from(view.baseline.0));
-        s.text(text.as_str(), at_px(233, 376), &HOLD);
+        text.degrees(i32::from(view.baseline.0), words.decimal);
+        let style = font::fitted(text.as_str(), &HOLD, HOLD_LINE_MAX_PX * SUB);
+        s.text(text.as_str(), at_px(233, 376), &style);
     }
 }
 
@@ -354,23 +427,23 @@ fn ends_in(span: Span, view: &View) -> Option<u16> {
 
 /// A reading's page, but for the reading (the figure): its name small
 /// above, its unit below, and the ring as its gauge with a dot at `ring`.
-fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>) {
+fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>, words: &Words) {
     let (_, gauge) = page_value(view, page);
     let mut unit = Text::new();
     let name = match page {
-        Page::Home | Page::Humidity => words::HUMIDITY,
+        Page::Home | Page::Humidity => words.humidity,
         Page::Co2 => {
             unit.push("ppm");
-            words::CO2
+            words.co2
         }
         Page::Air => {
             unit.push("NOx ");
             unit.number(view.nox.map(i32::from));
-            words::AIR
+            words.air
         }
         Page::Pressure => {
             unit.push("hPa");
-            words::PRESSURE
+            words.pressure
         }
     };
     ring_track(s);
@@ -393,46 +466,55 @@ impl Gauge {
 
 /// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
 /// the limit or the default hold above, the hold button below.
-fn adjust(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>) {
+fn adjust(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
         ring_fill(s, to);
     }
     match limit {
-        Some(Limit::Max) => s.text(words::MAX, at_px(233, 118), &LIMIT),
-        Some(Limit::Min) => s.text(words::MIN, at_px(233, 118), &LIMIT),
+        Some(Limit::Max) => s.text(words.max, at_px(233, 118), &LIMIT),
+        Some(Limit::Min) => s.text(words.min, at_px(233, 118), &LIMIT),
         None if view.default_hold_min > 0 => {
             let mut text = Text::new();
-            text.push(words::FOR);
+            text.push(words.for_);
             text.push(" ");
-            text.duration(view.default_hold_min);
+            text.duration(view.default_hold_min, words);
             s.text(text.as_str(), at_px(233, 118), &HOLD);
         }
         None => {}
     }
-    button(s, words::HOLD_BUTTON);
+    button(s, words.hold_button);
 }
 
 /// DURATION and TIMER, but for the length (the figure): `value` held,
 /// small; below, when the hold ends (`end`, minutes since midnight, if
 /// known) and what returns then; the ring filled to `ring`.
-fn hold(s: &mut Scene, value: DeciCelsius, span: Span, end: Option<u16>, view: &View, ring: Option<i32>) {
+fn hold(
+    s: &mut Scene,
+    value: DeciCelsius,
+    span: Span,
+    end: Option<u16>,
+    view: &View,
+    ring: Option<i32>,
+    words: &Words,
+) {
     let mut text = Text::new();
     ring_track(s);
     if let Some(to) = ring {
         ring_fill(s, to);
     }
-    text.degrees(i32::from(value.0));
+    text.degrees(i32::from(value.0), words.decimal);
     s.text(text.as_str(), at_px(233, 118), &HELD_VALUE);
     if span != Span::Always {
         text.clear();
         if let Some(end) = end {
-            text.clock(end);
+            text.time(end, view.appearance.time_format, words);
             text.push(" ");
         }
         text.push("→ ");
-        text.degrees(i32::from(view.baseline.0));
-        s.text(text.as_str(), at_px(233, 350), &HOLD);
+        text.degrees(i32::from(view.baseline.0), words.decimal);
+        let style = font::fitted(text.as_str(), &HOLD, END_LINE_MAX_PX * SUB);
+        s.text(text.as_str(), at_px(233, 350), &style);
     }
 }
 
@@ -444,7 +526,7 @@ fn button(s: &mut Scene, label: &str) {
     let centre = at_px(233, BUTTON_Y);
     let left = Point { x: centre.x - reach, y: centre.y };
     let right = Point { x: centre.x + reach, y: centre.y };
-    let (width, ink) = (3 * SUB, Ink::amber(4));
+    let (width, ink) = (3 * SUB, Ink::accent(4));
     s.arc(left, radius, 90, 270, width, ink);
     s.arc(right, radius, 270, 450, width, ink);
     for y in [centre.y - radius, centre.y + radius] {
@@ -484,7 +566,7 @@ fn ring_track(s: &mut Scene) {
 
 /// The ring filled in amber from its start to `to` degrees.
 fn ring_fill(s: &mut Scene, to: i32) {
-    s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), 8 * SUB, Ink::AMBER);
+    s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), 8 * SUB, Ink::ACCENT);
 }
 
 /// Where `v` falls on the ring, in degrees.
@@ -505,6 +587,7 @@ fn tenths(t: CentiCelsius) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heatbus_node::room_unit::Persistent;
     use heatbus_protocol::slave::RegisterBank;
     use heatbus_registers::room_unit as ru;
 
@@ -576,6 +659,84 @@ mod tests {
         }
     }
 
+    /// Lit pixels of `v` in rows `rows`, columns 150–316 (inside the
+    /// ring), and how many of them are the accent's.
+    fn lit_in(v: &View, rows: core::ops::Range<u16>) -> (usize, usize) {
+        let mut f = Frame::new();
+        draw(&mut f, v);
+        let values: Vec<u8> = rows.flat_map(|y| (150..316).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect();
+        (values.iter().filter(|&&p| p != 0).count(), values.iter().filter(|&&p| (1..8).contains(&p)).count())
+    }
+
+    #[test]
+    fn the_clock_hides_where_asked() {
+        for screen in screens() {
+            let mut v = view(screen);
+            v.appearance.clock_show = ClockShow::Hidden;
+            assert_eq!(lit_in(&v, 50..82).0, 0, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_date_shows_on_home_where_asked() {
+        // The top half of the date's line, above anything else's.
+        let date = |v: &View| lit_in(v, 86..98).0;
+        let home = view(Screen::Display { page: Page::Home });
+        assert!(date(&home) > 50);
+        let mut time_only = home;
+        time_only.appearance.clock_show = ClockShow::Time;
+        assert_eq!(date(&time_only), 0);
+        assert_eq!(date(&View { date: None, ..home }), 0, "not set");
+        let drawn = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            f
+        };
+        for screen in screens().into_iter().filter(|s| *s != home.screen) {
+            let v = view(screen);
+            assert!(drawn(&v).same_pixels(&drawn(&View { date: None, ..v })), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_silent_coordinator_is_shown_on_every_lit_screen() {
+        for screen in screens() {
+            let v = view(screen);
+            let lost = View { link_lost: true, ..v };
+            let (lit, accent) = lit_in(&lost, 50..82);
+            assert!(accent > 30 && lit > lit_in(&v, 50..82).0, "{screen:?}: a sign before the clock");
+            let hidden = View { appearance: Appearance { clock_show: ClockShow::Hidden, ..v.appearance }, ..lost };
+            assert!(lit_in(&hidden, 50..82).1 > 30, "{screen:?}: and without one");
+        }
+        let home = View { link_lost: true, ..view(Screen::Display { page: Page::Home }) };
+        assert!(lit_in(&home, 86..98).1 > 50, "home says so in the accent where the date goes");
+    }
+
+    #[test]
+    fn a_silent_coordinator_redraws_only_the_top() {
+        let home = view(Screen::Display { page: Page::Home });
+        let lost = View { link_lost: true, ..home };
+        for (from, to) in [(home, lost), (lost, home)] {
+            let changes = scene(&to, &Pose::STILL).changes(&scene(&from, &Pose::STILL));
+            assert!(!changes.is_empty());
+            for r in changes.rects() {
+                assert!(r.y + r.height <= 125, "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn english_screens_draw() {
+        for screen in screens() {
+            let mut v = view(screen);
+            v.appearance.language = heatbus_registers::enums::Language::English;
+            v.appearance.time_format = heatbus_registers::enums::TimeFormat::H12;
+            let mut f = Frame::new();
+            draw(&mut f, &v);
+            assert!(lit(&f) > 1_000, "{screen:?}");
+        }
+    }
+
     fn view(screen: Screen) -> View {
         View {
             screen,
@@ -585,6 +746,9 @@ mod tests {
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
+            date: Some(9_840),
+            appearance: Persistent::DEFAULT.appearance,
+            link_lost: false,
             default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),

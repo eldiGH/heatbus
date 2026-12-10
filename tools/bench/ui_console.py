@@ -12,12 +12,13 @@ seconds after the start, and the run ends after --seconds:
 
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
-The keys are listed in firmware/ui-bench/src/console.rs: + - p t l > < [ ] { } h k @HHMM.
+The keys are listed in firmware/ui-bench/src/console.rs:
++ - p t l > < [ ] { } h k g d f y a c @HHMM #YYYYMMDD.
 
 The script sets the board's clock as a coordinator would: it sends the PC's
-local time as @HHMM when it starts, again as the next minute starts (so the
-board's clock turns over with the PC's), and then every hour. --no-clock
-leaves the clock unset.
+local time and date as @HHMM#YYYYMMDD when it starts, again as the next
+minute starts (so the board's clock turns over with the PC's), and then
+every hour. --no-clock leaves the clock unset.
 """
 
 import argparse
@@ -40,9 +41,10 @@ def parse_step(text):
 
 
 def clock_keys(now):
-    """The console's keys that set the clock to the local time `now`."""
+    """The console's keys that set the clock and the date to the local time
+    `now`: the time first, as the board refuses a date without a clock."""
     t = time.localtime(now)
-    return f"@{t.tm_hour:02}{t.tm_min:02}".encode()
+    return f"@{t.tm_hour:02}{t.tm_min:02}#{t.tm_year:04}{t.tm_mon:02}{t.tm_mday:02}".encode()
 
 
 def next_minute(now):

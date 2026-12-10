@@ -1,31 +1,115 @@
-//! The words on the glass. The room unit speaks Polish (owner, 2026-12-10),
-//! the one part of the repository that is not English; each word's meaning
-//! is given here, and every word lives here, so a translation is this file.
-//! Units (`%`, `ppm`, `hPa`, `h`) and chemical names (CO₂, NOx) are the same
-//! in Polish.
+//! The words on the glass, in each language the room unit speaks: Polish
+//! (owner, 2026-12-10) and English, chosen centrally (`language`). Polish is
+//! the one part of the repository that is not English; each Polish word's
+//! meaning is given here, and every word lives here, so a new language is a
+//! new table in this file. Units (`%`, `ppm`, `hPa`, `h`) and chemical names
+//! (CO₂, NOx) are the same in both.
 
-/// "Humidity": the humidity page's name.
-pub const HUMIDITY: &str = "WILGOTNOŚĆ";
-/// "CO₂": the CO₂ page's name.
-pub const CO2: &str = "CO₂";
-/// "Air": the page of the VOC index (large) and the NOx index.
-pub const AIR: &str = "POWIETRZE";
-/// "Pressure": the barometric pressure page's name.
-pub const PRESSURE: &str = "CIŚNIENIE";
-/// "For a while": ADJUST's hold button, which leads to DURATION.
-pub const HOLD_BUTTON: &str = "CZASOWO";
-/// "For", before a length: "NA 2h" above ADJUST's candidate where a press
-/// holds for the zone's default.
-pub const FOR: &str = "NA";
-/// "End": TIMER turned below its shortest length ends the hold.
-pub const END: &str = "KONIEC";
-/// "Max.", "min.": the candidate stands at the policy's limit (§9.6).
-pub const MAX: &str = "MAKS";
-pub const MIN: &str = "MIN";
-/// "Minutes", after a length under an hour: "30 min".
-pub const MINUTES: &str = "min";
-/// The decimal separator: "21,5°".
-pub const DECIMAL: char = ',';
+use heatbus_registers::enums::{DateFormat, Language, TimeFormat};
+
+/// Everything a language writes on the glass.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Words {
+    /// The humidity page's name.
+    pub humidity: &'static str,
+    /// The CO₂ page's name.
+    pub co2: &'static str,
+    /// The name of the page of the VOC index (large) and the NOx index.
+    pub air: &'static str,
+    /// The barometric pressure page's name.
+    pub pressure: &'static str,
+    /// ADJUST's hold button, which leads to DURATION.
+    pub hold_button: &'static str,
+    /// Before a length: "NA 2h" above ADJUST's candidate where a press
+    /// holds for the zone's default.
+    pub for_: &'static str,
+    /// TIMER turned below its shortest length ends the hold.
+    pub end: &'static str,
+    /// The candidate stands at the policy's upper limit (§9.6).
+    pub max: &'static str,
+    /// The candidate stands at the policy's lower limit.
+    pub min: &'static str,
+    /// After a length under an hour: "30 min".
+    pub minutes: &'static str,
+    /// The decimal separator: "21,5°".
+    pub decimal: char,
+    /// Home's line while the coordinator is silent (`RoomUnit::link_lost`).
+    pub link_lost: &'static str,
+    /// Before noon, after a 12-hour time.
+    pub am: &'static str,
+    /// After noon, after a 12-hour time.
+    pub pm: &'static str,
+    /// The weekdays as dates shorten them, Monday first.
+    pub weekdays: [&'static str; 7],
+    /// The months as dates shorten them, January first.
+    pub months: [&'static str; 12],
+    /// What `time_format` 0, by language, means in this language.
+    pub time_format: TimeFormat,
+    /// What `date_format` 0, by language, means in this language.
+    pub date_format: DateFormat,
+}
+
+/// Polish.
+pub const POLISH: Words = Words {
+    // "Humidity".
+    humidity: "WILGOTNOŚĆ",
+    co2: "CO₂",
+    // "Air".
+    air: "POWIETRZE",
+    // "Pressure".
+    pressure: "CIŚNIENIE",
+    // "For a while".
+    hold_button: "CZASOWO",
+    // "For".
+    for_: "NA",
+    // "End".
+    end: "KONIEC",
+    // "Max.", "min.".
+    max: "MAKS",
+    min: "MIN",
+    minutes: "min",
+    decimal: ',',
+    // "No communication".
+    link_lost: "BRAK ŁĄCZNOŚCI",
+    am: "AM",
+    pm: "PM",
+    // Pn, wt, śr, cz, pt, sb, nd: Monday to Sunday, as calendars shorten them.
+    weekdays: ["PN", "WT", "ŚR", "CZ", "PT", "SB", "ND"],
+    // January to December, as calendars shorten them.
+    months: ["STY", "LUT", "MAR", "KWI", "MAJ", "CZE", "LIP", "SIE", "WRZ", "PAŹ", "LIS", "GRU"],
+    time_format: TimeFormat::H24,
+    date_format: DateFormat::WeekdayDayMonthName,
+};
+
+/// English.
+pub const ENGLISH: Words = Words {
+    humidity: "HUMIDITY",
+    co2: "CO₂",
+    air: "AIR",
+    pressure: "PRESSURE",
+    hold_button: "HOLD",
+    for_: "FOR",
+    end: "END",
+    max: "MAX",
+    min: "MIN",
+    minutes: "min",
+    decimal: '.',
+    link_lost: "NO CONNECTION",
+    am: "AM",
+    pm: "PM",
+    weekdays: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
+    months: ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"],
+    time_format: TimeFormat::H24,
+    date_format: DateFormat::WeekdayDayMonthName,
+};
+
+/// The words of `language`.
+pub const fn of(language: Language) -> &'static Words {
+    match language {
+        Language::Polish => &POLISH,
+        Language::English => &ENGLISH,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -34,9 +118,39 @@ mod tests {
 
     #[test]
     fn the_font_draws_every_word() {
-        for word in [HUMIDITY, CO2, AIR, PRESSURE, HOLD_BUTTON, FOR, END, MAX, MIN, MINUTES, "ppm", "hPa", "NOx", "h"] {
-            assert!(word.chars().all(font::has), "{word}");
+        for w in [&POLISH, &ENGLISH] {
+            let words = [
+                w.humidity,
+                w.co2,
+                w.air,
+                w.pressure,
+                w.hold_button,
+                w.for_,
+                w.end,
+                w.max,
+                w.min,
+                w.minutes,
+                w.link_lost,
+                w.am,
+                w.pm,
+                "ppm",
+                "hPa",
+                "NOx",
+                "h",
+                "⚠",
+            ];
+            for word in words.into_iter().chain(w.weekdays).chain(w.months) {
+                assert!(word.chars().all(font::has), "{word}");
+            }
+            assert!(font::has(w.decimal));
         }
-        assert!(font::has(DECIMAL));
+    }
+
+    #[test]
+    fn the_languages_defaults_are_formats_not_by_language() {
+        for w in [&POLISH, &ENGLISH] {
+            assert_ne!(w.time_format, TimeFormat::ByLanguage);
+            assert_ne!(w.date_format, DateFormat::ByLanguage);
+        }
     }
 }

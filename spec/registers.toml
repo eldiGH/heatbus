@@ -78,6 +78,61 @@ values = [
   { name = "bus_frame", value = 4, doc = "A malformed frame arrived (bad CRC, overflow)." },
 ]
 
+[[enum]]
+name = "Language"
+provisional = true
+doc = "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator."
+values = [
+  { name = "polish", value = 0, doc = "Polish, the default." },
+  { name = "english", value = 1, doc = "English." },
+]
+
+[[enum]]
+name = "ClockShow"
+provisional = true
+doc = "What the top of the room unit's screens shows once the coordinator has set the time (§9.5)."
+values = [
+  { name = "date_and_time", value = 0, doc = "The time on every lit screen, and the date on home below it; the default." },
+  { name = "time", value = 1, doc = "The time only." },
+  { name = "hidden", value = 2, doc = "Neither. A hold's end time still shows." },
+]
+
+[[enum]]
+name = "TimeFormat"
+provisional = true
+doc = "How the room unit writes a time of day: the clock and a hold's end."
+values = [
+  { name = "by_language", value = 0, doc = "The language's custom: 24 hours in Polish and in English." },
+  { name = "h24", value = 1, doc = "21:47." },
+  { name = "h12", value = 2, doc = "9:47 PM." },
+]
+
+[[enum]]
+name = "DateFormat"
+provisional = true
+doc = "How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English."
+values = [
+  { name = "by_language", value = 0, doc = "The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC." },
+  { name = "weekday_day_month_name", value = 1, doc = "CZ 10 GRU, THU 10 DEC." },
+  { name = "weekday_day_month", value = 2, doc = "CZ 10.12, THU 10.12." },
+  { name = "day_month", value = 3, doc = "10.12." },
+  { name = "day_month_year", value = 4, doc = "10.12.2026." },
+  { name = "iso", value = 5, doc = "2026-12-10." },
+  { name = "weekday_month_name_day", value = 6, doc = "CZ GRU 10, THU DEC 10." },
+]
+
+[[enum]]
+name = "Accent"
+provisional = true
+doc = "The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white."
+values = [
+  { name = "amber", value = 0, doc = "Amber, the default." },
+  { name = "blue", value = 1, doc = "Blue." },
+  { name = "green", value = 2, doc = "Green." },
+  { name = "rose", value = 3, doc = "Rose." },
+  { name = "violet", value = 4, doc = "Violet." },
+]
+
 # ---------------------------------------------------------------- bitfields
 
 [[bitfield]]
@@ -414,6 +469,78 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first."
+
+[[block.register]]
+addr = 0x0042
+name = "local_date"
+type = "u16"
+access = "rw"
+unit = "d"
+range = [0, 65534]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter."
+
+[[block.register]]
+addr = 0x0043
+name = "language"
+type = "u16"
+access = "rw"
+enum = "Language"
+nvm = true
+default = 0
+since_minor = 1
+provisional = true
+doc = "The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit."
+
+[[block.register]]
+addr = 0x0044
+name = "clock_show"
+type = "u16"
+access = "rw"
+enum = "ClockShow"
+nvm = true
+default = 0
+since_minor = 1
+provisional = true
+doc = "Whether the screens show the time and, on home, the date."
+
+[[block.register]]
+addr = 0x0045
+name = "time_format"
+type = "u16"
+access = "rw"
+enum = "TimeFormat"
+nvm = true
+default = 0
+since_minor = 1
+provisional = true
+doc = "How times of day are written: the clock and a hold's end."
+
+[[block.register]]
+addr = 0x0046
+name = "date_format"
+type = "u16"
+access = "rw"
+enum = "DateFormat"
+nvm = true
+default = 0
+since_minor = 1
+provisional = true
+doc = "How the date on home is written."
+
+[[block.register]]
+addr = 0x0047
+name = "accent"
+type = "u16"
+access = "rw"
+enum = "Accent"
+nvm = true
+default = 0
+since_minor = 1
+provisional = true
+doc = "The primary colour of the screens."
 
 [[block.register]]
 addr = 0x0050
