@@ -29,8 +29,8 @@ heatbus/
 │   ├── protocol/            # heatbus-protocol — no_std, no I/O: CRC, RTU framing, PDUs, slave dispatch, master codec, path encoding, units
 │   ├── control/             # heatbus-control — no_std pure functions: setpoint policy/override, schedule + local time/DST, hysteresis, TPI,
 │   │                        #   failsafe ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
-│   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim;
-│                            #   the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
+│   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim,
+│                            #   and its interaction state machine (§9.5); the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
@@ -189,5 +189,6 @@ Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `co
 The owner decided the earlier items on 04.12.2026, and the design document records them (§4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §12.7, §13.11), including how the room-unit port is polled, how versions work, and how releases spread down the tree. Still open:
 
 - **`pending_flags` (§5.7):** what a bit stands for. The register layout around it is fixed (`spec/registers.toml`, coordinator range `0x0500`); the meaning is decided with the coordinator's write path.
+- **The interaction state machine (§9.5), `heatbus_node::room_unit::interaction`:** five choices the design leaves open, listed in the module docs. In short: a long press in IDLE only wakes; a long press while adjusting also drops the candidate; a detent adds 0.5 °C without rounding to the half degree first; DURATION starts at `override_duration`; a press in DISPLAY only keeps the screen awake.
 
 When the code needs something the design leaves open, add it here and in the design document as a proposal, and remove it once the owner confirms it.

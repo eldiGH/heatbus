@@ -6,7 +6,9 @@
 //!   error ageing);
 //! - [`RoomUnit::update_readings`] / [`RoomUnit::set_sensor_flags`] from the
 //!   sensor task (raw values; calibration is applied here);
-//! - [`RoomUnit::apply_local`] from the knob;
+//! - [`RoomUnit::apply_local`], [`RoomUnit::apply_local_hold`] and
+//!   [`RoomUnit::cancel_hold`] from the knob, through
+//!   [`interaction::Interaction`] (§9.5);
 //! - bus requests through [`heatbus_protocol::slave::serve`], since
 //!   `RoomUnit` is a [`RegisterBank`];
 //! - afterwards [`RoomUnit::take_command`] (act after the reply is sent) and
@@ -34,6 +36,8 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{Command, DeviceType, ErrorCode, Mode};
 use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
+
+pub mod interaction;
 
 /// Deadbands for `change_counter` (§13.4), in register units.
 ///
@@ -267,12 +271,37 @@ impl RoomUnit {
     pub fn apply_local(&mut self, requested: DeciCelsius) -> Applied {
         let before = self.setpoint;
         let applied = self.setpoint.apply_local(requested);
+        self.local_change(before);
+        applied
+    }
+
+    /// The knob confirming a hold of a chosen length (§9.5, DURATION):
+    /// `requested`, clamped, held for `seconds` instead of the policy's
+    /// `override_duration`. With `seconds` 0 the value is stored and nothing
+    /// is held.
+    pub fn apply_local_hold(&mut self, requested: DeciCelsius, seconds: u16) -> Applied {
+        let before = self.setpoint;
+        let limit = self.setpoint.set_hold(requested, seconds);
+        self.local_change(before);
+        Applied { value: self.setpoint.hold(), limit, hold: seconds != 0 }
+    }
+
+    /// The 2-second long press (§9.5): ends an active hold, so the baseline
+    /// applies again. `false` if no hold was active.
+    pub fn cancel_hold(&mut self) -> bool {
+        let before = self.setpoint;
+        self.setpoint.set_remaining(0);
+        self.local_change(before);
+        before.hold_active()
+    }
+
+    /// Counts a local change of the setpoint, if there was one.
+    fn local_change(&mut self, before: Setpoint) {
         if self.setpoint != before {
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
             self.persist |= self.setpoint.baseline() != before.baseline();
             self.changed();
         }
-        applied
     }
 
     /// New raw readings from the sensors.
@@ -551,7 +580,7 @@ mod tests {
 
     const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
 
-    fn unit() -> RoomUnit {
+    pub(super) fn unit() -> RoomUnit {
         RoomUnit::new(CFG, Persistent::DEFAULT)
     }
 
@@ -573,14 +602,14 @@ mod tests {
         Adu { unit: reply[0], pdu: &reply[1..reply.len() - 2] }
     }
 
-    fn read(ru: &mut RoomUnit, start: u16, count: u16) -> Result<Vec<u16>, master::MasterError> {
+    pub(super) fn read(ru: &mut RoomUnit, start: u16, count: u16) -> Result<Vec<u16>, master::MasterError> {
         let mut req = [0u8; MAX_ADU];
         let n = master::read_holding(1, start, count, &mut req);
         let reply = bus(ru, &req[..n]);
         master::read_response(reply_adu(&reply), 1, count).map(|w| w.iter().collect())
     }
 
-    fn write(ru: &mut RoomUnit, start: u16, values: &[u16]) -> Result<(), master::MasterError> {
+    pub(super) fn write(ru: &mut RoomUnit, start: u16, values: &[u16]) -> Result<(), master::MasterError> {
         let mut req = [0u8; MAX_ADU];
         let n = master::write_multiple(1, start, values, &mut req).unwrap();
         let reply = bus(ru, &req[..n]);

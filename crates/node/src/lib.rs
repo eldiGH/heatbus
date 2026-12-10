@@ -6,6 +6,8 @@
 //! - [`room_unit::RoomUnit`]: the room unit's register block (§5.6) and its
 //!   semantics: setpoint policy and holds, versions, `change_counter`,
 //!   calibration, error state.
+//! - [`room_unit::interaction::Interaction`]: what the knob and the screen
+//!   do (§9.5).
 //! - [`poll::RoomUnitPoller`]: the coordinator's side of a room-unit port:
 //!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters.
 #![cfg_attr(not(test), no_std)]
