@@ -2,8 +2,9 @@
 //! glass do to the setpoint, and what the screen shows meanwhile.
 //!
 //! ```text
-//! IDLE      dark; any input only wakes the screen, to the home page
-//!  │ rotate / press / swipe
+//! IDLE      dark; a press, long press or swipe only wakes the screen, to
+//!  │        the home page; a turn wakes it into ADJUST
+//!  │ press / swipe
 //! DISPLAY   pages: home (room and target temperature, a hold's time left),
 //!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
@@ -12,7 +13,7 @@
 //!  │            (never ∞ by the timeout where the default is a hold),
 //!  │            DISPLAY; untouched, nothing changes; its end button →
 //!  │            the hold ends, DISPLAY
-//!  │ rotate, on any page: the first detent only opens ADJUST
+//!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
 //!  ├─ press, or 8 s → during a hold, the hold takes it and keeps its end;
@@ -60,6 +61,10 @@
 //!   a timeout;
 //! - the first detent from DISPLAY only opens ADJUST, showing the setpoint
 //!   as it is; the detents after it change it;
+//! - a turn wakes straight into ADJUST, its first detent showing the
+//!   setpoint as from DISPLAY, and a tap wakes to the home page (owner,
+//!   2026-12-11, with the real ring: two detents of waking and showing
+//!   before the first change were one too many);
 //! - left alone for 8 s, a screen applies what it was turned to, as a press
 //!   would (§9.5 dropped ADJUST's and TIMER's): someone who turns the ring
 //!   and walks away gets what they turned to. The first detent only shows
@@ -83,8 +88,8 @@
 //!   ends any running hold instead. A hold of the baseline set otherwise
 //!   (by HA, or a baseline that moved onto a hold's value) stays: it may
 //!   still matter once the baseline moves on;
-//! - a long press in IDLE only wakes, as the first detent does: leaning on
-//!   the knob must not end a hold;
+//! - a long press in IDLE only wakes: leaning on the glass must not end a
+//!   hold;
 //! - a long press in ADJUST or DURATION drops the candidate as well;
 //! - a detent adds [`STEP`] to the value as it stands; a value off the half
 //!   degree, such as 20.3 °C from HA, is not rounded first;
@@ -389,6 +394,9 @@ impl Interaction {
         #[expect(clippy::match_same_arms, reason = "the arms between them come first")]
         let next = match (self.screen, input) {
             (_, Input::Rotate(0)) => return,
+            (Screen::Off | Screen::Display { .. }, Input::Rotate(detents)) => {
+                adjust(unit.setpoint().effective(), detents - detents.signum(), policy)
+            }
             (Screen::Off, _) => HOME,
             (_, Input::LongPress) => {
                 unit.cancel_hold();
@@ -402,9 +410,6 @@ impl Interaction {
                 Screen::Timer { span: None }
             }
             (Screen::Display { page }, Input::Press) => Screen::Display { page },
-            (Screen::Display { .. }, Input::Rotate(detents)) => {
-                adjust(unit.setpoint().effective(), detents - detents.signum(), policy)
-            }
             (Screen::Adjust { candidate, .. }, Input::Rotate(detents)) => adjust(candidate, detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Press) => {
                 confirm(unit, candidate);
@@ -595,13 +600,33 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_in_idle_only_wakes() {
+    fn a_turn_in_idle_wakes_into_adjust_at_the_setpoint() {
         let mut u = unit();
         let mut ui = Interaction::new();
         assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None));
-        ui.input(Input::Rotate(3), 0, &mut u);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(DISPLAY_TIMEOUT_MS)));
+        ui.input(Input::Rotate(1), 0, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(200), Some(EDIT_TIMEOUT_MS)), "20.0 as it is");
+        ui.input(Input::Rotate(1), 100, &mut u);
+        assert_eq!(ui.screen(), adjusting(205), "the second detent changes it");
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200, "nothing applies before the press");
+
+        // A bump in the dark changes nothing, and the screen goes dark again.
+        let mut ui = Interaction::new();
+        ui.input(Input::Rotate(-1), 0, &mut u);
+        ui.tick(EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(ui.screen(), HOME);
+        ui.tick(EDIT_TIMEOUT_MS + DISPLAY_TIMEOUT_MS, &mut u);
+        assert_eq!(ui.screen(), Screen::Off);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200);
+        assert!(!u.take_persist_request());
+    }
+
+    #[test]
+    fn a_press_in_idle_wakes_to_home() {
+        let mut u = unit();
+        let mut ui = Interaction::new();
+        ui.input(Input::Press, 0, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(DISPLAY_TIMEOUT_MS)));
     }
 
     #[test]

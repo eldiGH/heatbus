@@ -1,7 +1,7 @@
 //! The bench console: keys typed into the log's serial port stand in for
 //! the ring and the glass, so the interface can be driven from the PC, by a
-//! person or a script, without a finger on the glass or an encoder fitted.
-//! More keys move the simulated readings, as no sensor is fitted yet, set
+//! person or a script, without a hand at the board. More keys move the
+//! simulated readings of the sensors not wired, set
 //! the zone's policy as Home Assistant would (where DURATION starts, and
 //! whether ∞ is offered where it starts at a hold), set the clock, the date
 //! and the glass's appearance as the coordinator would (`ui_console.py`

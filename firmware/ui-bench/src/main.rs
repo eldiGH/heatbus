@@ -3,11 +3,11 @@
 //! same code the room unit will run: the register model and the interaction
 //! state machine (`heatbus-node`), the screens (`heatbus-display`).
 //!
-//! Until the EC11 is fitted the ring has two stand-ins: a finger on the
-//! glass (`heatbus_node::room_unit::gesture`: a drag around the edge turns
-//! the ring, a tap presses, a still touch of 2 s is a long press, a swipe
-//! across the middle turns the page), and keys typed into the log's serial
-//! port (`console`). The sensors wired to the board's I²C (`sensors`)
+//! The ring is an EC11 on the board's UART connector (`knob`). The glass
+//! taps, holds and swipes (`heatbus_node::room_unit::gesture`: a tap
+//! presses, a still touch of 2 s is a long press, a swipe across turns the
+//! page), and keys typed into the log's serial port stand in for both
+//! (`console`). The sensors wired to the board's I²C (`sensors`)
 //! measure; the readings of any not wired are simulated, as if the full
 //! variant were fitted, and the room temperature and CO₂ then move from the
 //! console. There is no bus: the console writes the policy, the clock, the
@@ -26,12 +26,13 @@
 
 mod console;
 mod display;
+mod knob;
 mod sensors;
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either4, select4};
-use embassy_rp::gpio::{Level, Output, Pull};
+use embassy_futures::select::{Either, Either4, select, select4};
+use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::i2c as rp_i2c;
 use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, USB};
 use embassy_rp::pio::{self, Pio};
@@ -46,8 +47,8 @@ use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{i2c, panic, usb};
 use heatbus_display::frame::{self, Frame};
 use heatbus_display::screen::View;
-use heatbus_node::room_unit::gesture::{self, Gestures};
-use heatbus_node::room_unit::interaction::Interaction;
+use heatbus_node::room_unit::gesture::{self, Gestures, Ring};
+use heatbus_node::room_unit::interaction::{self, Interaction};
 use heatbus_node::room_unit::{Condition, Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
@@ -114,6 +115,8 @@ const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(Dec
 
 /// Touch readings, from the touch task.
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
+/// The ring's detents, from the knob task.
+static TURNS: knob::Turns = knob::Turns::new();
 /// Keys, from the console task.
 static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
 /// What the sensors measure, from the sensor task.
@@ -142,12 +145,16 @@ async fn main(spawner: Spawner) {
     let mut touch_reset = Output::new(p.PIN_17, Level::High);
     if let Some(controller) = touch::detect(bus, &mut touch_reset).await {
         info!("touch controller {} (board {=str})", controller, controller.board());
-        let int = embassy_rp::gpio::Input::new(p.PIN_20, Pull::Up);
+        let int = Input::new(p.PIN_20, Pull::Up);
         spawner.spawn(touch::task(bus, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
     } else {
         warn!("no touch controller answered: the console is the only knob");
     }
     spawner.spawn(sensors::task(bus, &MEASURED).expect("the sensor task is spawned once"));
+    // The decoder's A is the part's B, on GPIO0: the part leads with B
+    // clockwise (`knob`).
+    let (ring_a, ring_b) = (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up));
+    spawner.spawn(knob::task(ring_a, ring_b, TURNS.sender()).expect("the knob task is spawned once"));
 
     let mut power = Output::new(p.PIN_19, Level::Low);
     let mut reset = Output::new(p.PIN_16, Level::High);
@@ -171,7 +178,7 @@ async fn main(spawner: Spawner) {
     let mut bench = Bench::new();
     let mut display = Display::new(panel, PICTURES.take(), &bench.view());
     info!(
-        "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
+        "ready: turn the ring, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
     );
 
@@ -181,10 +188,12 @@ async fn main(spawner: Spawner) {
             .into_iter()
             .flatten()
             .fold(next_second, Instant::min);
-        let event = select4(TOUCHES.receive(), KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
+        let hand = select(TOUCHES.receive(), TURNS.receive());
+        let event = select4(hand, KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
         let now = Instant::now();
         match event {
-            Either4::First(reading) => bench.touch(now, reading),
+            Either4::First(Either::First(reading)) => bench.touch(now, reading),
+            Either4::First(Either::Second(turn)) => bench.turn(now, turn),
             Either4::Second(key) => bench.key(now, key),
             Either4::Third(update) => bench.sensed(update),
             Either4::Fourth(()) => {}
@@ -193,6 +202,9 @@ async fn main(spawner: Spawner) {
         // shows all of it.
         while let Ok(reading) = TOUCHES.try_receive() {
             bench.touch(now, reading);
+        }
+        while let Ok(turn) = TURNS.try_receive() {
+            bench.turn(now, turn);
         }
         while let Ok(key) = KEYS.try_receive() {
             bench.key(now, key);
@@ -232,7 +244,7 @@ impl Bench {
         let mut bench = Bench {
             unit: RoomUnit::new(CONFIG, Persistent::DEFAULT),
             ui: Interaction::new(),
-            gestures: Gestures::new(),
+            gestures: Gestures::new(Ring::Knob),
             room: ROOM_START,
             co2: CO2_START,
             coordinator: true,
@@ -303,6 +315,11 @@ impl Bench {
             info!("touch: {}", input);
             self.ui.input(input, now.as_millis(), &mut self.unit);
         }
+    }
+
+    fn turn(&mut self, now: Instant, turn: interaction::Input) {
+        info!("ring: {}", turn);
+        self.ui.input(turn, now.as_millis(), &mut self.unit);
     }
 
     fn key(&mut self, now: Instant, key: Key) {

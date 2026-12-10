@@ -4,6 +4,7 @@ The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touc
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
+- the ring: an EC11 on the board's UART connector, J10, decoded by `heatbus_node::room_unit::knob`. Each click is a detent, 20 to the turn, clockwise warmer. A turn while the screen is dark wakes it straight into ADJUST, the first click showing the setpoint as it is; a tap wakes it to home (owner, 2026-12-11). With a real ring, a drag on the glass is a swipe or nothing (`gesture::Ring::Knob`); keys typed into the log's serial port also turn it (below);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
 - the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top and the date below it on home. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel;
 - the glass's appearance, which the coordinator chooses (all provisional, protocol 1.1): the language (`language`: Polish or English), whether the clock and the date show (`clock_show`), how they are written (`time_format`, `date_format`, by default as the language writes them), and the accent colour (`accent`: amber, blue, green, rose, violet). The accent is applied as rows go to the panel (`heatbus_display::palette`), so a new one only resends what is lit;
@@ -23,13 +24,12 @@ What stands in for what the board lacks:
 
 | Missing | Stand-in |
 |---|---|
-| The ring (EC11) | A drag that starts near the edge of the glass (`room_unit::gesture`) turns the ring: 24 detents a turn, clockwise warmer. Also keys typed into the log's serial port (below). The product turns a real ring; the glass only taps, holds and swipes there. |
 | The sensors not wired | Each sensor wired to the board's I²C measures (see the wiring below). The others are simulated as the full variant's (§7.5): the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂ while their sensors are not wired. |
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
 | The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@HHMM`, `#YYYYMMDD` and the appearance keys write `local_time`, `local_date` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's time and date when it starts, as the next minute starts, and hourly. |
 | The coordinator | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
-The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
+The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
 With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
 
@@ -52,6 +52,7 @@ Where the bus comes out, from Waveshare's schematic:
 | Connector | Pins |
 |---|---|
 | J8, SH1.0 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+| J10, SH1.0 4 pins | RXD (GPIO1), TXD (GPIO0), 3V3, GND: the ring |
 | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND (13 is 3V3 too) |
 | J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB), 6 GND |
 
@@ -77,6 +78,18 @@ The bus: the board pulls SDA and SCL up with 10 kΩ, and each breakout adds its 
 Where things go: the SHT45 away from the board and from the SCD41, both of which warm the air around them; the APDS-9960 facing the room, uncovered.
 
 What to expect: the log's bus scan at start lists every address that answers, the sensors as "not on the board". Within about 4 s comes a line per sensor, "found" or "not found", then every 10 s a line with every measurement ("n/a" where there is none). The glass shows the SHT45's and BMP390's readings within a second, the CO₂ after the first 30 s measurement, and the VOC and NOx indices after about a minute: 10 s of the SGP41 conditioning its NOx heater, then 45 s in which Sensirion's algorithm gives nothing. The VOC index starts low and settles to 100 within minutes; it then learns the room over hours, so its first day says little.
+
+## The ring: wiring
+
+The EC11 goes on J10, the board's UART connector, with the box's second SH1.0 cable; find its wires by measuring, as for J8. Its two signal pins are read as plain inputs, as nothing on this board uses the UART.
+
+| EC11 pin | To |
+|---|---|
+| C, the middle of the three | GND |
+| A, B, the outer two | RXD (GPIO1) and TXD (GPIO0), A on RXD on the bench |
+| the switch's two pins | nothing: the ring has no press |
+
+A 10 kΩ resistor from each of A and B to 3V3 makes the contacts' edges cleaner than the chip's own pull-ups alone. The decoder ignores contact bounce, so no capacitors are needed. Which contact leads clockwise is the part's: the bench's leads with B, so the firmware hands GPIO0 to the decoder as its A (`src/knob.rs`); for a part that turns the other way, swap the two there. The log's start shows both contacts at rest ("A true B true", open).
 
 ## Flash, watch the log, drive it
 
@@ -129,7 +142,7 @@ INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 | 1 | Start | The panel stays dark: IDLE. |
 | 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the PC's time small at the top; the room, 21,0°, large in white; the setpoint, 20,0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
 | 3 | Swipe right to left across the middle, or `>` | The pages in turn: WILGOTNOŚĆ 45%, CO₂ 840 ppm, POWIETRZE 102 with NOx 1, CIŚNIENIE 1013 hPa, then home again; the ring is each reading's gauge, a brighter band where it is comfortable, a white dot at the value. Left to right, or `<`, goes back. `}` moves the CO₂ dot along. |
-| 4 | On any page, drag round the edge, or `+` and `-` | The first detent opens ADJUST at the setpoint as it is, 20,0°, in large amber figures, the ring filled to it, the hold button at the bottom: an amber clock. Each detent after it moves 0,5 °C. MAKS or MIN at 30,0 and 5,0. |
+| 4 | On any page, turn the ring, or `+` and `-` | The first detent opens ADJUST at the setpoint as it is, 20,0°, in large amber figures, the ring filled to it, the hold button at the bottom: an amber clock. Each detent after it moves 0,5 °C. MAKS or MIN at 30,0 and 5,0. |
 | 5 | Tap above the button, or `p` | The value becomes the setpoint for good (logged as "would store"), back to home. |
 | 6 | `+` three times, then wait 8 s; then `+` once and wait | Back to home with 21,0° applied, as a tap would have (for good, or held after `h`, or the running hold's value until its end). The first detent alone only showed the setpoint: waiting then changes nothing. |
 | 7 | Adjust, then tap the clock, or `t`, and turn | DURATION: the value small at the top, 2h large, steps of 30 min from 30 min to 12h. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "◷ DO 05:47" and, dimmer, "POTEM 20,0°". A tap starts the hold, and home shows the same two lines under the setpoint, reading on from it ("18,0°, until 05:47, then 20,0°"); without a clock (`--no-clock`), the time left, "◷ 8h", and "POTEM 20,0°". Untouched for 8 s, it holds for the length shown. No "would store": a hold is not kept over a restart. |
@@ -155,6 +168,9 @@ INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 | 27 | Breathe on the SHT45; then on the SCD41 | The room's temperature and humidity rise within seconds, on home and WILGOTNOŚĆ; the CO₂ rises at its next measurement, and a long breath can take it over 1500 ppm, in red. `[`, `]`, `{` and `}` say in the log that the sensor measures and change nothing on the glass. |
 | 28 | Cover the APDS-9960; then shine a torch on it | The log's light falls to a few lux, then rises. |
 | 29 | Pull one sensor's SDA wire while it runs; put it back | "failed" in the log, and its page shows "--": a failing sensor's values are hidden. Back, "works again" and its values return. Another sensor carries on meanwhile. |
+| 30 | Wait for the screen to go dark; turn the ring one click either way; wait | ADJUST fades in at the setpoint as it is; nothing changes. Left alone, back to home after 8 s and dark 10 s later, nothing stored. |
+| 31 | In the dark, turn one click, then three clockwise, and tap | ADJUST at the setpoint, then 1,5 °C warmer, a step a click; the tap applies it. A tap in the dark wakes to home instead. |
+| 32 | Turn quickly, a full turn each way | 20 steps a turn, none lost or doubled; clockwise is warmer. |
 
 ## Results
 
@@ -198,3 +214,5 @@ The room on home's ring, 2026-12-10 (owner: the ring showed only the setpoint; a
 Transitions, 2026-12-10, from the console (check 15 by eye still to do): every frame of a slide or a fade takes 11 ms, the time to send about 436 × 418 pixels, so both run at the 16 ms pacing, 60 fps: a slide 19 frames, a fade 14. The transition's clock starts once the new screen is drawn, or its first frame would skip a third of a slide. The first composition took 24 ms a frame for slides and 18 ms for fades; copying bytes that are alike in both pictures straight through, and composing the slide's window as three runs, made both as cheap as plain sending. Drawing the new screen before the first frame takes 23–36 ms. The two frames take 212 KiB of RAM, in `.bss`: a frame's default clip is now all zeros, so the frames no longer sit in `.data`, which had cost 106 KiB of flash each and their copying at start-up.
 
 The sensors, 2026-12-10, the first run (checks 26 and 27 in part): all five on a breadboard, the bus from J8 through the board's SH1.0 cable, the SCD41 on 3V3. Each was found at the first probe, 1.3 s after start, and over 5.5 minutes none failed; touch kept working on the shared bus, taps and swipes through all five pages, each showing what its sensor measures. Temperature 23.6–24.0 °C; humidity 37–45 %, 71 % after a breath; pressure 964.4–964.7 hPa; light 14 lx, then about 207 lx, then 0 lx from the second minute on (the room light switched on and off). The CO₂ read 2080–3000 ppm, moving by a few hundred ppm between its 30 s readings with someone at the board, and its page red, over 1500. With the window and door open it fell to about 1250 ppm and stayed there while someone sat at the board; once they left the room, it fell 150 ppm in two minutes, then on to 674 ppm 11 minutes later, as the room cooled from 23.1 to 21.0 °C. So the sensor follows the room; whether it reads true is for the side-by-side check against a reference (B9) and its self-calibration over days. Light 0 lx was the room light switched off. Without a hand nearby, the VOC index sat at 87–103; with one, it reached 157. The first CO₂ came at once after the restart, probably the measurement the sensor, which stays powered, still held; the first new one came about 40 s after start. The VOC index started at 1 after 50 s and reached about 100 within 5 minutes, as Sensirion's algorithm starts; the NOx index stayed at 1.
+
+The ring, 2026-12-11 (owner, by hand): the bench's EC11 on J10 gives one detent a click, 20 to the turn, every click registered (check 32, a quick full turn counted, still to do); it closes B first clockwise, so the first build turned the wrong way, and the decoder now takes GPIO0 as its A. With the ring a turn from the dark took three clicks before the first change (waking, showing the setpoint, then changing); at the owner's suggestion a turn now wakes straight into ADJUST, and a tap wakes to home. The drag round the edge of the glass is gone, and with it the swipes that read as the ring.

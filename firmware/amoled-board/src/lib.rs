@@ -18,6 +18,7 @@
 //!
 //! | GPIO  | Function |
 //! |-------|----------|
+//! | 0, 1  | UART0 TX, RX: out on J10 and J3 |
 //! | 6, 7  | I²C1 SDA, SCL: touch, IMU (0x6b), RTC (0x51); out on J8 and J3 |
 //! | 10    | panel SCLK |
 //! | 11–14 | panel D0–D3 |
@@ -27,12 +28,14 @@
 //! | 19    | panel power, high = on |
 //! | 20    | touch interrupt, low = data |
 //!
-//! Where I²C1 comes out, for sensors (pin numbers as on the schematic; J8
-//! counts the other way round from STEMMA QT, so wire by signal name):
+//! Where I²C1 and UART0 come out, for sensors and the bench's ring (pin
+//! numbers as on the schematic; J8 counts the other way round from STEMMA
+//! QT, so wire by signal name):
 //!
 //! | Connector | Pins |
 //! |-----------|------|
 //! | J8, SH1.0 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+//! | J10, SH1.0 4 pins | RXD (GPIO1), TXD (GPIO0), 3V3, GND |
 //! | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND, 13 3V3 |
 //! | J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB), 6 GND |
 //!

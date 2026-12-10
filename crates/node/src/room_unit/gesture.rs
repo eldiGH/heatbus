@@ -6,16 +6,18 @@
 //!   their buttons there, `heatbus_display`; elsewhere it is a press);
 //! - a touch held still for [`LONG_PRESS_MS`] is a long press, reported
 //!   while the finger is still down;
-//! - a drag that starts in the outer band of the glass turns the ring:
-//!   clockwise is warmer, [`DETENTS_PER_TURN`] detents to the turn;
-//! - a drag that starts inside the band and ends at least [`SWIPE_PX`]
-//!   further left or right, more across than up or down, is a swipe between
-//!   pages: right to left for the next page, as on a phone.
+//! - with [`Ring::Glass`], a drag that starts in the outer band of the glass
+//!   turns the ring: clockwise is warmer, [`DETENTS_PER_TURN`] detents to
+//!   the turn;
+//! - a drag that starts inside that band (anywhere, with [`Ring::Knob`])
+//!   and ends at least [`SWIPE_PX`] further left or right, more across than
+//!   up or down, is a swipe between pages: right to left for the next page,
+//!   as on a phone.
 //!
-//! The drag round the edge is a bench stand-in for the ring until the
+//! The drag round the edge is a bench stand-in for the ring where no
 //! encoder is fitted. The design rejects touch as the only input (§9.5), so
-//! the room unit itself will turn a real ring, and the glass will only tap,
-//! hold and swipe.
+//! the room unit turns a real ring (`knob`), and its glass only taps, holds
+//! and swipes.
 //!
 //! Contract: the platform reads the touch layer at least every 50 ms while a
 //! finger is down and passes every reading to [`Gestures::sample`], and
@@ -89,17 +91,29 @@ struct Contact {
     kind: Kind,
 }
 
+/// What turns the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Ring {
+    /// A drag round the edge of the glass: the stand-in where no encoder is
+    /// fitted.
+    Glass,
+    /// A real ring (`knob`): a drag on the glass is a swipe or nothing.
+    Knob,
+}
+
 /// The gesture recogniser, one per touch layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Gestures {
+    ring: Ring,
     contact: Option<Contact>,
 }
 
 impl Gestures {
-    /// No finger down.
-    pub const fn new() -> Self {
-        Gestures { contact: None }
+    /// No finger down; the ring turned as `ring` says.
+    pub const fn new(ring: Ring) -> Self {
+        Gestures { ring, contact: None }
     }
 
     /// One reading of the touch layer: where the finger is, or `None` once
@@ -121,7 +135,8 @@ impl Gestures {
         let last = core::mem::replace(&mut contact.last, point);
         match contact.kind {
             Kind::Still if distance_sq(contact.start, point) > i64::from(SLOP_PX).pow(2) => {
-                if distance_sq(contact.start, centre()) >= i64::from(RING_FROM_PX).pow(2) {
+                let on_ring = distance_sq(contact.start, centre()) >= i64::from(RING_FROM_PX).pow(2);
+                if self.ring == Ring::Glass && on_ring {
                     // From where it landed: the slop counts towards the turn.
                     contact.kind = Kind::Ring { residue_urad: 0 };
                     turn(&mut contact.kind, contact.start, point)
@@ -222,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_tap_is_a_press() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(g.sample(0, Some(p(233, 233))), None);
         assert_eq!(g.sample(20, Some(p(240, 236))), None, "a small wobble is still a tap");
         assert_eq!(g.sample(150, None), Some(Input::Press));
@@ -231,14 +246,14 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_ring_band_is_a_press_too() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         g.sample(0, Some(on_circle(0.0, 200.0)));
         assert_eq!(g.sample(100, None), Some(Input::Press));
     }
 
     #[test]
     fn a_tap_at_the_bottom_is_the_button() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         g.sample(0, Some(p(233, BUTTON_FROM_Y_PX)));
         assert_eq!(g.sample(100, None), Some(Input::Button));
         g.sample(200, Some(p(233, BUTTON_FROM_Y_PX - 1)));
@@ -249,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_held_touch_is_one_long_press_and_no_press() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         let mut inputs = Vec::new();
         for t in (0..=3_000).step_by(20) {
             inputs.extend(g.sample(t, Some(p(233, 233))));
@@ -260,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_clockwise_is_six_detents_warmer() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         let inputs = drag(&mut g, 0, 93, 200.0);
         assert!(inputs.iter().all(|i| matches!(i, Input::Rotate(n) if *n > 0)), "{inputs:?}");
         assert_eq!(detents(&inputs), 6);
@@ -268,19 +283,19 @@ mod tests {
 
     #[test]
     fn counter_clockwise_is_cooler_and_across_12_oclock() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(detents(&drag(&mut g, 30, -63, 190.0)), -6);
     }
 
     #[test]
     fn a_full_turn_is_a_full_turn_of_detents() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(detents(&drag(&mut g, 0, 363, 210.0)), i32::from(DETENTS_PER_TURN));
     }
 
     #[test]
     fn a_drag_inside_the_band_turns_nothing() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(drag(&mut g, 0, 90, 100.0), []);
     }
 
@@ -299,28 +314,36 @@ mod tests {
 
     #[test]
     fn a_swipe_across_the_middle_turns_the_page() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(line(&mut g, p(320, 240), p(150, 260)), [Input::Swipe(Swipe::Next)], "right to left");
         assert_eq!(line(&mut g, p(150, 220), p(310, 200)), [Input::Swipe(Swipe::Previous)], "left to right");
     }
 
     #[test]
     fn a_short_or_steep_drag_in_the_middle_is_nothing() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         assert_eq!(line(&mut g, p(260, 233), p(200, 233)), [], "too short");
         assert_eq!(line(&mut g, p(233, 120), p(180, 340)), [], "more down than across");
     }
 
     #[test]
     fn a_drag_from_the_edge_is_the_ring_not_a_swipe() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         let inputs = line(&mut g, p(440, 233), p(300, 120));
         assert!(!inputs.is_empty() && inputs.iter().all(|i| matches!(i, Input::Rotate(_))), "{inputs:?}");
     }
 
     #[test]
+    fn with_a_real_ring_a_drag_from_the_edge_is_a_swipe() {
+        let mut g = Gestures::new(Ring::Knob);
+        assert_eq!(line(&mut g, p(450, 240), p(280, 250)), [Input::Swipe(Swipe::Next)], "starting at the edge");
+        assert_eq!(drag(&mut g, 0, 93, 200.0), [], "round the edge: nothing");
+        assert_eq!(line(&mut g, p(320, 240), p(150, 260)), [Input::Swipe(Swipe::Next)], "across the middle");
+    }
+
+    #[test]
     fn turning_back_and_forth_ends_where_it_started() {
-        let mut g = Gestures::new();
+        let mut g = Gestures::new(Ring::Glass);
         let mut inputs = Vec::new();
         for (t, deg) in (0..).step_by(20).zip([0.0, 20.0, 40.0, 60.0, 40.0, 20.0, 0.0]) {
             inputs.extend(g.sample(t, Some(on_circle(deg, 200.0))));

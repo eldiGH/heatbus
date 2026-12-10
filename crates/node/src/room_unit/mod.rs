@@ -56,6 +56,7 @@ use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
 
 pub mod gesture;
 pub mod interaction;
+pub mod knob;
 
 /// Deadbands for `change_counter` (§13.4), in register units.
 ///
