@@ -253,6 +253,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palette::Tint;
     use heatbus_registers::enums::Accent;
 
     #[test]
@@ -297,7 +298,7 @@ mod tests {
         f.plot(2, 1, Ink::WHITE, COVERED);
         f.plot(3, 1, Ink::ACCENT, COVERED);
         let mut out = [0u8; 8];
-        f.row_rgb565(&Palette::new(Accent::Amber), 1, 2, &mut out);
+        f.row_rgb565(&Palette::new(Tint::Accent(Accent::Amber)), 1, 2, &mut out);
         assert_eq!(out, [0xff, 0xff, 0xfd, 0x60, 0, 0, 0, 0]);
     }
 

@@ -15,8 +15,9 @@
 //! stand-in for the coordinator tells the model each second that it was
 //! polled, until the console silences it and the link is lost.
 //!
-//! The frames hold palette values; the accent's colours are applied as rows
-//! go to the panel (`heatbus_display::palette`), so a new accent resends
+//! The frames hold palette values; the colours are applied as rows go to
+//! the panel (`heatbus_display::palette`), each frame with its screen's
+//! (`screen::tint`: red on a reading far off), so a new accent resends
 //! what is lit without drawing it again.
 //!
 //! Each screen is a list of what it draws (`heatbus_display::scene`). A
@@ -182,7 +183,9 @@ async fn main(spawner: Spawner) {
     let mut fade = Fade::new(BRIGHTNESS);
     let mut motion = Motion::new();
     let mut shown = bench.view();
-    let mut palette = Palette::new(shown.appearance.accent);
+    // The colours of `front` and of `back`, swapped with them.
+    let mut palette = Palette::new(screen::tint(&shown));
+    let mut back_palette = palette.clone();
     // The panel is black: the first pass of the loop draws the screen.
     let mut on_panel = Scene::new();
     let mut frames = Frames::default();
@@ -243,20 +246,26 @@ async fn main(spawner: Spawner) {
             if view.link_lost != shown.link_lost {
                 info!("link to the coordinator {=str}", if view.link_lost { "lost" } else { "back" });
             }
-            // A new accent colours what is on the panel already: it is sent
-            // again whole, unless a transition's frames send it anyway.
-            let recolour = view.appearance.accent != palette.accent();
-            if recolour {
-                palette = Palette::new(view.appearance.accent);
-            }
             let kind = Kind::between(&shown, &view);
+            if kind.is_some() {
+                // The old picture stays behind for the transition to leave,
+                // in its own colours.
+                core::mem::swap(&mut front, &mut back);
+                core::mem::swap(&mut palette, &mut back_palette);
+            }
+            // New colours for what is on the panel already (a new accent, a
+            // reading crossing into far off): sent again whole, unless a
+            // transition's frames send it anyway.
+            let tint = screen::tint(&view);
+            let recolour = tint != palette.tint();
+            if recolour {
+                palette = Palette::new(tint);
+            }
             shown = view;
             let at = Instant::now();
             motion.aim(&view, at.as_millis());
             let scene = screen::scene(&view, &motion.pose(at.as_millis()));
             if let Some(kind) = kind {
-                // The old picture stays behind for the transition to leave.
-                core::mem::swap(&mut front, &mut back);
                 front.clear();
                 scene.render(front);
                 info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());
@@ -283,6 +292,7 @@ async fn main(spawner: Spawner) {
                 }
             }
             if recolour
+                && kind.is_none()
                 && changing.is_none()
                 && let Some(lit) = on_panel.bounds()
             {
@@ -292,7 +302,7 @@ async fn main(spawner: Spawner) {
         if let Some(c) = changing {
             let at = Instant::now();
             last_frame = at;
-            let blend = c.transition.blend(at.as_millis(), &palette);
+            let blend = c.transition.blend(at.as_millis(), &back_palette, &palette);
             let a = c.area;
             if let Some(area) = Area::new(a.x, a.y, a.width, a.height) {
                 panel.draw(area, |y, row| blend.row(back, front, a.y + y, a.x, row)).await;

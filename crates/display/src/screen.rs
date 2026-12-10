@@ -14,13 +14,18 @@
 //!   the date, as `date_format` says, where `clock_show` asks for it.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
 //!   its unit below, and the ring as its gauge: a brighter band where the
-//!   reading is comfortable, a white dot at the value.
+//!   reading is comfortable, a white dot at the value. A reading far off
+//!   (outside its gauge's `fine` range: humidity under 30 % or over 70 %,
+//!   CO₂ over 1500 ppm, the VOC index over 250; proposals, hardcoded on the
+//!   owner's word) turns the figure and the dot red: they are drawn in the
+//!   accent's values, and the page asks for red as its accent ([`tint`]).
 //! - Dots in the ring's gap at the bottom show which page is up, where
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it;
 //!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
 //!   "NA 2h" where a press holds for the zone's default; and the hold
-//!   button at the bottom, where a tap is the button (`gesture`).
+//!   button at the bottom, where a tap is the button (`gesture`). At the
+//!   baseline, which is never held, the button is grey and "NA 2h" gone.
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
 //!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
 //!   home, when the hold would end and the value that returns then. The
@@ -52,6 +57,7 @@ use heatbus_registers::na;
 use crate::font::{self, Style};
 use crate::frame::{Frame, Ink, SIZE};
 use crate::motion::Pose;
+use crate::palette::Tint;
 use crate::scene::Scene;
 use crate::shape::{Point, SUB};
 use crate::text::Text;
@@ -94,6 +100,8 @@ const WARNING_GAP_PX: i32 = 8;
 const HOLD_LINE_MAX_PX: i32 = 260;
 const END_LINE_MAX_PX: i32 = 300;
 const BUTTON: Style = Style { height: 26, weight: 10, ink: Ink::ACCENT };
+/// The hold button where it does nothing: grey, as unavailable.
+const BUTTON_INACTIVE: Style = Style { ink: Ink::white(3), ..BUTTON };
 /// The hold button's centre line and half its height, in pixels.
 const BUTTON_Y: i32 = 382;
 const BUTTON_HALF_HEIGHT: i32 = 26;
@@ -105,21 +113,28 @@ const _: () = assert!(
 const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
 
 /// A reading's scale on the ring, in the units the page shows: its ends,
-/// and the band where the reading is comfortable.
+/// the band where the reading is comfortable, and the range outside which
+/// it is far off and turns red.
 struct Gauge {
     from: i32,
     to: i32,
     band: Option<(i32, i32)>,
+    fine: Option<(i32, i32)>,
 }
 
-/// 0–100 %RH, comfortable at 40–60 %.
-const HUMIDITY: Gauge = Gauge { from: 0, to: 100, band: Some((40, 60)) };
-/// 400–2000 ppm, fresh up to 1000 ppm.
-const CO2: Gauge = Gauge { from: 400, to: 2_000, band: Some((400, 1_000)) };
-/// The VOC index, 0–500; 100 is the room's average, so up to 150 is calm.
-const VOC: Gauge = Gauge { from: 0, to: 500, band: Some((0, 150)) };
-/// 960–1060 hPa; no band, the weather decides.
-const PRESSURE: Gauge = Gauge { from: 960, to: 1_060, band: None };
+/// 0–100 %RH, comfortable at 40–60 %; far off under 30 % (dry air irritates)
+/// or over 70 % (mould).
+const HUMIDITY: Gauge = Gauge { from: 0, to: 100, band: Some((40, 60)), fine: Some((30, 70)) };
+/// 400–2000 ppm, fresh up to 1000 ppm; far off over 1500 ppm, where it is
+/// time to air the room.
+const CO2: Gauge = Gauge { from: 400, to: 2_000, band: Some((400, 1_000)), fine: Some((0, 1_500)) };
+/// The VOC index, 0–500; 100 is the room's average, so up to 150 is calm;
+/// far off over 250, well beyond the room's usual.
+const VOC: Gauge = Gauge { from: 0, to: 500, band: Some((0, 150)), fine: Some((0, 250)) };
+/// 960–1060 hPa; no band and never far off: the weather decides.
+const PRESSURE: Gauge = Gauge { from: 960, to: 1_060, band: None, fine: None };
+/// The large figure of a reading far off.
+const FAR_OFF: Style = Style { ink: Ink::ACCENT, ..ROOM };
 
 /// Everything a screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +217,23 @@ impl View {
     }
 }
 
+/// What `view`'s screen shows its accent values in: red on a page whose
+/// reading is far off, else the accent the coordinator chose. A palette
+/// per screen: the reading pages draw nothing else in the accent but the
+/// warning sign of a silent coordinator, which may as well be red.
+pub fn tint(view: &View) -> Tint {
+    match view.screen {
+        Screen::Display { page } if far_off(view, page) => Tint::Alert,
+        _ => Tint::Accent(view.appearance.accent),
+    }
+}
+
+/// Whether `page` is a reading page whose reading is far off.
+fn far_off(view: &View, page: Page) -> bool {
+    let (value, gauge) = page_value(view, page);
+    page != Page::Home && value.is_some_and(|v| gauge.fine.is_some_and(|(low, high)| v < low || v > high))
+}
+
 /// Minutes in a day, where the clock wraps round.
 const MINUTES_A_DAY: u32 = 24 * 60;
 
@@ -226,7 +258,7 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
         Screen::Off => {}
         Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
         Screen::Display { page } => reading(&mut s, view, page, ring, words),
-        Screen::Adjust { limit, .. } => adjust(&mut s, view, limit, ring, words),
+        Screen::Adjust { candidate, limit } => adjust(&mut s, view, candidate, limit, ring, words),
         Screen::Duration { value, span } => hold(&mut s, value, span, ends_in(span, view), view, ring, words),
         Screen::Timer { span: None } => {
             hold(&mut s, view.setpoint, timer_left(view), view.hold_end_min, view, ring, words)
@@ -318,7 +350,8 @@ pub(crate) fn moving(view: &View) -> Moving {
                 (_, value) => text.number(value),
             }
             let ring = value.map(|v| gauge.angle(v));
-            (Kind::Reading(page), value.unwrap_or(i32::MIN), ROOM, at_px(233, 215), ring)
+            let style = if far_off(view, page) { FAR_OFF } else { ROOM };
+            (Kind::Reading(page), value.unwrap_or(i32::MIN), style, at_px(233, 215), ring)
         }
         Screen::Adjust { candidate, .. } => {
             text.degrees(i32::from(candidate.0), words.decimal);
@@ -451,7 +484,8 @@ fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>, words: &Wo
         s.arc(CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), 7 * SUB, Ink::white(6));
     }
     if let Some(at) = ring {
-        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::WHITE);
+        let ink = if far_off(view, page) { Ink::ACCENT } else { Ink::WHITE };
+        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, ink);
     }
     s.text(name, at_px(233, 112), &NAME);
     s.text(unit.as_str(), at_px(233, 318), &UNIT);
@@ -466,15 +500,18 @@ impl Gauge {
 
 /// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
 /// the limit or the default hold above, the hold button below.
-fn adjust(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
+fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
         ring_fill(s, to);
     }
+    // The baseline is never held: a press there ends any hold, and the
+    // hold button does nothing (`interaction`).
+    let holds = candidate != view.baseline;
     match limit {
         Some(Limit::Max) => s.text(words.max, at_px(233, 118), &LIMIT),
         Some(Limit::Min) => s.text(words.min, at_px(233, 118), &LIMIT),
-        None if view.default_hold_min > 0 => {
+        None if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
             text.push(" ");
@@ -483,7 +520,7 @@ fn adjust(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>, w
         }
         None => {}
     }
-    button(s, words.hold_button);
+    button(s, words.hold_button, holds);
 }
 
 /// DURATION and TIMER, but for the length (the figure): `value` held,
@@ -520,19 +557,20 @@ fn hold(
 
 /// ADJUST's hold button: `label` in a rounded outline across the bottom of
 /// the glass, inside the zone where a tap is the button.
-fn button(s: &mut Scene, label: &str) {
+fn button(s: &mut Scene, label: &str, active: bool) {
     let radius = BUTTON_HALF_HEIGHT * SUB;
     let reach = font::width(label, &BUTTON) / 2 + 6 * SUB;
     let centre = at_px(233, BUTTON_Y);
     let left = Point { x: centre.x - reach, y: centre.y };
     let right = Point { x: centre.x + reach, y: centre.y };
-    let (width, ink) = (3 * SUB, Ink::accent(4));
+    let (width, ink, text) =
+        if active { (3 * SUB, Ink::accent(4), BUTTON) } else { (3 * SUB, Ink::white(2), BUTTON_INACTIVE) };
     s.arc(left, radius, 90, 270, width, ink);
     s.arc(right, radius, 270, 450, width, ink);
     for y in [centre.y - radius, centre.y + radius] {
         s.line(Point { x: left.x, y }, Point { x: right.x, y }, width, ink);
     }
-    s.text(label, centre, &BUTTON);
+    s.text(label, centre, &text);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
@@ -589,6 +627,7 @@ mod tests {
     use super::*;
     use heatbus_node::room_unit::Persistent;
     use heatbus_protocol::slave::RegisterBank;
+    use heatbus_registers::enums::Accent;
     use heatbus_registers::room_unit as ru;
 
     #[test]
@@ -643,6 +682,59 @@ mod tests {
             let lit = bottom(&view(screen));
             assert_eq!(lit > 200, matches!(screen, Screen::Adjust { .. }), "{screen:?}: {lit}");
         }
+    }
+
+    #[test]
+    fn a_reading_far_off_turns_red() {
+        let co2 = |ppm| View { co2: Some(ppm), ..view(Screen::Display { page: Page::Co2 }) };
+        let humidity = |pct: u16| View { humidity: Some(pct * 100), ..view(Screen::Display { page: Page::Humidity }) };
+        let voc = |index| View { voc: Some(index), ..view(Screen::Display { page: Page::Air }) };
+        let accent = Tint::Accent(Accent::Amber);
+        for (v, far) in [
+            (co2(1_500), false),
+            (co2(1_501), true),
+            (humidity(30), false),
+            (humidity(29), true),
+            (humidity(70), false),
+            (humidity(71), true),
+            (voc(250), false),
+            (voc(251), true),
+            (View { co2: None, ..co2(1_800) }, false),
+            (View { pressure: Some(90_000), ..view(Screen::Display { page: Page::Pressure }) }, false),
+        ] {
+            assert_eq!(tint(&v), if far { Tint::Alert } else { accent }, "{:?}", v.screen);
+            // Accent pixels in the figure's rows, and on the whole panel.
+            let mut f = Frame::new();
+            draw(&mut f, &v);
+            let accent_px = |rows: core::ops::Range<u16>| {
+                rows.flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                    .filter(|&(x, y)| (1..8).contains(&f.get(x, y)))
+                    .count()
+            };
+            assert_eq!(accent_px(150..280) > 1_000, far, "{:?}: the figure", v.screen);
+            assert_eq!(accent_px(0..SIZE) > 0, far, "{:?}: nothing else", v.screen);
+        }
+        // Home and the rest keep the accent whatever the readings.
+        let stuffy = View { co2: Some(1_900), ..view(Screen::Display { page: Page::Home }) };
+        assert_eq!(tint(&stuffy), accent);
+        let adjusting = View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: None }, ..stuffy };
+        assert_eq!(tint(&adjusting), accent);
+    }
+
+    #[test]
+    fn the_baseline_offers_no_hold() {
+        let adjust = |candidate| View {
+            default_hold_min: 120,
+            ..view(Screen::Adjust { candidate: DeciCelsius(candidate), limit: None })
+        };
+        // Accent pixels on the button, and on the line above the figure.
+        let accent = |v: &View| (lit_in(v, 360..404).1, lit_in(v, 104..132).1);
+        let (at, off) = (adjust(200), adjust(215));
+        assert_eq!(at.baseline, DeciCelsius(200));
+        let (button, label) = accent(&off);
+        assert!(button > 200 && label > 100, "amber, NA 2h: {button}, {label}");
+        assert_eq!(accent(&at), (0, 0), "grey, nothing above");
+        assert!(lit_in(&at, 360..404).0 > 200, "but there");
     }
 
     #[test]

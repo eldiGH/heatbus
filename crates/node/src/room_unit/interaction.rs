@@ -54,9 +54,17 @@
 //! - the first detent from DISPLAY only opens ADJUST, showing the setpoint
 //!   as it is; the detents after it change it;
 //! - the hold lengths step by 30 minutes, from 30 min to 12 h ([`DURATIONS_S`];
-//!   §9.5 had 1 h steps above 3 h).
+//!   §9.5 had 1 h steps above 3 h);
+//! - a hold of the baseline makes no sense (owner, 2026-12-10, who met
+//!   one); what to do instead is a proposal, below.
 //!
 //! Where the design is silent, this module chooses, as proposals:
+//! - the baseline is never held at the wall: while ADJUST's candidate is
+//!   the baseline, the hold button does nothing (the screen dims it), and
+//!   confirming the baseline as a hold, by press, DURATION or its timeout,
+//!   ends any running hold instead. A hold of the baseline set otherwise
+//!   (by HA, or a baseline that moved onto a hold's value) stays: it may
+//!   still matter once the baseline moves on;
 //! - a long press in IDLE only wakes, as the first detent does: leaning on
 //!   the knob must not end a hold;
 //! - a long press in ADJUST or DURATION drops the candidate as well;
@@ -343,6 +351,11 @@ impl Interaction {
                 commit(unit, candidate, default_span(policy));
                 HOME
             }
+            // Holding the baseline would change nothing until the hold
+            // ended: the button does nothing there but keep ADJUST open.
+            (Screen::Adjust { candidate, .. }, Input::HoldButton) if candidate == unit.setpoint().baseline() => {
+                self.screen
+            }
             (Screen::Adjust { candidate, .. }, Input::HoldButton) => {
                 let start = match policy.override_duration_s {
                     0 => HOLD_START_S,
@@ -418,13 +431,19 @@ const fn longest(policy: Policy) -> Span {
 
 /// Applies `value` for `span`: held that long, or kept for good. If the
 /// policy stopped offering ∞ while DURATION was open, the value is held for
-/// the zone's default length instead.
+/// the zone's default length instead. A hold of the baseline would change
+/// nothing until it ended, so it ends any hold instead.
 fn commit(unit: &mut RoomUnit, value: DeciCelsius, span: Span) {
     let policy = unit.setpoint().policy();
-    match span {
-        Span::For(seconds) => _ = unit.apply_local_hold(value, seconds),
-        Span::Always if offers_always(policy) => _ = unit.keep_local(value),
-        Span::Always | Span::End => _ = unit.apply_local_hold(value, policy.override_duration_s),
+    let hold_s = match span {
+        Span::For(seconds) => Some(seconds),
+        Span::Always if offers_always(policy) => None,
+        Span::Always | Span::End => Some(policy.override_duration_s),
+    };
+    match hold_s {
+        None => _ = unit.keep_local(value),
+        Some(_) if value == unit.setpoint().baseline() => _ = unit.cancel_hold(),
+        Some(seconds) => _ = unit.apply_local_hold(value, seconds),
     }
 }
 
@@ -538,6 +557,42 @@ mod tests {
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 8 * 3600);
         assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200, "20.0 comes back in the morning");
         assert!(!u.take_persist_request(), "a hold is not stored");
+    }
+
+    #[test]
+    fn the_baseline_is_never_held() {
+        // The first detent shows 20.0, the baseline: there is nothing to
+        // hold, so the hold button does nothing but keep ADJUST open.
+        let mut u = holding_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 100, &mut u);
+        assert_eq!(ui.screen(), adjusting(200));
+        ui.input(Input::HoldButton, 5_000, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(200), Some(5_000 + EDIT_TIMEOUT_MS)));
+        // Where the default is a hold, a press holds nothing either.
+        ui.input(Input::Press, 5_100, &mut u);
+        assert_eq!(ui.screen(), HOME);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 0));
+
+        // A hold of 23.0 turned back to the baseline and confirmed ends.
+        let mut u = held_unit(false);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 100, &mut u);
+        ui.input(Input::Rotate(-6), 200, &mut u);
+        assert_eq!(ui.screen(), adjusting(200));
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 0));
+
+        // A value that becomes the baseline while DURATION is open: its
+        // timeout holds nothing.
+        let mut u = unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(-4), 100, &mut u);
+        ui.input(Input::HoldButton, 200, &mut u);
+        assert_eq!(ui.screen(), duration(185, HOLD_START_S));
+        write(&mut u, ru::SETPOINT_BASELINE.addr, &[185]).unwrap();
+        ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (185, 0));
     }
 
     #[test]

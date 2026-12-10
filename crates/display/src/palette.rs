@@ -1,7 +1,10 @@
 //! The colours of a frame's 4-bit values (§7.1): black, seven levels of
 //! the accent and eight of white. White is what is measured; the accent is
 //! what can be set, or is not confirmed yet, amber unless `accent` chooses
-//! another (a proposal, as are the other accents' colours). Each level is a
+//! another (a proposal, as are the other accents' colours). A screen may
+//! show its accent values in red instead, to warn of a reading far off
+//! ([`Tint::Alert`], chosen by `screen::tint`): a palette per screen, so a
+//! warning costs the other colours none of their levels. Each level is a
 //! fraction of full light encoded with gamma 2.2, so an edge pixel half
 //! covered emits half the light. Integers only: the fractions are a table.
 
@@ -16,33 +19,44 @@ const GAMMA_8: [u32; 8] = [25_467, 34_899, 41_962, 47_824, 52_930, 57_503, 61_67
 
 const _: () = assert!(ACCENT_LEVELS as usize == GAMMA_7.len() && WHITE_LEVELS as usize == GAMMA_8.len());
 
-/// The accent's colour at full light, 8 bits a channel.
-pub const fn rgb(accent: Accent) -> [u8; 3] {
-    match accent {
-        Accent::Amber => [255, 176, 0],
-        Accent::Blue => [64, 156, 255],
-        Accent::Green => [72, 220, 120],
-        Accent::Rose => [255, 96, 136],
-        Accent::Violet => [168, 120, 255],
+/// What a screen's accent values show in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Tint {
+    /// The accent the coordinator chose (`accent`).
+    Accent(Accent),
+    /// Red: the screen warns of a reading far off.
+    Alert,
+}
+
+/// The tint's colour at full light, 8 bits a channel.
+pub const fn rgb(tint: Tint) -> [u8; 3] {
+    match tint {
+        Tint::Accent(Accent::Amber) => [255, 176, 0],
+        Tint::Accent(Accent::Blue) => [64, 156, 255],
+        Tint::Accent(Accent::Green) => [72, 220, 120],
+        Tint::Accent(Accent::Rose) => [255, 96, 136],
+        Tint::Accent(Accent::Violet) => [168, 120, 255],
+        Tint::Alert => [255, 48, 40],
     }
 }
 
 /// The RGB565 of each value, and of each pair of values a frame byte holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
-    accent: Accent,
+    tint: Tint,
     colours: [u16; 16],
     /// Big-endian, as the panel takes them, the left pixel first.
     pairs: [[u8; 4]; 256],
 }
 
 impl Palette {
-    /// The palette with `accent`.
-    pub const fn new(accent: Accent) -> Palette {
+    /// The palette whose accent values show in `tint`.
+    pub const fn new(tint: Tint) -> Palette {
         let mut colours = [0u16; 16];
         let mut k = 0;
         while k < GAMMA_7.len() {
-            colours[ACCENT_BASE as usize + k] = rgb565(rgb(accent), GAMMA_7[k]);
+            colours[ACCENT_BASE as usize + k] = rgb565(rgb(tint), GAMMA_7[k]);
             k += 1;
         }
         let mut k = 0;
@@ -58,12 +72,12 @@ impl Palette {
             pairs[i] = [a0, a1, b0, b1];
             i += 1;
         }
-        Palette { accent, colours, pairs }
+        Palette { tint, colours, pairs }
     }
 
-    /// The accent it was made with.
-    pub const fn accent(&self) -> Accent {
-        self.accent
+    /// The tint it was made with.
+    pub const fn tint(&self) -> Tint {
+        self.tint
     }
 
     /// The RGB565 of `value`'s low 4 bits.
@@ -108,13 +122,14 @@ mod tests {
                 | (b * 31.0 / 255.0).round() as u16
         };
         let gamma = |k: u8, n: u8| (f64::from(k) / f64::from(n)).powf(1.0 / 2.2);
-        for accent in [Accent::Amber, Accent::Blue, Accent::Green, Accent::Rose, Accent::Violet] {
-            let p = Palette::new(accent);
+        let accents = [Accent::Amber, Accent::Blue, Accent::Green, Accent::Rose, Accent::Violet];
+        for tint in accents.map(Tint::Accent).into_iter().chain([Tint::Alert]) {
+            let p = Palette::new(tint);
             assert_eq!(p.colour(0), 0, "black");
-            let [r, g, b] = rgb(accent).map(f64::from);
+            let [r, g, b] = rgb(tint).map(f64::from);
             for k in 1..=ACCENT_LEVELS {
                 let f = gamma(k, ACCENT_LEVELS);
-                assert_eq!(p.colour(ACCENT_BASE + k - 1), rgb565([r * f, g * f, b * f]), "{accent:?} {k}");
+                assert_eq!(p.colour(ACCENT_BASE + k - 1), rgb565([r * f, g * f, b * f]), "{tint:?} {k}");
             }
             for k in 1..=WHITE_LEVELS {
                 let f = 255.0 * gamma(k, WHITE_LEVELS);
@@ -126,7 +141,7 @@ mod tests {
     #[test]
     fn amber_is_the_palette_the_screens_were_drawn_in() {
         let amber = [0x6a40, 0x9320, 0xabc0, 0xc440, 0xdca0, 0xed20, 0xfd60];
-        let p = Palette::new(Accent::Amber);
+        let p = Palette::new(Tint::Accent(Accent::Amber));
         assert_eq!(core::array::from_fn::<u16, 7, _>(|k| p.colour(ACCENT_BASE + k as u8)), amber);
         assert_eq!(p.pair(0x1f), &[0x6a, 0x40, 0xff, 0xff]);
     }

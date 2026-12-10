@@ -1,6 +1,6 @@
 //! Draws the room unit's screens (`heatbus-display`) to PNG files, one per
 //! state of the interaction (§9.5) and its variants, exactly as the
-//! firmware draws them, in the accent each view's appearance chooses, so
+//! firmware draws them, in the colours each view's screen asks for, so
 //! the look can be reviewed without a board. The corners outside the round
 //! panel are dark grey, to show its edge.
 
@@ -83,9 +83,15 @@ fn main() -> Result<()> {
         ("06-co2", page(Page::Co2)),
         ("07-air", page(Page::Air)),
         ("08-pressure", page(Page::Pressure)),
-        ("09-co2-stale", View { co2: Some(1_650), ..page(Page::Co2) }),
-        ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..base }),
+        ("09-co2-stuffy", View { co2: Some(1_200), ..page(Page::Co2) }),
+        ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: None }, ..base }),
+        // The first detent shows the baseline, which is never held.
+        ("10-adjust-baseline", View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..base }),
         ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
+        (
+            "11-adjust-hold-baseline",
+            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..child },
+        ),
         (
             "12-adjust-max",
             View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
@@ -122,6 +128,14 @@ fn main() -> Result<()> {
         ),
         ("24-english-timer-12h", look(Appearance { time_format: TimeFormat::H12, ..english }, timer(None))),
         ("24-english-link-lost", look(english, View { link_lost: true, ..base })),
+        ("26-far-off-co2", View { co2: Some(1_650), ..page(Page::Co2) }),
+        ("26-far-off-humidity-dry", View { humidity: Some(2_600), ..page(Page::Humidity) }),
+        ("26-far-off-humidity-damp", View { humidity: Some(7_400), ..page(Page::Humidity) }),
+        ("26-far-off-voc", View { voc: Some(310), ..page(Page::Air) }),
+        (
+            "26-far-off-co2-violet",
+            look(Appearance { accent: Accent::Violet, ..default }, View { co2: Some(1_650), ..page(Page::Co2) }),
+        ),
         ("25-accent-blue", accent(Accent::Blue)),
         ("25-accent-green", accent(Accent::Green)),
         ("25-accent-rose", accent(Accent::Rose)),
@@ -139,7 +153,7 @@ fn main() -> Result<()> {
         frame.clear();
         screen::draw(&mut frame, &view);
         let path = args.out.join(format!("{name}.png"));
-        write_png(&frame, &Palette::new(view.appearance.accent), &path)?;
+        write_png(&frame, &Palette::new(screen::tint(&view)), &path)?;
         println!("{}", path.display());
     }
     Ok(())

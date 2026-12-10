@@ -285,6 +285,8 @@ mod tests {
     /// column and a sliver of the ring, each frame of the way.
     #[test]
     fn a_detent_redraws_little() {
+        // Off the baseline, where the hold button would turn amber too.
+        let adjusting = |tenths| View { baseline: DeciCelsius(200), ..adjusting(tenths) };
         let mut m = Motion::new();
         m.aim(&adjusting(210), 0);
         m.aim(&adjusting(215), 1_000);
