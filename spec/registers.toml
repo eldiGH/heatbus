@@ -543,6 +543,19 @@ provisional = true
 doc = "The primary colour of the screens."
 
 [[block.register]]
+addr = 0x0048
+name = "condensation_floor"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [-400, 600]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first."
+
+[[block.register]]
 addr = 0x0050
 name = "error_flags"
 type = "u16"

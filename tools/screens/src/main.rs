@@ -45,6 +45,7 @@ fn main() -> Result<()> {
         date: Some(9_840),
         appearance: Persistent::DEFAULT.appearance,
         link_lost: false,
+        floor: None,
         default_hold_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
@@ -72,6 +73,19 @@ fn main() -> Result<()> {
         |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..held };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
     let look = |appearance: Appearance, view: View| View { appearance, ..view };
+    // A bedroom set back at night in damp air: 17,0° wanted, the guard's
+    // floor at 19,5° (17,8° at 80 %RH: dew point 14,3°, a 5 K margin, up
+    // to the half degree).
+    let damp = View {
+        setpoint: DeciCelsius(170),
+        baseline: DeciCelsius(170),
+        temp_air: Some(CentiCelsius(1_780)),
+        humidity: Some(8_000),
+        floor: Some(DeciCelsius(195)),
+        ..base
+    };
+    let damp_adjust =
+        |candidate, limit| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit }, ..damp };
     let default = base.appearance;
     let english = Appearance { language: Language::English, ..default };
     let dated = |date_format| look(Appearance { date_format, ..default }, base);
@@ -144,6 +158,22 @@ fn main() -> Result<()> {
             "26-far-off-co2-violet",
             look(Appearance { accent: Accent::Violet, ..default }, View { co2: Some(1_650), ..page(Page::Co2) }),
         ),
+        ("27-condensation-home", damp),
+        ("27-condensation-home-above-it", View { floor: Some(DeciCelsius(185)), ..base }),
+        ("27-condensation-home-hold", View { setpoint: DeciCelsius(170), floor: Some(DeciCelsius(185)), ..held }),
+        ("27-condensation-adjust-above-it", damp_adjust(200, None)),
+        ("27-condensation-adjust", damp_adjust(175, None)),
+        ("27-condensation-adjust-min", View { min: DeciCelsius(160), ..damp_adjust(160, Some(Limit::Min)) }),
+        (
+            "27-condensation-adjust-in-hold",
+            View {
+                floor: Some(DeciCelsius(185)),
+                screen: Screen::Adjust { candidate: DeciCelsius(175), limit: None },
+                ..held
+            },
+        ),
+        ("27-condensation-english-adjust", look(english, damp_adjust(175, None))),
+        ("27-condensation-english-home", look(english, damp)),
         ("25-accent-blue", accent(Accent::Blue)),
         ("25-accent-green", accent(Accent::Green)),
         ("25-accent-rose", accent(Accent::Rose)),

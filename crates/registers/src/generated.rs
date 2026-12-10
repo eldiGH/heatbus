@@ -1416,6 +1416,27 @@ pub mod room_unit {
         doc: "The primary colour of the screens.",
     };
 
+    /// `0x0048` `condensation_floor`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first.
+    pub const CONDENSATION_FLOOR: crate::Reg = crate::Reg {
+        name: "condensation_floor",
+        addr: 0x0048,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((-400, 600)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first.",
+    };
+
     /// `0x0050` `error_flags`: u16, R.
     ///
     /// Currently active conditions.
@@ -1687,6 +1708,7 @@ pub mod room_unit {
         TIME_FORMAT,
         DATE_FORMAT,
         ACCENT,
+        CONDENSATION_FLOOR,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -1765,6 +1787,7 @@ pub mod room_unit {
         pub time_format: u16,
         pub date_format: u16,
         pub accent: u16,
+        pub condensation_floor: i16,
         pub error_flags: u16,
         pub error_count: u16,
         pub last_error_code: u16,
@@ -1815,6 +1838,7 @@ pub mod room_unit {
                 0x0045 => Some(self.time_format),
                 0x0046 => Some(self.date_format),
                 0x0047 => Some(self.accent),
+                0x0048 => Some(self.condensation_floor as u16),
                 0x0050 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -1875,6 +1899,7 @@ pub mod room_unit {
                 0x0045 => self.time_format = word,
                 0x0046 => self.date_format = word,
                 0x0047 => self.accent = word,
+                0x0048 => self.condensation_floor = word as i16,
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,

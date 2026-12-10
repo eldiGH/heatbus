@@ -266,6 +266,8 @@ pub struct RoomUnit {
     appearance: Appearance,
     /// When a frame for the unit last arrived; `None` since boot.
     heard_at: Option<u32>,
+    /// `condensation_floor`, as the coordinator last wrote it.
+    condensation_floor: Option<DeciCelsius>,
 }
 
 impl RoomUnit {
@@ -296,6 +298,7 @@ impl RoomUnit {
             clock: None,
             appearance: stored.appearance,
             heard_at: None,
+            condensation_floor: None,
         }
     }
 
@@ -329,6 +332,13 @@ impl RoomUnit {
     /// How the screens look.
     pub fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    /// The lowest temperature the coordinator's condensation guard lets
+    /// the zone reach (`condensation_floor`, §10.5); `None` while its guard
+    /// is off, or until it writes one.
+    pub fn condensation_floor(&self) -> Option<DeciCelsius> {
+        self.condensation_floor
     }
 
     /// A frame addressed to the unit arrived (`serve` did not ignore it):
@@ -564,6 +574,7 @@ impl RoomUnit {
             time_format: self.appearance.time_format.raw(),
             date_format: self.appearance.date_format.raw(),
             accent: self.appearance.accent.raw(),
+            condensation_floor: self.condensation_floor.map_or(na::I16, |f| f.0),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -611,6 +622,8 @@ struct Staged {
     time_format: Option<TimeFormat>,
     date_format: Option<DateFormat>,
     accent: Option<Accent>,
+    /// `condensation_floor`: `Some(None)` clears it.
+    floor: Option<Option<i16>>,
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
 }
@@ -657,6 +670,7 @@ impl RegisterBank for RoomUnit {
                 a if a == ru::TIME_FORMAT.addr => staged.time_format = TimeFormat::from_raw(v),
                 a if a == ru::DATE_FORMAT.addr => staged.date_format = DateFormat::from_raw(v),
                 a if a == ru::ACCENT.addr => staged.accent = Accent::from_raw(v),
+                a if a == ru::CONDENSATION_FLOOR.addr => staged.floor = Some(Some(v as i16).filter(|&f| f != na::I16)),
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v as i16),
                 a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v as i16),
@@ -746,6 +760,10 @@ impl RegisterBank for RoomUnit {
         }
         if changed {
             self.changed();
+        }
+        // The coordinator's own figure, shown and not counted: it wrote it.
+        if let Some(floor) = staged.floor {
+            self.condensation_floor = floor.map(DeciCelsius);
         }
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
@@ -1072,6 +1090,26 @@ mod tests {
         assert_eq!(ru.change_counter(), cc.wrapping_add(2));
         assert!(ru.take_persist_request());
         assert_eq!(RoomUnit::new(CFG, ru.persistent()).appearance(), a, "kept over a restart");
+    }
+
+    #[test]
+    fn the_condensation_floor_is_shown_and_neither_kept_nor_counted() {
+        let mut ru = unit();
+        assert_eq!(read(&mut ru, ru::CONDENSATION_FLOOR.addr, 1).unwrap(), [na::I16 as u16], "none at boot");
+        let cc = ru.change_counter();
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[185]).unwrap();
+        assert_eq!(ru.condensation_floor(), Some(DeciCelsius(185)));
+        assert_eq!(read(&mut ru, ru::CONDENSATION_FLOOR.addr, 1).unwrap(), [185]);
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[(-15_i16) as u16]).unwrap();
+        assert_eq!(ru.condensation_floor(), Some(DeciCelsius(-15)), "dry winter air");
+        assert_eq!(exception(write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[601])), Exception::IllegalDataValue);
+        assert_eq!(ru.condensation_floor(), Some(DeciCelsius(-15)), "a refused write changes nothing");
+        assert_eq!(ru.change_counter(), cc, "the coordinator wrote it, and knows it");
+        assert!(!ru.take_persist_request());
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[185]).unwrap();
+        assert_eq!(RoomUnit::new(CFG, ru.persistent()).condensation_floor(), None, "a reboot clears it");
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[na::I16 as u16]).unwrap();
+        assert_eq!(ru.condensation_floor(), None, "the guard off");
     }
 
     #[test]

@@ -63,9 +63,11 @@ use heatbus_node::room_unit::gesture::{self, Gestures};
 use heatbus_node::room_unit::interaction::{Interaction, Screen};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
+use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::Reg;
 use heatbus_registers::bits::sensor_flags as sensors;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
+use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
 
 use console::Key;
@@ -119,6 +121,10 @@ const SENSORS: u16 = sensors::SHT4X_PRESENT
     | sensors::BMP390_HEALTHY;
 /// The default hold the console's `h` sets, in seconds.
 const HOLD_S: u16 = 2 * 3600;
+/// The condensation guard's floors the console's `w` steps through, as the
+/// coordinator would write them: none, one below the default setpoint (it
+/// shows on ADJUST), one above it (home warns too).
+const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(DeciCelsius(215))];
 
 /// Touch readings, from the touch task.
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
@@ -424,6 +430,11 @@ impl Bench {
                 self.bus_write(ru::TIME_FORMAT, next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw))
             }
             Key::Accent => self.bus_write(ru::ACCENT, next(self.unit.appearance().accent.raw(), Accent::from_raw)),
+            Key::Floor => {
+                let now = self.unit.condensation_floor();
+                let at = FLOORS.iter().position(|&f| f == now).map_or(0, |i| (i + 1) % FLOORS.len());
+                self.bus_write(ru::CONDENSATION_FLOOR, FLOORS[at].map_or(na::I16, |f| f.0) as u16);
+            }
             Key::Coordinator => {
                 self.coordinator = !self.coordinator;
                 info!("the stand-in coordinator {=str} polling", if self.coordinator { "starts" } else { "stops" });

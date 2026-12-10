@@ -21,9 +21,10 @@ use crate::frame::{Frame, Ink, Rect};
 use crate::shape::{self, Point, SUB};
 use crate::text::Text;
 
-/// Room for the most elements a screen draws: home during a hold, with the
-/// coordinator silent, draws 17 (`every_screen_fits_its_scene`).
-pub(crate) const CAPACITY: usize = 20;
+/// Room for the most elements a screen draws: home during a hold, its
+/// setpoint below the condensation guard's floor, draws 20
+/// (`every_screen_fits_its_scene`).
+pub(crate) const CAPACITY: usize = 24;
 
 /// A roll's progress at its end.
 pub(crate) const DONE: u16 = 1_000;

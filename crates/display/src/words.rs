@@ -30,6 +30,12 @@ pub struct Words {
     pub end: &'static str,
     /// TIMER's button, which ends the hold now.
     pub end_now: &'static str,
+    /// Before the floor the condensation guard (§10.5) heats to instead,
+    /// above ADJUST's candidate where it lies below it: "GRZEJE DO 19,5°",
+    /// after a drop.
+    pub heats_to: &'static str,
+    /// Why, under [`Words::heats_to`].
+    pub condensation: &'static str,
     /// The candidate stands at the policy's upper limit (§9.6).
     pub max: &'static str,
     /// The candidate stands at the policy's lower limit.
@@ -72,6 +78,10 @@ pub const POLISH: Words = Words {
     end: "KONIEC",
     // "End [it]": TIMER's button.
     end_now: "ZAKOŃCZ",
+    // "Heats to 19,5°", "condensation risk": a candidate below the
+    // condensation guard's floor.
+    heats_to: "GRZEJE DO",
+    condensation: "RYZYKO KONDENSACJI",
     // "Max.", "min.".
     max: "MAKS",
     min: "MIN",
@@ -100,6 +110,8 @@ pub const ENGLISH: Words = Words {
     then: "THEN",
     end: "END",
     end_now: "END NOW",
+    heats_to: "HEATS TO",
+    condensation: "CONDENSATION RISK",
     max: "MAX",
     min: "MIN",
     minutes: "min",
@@ -139,6 +151,8 @@ mod tests {
                 w.then,
                 w.end,
                 w.end_now,
+                w.heats_to,
+                w.condensation,
                 w.max,
                 w.min,
                 w.minutes,

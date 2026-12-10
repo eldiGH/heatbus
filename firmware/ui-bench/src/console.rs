@@ -5,7 +5,8 @@
 //! the zone's policy as Home Assistant would (where DURATION starts, and
 //! whether ∞ is offered where it starts at a hold), set the clock, the date
 //! and the glass's appearance as the coordinator would (`ui_console.py`
-//! sends the PC's time and date), and silence the bench's stand-in for the
+//! sends the PC's time and date), write the condensation guard's floor as
+//! the coordinator would, and silence the bench's stand-in for the
 //! coordinator, whose polls otherwise keep the link alive.
 //!
 //! | Key          | Meaning |
@@ -27,6 +28,7 @@
 //! | `f`          | the next date format: writes `date_format` |
 //! | `y`          | the next time format (the language's, 24 h, 12 h): writes `time_format` |
 //! | `a`          | the next accent colour: writes `accent` |
+//! | `w`          | the condensation guard's floor: none, 18.5 °C, 21.5 °C: writes `condensation_floor` |
 //! | `c`          | the stand-in coordinator stops polling, or starts again |
 //!
 //! Other bytes are ignored, and so is an `@` or `#` not followed by a valid
@@ -64,6 +66,9 @@ pub enum Key {
     DateFormat,
     TimeFormat,
     Accent,
+    /// The next of the condensation guard's floors the bench offers
+    /// ([`crate::FLOORS`]).
+    Floor,
     /// The stand-in coordinator stops polling, or starts again.
     Coordinator,
 }
@@ -89,6 +94,7 @@ impl Key {
             b'f' => Some(Key::DateFormat),
             b'y' => Some(Key::TimeFormat),
             b'a' => Some(Key::Accent),
+            b'w' => Some(Key::Floor),
             b'c' => Some(Key::Coordinator),
             _ => None,
         }

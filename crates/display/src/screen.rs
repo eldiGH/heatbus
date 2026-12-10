@@ -32,6 +32,14 @@
 //!   it; and the hold button at the bottom, a clock, where a tap is the
 //!   button (`gesture`). At the baseline, which is never held, the button
 //!   is grey and "NA 2h" gone.
+//! - **The condensation guard** (§10.5; owner, 2026-12-10: the coordinator
+//!   decides, the glass says so): its floor, `condensation_floor`, is
+//!   marked across ADJUST's ring. A candidate below it turns ADJUST red
+//!   ([`tint`]), and above the figure, in the place of the rest, "💧 GRZEJE
+//!   DO 19,5°" (heats to) and, dimmer, "RYZYKO KONDENSACJI" (condensation
+//!   risk). A setpoint below it turns home red, with a drop before the
+//!   setpoint and the floor marked on the ring; home has no room for words.
+//!   Nothing shows while the coordinator is silent: its guard is off then.
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
 //!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
 //!   home, when the hold would end and the value that returns then. The
@@ -129,8 +137,17 @@ const END_BUTTON_HALF_HEIGHT_PX: i32 = 22;
 const END_BUTTON_PAD_PX: i32 = 10;
 const END_BUTTON_STROKE_PX: i32 = 3;
 const END_BUTTON: Style = Style { height: 22, weight: 10, ink: Ink::ACCENT };
-/// Between the small clock and the hold's end line, in pixels.
-const CLOCK_GAP_PX: i32 = 11;
+/// Between a small picture and its line ([`Icon`]), in pixels.
+const ICON_GAP_PX: i32 = 11;
+/// The condensation guard's floor on the ring: a line across it, from this
+/// far inside the ring's line to this far outside, and its width; pixels.
+const FLOOR_MARK_IN_PX: i32 = 16;
+const FLOOR_MARK_OUT_PX: i32 = 8;
+const FLOOR_MARK_PX: i32 = 4;
+/// The widest ADJUST's warning below the floor may be, above the figure:
+/// its first line, and its second, lower, where the ring is wider.
+const CAUTION_MAX_PX: i32 = 290;
+const CAUTION_WHY_MAX_PX: i32 = 330;
 
 const _: () = assert!(
     BUTTON_Y - BUTTON_RADIUS_PX - BUTTON_STROKE_PX >= gesture::BUTTON_FROM_Y_PX as i32,
@@ -211,6 +228,12 @@ pub struct View {
     pub appearance: Appearance,
     /// The coordinator has been silent too long (`RoomUnit::link_lost`).
     pub link_lost: bool,
+    /// The lowest temperature the coordinator's condensation guard lets the
+    /// zone reach (`RoomUnit::condensation_floor`, §10.5), where it lies
+    /// above the policy's minimum, so that a setpoint can be below it;
+    /// `None` without one, and while the coordinator is silent: it cannot
+    /// read the air then, and its guard is off.
+    pub floor: Option<DeciCelsius>,
     /// What a press in ADJUST applies, the zone's default: 0 keeps the
     /// value for good, else holds it this many minutes (`override_duration`).
     pub default_hold_min: u16,
@@ -252,6 +275,7 @@ impl View {
             date: unit.local_date(),
             appearance: unit.appearance(),
             link_lost: unit.link_lost(),
+            floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !unit.link_lost()),
             default_hold_min: img.override_duration.div_ceil(60),
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
@@ -266,14 +290,25 @@ impl View {
 }
 
 /// What `view`'s screen shows its accent values in: red on a page whose
-/// reading is far off, else the accent the coordinator chose. A palette
-/// per screen: the reading pages draw nothing else in the accent but the
-/// warning sign of a silent coordinator, which may as well be red.
+/// reading is far off, and on home and ADJUST where the setpoint, or the
+/// candidate, lies below the condensation guard's floor; else the accent
+/// the coordinator chose. A palette per screen: the reading pages draw
+/// nothing else in the accent but the warning sign of a silent
+/// coordinator, which may as well be red, and on home and ADJUST every
+/// accent value belongs to the setpoint the guard overrides.
 pub fn tint(view: &View) -> Tint {
     match view.screen {
         Screen::Display { page } if far_off(view, page) => Tint::Alert,
+        Screen::Display { page: Page::Home } if below_floor(view.setpoint, view).is_some() => Tint::Alert,
+        Screen::Adjust { candidate, .. } if below_floor(candidate, view).is_some() => Tint::Alert,
         _ => Tint::Accent(view.appearance.accent),
     }
+}
+
+/// The condensation guard's floor, where `value` lies below it: the guard
+/// heats to the floor instead.
+fn below_floor(value: DeciCelsius, view: &View) -> Option<DeciCelsius> {
+    view.floor.filter(|&floor| value < floor)
 }
 
 /// Whether `page` is a reading page whose reading is far off.
@@ -461,7 +496,9 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 
 /// DISPLAY's home page, but for the room's temperature (the figure): the
 /// date, or that the coordinator is silent; the room's dot on the ring and
-/// the setpoint's, at `ring`, over it; the setpoint, and a hold's end.
+/// the setpoint's, at `ring`, over it; the setpoint, and a hold's end. A
+/// setpoint below the condensation guard's floor gets a drop before it and
+/// the floor marked on the ring, both red, as the screen is (`tint`).
 fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let mut text = Text::new();
     let a = &view.appearance;
@@ -486,8 +523,19 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     if let Some(at) = ring {
         s.disc(CENTRE.at(RING_RADIUS, at), SETPOINT_DOT_PX * SUB, Ink::ACCENT);
     }
+    let floor = below_floor(view.setpoint, view);
+    if let Some(floor) = floor {
+        floor_mark(s, floor, view);
+    }
     text.degrees(i32::from(view.setpoint.0), words.decimal);
     s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET);
+    if floor.is_some() {
+        // A drop hangs before the setpoint, which stays where it was.
+        let (height, stroke) = (TARGET.height * SUB, TARGET.stroke());
+        let width = Icon::Drop.width(height, stroke);
+        let x = CENTRE.x - font::width(text.as_str(), &TARGET) / 2 - ICON_GAP_PX * SUB - width / 2;
+        Icon::Drop.draw(s, Point { x, y: TARGET_Y * SUB }, height, stroke, TARGET.ink);
+    }
     if view.hold_remaining_min > 0 {
         hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), TARGET_Y + 46, words);
     }
@@ -510,7 +558,7 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
     }
     let mut y = y_px;
     if !text.as_str().is_empty() {
-        clocked(s, text.as_str(), y);
+        iconned(s, Icon::Clock, text.as_str(), y, &HOLD, HOLD_LINE_MAX_PX);
         y += THEN_STEP_PX;
     }
     text.clear();
@@ -521,18 +569,46 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
     s.text(text.as_str(), at_px(233, y), &style);
 }
 
-/// `text` centred on `y_px` with a small clock before it, the hold button's,
-/// as tall as the digits and in their stroke.
-fn clocked(s: &mut Scene, text: &str, y_px: i32) {
-    let gap = CLOCK_GAP_PX * SUB;
-    let room = HOLD_LINE_MAX_PX * SUB - HOLD.height * SUB - HOLD.stroke() - gap;
-    let style = font::fitted(text, &HOLD, room);
-    let (radius, stroke) = (style.height * SUB / 2, style.stroke());
-    let (icon, width) = (2 * radius + stroke, font::width(text, &style));
-    let left = CENTRE.x - (icon + gap + width) / 2;
+/// A small picture before a line, as tall as its capitals and in their
+/// stroke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Icon {
+    /// The hold button's clock, before a hold's end.
+    Clock,
+    /// A drop of water, for the condensation guard.
+    Drop,
+}
+
+impl Icon {
+    /// How wide it is, `height` tall in strokes `stroke` wide.
+    const fn width(self, height: i32, stroke: i32) -> i32 {
+        match self {
+            Icon::Clock => height + stroke,
+            Icon::Drop => height * 2 / 3 + stroke,
+        }
+    }
+
+    /// Draws it `height` tall, centred on `centre`.
+    fn draw(self, s: &mut Scene, centre: Point, height: i32, stroke: i32, ink: Ink) {
+        match self {
+            Icon::Clock => clock(s, centre, height / 2, stroke, ink),
+            Icon::Drop => water_drop(s, centre, height, stroke, ink),
+        }
+    }
+}
+
+/// `text` in `style` after `icon`, the two centred together on `y_px`, and
+/// the text made smaller where both would be wider than `max_px`.
+fn iconned(s: &mut Scene, icon: Icon, text: &str, y_px: i32, style: &Style, max_px: i32) {
+    let gap = ICON_GAP_PX * SUB;
+    let room = max_px * SUB - icon.width(style.height * SUB, style.stroke()) - gap;
+    let style = font::fitted(text, style, room);
+    let (height, stroke) = (style.height * SUB, style.stroke());
+    let (picture, width) = (icon.width(height, stroke), font::width(text, &style));
+    let left = CENTRE.x - (picture + gap + width) / 2;
     let y = y_px * SUB;
-    clock(s, Point { x: left + icon / 2, y }, radius, stroke, style.ink);
-    s.text(text, Point { x: left + icon + gap + width / 2, y }, &style);
+    icon.draw(s, Point { x: left + picture / 2, y }, height, stroke, style.ink);
+    s.text(text, Point { x: left + picture + gap + width / 2, y }, &style);
 }
 
 /// When a hold of `span` started now would end, in minutes since local
@@ -587,35 +663,56 @@ impl Gauge {
     }
 }
 
-/// ADJUST, but for the candidate (the figure): the ring filled to `ring`;
-/// above, the limit, else what a press does: during a hold, when it still
-/// ends (a press keeps its end), or KONIEC where the press ends it; else
-/// the default hold; the hold button below.
+/// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
+/// and the condensation guard's floor marked on it; above, a warning
+/// where the candidate lies below that floor, else the limit, else what a
+/// press does: during a hold, when it still ends (a press keeps its end),
+/// or KONIEC where the press ends it; else the default hold; the hold
+/// button below.
 fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
         ring_fill(s, to);
     }
+    if let Some(floor) = view.floor {
+        floor_mark(s, floor, view);
+    }
     // The baseline is never held: a press there ends any hold, and the
     // hold button does nothing (`interaction`).
     let holds = candidate != view.baseline;
-    match limit {
-        Some(Limit::Max) => s.text(words.max, at_px(233, 118), &LIMIT),
-        Some(Limit::Min) => s.text(words.min, at_px(233, 118), &LIMIT),
-        None if view.hold_remaining_min > 0 && holds => {
+    match (below_floor(candidate, view), limit) {
+        (Some(floor), _) => caution(s, floor, words),
+        (None, Some(Limit::Max)) => s.text(words.max, at_px(233, 118), &LIMIT),
+        (None, Some(Limit::Min)) => s.text(words.min, at_px(233, 118), &LIMIT),
+        (None, None) if view.hold_remaining_min > 0 && holds => {
             hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), 101, words);
         }
-        None if view.hold_remaining_min > 0 => s.text(words.end, at_px(233, 118), &HOLD),
-        None if holds && view.default_hold_min > 0 => {
+        (None, None) if view.hold_remaining_min > 0 => s.text(words.end, at_px(233, 118), &HOLD),
+        (None, None) if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
             text.push(" ");
             text.duration(view.default_hold_min, words);
             s.text(text.as_str(), at_px(233, 118), &HOLD);
         }
-        None => {}
+        (None, None) => {}
     }
     hold_button(s, holds);
+}
+
+/// ADJUST's warning where its candidate lies below the condensation
+/// guard's floor, in the place of what else shows above the figure, as a
+/// hold's end does: "💧 GRZEJE DO 19,5°" (heats to), what the guard does
+/// instead, and under it, dimmer, why: "RYZYKO KONDENSACJI" (condensation
+/// risk); red, as the screen is (`tint`).
+fn caution(s: &mut Scene, floor: DeciCelsius, words: &Words) {
+    let mut text = Text::new();
+    text.push(words.heats_to);
+    text.push(" ");
+    text.degrees(i32::from(floor.0), words.decimal);
+    iconned(s, Icon::Drop, text.as_str(), 101, &WARNING, CAUTION_MAX_PX);
+    let style = font::fitted(words.condensation, &THEN, CAUTION_WHY_MAX_PX * SUB);
+    s.text(words.condensation, at_px(233, 101 + THEN_STEP_PX), &style);
 }
 
 /// DURATION and TIMER, but for the length (the figure): `value` held,
@@ -686,6 +783,26 @@ fn clock(s: &mut Scene, centre: Point, radius: i32, stroke: i32, ink: Ink) {
     s.arc(centre, radius, 0, 360, stroke, ink);
     s.line(centre, centre.at(radius * 3 / 5, 270), stroke, ink);
     s.line(centre, centre.at(radius * 2 / 5, 30), stroke, ink);
+}
+
+/// A drop of water in outline, `height` tall and centred on `centre`: a
+/// round bottom a third of its height in radius, and a point twice that
+/// above the round's centre, whose sides meet the round 60° either side
+/// of its top, where they touch it.
+fn water_drop(s: &mut Scene, centre: Point, height: i32, stroke: i32, ink: Ink) {
+    let radius = height / 3;
+    let round = Point { x: centre.x, y: centre.y + height / 2 - radius };
+    let tip = Point { x: centre.x, y: centre.y - height / 2 };
+    s.arc(round, radius, 330, 570, stroke, ink);
+    s.line(tip, round.at(radius, 210), stroke, ink);
+    s.line(tip, round.at(radius, 330), stroke, ink);
+}
+
+/// The condensation guard's floor on the ring: a short line across it.
+fn floor_mark(s: &mut Scene, floor: DeciCelsius, view: &View) {
+    let at = ring_angle(floor, view);
+    let (inner, outer) = (RING_RADIUS - FLOOR_MARK_IN_PX * SUB, RING_RADIUS + FLOOR_MARK_OUT_PX * SUB);
+    s.line(CENTRE.at(inner, at), CENTRE.at(outer, at), FLOOR_MARK_PX * SUB, Ink::ACCENT);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
@@ -934,6 +1051,78 @@ mod tests {
     }
 
     #[test]
+    fn a_setpoint_below_the_condensation_floor_turns_home_and_adjust_red() {
+        let floor = Some(DeciCelsius(195));
+        let home =
+            |setpoint| View { setpoint: DeciCelsius(setpoint), floor, ..view(Screen::Display { page: Page::Home }) };
+        let adjust =
+            |candidate| View { floor, ..view(Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }) };
+        let accent = Tint::Accent(Accent::Amber);
+        assert_eq!((tint(&home(190)), tint(&adjust(190))), (Tint::Alert, Tint::Alert));
+        assert_eq!((tint(&home(195)), tint(&adjust(195))), (accent, accent), "at the floor, nothing to warn of");
+        assert_eq!(tint(&View { floor: None, ..home(190) }), accent, "no floor, no warning");
+        let held = View { floor, ..view(Screen::Duration { value: DeciCelsius(170), span: None }) };
+        assert_eq!(tint(&held), accent, "DURATION follows ADJUST, which warned");
+        // Something lit at a point, inside the ring's line at the floor
+        // (the mark), and left of home's setpoint (the drop).
+        let lit_at = |v: &View, p: Point| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            f.get(u16::try_from(p.x / SUB).unwrap(), u16::try_from(p.y / SUB).unwrap()) != 0
+        };
+        let mark = |v: &View| lit_at(v, CENTRE.at(RING_RADIUS - 12 * SUB, ring_angle(DeciCelsius(195), v)));
+        let drop = |v: &View| (120..160).any(|x| lit_at(v, at_px(x, TARGET_Y + 8)));
+        assert!(mark(&home(190)) && drop(&home(190)), "home marks a setpoint below the floor");
+        assert!(!mark(&home(200)) && !drop(&home(200)), "and nothing above it");
+        assert!(mark(&adjust(190)) && mark(&adjust(200)), "ADJUST marks the floor either side of it");
+    }
+
+    #[test]
+    fn adjust_warns_below_the_floor_in_place_of_the_rest() {
+        let adjust = |candidate, limit| View {
+            hold_remaining_min: 170,
+            hold_end_min: Some(37),
+            floor: Some(DeciCelsius(195)),
+            ..view(Screen::Adjust { candidate: DeciCelsius(candidate), limit })
+        };
+        // The lines above the figure, inside the ring.
+        let lines = |f: &Frame| -> Vec<u8> {
+            (88..152).flat_map(|y| (92..374).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
+        };
+        let drawn = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            lines(&f)
+        };
+        let (mut s, mut f) = (Scene::new(), Frame::new());
+        let words = words::of(view(Screen::Off).appearance.language);
+        caution(&mut s, DeciCelsius(195), words);
+        s.render(&mut f);
+        let warning = lines(&f);
+        assert!(warning.iter().filter(|&&p| p != 0).count() > 1_000);
+        assert_eq!(drawn(&adjust(190, None)), warning, "the warning, not the hold's end");
+        assert_eq!(drawn(&adjust(50, Some(Limit::Min))), warning, "nor MIN");
+        assert_ne!(drawn(&adjust(200, None)), warning, "above it, the hold's end again");
+    }
+
+    #[test]
+    fn the_floor_shows_above_the_minimum_while_the_coordinator_is_there() {
+        use heatbus_node::room_unit::Config;
+        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let ui = Interaction::new();
+        let min = unit.setpoint().policy().min;
+        unit.heard();
+        assert_eq!(View::of(&ui, &unit).floor, None, "none written");
+        unit.write(ru::CONDENSATION_FLOOR.addr, &[min.0 as u16]).unwrap();
+        assert_eq!(View::of(&ui, &unit).floor, None, "no setpoint can be below it");
+        unit.write(ru::CONDENSATION_FLOOR.addr, &[(min.0 + 5) as u16]).unwrap();
+        assert_eq!(View::of(&ui, &unit).floor, Some(DeciCelsius(min.0 + 5)));
+        unit.advance(heatbus_node::room_unit::LINK_LOST_S);
+        assert!(unit.link_lost());
+        assert_eq!(View::of(&ui, &unit).floor, None, "the coordinator silent, its guard off");
+    }
+
+    #[test]
     fn the_clock_shows_on_every_lit_screen() {
         let top = |v: &View| {
             let mut f = Frame::new();
@@ -1037,6 +1226,7 @@ mod tests {
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
+            floor: None,
             default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -1066,12 +1256,15 @@ mod tests {
     fn every_screen_fits_its_scene() {
         let mut v = view(Screen::Off);
         (v.hold_remaining_min, v.hold_end_min, v.default_hold_min) = (170, Some(5 * 60 + 30), 120);
-        v.link_lost = true;
         let mut all = screens();
         all.push(Screen::Adjust { candidate: DeciCelsius(215), limit: None });
-        for screen in all {
-            let len = scene(&View { screen, ..v }, &Pose::STILL).len();
-            assert!(len < crate::scene::CAPACITY, "{screen:?}: {len} elements, nothing to spare");
+        // The coordinator silent, or there with the setpoint below the
+        // condensation guard's floor (never both: its guard is off then).
+        for (link_lost, floor) in [(true, None), (false, Some(DeciCelsius(240)))] {
+            for screen in all.iter().copied() {
+                let len = scene(&View { screen, link_lost, floor, ..v }, &Pose::STILL).len();
+                assert!(len < crate::scene::CAPACITY, "{screen:?}: {len} elements, nothing to spare");
+            }
         }
     }
 

@@ -190,6 +190,7 @@ mod tests {
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
+            floor: None,
             default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -349,6 +350,12 @@ mod tests {
             View { link_lost: true, clock_min: None, ..home(1_996) },
             home(1_996),
             View { appearance: Appearance { language: Language::English, ..home(1_996).appearance }, ..home(1_996) },
+            // The condensation guard's floor: below it, above it, and gone.
+            View { floor: Some(DeciCelsius(225)), ..home(1_996) },
+            View { floor: Some(DeciCelsius(225)), ..adjusting(220) },
+            View { floor: Some(DeciCelsius(225)), ..adjusting(230) },
+            View { floor: Some(DeciCelsius(225)), ..adjusting(220) },
+            adjusting(220),
             view(Screen::Off),
         ];
         let mut frame = Frame::new();
