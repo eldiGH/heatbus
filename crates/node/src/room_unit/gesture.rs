@@ -5,19 +5,22 @@
 //! - a touch held still for [`LONG_PRESS_MS`] is a long press, reported
 //!   while the finger is still down;
 //! - a drag that starts in the outer band of the glass turns the ring:
-//!   clockwise is warmer, [`DETENTS_PER_TURN`] detents to the turn.
+//!   clockwise is warmer, [`DETENTS_PER_TURN`] detents to the turn;
+//! - a drag that starts inside the band and ends at least [`SWIPE_PX`]
+//!   further left or right, more across than up or down, is a swipe between
+//!   pages: right to left for the next page, as on a phone.
 //!
-//! The drag is a bench stand-in for the ring until the encoder is fitted.
-//! The design rejects touch as the only input (§9.5), so the room unit itself
-//! will turn a real ring. A drag that starts inside the band will be a swipe
-//! between pages; until pages exist it does nothing.
+//! The drag round the edge is a bench stand-in for the ring until the
+//! encoder is fitted. The design rejects touch as the only input (§9.5), so
+//! the room unit itself will turn a real ring, and the glass will only tap,
+//! hold and swipe.
 //!
 //! Contract: the platform reads the touch layer at least every 50 ms while a
 //! finger is down and passes every reading to [`Gestures::sample`], and
 //! `None` once the finger lifts. Points are panel pixels, origin top left.
 //! Time is milliseconds of uptime and never goes back.
 
-use super::interaction::{Input, LONG_PRESS_MS};
+use super::interaction::{Input, LONG_PRESS_MS, Swipe};
 
 /// The panel's side in pixels (§7.1).
 pub const PANEL_PX: u16 = 466;
@@ -27,6 +30,9 @@ pub const RING_FROM_PX: u16 = 150;
 pub const DETENTS_PER_TURN: u16 = 24;
 /// A finger that moves this far from where it landed is dragging.
 pub const SLOP_PX: u16 = 16;
+/// A drag inside the band is a swipe if it ends this far across from where
+/// it landed: about 6 mm on the 1.43" glass.
+pub const SWIPE_PX: u16 = 80;
 
 /// One detent, in microradians: fine enough that 20 ms steps lose nothing
 /// to rounding.
@@ -94,7 +100,11 @@ impl Gestures {
     pub fn sample(&mut self, now_ms: u64, touch: Option<Point>) -> Option<Input> {
         let Some(point) = touch else {
             let lifted = self.contact.take()?;
-            return (lifted.kind == Kind::Still).then_some(Input::Press);
+            return match lifted.kind {
+                Kind::Still => Some(Input::Press),
+                Kind::Swipe => swipe(lifted.start, lifted.last),
+                Kind::Held | Kind::Ring { .. } => None,
+            };
         };
         let Some(contact) = &mut self.contact else {
             self.contact = Some(Contact { since_ms: now_ms, start: point, last: point, kind: Kind::Still });
@@ -130,6 +140,17 @@ fn distance_sq(a: Point, b: Point) -> i64 {
     let dx = i64::from(a.x) - i64::from(b.x);
     let dy = i64::from(a.y) - i64::from(b.y);
     dx * dx + dy * dy
+}
+
+/// The swipe a drag inside the band made from `start` to `end`, if it went
+/// far enough across.
+fn swipe(start: Point, end: Point) -> Option<Input> {
+    let dx = i32::from(end.x) - i32::from(start.x);
+    let dy = i32::from(end.y) - i32::from(start.y);
+    if dx.abs() < i32::from(SWIPE_PX) || dx.abs() <= dy.abs() {
+        return None;
+    }
+    Some(Input::Swipe(if dx < 0 { Swipe::Next } else { Swipe::Previous }))
 }
 
 /// Adds the angle from `from` to `to` around the centre to the ring's
@@ -239,6 +260,38 @@ mod tests {
     fn a_drag_inside_the_band_turns_nothing() {
         let mut g = Gestures::new();
         assert_eq!(drag(&mut g, 0.0, 90.0, 100.0), []);
+    }
+
+    /// A straight drag from `from` to `to` in 10 steps, 20 ms apart, then a lift.
+    fn line(g: &mut Gestures, from: Point, to: Point) -> Vec<Input> {
+        let mut out = Vec::new();
+        for i in 0..=10u16 {
+            let at = |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(i) / 10) as u16;
+            out.extend(g.sample(20 * u64::from(i), Some(p(at(from.x, to.x), at(from.y, to.y)))));
+        }
+        out.extend(g.sample(240, None));
+        out
+    }
+
+    #[test]
+    fn a_swipe_across_the_middle_turns_the_page() {
+        let mut g = Gestures::new();
+        assert_eq!(line(&mut g, p(320, 240), p(150, 260)), [Input::Swipe(Swipe::Next)], "right to left");
+        assert_eq!(line(&mut g, p(150, 220), p(310, 200)), [Input::Swipe(Swipe::Previous)], "left to right");
+    }
+
+    #[test]
+    fn a_short_or_steep_drag_in_the_middle_is_nothing() {
+        let mut g = Gestures::new();
+        assert_eq!(line(&mut g, p(260, 233), p(200, 233)), [], "too short");
+        assert_eq!(line(&mut g, p(233, 120), p(180, 340)), [], "more down than across");
+    }
+
+    #[test]
+    fn a_drag_from_the_edge_is_the_ring_not_a_swipe() {
+        let mut g = Gestures::new();
+        let inputs = line(&mut g, p(440, 233), p(300, 120));
+        assert!(!inputs.is_empty() && inputs.iter().all(|i| matches!(i, Input::Rotate(_))), "{inputs:?}");
     }
 
     #[test]

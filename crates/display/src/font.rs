@@ -1,7 +1,10 @@
 //! A geometric stroke font, drawn with [`crate::shape`] at any size: the
-//! digits, and the few letters the screens need (`h` and `m` for durations,
-//! `MAX` and `MIN` for the policy's limits, §9.6). Each glyph is a handful of
-//! lines and arcs on a grid 100 units tall, `y` down. A font built from
+//! digits, and the letters and signs the screens need: `h` and `m` for
+//! durations, `MAX` and `MIN` for the policy's limits (§9.6), `HOLD`, `END`,
+//! `∞` and `→` for holds, the pages' names and units. Capitals and digits
+//! fill the grid's height; the small letters stand on the baseline at about
+//! half of it, and `p` reaches below. Each glyph is a handful of lines and
+//! arcs on a grid 100 units tall, `y` down. A font built from
 //! strokes needs no font file, so there is no licence to carry and no
 //! bitmap to store.
 //!
@@ -62,11 +65,51 @@ fn glyph(c: char) -> Option<Glyph> {
                 Line(52, 53, 52, 100),
             ],
         ),
+        'p' => (52, &[Line(0, 44, 0, 128), Arc(26, 72, 26, 0, 360)]),
+        'a' => (48, &[Arc(24, 74, 24, 0, 360), Line(48, 50, 48, 100)]),
+        'x' => (44, &[Line(0, 48, 44, 100), Line(44, 48, 0, 100)]),
         'A' => (56, &[Line(0, 100, 28, 0), Line(28, 0, 56, 100), Line(10, 64, 46, 64)]),
+        'C' => (50, &[Line(0, 28, 0, 72), Arc(28, 28, 28, 180, 320), Arc(28, 72, 28, 40, 180)]),
+        'D' => (
+            52,
+            &[
+                Line(0, 0, 0, 100),
+                Line(0, 0, 24, 0),
+                Line(0, 100, 24, 100),
+                Arc(24, 28, 28, 270, 360),
+                Line(52, 28, 52, 72),
+                Arc(24, 72, 28, 0, 90),
+            ],
+        ),
+        'E' => (46, &[Line(46, 0, 0, 0), Line(0, 0, 0, 100), Line(0, 100, 46, 100), Line(0, 50, 38, 50)]),
+        'H' => (52, &[Line(0, 0, 0, 100), Line(52, 0, 52, 100), Line(0, 50, 52, 50)]),
         'I' => (0, &[Line(0, 0, 0, 100)]),
+        'L' => (44, &[Line(0, 0, 0, 100), Line(0, 100, 44, 100)]),
         'M' => (56, &[Line(0, 100, 0, 0), Line(0, 0, 28, 64), Line(28, 64, 56, 0), Line(56, 0, 56, 100)]),
         'N' => (52, &[Line(0, 100, 0, 0), Line(0, 0, 52, 100), Line(52, 100, 52, 0)]),
+        'O' => (56, &[Line(0, 28, 0, 72), Line(56, 28, 56, 72), Arc(28, 28, 28, 180, 360), Arc(28, 72, 28, 0, 180)]),
+        'P' => (50, &[Line(0, 100, 0, 0), Line(0, 0, 24, 0), Arc(24, 26, 26, 270, 450), Line(24, 52, 0, 52)]),
+        'R' => (
+            50,
+            &[
+                Line(0, 100, 0, 0),
+                Line(0, 0, 24, 0),
+                Arc(24, 26, 26, 270, 450),
+                Line(24, 52, 0, 52),
+                Line(24, 52, 50, 100),
+            ],
+        ),
+        'S' => (50, &[Arc(25, 25, 25, 90, 330), Arc(25, 75, 25, 270, 510)]),
+        'T' => (52, &[Line(0, 0, 52, 0), Line(26, 0, 26, 100)]),
+        'U' => (52, &[Line(0, 0, 0, 74), Line(52, 0, 52, 74), Arc(26, 74, 26, 0, 180)]),
+        'V' => (56, &[Line(0, 0, 28, 100), Line(28, 100, 56, 0)]),
         'X' => (56, &[Line(0, 0, 56, 100), Line(56, 0, 0, 100)]),
+        'Y' => (56, &[Line(0, 0, 28, 52), Line(56, 0, 28, 52), Line(28, 52, 28, 100)]),
+        // A subscript 2, for CO₂.
+        '₂' => (34, &[Arc(17, 62, 17, 180, 390), Line(32, 71, 0, 100), Line(0, 100, 34, 100)]),
+        '%' => (60, &[Arc(12, 14, 12, 0, 360), Arc(48, 86, 12, 0, 360), Line(54, 0, 6, 100)]),
+        '→' => (60, &[Line(0, 50, 60, 50), Line(60, 50, 38, 28), Line(60, 50, 38, 72)]),
+        '∞' => (116, &[Arc(29, 50, 29, 0, 360), Arc(87, 50, 29, 0, 360)]),
         _ => return None,
     };
     Some(Glyph { width, strokes })
@@ -159,7 +202,7 @@ mod tests {
 
     #[test]
     fn every_glyph_the_screens_use_exists() {
-        for c in "0123456789.°- hmAIMNX".chars() {
+        for c in "0123456789.°- hmpaxACDEHILMNOPRSTUVXY₂%→∞".chars() {
             assert!(glyph(c).is_some(), "{c}");
         }
         assert!(glyph('?').is_none());

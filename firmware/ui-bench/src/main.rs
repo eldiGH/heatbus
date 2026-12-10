@@ -3,15 +3,19 @@
 //! same code the room unit will run: the register model and the interaction
 //! state machine (`heatbus-node`), the screens (`heatbus-display`).
 //!
-//! Until the EC11 is fitted the knob has two stand-ins: a finger on the
+//! Until the EC11 is fitted the ring has two stand-ins: a finger on the
 //! glass (`heatbus_node::room_unit::gesture`: a drag around the edge turns
-//! the ring, a tap presses, a still touch of 2 s is a long press), and keys
-//! typed into the log's serial port (`console`). No room sensor is fitted
-//! either, so the room temperature is simulated and moved from the console.
-//! There is no bus: what the model would store or report is logged.
+//! the ring, a tap presses, a still touch of 2 s is a long press, a swipe
+//! across the middle turns the page), and keys typed into the log's serial
+//! port (`console`). No sensor is fitted either, so the readings are
+//! simulated, every sensor of the full variant present, and the room
+//! temperature and CO₂ move from the console. There is no bus: what the
+//! model would store or report is logged.
 //!
 //! Each change of what the screen shows is drawn into a 4-bit frame, and only
 //! the rectangle that changed goes to the panel. The log gives both times.
+//! The panel fades in as the screen wakes and out before it goes dark
+//! (`heatbus_display::fade`).
 
 #![no_std]
 #![no_main]
@@ -34,12 +38,15 @@ use static_cell::ConstStaticCell;
 use heatbus_amoled_board::co5300::{Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{panic, usb};
+use heatbus_display::fade::{Aim, Fade};
 use heatbus_display::frame::Frame;
 use heatbus_display::screen::{self, View};
 use heatbus_node::room_unit::gesture::{self, Gestures};
-use heatbus_node::room_unit::interaction::Interaction;
+use heatbus_node::room_unit::interaction::{Interaction, Screen};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
+use heatbus_registers::Reg;
+use heatbus_registers::bits::sensor_flags as sensors;
 use heatbus_registers::room_unit as ru;
 
 use console::Key;
@@ -71,12 +78,23 @@ const CONFIG: Config = Config {
     commands: &[],
 };
 
-/// Brightness, out of 255 (Waveshare's default).
+/// Brightness at full light, out of 255 (Waveshare's default).
 const BRIGHTNESS: u8 = 0xa0;
 /// The model's clock: holds count down in seconds.
 const SECOND: Duration = Duration::from_secs(1);
 /// The simulated room at start, in 0.01 °C.
 const ROOM_START: i16 = 2_100;
+/// The simulated CO₂ at start, in ppm.
+const CO2_START: u16 = 840;
+/// The full variant's sensors (§7.5), all present and healthy.
+const SENSORS: u16 = sensors::SHT4X_PRESENT
+    | sensors::SCD4X_PRESENT
+    | sensors::SGP4X_PRESENT
+    | sensors::BMP390_PRESENT
+    | sensors::SHT4X_HEALTHY
+    | sensors::SCD4X_HEALTHY
+    | sensors::SGP4X_HEALTHY
+    | sensors::BMP390_HEALTHY;
 /// The hold length the console's `h` sets, in seconds.
 const HOLD_S: u16 = 2 * 3600;
 
@@ -133,18 +151,26 @@ async fn main(spawner: Spawner) {
     let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins, cs);
     panel.init(&mut power, &mut reset).await;
     panel.fill(Area::FULL, Rgb565::BLACK).await;
+    panel.set_brightness(0).await;
     panel.display_on().await;
-    panel.set_brightness(BRIGHTNESS).await;
 
     let mut bench = Bench::new();
     let frame = FRAME.take();
+    let mut fade = Fade::new(BRIGHTNESS);
     let mut shown = bench.view();
     show(&mut panel, frame, &shown).await;
-    info!("ready: drag round the edge to turn, tap to press, hold 2 s; or type + - p l [ ] h into this port");
+    info!(
+        "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
+         or type + - p l > < [ ] {{ }} h k into this port"
+    );
 
     let mut next_second = Instant::now() + SECOND;
     loop {
-        let wake = bench.ui.deadline_ms().map_or(next_second, |ms| next_second.min(Instant::from_millis(ms)));
+        let wake = [bench.ui.deadline_ms(), fade.next_ms()]
+            .into_iter()
+            .flatten()
+            .map(Instant::from_millis)
+            .fold(next_second, Instant::min);
         let event = select3(TOUCHES.receive(), KEYS.receive(), Timer::at(wake)).await;
         let now = Instant::now();
         match event {
@@ -160,18 +186,24 @@ async fn main(spawner: Spawner) {
         while let Ok(key) = KEYS.try_receive() {
             bench.key(now, key);
         }
-        bench.ui.tick(now.as_millis(), &mut bench.unit);
         if now >= next_second {
             next_second += SECOND;
             bench.unit.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX));
         }
+        bench.ui.tick(now.as_millis(), &mut bench.unit);
         if bench.unit.take_persist_request() {
             // The bench has no NVM: a restart starts from the spec's defaults.
             info!("would store {}", bench.unit.persistent());
         }
 
+        // A waking screen is drawn first and then fades in; a screen going
+        // dark fades out first, and its last picture stays until it has.
         let view = bench.view();
-        if view != shown {
+        let dark = view.screen == Screen::Off;
+        if dark {
+            fade.aim(Aim::Dark, now.as_millis());
+        }
+        if view != shown && (!dark || fade.is_dark()) {
             if view.screen != shown.screen {
                 info!("screen {}", view.screen);
             }
@@ -181,24 +213,53 @@ async fn main(spawner: Spawner) {
             show(&mut panel, frame, &view).await;
             shown = view;
         }
+        if !dark {
+            fade.aim(Aim::Lit, Instant::now().as_millis());
+        }
+        if let Some(level) = fade.step(Instant::now().as_millis()) {
+            panel.set_brightness(level).await;
+        }
     }
 }
 
 /// The room unit's model, its interaction, and the bench's stand-ins for
-/// the knob and the sensor.
+/// the ring and the sensors.
 struct Bench {
     unit: RoomUnit,
     ui: Interaction,
     gestures: Gestures,
     /// The simulated room, 0.01 °C.
     room: i16,
+    /// The simulated CO₂, ppm.
+    co2: u16,
 }
 
 impl Bench {
     fn new() -> Bench {
-        let mut unit = RoomUnit::new(CONFIG, Persistent::DEFAULT);
-        unit.update_readings(Readings { temp_air: Some(ROOM_START), ..Readings::default() });
-        Bench { unit, ui: Interaction::new(), gestures: Gestures::new(), room: ROOM_START }
+        let mut bench = Bench {
+            unit: RoomUnit::new(CONFIG, Persistent::DEFAULT),
+            ui: Interaction::new(),
+            gestures: Gestures::new(),
+            room: ROOM_START,
+            co2: CO2_START,
+        };
+        bench.unit.set_sensor_flags(SENSORS);
+        bench.measure();
+        bench
+    }
+
+    /// Hands the simulated readings to the model; the ones the console does
+    /// not move are typical of a living room.
+    fn measure(&mut self) {
+        self.unit.update_readings(Readings {
+            temp_air: Some(self.room),
+            humidity: Some(4_520),
+            pressure: Some(101_320),
+            co2: Some(self.co2),
+            voc_index: Some(102),
+            nox_index: Some(1),
+            ..Readings::default()
+        });
     }
 
     fn view(&self) -> View {
@@ -216,19 +277,32 @@ impl Bench {
     fn key(&mut self, now: Instant, key: Key) {
         info!("key: {}", key);
         match key {
-            Key::Knob(input) => self.ui.input(input, now.as_millis(), &mut self.unit),
+            Key::Input(input) => self.ui.input(input, now.as_millis(), &mut self.unit),
             Key::Room(delta) => {
                 self.room = self.room.saturating_add(delta);
-                self.unit.update_readings(Readings { temp_air: Some(self.room), ..Readings::default() });
+                self.measure();
+            }
+            Key::Co2(delta) => {
+                self.co2 = self.co2.saturating_add_signed(delta);
+                self.measure();
             }
             Key::Holds => {
                 let seconds = if self.unit.persistent().policy.override_duration_s == 0 { HOLD_S } else { 0 };
-                // The write Home Assistant would make, through the same model.
-                match self.unit.write(ru::OVERRIDE_DURATION.addr, &[seconds]) {
-                    Ok(()) => info!("override_duration = {=u16} s", seconds),
-                    Err(e) => warn!("override_duration write refused: {}", e),
-                }
+                self.policy(ru::OVERRIDE_DURATION, seconds);
             }
+            Key::Permanent => {
+                let allowed = !self.unit.persistent().policy.override_permanent;
+                self.policy(ru::OVERRIDE_PERMANENT, u16::from(allowed));
+            }
+        }
+    }
+
+    /// Writes `value` to a policy register, as Home Assistant would,
+    /// through the same model.
+    fn policy(&mut self, reg: Reg, value: u16) {
+        match self.unit.write(reg.addr, &[value]) {
+            Ok(()) => info!("{=str} = {=u16}", reg.name, value),
+            Err(e) => warn!("{=str} write refused: {}", reg.name, e),
         }
     }
 }

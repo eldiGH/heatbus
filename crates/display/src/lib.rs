@@ -9,8 +9,11 @@
 //! - [`shape`]: anti-aliased lines, arcs and discs.
 //! - [`font`]: a geometric stroke font.
 //! - [`screen`]: the layouts.
+//! - [`fade`]: the panel's brightness fading in on waking and out before
+//!   dark.
 #![cfg_attr(not(test), no_std)]
 
+pub mod fade;
 pub mod font;
 pub mod frame;
 pub mod screen;

@@ -12,7 +12,7 @@ seconds after the start, and the run ends after --seconds:
 
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
-The keys are listed in firmware/ui-bench/src/console.rs: + - p l [ ] h.
+The keys are listed in firmware/ui-bench/src/console.rs: + - p l > < [ ] { } h k.
 """
 
 import argparse

@@ -12,7 +12,7 @@ use clap::Parser;
 use heatbus_control::setpoint::Limit;
 use heatbus_display::frame::{Frame, SIZE};
 use heatbus_display::screen::{self, View};
-use heatbus_node::room_unit::interaction::Screen;
+use heatbus_node::room_unit::interaction::{Page, Screen, Span};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 
 /// Draws every screen of the room unit to a PNG file.
@@ -30,30 +30,54 @@ fn main() -> Result<()> {
     let args = Args::parse();
     fs::create_dir_all(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
     let base = View {
-        screen: Screen::Display,
+        screen: Screen::Display { page: Page::Home },
         temp_air: Some(CentiCelsius(2_143)),
         setpoint: DeciCelsius(215),
+        baseline: DeciCelsius(215),
         hold_remaining_min: 0,
+        holds: false,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
+        sensors: 0x0F0F,
+        humidity: Some(4_520),
+        co2: Some(840),
+        voc: Some(102),
+        nox: Some(1),
+        pressure: Some(101_320),
     };
     let child = View { min: DeciCelsius(180), max: DeciCelsius(220), ..base };
+    let held =
+        View { setpoint: DeciCelsius(230), baseline: DeciCelsius(200), hold_remaining_min: 170, holds: true, ..base };
+    let page = |page| View { screen: Screen::Display { page }, ..base };
+    let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(225), span }, ..held };
+    let timer = |span| View { screen: Screen::Timer { span }, ..held };
     let views = [
-        ("1-off", View { screen: Screen::Off, ..base }),
-        ("2-display", base),
-        ("3-display-hold", View { setpoint: DeciCelsius(230), hold_remaining_min: 170, ..base }),
-        ("4-display-no-sensor", View { temp_air: None, ..base }),
-        ("5-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
+        ("01-off", View { screen: Screen::Off, ..base }),
+        ("02-home", base),
+        ("03-home-hold", held),
+        ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
+        ("05-humidity", page(Page::Humidity)),
+        ("06-co2", page(Page::Co2)),
+        ("07-air", page(Page::Air)),
+        ("08-pressure", page(Page::Pressure)),
+        ("09-co2-stale", View { co2: Some(1_650), ..page(Page::Co2) }),
+        ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
+        ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..held }),
         (
-            "6-adjust-max",
+            "12-adjust-max",
             View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
         ),
         (
-            "7-adjust-min",
+            "13-adjust-min",
             View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
         ),
-        ("8-duration", View { screen: Screen::Duration { value: DeciCelsius(225), duration_s: 9_000 }, ..base }),
-        ("9-duration-30m", View { screen: Screen::Duration { value: DeciCelsius(225), duration_s: 1_800 }, ..base }),
+        ("14-duration", duration(Span::For(9_000))),
+        ("15-duration-30m", duration(Span::For(1_800))),
+        ("16-duration-always", duration(Span::Always)),
+        ("17-timer", timer(None)),
+        ("18-timer-turned", timer(Some(Span::For(3_600)))),
+        ("19-timer-end", timer(Some(Span::End))),
+        ("20-timer-always", timer(Some(Span::Always))),
     ];
     let mut frame = Frame::new();
     for (name, view) in views {

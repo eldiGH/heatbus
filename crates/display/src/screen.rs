@@ -1,24 +1,32 @@
 //! What each state of the interaction (§9.5) puts on the round panel.
 //!
-//! - **DISPLAY:** the room's temperature large in white, the effective
-//!   setpoint below it in amber, and a hold's time left under that (§9.6,
-//!   "2h50"). A ring of the policy's range runs round the edge, with an
-//!   amber dot at the setpoint.
-//! - **ADJUST:** the candidate large in amber, the ring filled up to it, and
-//!   `MAX` or `MIN` when it stands at a limit (§9.6).
-//! - **DURATION:** the value being held, small, and the hold's length large,
-//!   with the ring filled up to it out of 12 h.
+//! - **DISPLAY, home:** the room's temperature large in white, the effective
+//!   setpoint below it in amber, and during a hold its time left and the
+//!   value that returns after it (§9.6, "2h50 → 20.0°"). A ring of the
+//!   policy's range runs round the edge, with an amber dot at the setpoint.
+//! - **DISPLAY, the other pages:** a reading large in white under its name,
+//!   its unit below, and the ring as its gauge: a brighter band where the
+//!   reading is comfortable, a white dot at the value.
+//! - Dots in the ring's gap at the bottom show which page is up, where
+//!   there is more than one.
+//! - **ADJUST:** the candidate large in amber, the ring filled up to it,
+//!   `HOLD` above it when confirming will start a hold, and `MAX` or `MIN`
+//!   when it stands at a limit (§9.6).
+//! - **DURATION and TIMER:** the value held, small; the hold's length or
+//!   time left large, or `END`, or `∞` for good; and below, the value that
+//!   returns when the hold ends. The ring is filled up to the length out of
+//!   12 h.
 //! - **IDLE:** nothing.
 //!
 //! White is what is measured; amber is what can be set, or has not been
 //! confirmed yet. A proposal: the design names the two colours (§7.1) but
-//! not what each is for.
+//! not what each is for. So are the gauges' scales and comfortable bands.
 
 use core::fmt::Write;
 
 use heatbus_control::setpoint::Limit;
 use heatbus_node::room_unit::RoomUnit;
-use heatbus_node::room_unit::interaction::{Interaction, Screen};
+use heatbus_node::room_unit::interaction::{DURATIONS_S, Interaction, Page, Screen, Span};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::na;
 
@@ -32,8 +40,8 @@ const CENTRE: Point = Point { x: SIZE as i32 * SUB / 2, y: SIZE as i32 * SUB / 2
 const RING_RADIUS: i32 = 213 * SUB;
 const RING_FROM: i32 = 135;
 const RING_SWEEP: i32 = 270;
-/// The longest hold DURATION offers, for the ring's scale.
-const LONGEST_HOLD_S: i32 = 12 * 3600;
+/// The longest hold the ring's ladder offers, for the ring's scale.
+const LONGEST_HOLD_S: i32 = DURATIONS_S[DURATIONS_S.len() - 1] as i32;
 
 const ROOM: Style = Style { height: 112, weight: 7, ink: Ink::WHITE };
 const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::AMBER };
@@ -42,6 +50,25 @@ const CANDIDATE: Style = Style { height: 116, weight: 7, ink: Ink::AMBER };
 const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::AMBER };
 const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::AMBER };
 const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::AMBER };
+const NAME: Style = Style { height: 24, weight: 10, ink: Ink::white(4) };
+const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
+
+/// A reading's scale on the ring, in the units the page shows: its ends,
+/// and the band where the reading is comfortable.
+struct Gauge {
+    from: i32,
+    to: i32,
+    band: Option<(i32, i32)>,
+}
+
+/// 0–100 %RH, comfortable at 40–60 %.
+const HUMIDITY: Gauge = Gauge { from: 0, to: 100, band: Some((40, 60)) };
+/// 400–2000 ppm, fresh up to 1000 ppm.
+const CO2: Gauge = Gauge { from: 400, to: 2_000, band: Some((400, 1_000)) };
+/// The VOC index, 0–500; 100 is the room's average, so up to 150 is calm.
+const VOC: Gauge = Gauge { from: 0, to: 500, band: Some((0, 150)) };
+/// 960–1060 hPa; no band, the weather decides.
+const PRESSURE: Gauge = Gauge { from: 960, to: 1_060, band: None };
 
 /// Everything a screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,25 +79,50 @@ pub struct View {
     pub temp_air: Option<CentiCelsius>,
     /// The effective setpoint.
     pub setpoint: DeciCelsius,
+    /// The baseline: what returns when a hold ends.
+    pub baseline: DeciCelsius,
     /// A hold's time left in whole minutes, rounded up as the screen shows
     /// it, so a view changes once a minute during a hold; 0 without one.
     pub hold_remaining_min: u16,
+    /// Whether confirming a new value starts a hold (`override_duration` >
+    /// 0), rather than changing the baseline.
+    pub holds: bool,
     /// The policy's range, the ring's scale.
     pub min: DeciCelsius,
     pub max: DeciCelsius,
+    /// `sensor_flags`: which pages there are.
+    pub sensors: u16,
+    /// Relative humidity in 0.01 %; `None` without a value.
+    pub humidity: Option<u16>,
+    /// CO₂ in ppm.
+    pub co2: Option<u16>,
+    /// The VOC and NOx indices, 0–500.
+    pub voc: Option<u16>,
+    pub nox: Option<u16>,
+    /// Barometric pressure in Pa.
+    pub pressure: Option<u32>,
 }
 
 impl View {
     /// What the room unit and its state machine show now.
     pub fn of(ui: &Interaction, unit: &RoomUnit) -> View {
         let img = unit.image();
+        let some = |v: u16| (v != na::U16).then_some(v);
         View {
             screen: ui.screen(),
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
             setpoint: DeciCelsius(img.setpoint_effective),
+            baseline: DeciCelsius(img.setpoint_baseline),
             hold_remaining_min: img.override_remaining.div_ceil(60),
+            holds: img.override_duration != 0,
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
+            sensors: img.sensor_flags,
+            humidity: some(img.humidity),
+            co2: some(img.co2),
+            voc: some(img.voc_index),
+            nox: some(img.nox_index),
+            pressure: (img.pressure != na::U32).then_some(img.pressure),
         }
     }
 }
@@ -80,27 +132,44 @@ pub fn draw(frame: &mut Frame, view: &View) {
     let mut text = Text::new();
     match view.screen {
         Screen::Off => {}
-        Screen::Display => {
-            ring_track(frame);
-            let at = ring_angle(view.setpoint, view);
-            shape::disc(frame, CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::AMBER);
-            match view.temp_air {
-                Some(t) => text.degrees(tenths(t)),
-                None => text.push("--"),
+        Screen::Display { page } => {
+            match page {
+                Page::Home => home(frame, view),
+                Page::Humidity => {
+                    let percent = view.humidity.map(|h| i32::from(h).saturating_add(50) / 100);
+                    match percent {
+                        Some(p) => _ = write!(text, "{p}%"),
+                        None => text.push("--"),
+                    }
+                    reading(frame, "HUMIDITY", &text, "", &HUMIDITY, percent);
+                }
+                Page::Co2 => {
+                    let ppm = view.co2.map(i32::from);
+                    text.number(ppm);
+                    reading(frame, "CO₂", &text, "ppm", &CO2, ppm);
+                }
+                Page::Air => {
+                    let voc = view.voc.map(i32::from);
+                    text.number(voc);
+                    let mut nox = Text::new();
+                    nox.push("NOx ");
+                    nox.number(view.nox.map(i32::from));
+                    reading(frame, "VOC", &text, nox.as_str(), &VOC, voc);
+                }
+                Page::Pressure => {
+                    let hpa = view.pressure.map(|pa| i32::try_from(pa.saturating_add(50) / 100).unwrap_or(i32::MAX));
+                    text.number(hpa);
+                    reading(frame, "PRESSURE", &text, "hPa", &PRESSURE, hpa);
+                }
             }
-            font::draw_centred(frame, text.as_str(), at_px(233, 200), &ROOM);
-            text.clear();
-            text.degrees(i32::from(view.setpoint.0));
-            font::draw_centred(frame, text.as_str(), at_px(233, 318), &TARGET);
-            if view.hold_remaining_min > 0 {
-                text.clear();
-                text.duration(view.hold_remaining_min);
-                font::draw_centred(frame, text.as_str(), at_px(233, 376), &HOLD);
-            }
+            page_dots(frame, page, view.sensors);
         }
         Screen::Adjust { candidate, limit } => {
             ring_track(frame);
             ring_fill(frame, ring_angle(candidate, view));
+            if view.holds {
+                font::draw_centred(frame, "HOLD", at_px(233, 118), &HOLD);
+            }
             text.degrees(i32::from(candidate.0));
             font::draw_centred(frame, text.as_str(), at_px(233, 222), &CANDIDATE);
             if let Some(limit) = limit {
@@ -111,15 +180,105 @@ pub fn draw(frame: &mut Frame, view: &View) {
                 font::draw_centred(frame, word, at_px(233, 345), &LIMIT);
             }
         }
-        Screen::Duration { value, duration_s } => {
-            ring_track(frame);
-            let share = i32::from(duration_s).min(LONGEST_HOLD_S);
-            ring_fill(frame, RING_FROM + RING_SWEEP * share / LONGEST_HOLD_S);
-            text.degrees(i32::from(value.0));
-            font::draw_centred(frame, text.as_str(), at_px(233, 118), &HELD_VALUE);
-            text.clear();
-            text.duration(duration_s.div_ceil(60));
-            font::draw_centred(frame, text.as_str(), at_px(233, 250), &LENGTH);
+        Screen::Duration { value, span } => hold(frame, value, span, view),
+        Screen::Timer { span } => {
+            let left = Span::For(view.hold_remaining_min.saturating_mul(60));
+            hold(frame, view.setpoint, span.unwrap_or(left), view);
+        }
+    }
+}
+
+/// DISPLAY's home page.
+fn home(frame: &mut Frame, view: &View) {
+    let mut text = Text::new();
+    ring_track(frame);
+    let at = ring_angle(view.setpoint, view);
+    shape::disc(frame, CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::AMBER);
+    match view.temp_air {
+        Some(t) => text.degrees(tenths(t)),
+        None => text.push("--"),
+    }
+    font::draw_centred(frame, text.as_str(), at_px(233, 200), &ROOM);
+    text.clear();
+    text.degrees(i32::from(view.setpoint.0));
+    font::draw_centred(frame, text.as_str(), at_px(233, 318), &TARGET);
+    if view.hold_remaining_min > 0 {
+        text.clear();
+        text.duration(view.hold_remaining_min);
+        text.push(" → ");
+        text.degrees(i32::from(view.baseline.0));
+        font::draw_centred(frame, text.as_str(), at_px(233, 376), &HOLD);
+    }
+}
+
+/// A reading's page: `name` small above, `value` large, `unit` below, and
+/// the ring as `gauge` with a dot at `at`, in the gauge's units.
+fn reading(frame: &mut Frame, name: &str, value: &Text, unit: &str, gauge: &Gauge, at: Option<i32>) {
+    ring_track(frame);
+    if let Some((from, to)) = gauge.band {
+        shape::arc(frame, CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), 7 * SUB, Ink::white(6));
+    }
+    if let Some(v) = at {
+        shape::disc(frame, CENTRE.at(RING_RADIUS, gauge.angle(v)), 9 * SUB, Ink::WHITE);
+    }
+    font::draw_centred(frame, name, at_px(233, 112), &NAME);
+    font::draw_centred(frame, value.as_str(), at_px(233, 215), &ROOM);
+    font::draw_centred(frame, unit, at_px(233, 318), &UNIT);
+}
+
+impl Gauge {
+    /// Where `v` falls on the ring, in degrees.
+    fn angle(&self, v: i32) -> i32 {
+        RING_FROM + RING_SWEEP * (v.clamp(self.from, self.to) - self.from) / (self.to - self.from)
+    }
+}
+
+/// DURATION and TIMER: `value` held, small; `span` large; what returns when
+/// the hold ends below; and the ring filled up to `span` out of 12 h.
+fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, view: &View) {
+    let mut text = Text::new();
+    ring_track(frame);
+    let share = match span {
+        Span::End => None,
+        Span::For(seconds) => Some(i32::from(seconds).min(LONGEST_HOLD_S)),
+        Span::Always => Some(LONGEST_HOLD_S),
+    };
+    if let Some(share) = share {
+        ring_fill(frame, RING_FROM + RING_SWEEP * share / LONGEST_HOLD_S);
+    }
+    text.degrees(i32::from(value.0));
+    font::draw_centred(frame, text.as_str(), at_px(233, 118), &HELD_VALUE);
+    text.clear();
+    match span {
+        Span::End => text.push("END"),
+        Span::For(seconds) => text.duration(seconds.div_ceil(60)),
+        Span::Always => text.push("∞"),
+    }
+    font::draw_centred(frame, text.as_str(), at_px(233, 250), &LENGTH);
+    if span != Span::Always {
+        text.clear();
+        text.push("→ ");
+        text.degrees(i32::from(view.baseline.0));
+        font::draw_centred(frame, text.as_str(), at_px(233, 350), &HOLD);
+    }
+}
+
+/// One dot per page shown in the ring's gap at the bottom, the current one
+/// brighter; nothing where home is the only page.
+fn page_dots(frame: &mut Frame, current: Page, sensors: u16) {
+    const SPACING: i32 = 22;
+    let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
+    let count = shown().count() as i32;
+    if count < 2 {
+        return;
+    }
+    let left = 233 - SPACING * (count - 1) / 2;
+    for (i, page) in shown().enumerate() {
+        let centre = at_px(left + SPACING * i as i32, 424);
+        if page == current {
+            shape::disc(frame, centre, 6 * SUB, Ink::WHITE);
+        } else {
+            shape::disc(frame, centre, 4 * SUB, Ink::white(3));
         }
     }
 }
@@ -155,13 +314,13 @@ fn tenths(t: CentiCelsius) -> i32 {
 
 /// A short line of text on the stack.
 struct Text {
-    buf: [u8; 16],
+    buf: [u8; 24],
     len: usize,
 }
 
 impl Text {
     const fn new() -> Text {
-        Text { buf: [0; 16], len: 0 }
+        Text { buf: [0; 24], len: 0 }
     }
 
     fn clear(&mut self) {
@@ -182,6 +341,14 @@ impl Text {
         let sign = if tenths < 0 { "-" } else { "" };
         let a = tenths.unsigned_abs();
         let _ = write!(self, "{sign}{}.{}°", a / 10, a % 10);
+    }
+
+    /// A whole number, or "--" without one.
+    fn number(&mut self, n: Option<i32>) {
+        let _ = match n {
+            Some(n) => write!(self, "{n}"),
+            None => self.write_str("--"),
+        };
     }
 
     /// A length of time in minutes as "30m", "2h", "2h30".
@@ -243,10 +410,31 @@ mod tests {
             screen,
             temp_air: Some(CentiCelsius(2_143)),
             setpoint: DeciCelsius(215),
+            baseline: DeciCelsius(200),
             hold_remaining_min: 0,
+            holds: false,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
+            sensors: 0x0F0F,
+            humidity: Some(4_520),
+            co2: Some(840),
+            voc: Some(102),
+            nox: Some(1),
+            pressure: Some(101_320),
         }
+    }
+
+    /// Every screen, with a long hold running.
+    fn screens() -> Vec<Screen> {
+        let mut all: Vec<Screen> = Page::ALL.into_iter().map(|page| Screen::Display { page }).collect();
+        all.extend([
+            Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) },
+            Screen::Duration { value: DeciCelsius(300), span: Span::For(43_200) },
+            Screen::Duration { value: DeciCelsius(300), span: Span::Always },
+            Screen::Timer { span: None },
+            Screen::Timer { span: Some(Span::End) },
+        ]);
+        all
     }
 
     fn lit(f: &Frame) -> usize {
@@ -258,11 +446,7 @@ mod tests {
         let mut f = Frame::new();
         draw(&mut f, &view(Screen::Off));
         assert_eq!(lit(&f), 0);
-        for screen in [
-            Screen::Display,
-            Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) },
-            Screen::Duration { value: DeciCelsius(220), duration_s: 9_000 },
-        ] {
+        for screen in screens() {
             let mut f = Frame::new();
             draw(&mut f, &view(screen));
             assert!(lit(&f) > 1_000, "{screen:?}");
@@ -270,8 +454,51 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_its_reading_still_draws() {
+        let mut v = view(Screen::Off);
+        (v.temp_air, v.humidity, v.co2, v.voc, v.nox, v.pressure) = (None, None, None, None, None, None);
+        for page in Page::ALL {
+            let mut f = Frame::new();
+            v.screen = Screen::Display { page };
+            draw(&mut f, &v);
+            assert!(lit(&f) > 1_000, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn the_dots_count_the_fitted_sensors_pages() {
+        let dots = |sensors: u16| {
+            let mut f = Frame::new();
+            page_dots(&mut f, Page::Home, sensors);
+            // Count the dots along their row.
+            let mut count = 0;
+            let mut inside = false;
+            for x in 0..SIZE {
+                let lit = f.get(x, 424) != 0;
+                count += usize::from(lit && !inside);
+                inside = lit;
+            }
+            count
+        };
+        assert_eq!(dots(0x0F0F), 5);
+        assert_eq!(dots(0x0909), 3, "the reduced variant: home, humidity, pressure");
+        assert_eq!(dots(0), 0, "home alone needs no dots");
+    }
+
+    #[test]
+    fn the_gauges_span_their_scales() {
+        for g in [&HUMIDITY, &CO2, &VOC, &PRESSURE] {
+            assert_eq!(g.angle(g.from - 1), RING_FROM);
+            assert_eq!(g.angle(g.to + 1), RING_FROM + RING_SWEEP);
+            if let Some((a, z)) = g.band {
+                assert!(g.from <= a && a < z && z <= g.to);
+            }
+        }
+    }
+
+    #[test]
     fn the_ring_spans_the_policy() {
-        let v = view(Screen::Display);
+        let v = view(Screen::Display { page: Page::Home });
         assert_eq!(ring_angle(v.min, &v), RING_FROM);
         assert_eq!(ring_angle(v.max, &v), RING_FROM + RING_SWEEP);
         assert_eq!(ring_angle(DeciCelsius(175), &v), RING_FROM + RING_SWEEP / 2);
@@ -280,15 +507,14 @@ mod tests {
 
     #[test]
     fn everything_stays_on_the_round_panel() {
-        for screen in [
-            Screen::Display,
-            Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) },
-            Screen::Duration { value: DeciCelsius(300), duration_s: 43_200 },
-        ] {
+        for screen in screens() {
             let mut f = Frame::new();
             let mut v = view(screen);
             v.temp_air = Some(CentiCelsius(-1_999));
             v.hold_remaining_min = 720;
+            v.holds = true;
+            v.baseline = DeciCelsius(-50);
+            v.pressure = Some(108_000);
             draw(&mut f, &v);
             let r = f32::from(SIZE) / 2.0;
             for y in 0..SIZE {

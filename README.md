@@ -43,7 +43,7 @@ crates/
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       and its knob-and-screen state machine; the coordinator's poller for a room-unit port
-  display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts
+  display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages, the fade
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
@@ -81,7 +81,7 @@ Both workspaces stay warning-free under `cargo clippy` and formatted with `cargo
 cargo run -p heatbus-screens -- --out screens
 ```
 
-It draws every state of the knob-and-screen interaction to a PNG file in `screens/`, exactly as the firmware draws it on the round panel.
+It draws every state and page of the ring-and-screen interaction to a PNG file in `screens/`, exactly as the firmware draws it on the round panel.
 
 ### Talk to a simulated room unit
 
