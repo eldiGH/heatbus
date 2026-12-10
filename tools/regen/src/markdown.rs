@@ -14,10 +14,10 @@ fn scaled(raw: i64, decimals: u8) -> String {
     if decimals == 0 {
         return raw.to_string();
     }
-    let scale = 10i64.pow(u32::from(decimals));
+    let scale = 10u64.pow(u32::from(decimals));
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
-    format!("{sign}{}.{:0w$}", abs / scale as u64, abs % scale as u64, w = decimals as usize)
+    format!("{sign}{}.{:0w$}", abs / scale, abs % scale, w = usize::from(decimals))
 }
 
 fn unit_of(r: &RegSpec) -> String {

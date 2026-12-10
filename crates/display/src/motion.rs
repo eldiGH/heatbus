@@ -121,7 +121,7 @@ impl Motion {
     }
 
     /// A new screen: it shows at once.
-    fn jump(&mut self, next: Moving) {
+    const fn jump(&mut self, next: Moving) {
         *self = Motion { target: next, glide: None, roll: None };
     }
 
@@ -162,7 +162,9 @@ pub(crate) fn eased(now_ms: u64, start_ms: u64, length_ms: u64) -> u16 {
     let done = u64::from(DONE);
     let t = (now_ms.saturating_sub(start_ms) * done / length_ms).min(done);
     let left = done - t;
-    (done - left * left * left / (done * done)) as u16
+    #[expect(clippy::cast_possible_truncation, reason = "at most DONE")]
+    let eased = (done - left * left * left / (done * done)) as u16;
+    eased
 }
 
 #[cfg(test)]

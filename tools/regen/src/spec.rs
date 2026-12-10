@@ -97,14 +97,14 @@ pub enum TypeSpec {
 }
 
 impl TypeSpec {
-    pub fn words(self) -> u16 {
+    pub const fn words(self) -> u16 {
         match self {
             TypeSpec::U16 | TypeSpec::I16 => 1,
             TypeSpec::U32 | TypeSpec::I32 => 2,
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             TypeSpec::U16 => "u16",
             TypeSpec::I16 => "i16",
@@ -113,7 +113,7 @@ impl TypeSpec {
         }
     }
 
-    pub fn variant(self) -> &'static str {
+    pub const fn variant(self) -> &'static str {
         match self {
             TypeSpec::U16 => "U16",
             TypeSpec::I16 => "I16",
@@ -134,7 +134,7 @@ impl TypeSpec {
 
     /// The "not available" sentinel of the type (wire convention): the
     /// most negative value of a signed type, all ones for an unsigned one.
-    pub fn na(self) -> u64 {
+    pub const fn na(self) -> u64 {
         match self {
             TypeSpec::U16 => 0xFFFF,
             TypeSpec::I16 => 0x8000,
@@ -153,7 +153,7 @@ pub enum AccessSpec {
 }
 
 impl AccessSpec {
-    pub fn variant(self) -> &'static str {
+    pub const fn variant(self) -> &'static str {
         match self {
             AccessSpec::R => "Read",
             AccessSpec::Rw => "ReadWrite",
@@ -161,7 +161,7 @@ impl AccessSpec {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             AccessSpec::R => "R",
             AccessSpec::Rw => "R/W",
@@ -409,108 +409,123 @@ impl Spec {
                 err.push(format!("{at}: added in a later minor, so its default must be 0, as the gap reads"));
             }
 
-            let (lo, hi) = r.ty.bounds();
-            if let Some(d) = r.default
-                && (d < lo || d > hi)
-            {
-                err.push(format!("{at}: default {d} does not fit {}", r.ty.name()));
-            }
-            if let Some([a, z]) = r.range {
-                if a > z || a < lo || z > hi {
-                    err.push(format!("{at}: range [{a}, {z}] is empty or does not fit {}", r.ty.name()));
-                }
-                if let Some(d) = r.default
-                    && (d < a || d > z)
-                {
-                    err.push(format!("{at}: default {d} is outside range [{a}, {z}]"));
-                }
-                if r.access == AccessSpec::R {
-                    err.push(format!("{at}: range on a read-only register means nothing"));
-                }
-            }
-            if let Some(na) = r.na
-                && na != r.ty.na()
-            {
-                err.push(format!("{at}: na must be {:#x}, the {} sentinel, not {na:#x}", r.ty.na(), r.ty.name()));
-            }
-
-            if r.enum_.is_some() && r.bitfield.is_some() {
-                err.push(format!("{at}: both enum and bitfield"));
-            }
-            if r.version && (r.enum_.is_some() || r.bitfield.is_some() || r.ty != TypeSpec::U16 || r.decimals != 0) {
-                err.push(format!("{at}: a version is a plain u16"));
-            }
-            if (r.enum_.is_some() || r.bitfield.is_some()) && r.ty != TypeSpec::U16 {
-                err.push(format!("{at}: enums and bitfields must be u16"));
-            }
-            if let Some(e) = &r.enum_ {
-                match self.enum_by_name(e) {
-                    None => err.push(format!("{at}: unknown enum `{e}`")),
-                    Some(def) => {
-                        if let Some(d) = r.default
-                            && !def.values.iter().any(|v| i64::from(v.value) == d)
-                        {
-                            err.push(format!("{at}: default {d} is not a value of `{e}`"));
-                        }
-                    }
-                }
-            }
-            if let Some(bf) = &r.bitfield
-                && self.bitfield_by_name(bf).is_none()
-            {
-                err.push(format!("{at}: unknown bitfield `{bf}`"));
-            }
-
+            self.validate_values(r, &at, err);
             if let Some(target) = &r.alias_of {
-                match by_name.get(target.as_str()) {
-                    None => err.push(format!("{at}: alias of unknown register `{target}`")),
-                    Some(t) => {
-                        if t.alias_of.is_some() {
-                            err.push(format!("{at}: alias of an alias"));
-                        }
-                        if t.ty != r.ty {
-                            err.push(format!("{at}: type differs from `{target}`"));
-                        }
-                        if t.access == AccessSpec::W {
-                            err.push(format!("{at}: alias of a write-only register"));
-                        }
-                        if t.unit != r.unit || t.decimals != r.decimals || t.na != r.na {
-                            err.push(format!("{at}: unit, decimals and na must match `{target}`"));
-                        }
-                        if t.enum_ != r.enum_ || t.bitfield != r.bitfield {
-                            err.push(format!("{at}: enum and bitfield must match `{target}`"));
-                        }
-                    }
-                }
-                if r.access != AccessSpec::R {
-                    err.push(format!("{at}: an alias must be read-only"));
-                }
-                if r.nvm || r.default.is_some() || r.range.is_some() {
-                    err.push(format!("{at}: an alias has no nvm, default or range of its own"));
-                }
+                validate_alias(r, target, &at, &by_name, err);
             }
         }
 
-        let mut range_names = HashSet::new();
-        let mut prev: Option<&RangeSpec> = None;
-        for rg in &block.ranges {
-            let at = format!("block `{b}`, range `{}`", rg.name);
-            if !is_snake(&rg.name) {
-                err.push(format!("{at}: name must be snake_case"));
-            }
-            if !range_names.insert(&rg.name) {
-                err.push(format!("{at}: name used twice"));
-            }
-            if rg.first > rg.last || u32::from(rg.first) < u32::from(block.base) || u32::from(rg.last) >= end {
-                err.push(format!("{at}: empty or outside the block"));
-            }
-            if let Some(p) = prev
-                && rg.first <= p.last
-            {
-                err.push(format!("{at}: overlaps range `{}`", p.name));
-            }
-            prev = Some(rg);
+        validate_ranges(block, end, err);
+    }
+
+    /// A register's type, range, default, sentinel, enum and bitfield.
+    fn validate_values(&self, r: &RegSpec, at: &str, err: &mut Vec<String>) {
+        let (lo, hi) = r.ty.bounds();
+        if let Some(d) = r.default
+            && (d < lo || d > hi)
+        {
+            err.push(format!("{at}: default {d} does not fit {}", r.ty.name()));
         }
+        if let Some([a, z]) = r.range {
+            if a > z || a < lo || z > hi {
+                err.push(format!("{at}: range [{a}, {z}] is empty or does not fit {}", r.ty.name()));
+            }
+            if let Some(d) = r.default
+                && (d < a || d > z)
+            {
+                err.push(format!("{at}: default {d} is outside range [{a}, {z}]"));
+            }
+            if r.access == AccessSpec::R {
+                err.push(format!("{at}: range on a read-only register means nothing"));
+            }
+        }
+        if let Some(na) = r.na
+            && na != r.ty.na()
+        {
+            err.push(format!("{at}: na must be {:#x}, the {} sentinel, not {na:#x}", r.ty.na(), r.ty.name()));
+        }
+
+        if r.enum_.is_some() && r.bitfield.is_some() {
+            err.push(format!("{at}: both enum and bitfield"));
+        }
+        if r.version && (r.enum_.is_some() || r.bitfield.is_some() || r.ty != TypeSpec::U16 || r.decimals != 0) {
+            err.push(format!("{at}: a version is a plain u16"));
+        }
+        if (r.enum_.is_some() || r.bitfield.is_some()) && r.ty != TypeSpec::U16 {
+            err.push(format!("{at}: enums and bitfields must be u16"));
+        }
+        if let Some(e) = &r.enum_ {
+            match self.enum_by_name(e) {
+                None => err.push(format!("{at}: unknown enum `{e}`")),
+                Some(def) => {
+                    if let Some(d) = r.default
+                        && !def.values.iter().any(|v| i64::from(v.value) == d)
+                    {
+                        err.push(format!("{at}: default {d} is not a value of `{e}`"));
+                    }
+                }
+            }
+        }
+        if let Some(bf) = &r.bitfield
+            && self.bitfield_by_name(bf).is_none()
+        {
+            err.push(format!("{at}: unknown bitfield `{bf}`"));
+        }
+    }
+}
+
+/// An alias: read-only, and like its target in everything it shows.
+fn validate_alias(r: &RegSpec, target: &str, at: &str, by_name: &HashMap<&str, &RegSpec>, err: &mut Vec<String>) {
+    match by_name.get(target) {
+        None => err.push(format!("{at}: alias of unknown register `{target}`")),
+        Some(t) => {
+            if t.alias_of.is_some() {
+                err.push(format!("{at}: alias of an alias"));
+            }
+            if t.ty != r.ty {
+                err.push(format!("{at}: type differs from `{target}`"));
+            }
+            if t.access == AccessSpec::W {
+                err.push(format!("{at}: alias of a write-only register"));
+            }
+            if t.unit != r.unit || t.decimals != r.decimals || t.na != r.na {
+                err.push(format!("{at}: unit, decimals and na must match `{target}`"));
+            }
+            if t.enum_ != r.enum_ || t.bitfield != r.bitfield {
+                err.push(format!("{at}: enum and bitfield must match `{target}`"));
+            }
+        }
+    }
+    if r.access != AccessSpec::R {
+        err.push(format!("{at}: an alias must be read-only"));
+    }
+    if r.nvm || r.default.is_some() || r.range.is_some() {
+        err.push(format!("{at}: an alias has no nvm, default or range of its own"));
+    }
+}
+
+/// A block's ranges: named once each, inside the block, in order and apart.
+fn validate_ranges(block: &BlockSpec, end: u32, err: &mut Vec<String>) {
+    let b = &block.name;
+    let mut range_names = HashSet::new();
+    let mut prev: Option<&RangeSpec> = None;
+    for rg in &block.ranges {
+        let at = format!("block `{b}`, range `{}`", rg.name);
+        if !is_snake(&rg.name) {
+            err.push(format!("{at}: name must be snake_case"));
+        }
+        if !range_names.insert(&rg.name) {
+            err.push(format!("{at}: name used twice"));
+        }
+        if rg.first > rg.last || u32::from(rg.first) < u32::from(block.base) || u32::from(rg.last) >= end {
+            err.push(format!("{at}: empty or outside the block"));
+        }
+        if let Some(p) = prev
+            && rg.first <= p.last
+        {
+            err.push(format!("{at}: overlaps range `{}`", p.name));
+        }
+        prev = Some(rg);
     }
 }
 

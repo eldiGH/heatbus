@@ -70,14 +70,12 @@ pub fn write_single(unit: u8, addr: u16, value: u16, out: &mut [u8; MAX_ADU]) ->
 /// Request to write `values` from `start`. `None` if there are 0 or more
 /// than 123 values.
 pub fn write_multiple(unit: u8, start: u16, values: &[u16], out: &mut [u8; MAX_ADU]) -> Option<usize> {
-    if values.is_empty() || values.len() > usize::from(MAX_WRITE) {
-        return None;
-    }
+    let count = u8::try_from(values.len()).ok().filter(|&n| n > 0 && u16::from(n) <= MAX_WRITE)?;
     out[1] = function::WRITE_MULTIPLE;
     out[2..4].copy_from_slice(&start.to_be_bytes());
-    // At most MAX_WRITE values, so neither count is truncated.
-    out[4..6].copy_from_slice(&(values.len() as u16).to_be_bytes());
-    out[6] = (2 * values.len()) as u8;
+    out[4..6].copy_from_slice(&u16::from(count).to_be_bytes());
+    // At most 2 × MAX_WRITE = 246 bytes.
+    out[6] = 2 * count;
     for (i, v) in values.iter().enumerate() {
         out[7 + 2 * i..9 + 2 * i].copy_from_slice(&v.to_be_bytes());
     }
@@ -97,7 +95,7 @@ fn check_header(adu: &Adu<'_>, unit: u8, fc: u8) -> Result<(), MasterError> {
 }
 
 /// The registers of a response to [`read_holding`] of `count` registers.
-pub fn read_response<'a>(adu: Adu<'a>, unit: u8, count: u16) -> Result<Words<'a>, MasterError> {
+pub fn read_response(adu: Adu<'_>, unit: u8, count: u16) -> Result<Words<'_>, MasterError> {
     check_header(&adu, unit, function::READ_HOLDING)?;
     let bytes = 2 * usize::from(count);
     match adu.pdu {

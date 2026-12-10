@@ -1,0 +1,6 @@
+# Both workspaces: clippy reads the nearest clippy.toml above each crate.
+# Tests may unwrap and expect (CLAUDE.md, "Panics, conversions, unsafe").
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+# Sensor and gas names that are not code.
+doc-valid-idents = ["NOx", "SCD4x", ".."]

@@ -44,7 +44,7 @@ impl Frame {
         Self { bytes: [0; FRAME_MAX], len: 0, overflow: false }
     }
 
-    fn clear(&mut self) {
+    const fn clear(&mut self) {
         self.len = 0;
         self.overflow = false;
     }
@@ -109,15 +109,13 @@ struct Logger;
 
 // SAFETY: `acquire` enters a critical section that `release` leaves, so one
 // context at a time encodes a frame; `TAKEN` catches a nested `acquire`.
-#[allow(unsafe_code, reason = "defmt's logger interface is an unsafe trait")]
+#[expect(unsafe_code, reason = "defmt's logger interface is an unsafe trait")]
 unsafe impl defmt::Logger for Logger {
     fn acquire() {
         // SAFETY: defmt calls `release` once after every `acquire`, and
         // `release` hands this state back to `critical_section::release`.
         let restore = unsafe { critical_section::acquire() };
-        if TAKEN.swap(true, Ordering::Relaxed) {
-            core::panic!("defmt logger acquired twice");
-        }
+        assert!(!TAKEN.swap(true, Ordering::Relaxed), "defmt logger acquired twice");
         // SAFETY: inside the critical section entered above.
         let cs = unsafe { CriticalSection::new() };
         let mut state = STATE.borrow_ref_mut(cs);

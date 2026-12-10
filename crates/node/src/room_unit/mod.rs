@@ -169,7 +169,7 @@ pub struct Persistent {
 /// The spec's default of an enum register, as the enum.
 macro_rules! enum_default {
     ($reg:expr, $enum:ident) => {
-        match $enum::from_raw(default_of($reg) as u16) {
+        match $enum::from_raw(default_u16($reg)) {
             Some(v) => v,
             None => panic!("the spec's default is not a value of the register's enum"),
         }
@@ -183,16 +183,32 @@ const fn default_of(r: heatbus_registers::Reg) -> i32 {
     }
 }
 
+/// The spec's default of an `i16` register.
+#[expect(clippy::cast_possible_truncation, reason = "the generator checks that a default fits its type")]
+const fn default_i16(r: heatbus_registers::Reg) -> i16 {
+    default_of(r) as i16
+}
+
+/// The spec's default of a `u16` register.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the generator checks that a default fits its type"
+)]
+const fn default_u16(r: heatbus_registers::Reg) -> u16 {
+    default_of(r) as u16
+}
+
 impl Persistent {
     /// First boot, or NVM lost: the spec's defaults (§12.3).
     pub const DEFAULT: Persistent = Persistent {
         policy: Policy {
-            min: DeciCelsius(default_of(ru::SETPOINT_MIN) as i16),
-            max: DeciCelsius(default_of(ru::SETPOINT_MAX) as i16),
-            override_duration_s: default_of(ru::OVERRIDE_DURATION) as u16,
+            min: DeciCelsius(default_i16(ru::SETPOINT_MIN)),
+            max: DeciCelsius(default_i16(ru::SETPOINT_MAX)),
+            override_duration_s: default_u16(ru::OVERRIDE_DURATION),
             override_permanent: default_of(ru::OVERRIDE_PERMANENT) != 0,
         },
-        baseline: DeciCelsius(default_of(ru::SETPOINT_BASELINE) as i16),
+        baseline: DeciCelsius(default_i16(ru::SETPOINT_BASELINE)),
         cal: Calibration { temp: 0, rh: 0, co2: 0, pressure: 0 },
         appearance: Appearance {
             language: enum_default!(ru::LANGUAGE, Language),
@@ -243,13 +259,14 @@ pub struct Config {
     pub commands: &'static [Command],
 }
 
-/// The calibrated values that last moved `change_counter`.
+/// Calibrated values of the deadband-tracked measurements, in their
+/// registers' types and never their sentinels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Reported {
-    temp_air: Option<i32>,
-    humidity: Option<i32>,
-    co2: Option<i32>,
-    pressure: Option<i32>,
+    temp_air: Option<i16>,
+    humidity: Option<u16>,
+    co2: Option<u16>,
+    pressure: Option<u32>,
 }
 
 /// One room unit: its register block as the bus sees it, and its
@@ -286,7 +303,7 @@ impl RoomUnit {
     /// policy falls back to the default policy.
     pub fn new(cfg: Config, stored: Persistent) -> RoomUnit {
         let policy = if stored.policy.validate().is_ok() { stored.policy } else { Persistent::DEFAULT.policy };
-        let mode = Mode::from_raw(default_of(ru::MODE) as u16).unwrap_or(Mode::Heat);
+        let mode = Mode::from_raw(default_u16(ru::MODE)).unwrap_or(Mode::Heat);
         RoomUnit {
             cfg,
             uptime_s: 0,
@@ -478,7 +495,7 @@ impl RoomUnit {
 
     /// Present / healthy per sensor. A present sensor that is not healthy
     /// raises `sensor_fault`.
-    pub fn set_sensor_flags(&mut self, flags: u16) {
+    pub const fn set_sensor_flags(&mut self, flags: u16) {
         if flags != self.sensor_flags {
             self.sensor_flags = flags;
             self.changed();
@@ -489,7 +506,7 @@ impl RoomUnit {
     }
 
     /// Raise or clear a condition. A rising edge counts as an error event.
-    pub fn set_condition(&mut self, c: Condition, active: bool) {
+    pub const fn set_condition(&mut self, c: Condition, active: bool) {
         let was = self.error_flags & c.bit() != 0;
         if active && !was {
             self.error_flags |= c.bit();
@@ -501,59 +518,51 @@ impl RoomUnit {
     }
 
     /// A malformed frame arrived: count it and hold `bus_errors` for a minute.
-    pub fn bus_error(&mut self) {
+    pub const fn bus_error(&mut self) {
         self.error_flags |= error_flags::BUS_ERRORS;
         self.last_bus_error_at = Some(self.uptime_s);
         self.record_error(ErrorCode::BusFrame);
     }
 
-    fn record_error(&mut self, code: ErrorCode) {
+    const fn record_error(&mut self, code: ErrorCode) {
         self.error_count = self.error_count.saturating_add(1);
         self.last_error_code = code;
         self.last_error_at = Some(self.uptime_s);
         self.changed();
     }
 
-    /// Calibrated value of each deadband-tracked measurement.
+    /// Calibrated value of each deadband-tracked measurement, saturated
+    /// one short of the sentinel; humidity at most 100 %.
     fn calibrated(&self) -> Reported {
-        let r = &self.raw;
+        let (r, cal) = (&self.raw, &self.cal);
         Reported {
-            temp_air: r.temp_air.map(|v| i32::from(v) + i32::from(self.cal.temp)),
-            humidity: r.humidity.map(|v| (i32::from(v) + i32::from(self.cal.rh)).clamp(0, 10_000)),
-            co2: r.co2.map(|v| (i32::from(v) + i32::from(self.cal.co2)).clamp(0, i32::from(na::U16) - 1)),
-            pressure: r
-                .pressure
-                .map(|v| (i64::from(v) + i64::from(self.cal.pressure)).clamp(0, i64::from(i32::MAX)) as i32),
+            temp_air: r.temp_air.map(|v| v.saturating_add(cal.temp).max(na::I16 + 1)),
+            humidity: r.humidity.map(|v| v.saturating_add_signed(cal.rh).min(10_000)),
+            co2: r.co2.map(|v| v.saturating_add_signed(cal.co2).min(na::U16 - 1)),
+            pressure: r.pressure.map(|v| v.saturating_add_signed(i32::from(cal.pressure)).min(na::U32 - 1)),
         }
     }
 
     fn check_deadbands(&mut self) {
+        /// Take `now` where it moved by `band` from what was reported, or
+        /// appeared or went.
+        fn track<T: Copy + Into<i64>>(reported: &mut Option<T>, now: Option<T>, band: i32) {
+            let moved = match (now, *reported) {
+                (Some(n), Some(o)) => (n.into() - o.into()).abs() >= i64::from(band),
+                (n, o) => n.is_some() != o.is_some(),
+            };
+            if moved {
+                *reported = now;
+            }
+        }
         let now = self.calibrated();
-        let old = self.reported;
-        let moved = |new: Option<i32>, old: Option<i32>, band: i32| match (new, old) {
-            (Some(n), Some(o)) => (n - o).abs() >= band,
-            (n, o) => n.is_some() != o.is_some(),
-        };
-        let mut next = old;
-        let mut any = false;
-        if moved(now.temp_air, old.temp_air, deadband::TEMP_AIR) {
-            next.temp_air = now.temp_air;
-            any = true;
-        }
-        if moved(now.humidity, old.humidity, deadband::HUMIDITY) {
-            next.humidity = now.humidity;
-            any = true;
-        }
-        if moved(now.co2, old.co2, deadband::CO2) {
-            next.co2 = now.co2;
-            any = true;
-        }
-        if moved(now.pressure, old.pressure, deadband::PRESSURE) {
-            next.pressure = now.pressure;
-            any = true;
-        }
-        self.reported = next;
-        if any {
+        let before = self.reported;
+        let r = &mut self.reported;
+        track(&mut r.temp_air, now.temp_air, deadband::TEMP_AIR);
+        track(&mut r.humidity, now.humidity, deadband::HUMIDITY);
+        track(&mut r.co2, now.co2, deadband::CO2);
+        track(&mut r.pressure, now.pressure, deadband::PRESSURE);
+        if self.reported != before {
             self.changed();
         }
     }
@@ -565,7 +574,7 @@ impl RoomUnit {
         let sp = &self.setpoint;
         let p = sp.policy();
         let last_error_age = match self.last_error_at {
-            Some(t) => self.uptime_s.saturating_sub(t).min(u32::from(na::U16) - 1) as u16,
+            Some(t) => u16::try_from(self.uptime_s.saturating_sub(t)).unwrap_or(u16::MAX).min(na::U16 - 1),
             None => na::U16,
         };
         ru::Image {
@@ -582,7 +591,7 @@ impl RoomUnit {
             override_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
             override_permanent: u16::from(p.override_permanent),
-            local_time: self.local_time_s().map_or(na::U16, |s| (s / 60) as u16),
+            local_time: self.local_time_s().and_then(|s| u16::try_from(s / 60).ok()).unwrap_or(na::U16),
             local_date: self.local_date().unwrap_or(na::U16),
             language: self.appearance.language.raw(),
             clock_show: self.appearance.clock_show.raw(),
@@ -593,11 +602,10 @@ impl RoomUnit {
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
-            // A value never reads as the sentinel: it is clamped one short.
-            temp_air: c.temp_air.map_or(na::I16, |v| v.clamp(i32::from(na::I16) + 1, i32::from(i16::MAX)) as i16),
-            humidity: c.humidity.map_or(na::U16, |v| v as u16),
-            pressure: c.pressure.map_or(na::U32, |v| v as u32),
-            co2: c.co2.map_or(na::U16, |v| v as u16),
+            temp_air: c.temp_air.unwrap_or(na::I16),
+            humidity: c.humidity.unwrap_or(na::U16),
+            pressure: c.pressure.unwrap_or(na::U32),
+            co2: c.co2.unwrap_or(na::U16),
             voc_index: r.voc_index.unwrap_or(na::U16),
             nox_index: r.nox_index.unwrap_or(na::U16),
             illuminance: r.illuminance.map_or(na::U16, |v| v.min(na::U16 - 1)),
@@ -619,6 +627,10 @@ impl RoomUnit {
 
 /// The values of one write request, by register, before they are applied.
 #[derive(Default)]
+#[expect(
+    clippy::option_option,
+    reason = "outer: whether the request writes the register; inner: a value, or the sentinel that clears it"
+)]
 struct Staged {
     min: Option<i16>,
     max: Option<i16>,
@@ -646,17 +658,25 @@ struct Staged {
 impl RegisterBank for RoomUnit {
     fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
         let image = self.image();
-        for (i, w) in out.iter_mut().enumerate() {
-            *w = image.word(start.wrapping_add(i as u16)).ok_or(Exception::IllegalDataAddress)?;
+        for (i, w) in (0..).zip(out) {
+            *w = image.word(start.wrapping_add(i)).ok_or(Exception::IllegalDataAddress)?;
         }
         Ok(())
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        // 1. Every address writable, every value valid; nothing changes yet.
+        let staged = self.stage(start, values)?;
+        self.apply(&staged)
+    }
+}
+
+impl RoomUnit {
+    /// Step 1 of a write: every address writable, every value valid;
+    /// nothing changes yet.
+    fn stage(&self, start: u16, values: &[u16]) -> Result<Staged, Exception> {
         let mut staged = Staged::default();
-        for (i, &v) in values.iter().enumerate() {
-            let addr = start.checked_add(i as u16).ok_or(Exception::IllegalDataAddress)?;
+        for (i, &v) in (0..).zip(values) {
+            let addr = start.checked_add(i).ok_or(Exception::IllegalDataAddress)?;
             let reg = ru::BLOCK.at(addr).filter(|r| r.access.writable()).ok_or(Exception::IllegalDataAddress)?;
             if reg.words() != 1 {
                 return Err(Exception::IllegalDataAddress);
@@ -670,10 +690,10 @@ impl RegisterBank for RoomUnit {
                 return Err(Exception::IllegalDataValue);
             }
             match addr {
-                a if a == ru::SETPOINT_MIN.addr => staged.min = Some(v as i16),
-                a if a == ru::SETPOINT_MAX.addr => staged.max = Some(v as i16),
-                a if a == ru::SETPOINT_BASELINE.addr => staged.baseline = Some(v as i16),
-                a if a == ru::SETPOINT_OVERRIDE.addr => staged.hold = Some(v as i16),
+                a if a == ru::SETPOINT_MIN.addr => staged.min = Some(v.cast_signed()),
+                a if a == ru::SETPOINT_MAX.addr => staged.max = Some(v.cast_signed()),
+                a if a == ru::SETPOINT_BASELINE.addr => staged.baseline = Some(v.cast_signed()),
+                a if a == ru::SETPOINT_OVERRIDE.addr => staged.hold = Some(v.cast_signed()),
                 a if a == ru::OVERRIDE_REMAINING.addr => staged.remaining = Some(v),
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
                 a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
@@ -685,12 +705,14 @@ impl RegisterBank for RoomUnit {
                 a if a == ru::TIME_FORMAT.addr => staged.time_format = TimeFormat::from_raw(v),
                 a if a == ru::DATE_FORMAT.addr => staged.date_format = DateFormat::from_raw(v),
                 a if a == ru::ACCENT.addr => staged.accent = Accent::from_raw(v),
-                a if a == ru::CONDENSATION_FLOOR.addr => staged.floor = Some(Some(v as i16).filter(|&f| f != na::I16)),
+                a if a == ru::CONDENSATION_FLOOR.addr => {
+                    staged.floor = Some(Some(v.cast_signed()).filter(|&f| f != na::I16));
+                }
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
-                a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v as i16),
-                a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v as i16),
-                a if a == ru::CAL_CO2_OFFSET.addr => staged.cal[2] = Some(v as i16),
-                a if a == ru::CAL_PRESSURE_OFFSET.addr => staged.cal[3] = Some(v as i16),
+                a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v.cast_signed()),
+                a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v.cast_signed()),
+                a if a == ru::CAL_CO2_OFFSET.addr => staged.cal[2] = Some(v.cast_signed()),
+                a if a == ru::CAL_PRESSURE_OFFSET.addr => staged.cal[3] = Some(v.cast_signed()),
                 a if a == ru::CMD.addr => {
                     let cmd = Command::from_raw(v).ok_or(Exception::IllegalDataValue)?;
                     if !self.cfg.commands.contains(&cmd) {
@@ -708,7 +730,12 @@ impl RegisterBank for RoomUnit {
         if let (None, Some(Some(_)), None) = (staged.clock, staged.date, self.clock) {
             return Err(Exception::IllegalDataValue);
         }
+        Ok(staged)
+    }
 
+    /// Steps 2 and 3 of a write: the staged values checked against each
+    /// other, then committed and counted. Nothing changes on an error.
+    fn apply(&mut self, staged: &Staged) -> Result<(), Exception> {
         // 2. Policy first, so setpoints in the same request clamp against it.
         let before = self.setpoint;
         let mut sp = self.setpoint;
@@ -736,11 +763,10 @@ impl RegisterBank for RoomUnit {
         }
 
         // 3. Commit and count what changed.
-        let mut changed = false;
-        if sp.policy() != before.policy() {
+        let mut changed = sp.policy() != before.policy();
+        if changed {
             self.policy_version = self.policy_version.wrapping_add(1);
             self.persist = true;
-            changed = true;
         }
         let state = |s: &Setpoint| (s.baseline(), s.hold(), s.remaining_s());
         if state(&sp) != state(&before) {
@@ -843,7 +869,7 @@ mod tests {
         let mut req = [0u8; MAX_ADU];
         let n = master::write_multiple(1, start, values, &mut req).unwrap();
         let reply = bus(ru, &req[..n]);
-        master::write_multiple_response(reply_adu(&reply), 1, start, values.len() as u16)
+        master::write_multiple_response(reply_adu(&reply), 1, start, u16::try_from(values.len()).unwrap())
     }
 
     fn exception(r: Result<impl core::fmt::Debug, master::MasterError>) -> Exception {
@@ -864,8 +890,8 @@ mod tests {
 
     fn image_of(words: &[u16]) -> ru::Image {
         let mut img = ru::Image::default();
-        for (i, &w) in words.iter().enumerate() {
-            img.set_word(i as u16, w);
+        for (i, &w) in (0..).zip(words) {
+            img.set_word(i, w);
         }
         img
     }
@@ -1110,12 +1136,12 @@ mod tests {
     #[test]
     fn the_condensation_floor_is_shown_and_neither_kept_nor_counted() {
         let mut ru = unit();
-        assert_eq!(read(&mut ru, ru::CONDENSATION_FLOOR.addr, 1).unwrap(), [na::I16 as u16], "none at boot");
+        assert_eq!(read(&mut ru, ru::CONDENSATION_FLOOR.addr, 1).unwrap(), [na::I16.cast_unsigned()], "none at boot");
         let cc = ru.change_counter();
         write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[185]).unwrap();
         assert_eq!(ru.condensation_floor(), Some(DeciCelsius(185)));
         assert_eq!(read(&mut ru, ru::CONDENSATION_FLOOR.addr, 1).unwrap(), [185]);
-        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[(-15_i16) as u16]).unwrap();
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[(-15_i16).cast_unsigned()]).unwrap();
         assert_eq!(ru.condensation_floor(), Some(DeciCelsius(-15)), "dry winter air");
         assert_eq!(exception(write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[601])), Exception::IllegalDataValue);
         assert_eq!(ru.condensation_floor(), Some(DeciCelsius(-15)), "a refused write changes nothing");
@@ -1123,7 +1149,7 @@ mod tests {
         assert!(!ru.take_persist_request());
         write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[185]).unwrap();
         assert_eq!(RoomUnit::new(CFG, ru.persistent()).condensation_floor(), None, "a reboot clears it");
-        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[na::I16 as u16]).unwrap();
+        write(&mut ru, ru::CONDENSATION_FLOOR.addr, &[na::I16.cast_unsigned()]).unwrap();
         assert_eq!(ru.condensation_floor(), None, "the guard off");
     }
 
@@ -1159,7 +1185,14 @@ mod tests {
         let img = ru.image();
         assert_eq!(
             hot,
-            [img.change_counter, img.setpoint_effective as u16, 2137, 4550, img.error_flags, img.override_remaining]
+            [
+                img.change_counter,
+                img.setpoint_effective.cast_unsigned(),
+                2137,
+                4550,
+                img.error_flags,
+                img.override_remaining
+            ]
         );
     }
 
@@ -1178,7 +1211,7 @@ mod tests {
         ru.update_readings(at(2010));
         assert_eq!(ru.change_counter(), cc + 2);
 
-        write(&mut ru, ru::CAL_TEMP_OFFSET.addr, &[(-50i16) as u16]).unwrap();
+        write(&mut ru, ru::CAL_TEMP_OFFSET.addr, &[(-50i16).cast_unsigned()]).unwrap();
         assert_eq!(ru.image().temp_air, 1960);
         assert!(ru.take_persist_request());
         assert_eq!(ru.persistent().cal.temp, -50);

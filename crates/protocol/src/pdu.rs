@@ -220,6 +220,7 @@ impl<'a> Request<'a> {
         match *self {
             Request::ReadHolding { start, count } => (start, count),
             Request::WriteSingle { addr, .. } => (addr, 1),
+            #[expect(clippy::cast_possible_truncation, reason = "a request's values fit one frame, at most MAX_WRITE")]
             Request::WriteMultiple { start, values } => (start, values.len() as u16),
         }
     }

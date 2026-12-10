@@ -39,6 +39,8 @@ pub struct Point {
 
 impl Point {
     /// The point `radius` from `self` at `degrees`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation, reason = "each step is at most `radius`")]
     pub fn at(self, radius: i32, degrees: i32) -> Point {
         let (cos, sin) = direction(degrees);
         Point { x: self.x + (i64::from(radius) * cos / Q14) as i32, y: self.y + (i64::from(radius) * sin / Q14) as i32 }
@@ -47,8 +49,8 @@ impl Point {
 
 /// (cos, sin) of `degrees`, scaled by 2¹⁴.
 fn direction(degrees: i32) -> (i64, i64) {
-    let d = degrees.rem_euclid(360);
-    let sin = |d: i32| -> i64 {
+    let d = degrees.rem_euclid(360).unsigned_abs();
+    let sin = |d: u32| -> i64 {
         let s = match d {
             0..=90 => SIN_Q14[d as usize],
             91..=180 => SIN_Q14[(180 - d) as usize],
@@ -78,8 +80,9 @@ fn coverage(dist_sq: i64, half: i64) -> u8 {
 /// the edge.
 fn coverage_at(d: i64, half: i64) -> u8 {
     let (outer, _) = edges(half);
-    // Within 0..=COVERED.
-    (outer - d).clamp(0, i64::from(COVERED)) as u8
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=COVERED")]
+    let coverage = (outer - d).clamp(0, i64::from(COVERED)) as u8;
+    coverage
 }
 
 /// The distances from a spine, for a stroke `half` subpixels each side of
@@ -105,8 +108,9 @@ fn span(from: i64, to: i64) -> Range<u16> {
     let size = i64::from(SIZE);
     let lo = from.div_euclid(i64::from(SUB)).clamp(0, size);
     let hi = (to.div_euclid(i64::from(SUB)) + 1).clamp(lo, size);
-    // Both within 0..=SIZE.
-    lo as u16..hi as u16
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "both clamped to 0..=SIZE")]
+    let span = lo as u16..hi as u16;
+    span
 }
 
 /// The centre of pixel `n`, in subpixels.

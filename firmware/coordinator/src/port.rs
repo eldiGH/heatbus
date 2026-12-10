@@ -83,7 +83,7 @@ impl Port {
     }
 
     /// Characters the line dropped for a bad stop bit, since start.
-    pub fn framing_errors(&self) -> u32 {
+    pub const fn framing_errors(&self) -> u32 {
         self.line.framing_errors()
     }
 }

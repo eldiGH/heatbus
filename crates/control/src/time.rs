@@ -7,36 +7,46 @@ pub const MINUTES_PER_DAY: u16 = 1440;
 /// Minutes in a week.
 pub const MINUTES_PER_WEEK: u32 = 7 * MINUTES_PER_DAY as u32;
 const SECONDS_PER_DAY: i64 = 86_400;
+/// Day numbers are kept within this many days of 1970 (5 million years), so
+/// that no clock, however wrong, overflows the calendar maths.
+const DAY_LIMIT: i64 = 2_000_000_000;
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
 /// `days_from_civil`). `month` 1–12, `day` 1–31.
 pub const fn days_from_civil(year: i32, month: u32, day: u32) -> i32 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u32;
+    let yoe = (y - era * 400).cast_unsigned();
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i32 - 719_468
+    era * 146_097 + doe.cast_signed() - 719_468
 }
 
 /// Inverse of [`days_from_civil`]: `(year, month, day)`.
 pub const fn civil_from_days(days: i32) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u32;
+    let doe = (z - era * 146_097).cast_unsigned();
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe as i32 + era * 400 + if month <= 2 { 1 } else { 0 };
+    let year = yoe.cast_signed() + era * 400 + if month <= 2 { 1 } else { 0 };
     (year, month, day)
 }
 
 /// 0 = Monday … 6 = Sunday. 1970-01-01 was a Thursday.
+#[expect(clippy::cast_possible_truncation, reason = "rem_euclid(7) is 0 to 6")]
 pub const fn weekday(days: i32) -> u8 {
     (days + 3).rem_euclid(7) as u8
+}
+
+/// The day number of Unix second `s`, within [`DAY_LIMIT`].
+#[expect(clippy::cast_possible_truncation, reason = "clamped to DAY_LIMIT, inside i32")]
+fn day_of(s: i64) -> i32 {
+    s.div_euclid(SECONDS_PER_DAY).clamp(-DAY_LIMIT, DAY_LIMIT) as i32
 }
 
 /// Day number of the last Sunday of `month` in `year`.
@@ -78,7 +88,7 @@ impl TimeZone {
         match self.dst {
             Dst::None => false,
             Dst::Eu => {
-                let (year, _, _) = civil_from_days(utc_s.div_euclid(SECONDS_PER_DAY) as i32);
+                let (year, _, _) = civil_from_days(day_of(utc_s));
                 let start = i64::from(last_sunday(year, 3)) * SECONDS_PER_DAY + 3600;
                 let end = i64::from(last_sunday(year, 10)) * SECONDS_PER_DAY + 3600;
                 (start..end).contains(&utc_s)
@@ -93,10 +103,10 @@ impl TimeZone {
 
     /// Local weekday and minute of day at `utc_s` (Unix seconds).
     pub fn local(&self, utc_s: i64) -> LocalTime {
-        let local_s = utc_s + i64::from(self.offset_min(utc_s)) * 60;
-        let days = local_s.div_euclid(SECONDS_PER_DAY) as i32;
+        let local_s = utc_s.saturating_add(i64::from(self.offset_min(utc_s)) * 60);
+        #[expect(clippy::cast_possible_truncation, reason = "0 to 1439")]
         let minute = (local_s.rem_euclid(SECONDS_PER_DAY) / 60) as u16;
-        LocalTime { weekday: weekday(days), minute }
+        LocalTime { weekday: weekday(day_of(local_s)), minute }
     }
 }
 
@@ -129,6 +139,14 @@ mod tests {
     /// Unix seconds of a UTC date and time.
     fn utc(y: i32, mo: u32, d: u32, h: i64, mi: i64) -> i64 {
         i64::from(days_from_civil(y, mo, d)) * 86_400 + h * 3600 + mi * 60
+    }
+
+    #[test]
+    fn no_clock_overflows_the_calendar() {
+        for utc_s in [i64::MIN, -1, 0, i64::MAX] {
+            let local = TimeZone::CET.local(utc_s);
+            assert!(local.weekday < 7 && local.minute < MINUTES_PER_DAY);
+        }
     }
 
     #[test]

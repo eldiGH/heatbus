@@ -160,13 +160,13 @@ impl Receiver {
                 None
             }
             State::Collecting if self.len == 0 => None,
-            State::Collecting => match expected_len(self.dir, &self.buf[..self.len]) {
-                Expect::Unknown => Some(self.finish()),
-                _ => {
-                    self.clear();
-                    Some(Err(FrameError::Truncated))
-                }
-            },
+            State::Collecting if expected_len(self.dir, &self.buf[..self.len]) == Expect::Unknown => {
+                Some(self.finish())
+            }
+            State::Collecting => {
+                self.clear();
+                Some(Err(FrameError::Truncated))
+            }
         }
     }
 

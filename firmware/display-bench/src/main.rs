@@ -33,7 +33,7 @@ use heatbus_amoled_board::{panic, usb};
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
-#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
+#[expect(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -65,7 +65,7 @@ static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::ne
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let after_panic = panic::restore();
-    let p = embassy_rp::init(Default::default());
+    let p = embassy_rp::init(embassy_rp::config::Config::default());
 
     let (device, log_port, _console) = usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus display bench");
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
@@ -83,9 +83,10 @@ async fn main(spawner: Spawner) {
     let mut i2c = I2c::new_async(p.I2C1, p.PIN_7, p.PIN_6, Irqs, i2c_config);
     let mut touch_reset = Output::new(p.PIN_17, Level::High);
     let controller = touch::detect(&mut i2c, &mut touch_reset).await;
-    match controller {
-        Some(c) => info!("touch controller {} (board {=str})", c, c.board()),
-        None => warn!("no touch controller answered at 0x15 or 0x38"),
+    if let Some(c) = controller {
+        info!("touch controller {} (board {=str})", c, c.board());
+    } else {
+        warn!("no touch controller answered at 0x15 or 0x38");
     }
 
     let mut power = Output::new(p.PIN_19, Level::Low);

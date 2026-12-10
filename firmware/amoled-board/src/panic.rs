@@ -29,7 +29,7 @@ struct Saved {
     bytes: [u8; log::CAPACITY],
 }
 
-#[allow(unsafe_code, reason = "the saved log lives in a link section that start-up leaves alone")]
+#[expect(unsafe_code, reason = "the saved log lives in a link section that start-up leaves alone")]
 // SAFETY: `.uninit` is neither zeroed nor initialised by cortex-m-rt, so the
 // contents survive a reboot. Only `panic` and `restore` touch it: `panic`
 // with interrupts disabled, `restore` before anything else runs.
@@ -41,7 +41,7 @@ static PANICKING: AtomicBool = AtomicBool::new(false);
 
 /// Puts a log saved by [`panic`] back into the log pipe. Returns whether
 /// there was one.
-#[allow(unsafe_code, reason = "reads the saved log")]
+#[expect(unsafe_code, reason = "reads the saved log")]
 pub fn restore() -> bool {
     // SAFETY: nothing else runs yet (see the contract above), and every bit
     // pattern is a valid `Saved`.
@@ -55,7 +55,7 @@ pub fn restore() -> bool {
     valid
 }
 
-#[allow(unsafe_code, reason = "writes the saved log")]
+#[expect(unsafe_code, reason = "writes the saved log")]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     cortex_m::interrupt::disable();
@@ -72,7 +72,9 @@ fn panic(info: &PanicInfo) -> ! {
             Err(_) => break,
         }
     }
-    saved.len = len as u32;
+    #[expect(clippy::cast_possible_truncation, reason = "at most the saved log's few KiB")]
+    let len = len as u32;
+    saved.len = len;
     saved.check = !MAGIC ^ saved.len;
     saved.magic = MAGIC;
     embassy_rp::rom_data::reboot(REBOOT_TYPE_NORMAL | NO_RETURN_ON_SUCCESS, 1, 0, 0);

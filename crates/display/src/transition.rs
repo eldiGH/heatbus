@@ -42,7 +42,7 @@ const WINDOW_BOTTOM: u16 = 404;
 const CENTRE_X2: u32 = SIZE as u32;
 /// How far a page slides: the window's width, so the old page and the new
 /// never overlap.
-const SLIDE_PX: i32 = 2 * WINDOW_RADIUS as i32;
+const SLIDE_PX: i32 = 2 * WINDOW_RADIUS.cast_signed();
 
 const _: () = assert!(SLIDE_PX % 2 == 0, "slides move whole bytes");
 
@@ -157,14 +157,14 @@ impl<'a> Blend<'a> {
     /// `kind`, `progress` of [`DONE`] of the way, the old frame in `old`'s
     /// colours and the new in `new`'s.
     pub fn new(kind: Kind, progress: u16, old: &'a Palette, new: &'a Palette) -> Blend<'a> {
-        let progress = u32::from(progress.min(DONE));
-        let mut mixed = [[0; 2]; 256];
-        for (i, m) in mixed.iter_mut().enumerate() {
-            *m = mix(old.colour((i >> 4) as u8), new.colour(i as u8), progress).to_be_bytes();
+        let progress = progress.min(DONE);
+        let (mut mixed, mut steady) = ([[0; 2]; 256], [false; 256]);
+        for ((byte, m), s) in (0..=u8::MAX).zip(&mut mixed).zip(&mut steady) {
+            *m = mix(old.colour(byte >> 4), new.colour(byte), u32::from(progress)).to_be_bytes();
+            *s = old.pair(byte) == new.pair(byte);
         }
         let alike = old.tint() == new.tint();
-        let steady = core::array::from_fn(|byte| old.pair(byte as u8) == new.pair(byte as u8));
-        let shift = (SLIDE_PX * progress as i32 / i32::from(DONE)) & !1;
+        let shift = (SLIDE_PX * i32::from(progress) / i32::from(DONE)) & !1;
         Blend { kind, old, new, alike, steady, shift, mixed }
     }
 
@@ -173,7 +173,7 @@ impl<'a> Blend<'a> {
     pub fn row(&self, old: &Frame, new: &Frame, y: u16, x: u16, out: &mut [u8]) {
         let (old_row, new_row) = (old.row(y), new.row(y));
         let start = i32::from(x);
-        let end = start + (out.len() / 4 * 2) as i32;
+        let end = start + pixels(out);
         let (Kind::Slide { forward }, Some((left, right))) = (self.kind, window(y)) else {
             return self.fade(out, start, (start, end), old_row, new_row);
         };
@@ -223,6 +223,12 @@ fn copy(out: &mut [u8], start: i32, (from, to): (i32, i32), source: Option<(&[u8
     };
     match source {
         Some((row, shift, palette)) => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_possible_wrap,
+                clippy::cast_sign_loss,
+                reason = "a byte of the row: the window keeps the source inside it"
+            )]
             let first = (2 * first as i32 + shift) as usize / 2;
             for (quad, &two) in dst.chunks_exact_mut(4).zip(&row[first..]) {
                 quad.copy_from_slice(palette.pair(two));
@@ -234,11 +240,19 @@ fn copy(out: &mut [u8], start: i32, (from, to): (i32, i32), source: Option<(&[u8
 
 /// The bytes of `out`, which starts at pixel `start`, for pixels
 /// `from..to` cut to it, and the frame byte of the first; `None` if empty.
+#[expect(clippy::cast_sign_loss, reason = "`start` is a column of the panel, and the span lies after it")]
 fn span(out: &mut [u8], start: i32, from: i32, to: i32) -> Option<(&mut [u8], usize)> {
-    let end = start + (out.len() / 4 * 2) as i32;
+    let end = start + pixels(out);
     let (from, to) = (from.max(start), to.min(end));
     let bytes = |px: i32| (px - start) as usize * 2;
     (to > from).then(|| (&mut out[bytes(from)..bytes(to)], from as usize / 2))
+}
+
+/// The pixels `out` holds, at two bytes each; its whole pairs, as frame
+/// bytes hold pixels in pairs.
+#[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "at most a row of the panel")]
+const fn pixels(out: &[u8]) -> i32 {
+    (out.len() / 4 * 2) as i32
 }
 
 /// The columns of the slide's window on row `y`, both even: `None` above
@@ -252,17 +266,19 @@ fn window(y: u16) -> Option<(i32, i32)> {
     let half2 = (4 * WINDOW_RADIUS * WINDOW_RADIUS).checked_sub(dy2 * dy2)?.isqrt();
     // Inward to whole pixels, then to even columns, alike on both sides.
     let left = CENTRE_X2.saturating_sub(half2).div_ceil(2).next_multiple_of(2);
-    let right = ((CENTRE_X2 + half2) / 2) & !1;
-    (right > left).then_some((left as i32, right as i32))
+    let right_x2 = CENTRE_X2 + half2;
+    let right = (right_x2 / 2) & !1;
+    (right > left).then_some((left.cast_signed(), right.cast_signed()))
 }
 
 /// RGB565 `a` mixed with `b`, `t` of [`DONE`] of the way to `b`: `a` at 0,
 /// `b` at [`DONE`].
 fn mix(a: u16, b: u16, t: u32) -> u16 {
     let done = u32::from(DONE);
+    #[expect(clippy::cast_possible_truncation, reason = "at most the channel's mask")]
     let channel = |shift: u16, mask: u16| {
-        let (x, y) = (u32::from((a >> shift) & mask), u32::from((b >> shift) & mask));
-        (((x * (done - t) + y * t + done / 2) / done) as u16) << shift
+        let (from, to) = (u32::from((a >> shift) & mask), u32::from((b >> shift) & mask));
+        (((from * (done - t) + to * t + done / 2) / done) as u16) << shift
     };
     channel(11, 0x1f) | channel(5, 0x3f) | channel(0, 0x1f)
 }
@@ -407,7 +423,7 @@ mod tests {
         old.plot(250, 233, Ink::WHITE, COVERED);
         old.plot(450, 233, Ink::WHITE, COVERED);
         let blend = Blend::new(Kind::Slide { forward: true }, DONE / 4, &AMBER, &AMBER);
-        let shift = blend.shift as usize;
+        let shift = usize::try_from(blend.shift).unwrap();
         assert!(shift > 0 && shift.is_multiple_of(2));
         let out = row(&blend, &old, &new, 233);
         let lit = |x: usize| out[2 * x..2 * x + 2] != [0, 0];
@@ -441,22 +457,24 @@ mod tests {
             for (kind, (old_palette, new_palette)) in kinds.into_iter().flat_map(|k| palettes.map(|c| (k, c))) {
                 for progress in [0, 1, 500, 999, DONE] {
                     let blend = Blend::new(kind, progress, old_palette, new_palette);
-                    let s = blend.shift;
+                    let shift = blend.shift;
                     for y in (0..SIZE).step_by(3) {
                         let (x, width) = (14, 436);
                         let mut out = vec![0; usize::from(width) * 2];
                         blend.row(old, new, y, x, &mut out);
                         for px in x..x + width {
-                            let p = i32::from(px);
+                            let column = i32::from(px);
                             let at = |f: &Frame, src: i32| u16::try_from(src).map_or(0, |src| f.get(src, y));
                             let want = match (kind, window(y)) {
-                                (Kind::Slide { forward }, Some((l, r))) if (l..r).contains(&p) => {
+                                (Kind::Slide { forward }, Some((left, right))) if (left..right).contains(&column) => {
                                     let dir = if forward { 1 } else { -1 };
-                                    let (o, n) = (p + dir * s, p - dir * (SLIDE_PX - s));
-                                    let colour = if (l..r).contains(&o) {
-                                        old_palette.colour(at(old, o))
-                                    } else if (l..r).contains(&n) {
-                                        new_palette.colour(at(new, n))
+                                    let from_old = column + dir * shift;
+                                    let from_new = column - dir * (SLIDE_PX - shift);
+                                    let inside = |c: &i32| (left..right).contains(c);
+                                    let colour = if inside(&from_old) {
+                                        old_palette.colour(at(old, from_old))
+                                    } else if inside(&from_new) {
+                                        new_palette.colour(at(new, from_new))
                                     } else {
                                         0
                                     };

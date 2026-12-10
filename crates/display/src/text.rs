@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn dates_in_every_format() {
         // Thursday 10 December 2026.
-        let day = (time::days_from_civil(2026, 12, 10) - DAYS_1970_TO_2000) as u16;
+        let day = u16::try_from(time::days_from_civil(2026, 12, 10) - DAYS_1970_TO_2000).unwrap();
         let pl = |format| text(|t| t.date(day, format, &POLISH));
         assert_eq!(pl(DateFormat::ByLanguage), "CZ 10 GRU");
         assert_eq!(pl(DateFormat::WeekdayDayMonth), "CZ 10.12");
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(text(|t| t.date(day, DateFormat::ByLanguage, &ENGLISH)), "THU 10 DEC");
         assert_eq!(text(|t| t.date(0, DateFormat::Iso, &ENGLISH)), "2000-01-01");
         assert_eq!(text(|t| t.date(0, DateFormat::ByLanguage, &ENGLISH)), "SAT 1 JAN");
-        let march = (time::days_from_civil(2027, 3, 1) - DAYS_1970_TO_2000) as u16;
+        let march = u16::try_from(time::days_from_civil(2027, 3, 1) - DAYS_1970_TO_2000).unwrap();
         assert_eq!(text(|t| t.date(march, DateFormat::WeekdayDayMonth, &POLISH)), "PN 1.03");
         let wednesday = day - 1;
         assert_eq!(text(|t| t.date(wednesday, DateFormat::WeekdayDayMonth, &POLISH)), "ŚR 9.12");

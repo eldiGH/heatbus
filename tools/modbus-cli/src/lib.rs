@@ -70,7 +70,7 @@ impl Master {
         self.port.discard_input()?;
         self.port.write_all(request)?;
         // The adapter takes the bytes at once and sends them at line speed.
-        let sent = Instant::now() + self.char_time * request.len() as u32;
+        let sent = Instant::now() + self.char_time * u32::try_from(request.len()).context("a request too long")?;
         self.rx.clear();
         let outcome = self.collect(sent + Duration::from_millis(REPLY_TIMEOUT_MS))?;
         if let Err(Failure::Frame(_)) = outcome {
@@ -187,14 +187,17 @@ pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
     let start = items.first().map(|(t, _)| t.addr()).context("nothing to write")?;
     let mut words = Vec::new();
     for (target, bits) in &items {
+        let next = u16::try_from(words.len()).ok().and_then(|n| start.checked_add(n));
         ensure!(
-            target.addr() == start + words.len() as u16,
+            next == Some(target.addr()),
             "registers written in one request must be adjacent; {:#06x} is not",
             target.addr()
         );
+        // High word first.
+        let [a, b, c, d] = bits.to_be_bytes();
         match target.words() {
-            1 => words.push(*bits as u16),
-            _ => words.extend([(*bits >> 16) as u16, *bits as u16]),
+            1 => words.push(u16::from_be_bytes([c, d])),
+            _ => words.extend([u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]),
         }
     }
 
@@ -209,7 +212,7 @@ pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
             bail!("{} registers do not fit one request", words.len());
         };
         let adu = master.transact(&req[..n])??;
-        Ok(master::write_multiple_response(adu, unit, start, words.len() as u16)?)
+        Ok(master::write_multiple_response(adu, unit, start, u16::try_from(words.len())?)?)
     }
 }
 
@@ -221,7 +224,8 @@ fn parse_word(text: &str) -> Option<u32> {
         Some(hex) => i64::from_str_radix(hex, 16).ok()?,
         None => text.parse::<i64>().ok()?,
     };
-    (-32768..=65535).contains(&value).then_some(value as u32 & 0xFFFF)
+    let word = if value < 0 { i16::try_from(value).ok()?.cast_unsigned() } else { u16::try_from(value).ok()? };
+    Some(u32::from(word))
 }
 
 /// The registers worth showing: no copies (the hot block repeats others).

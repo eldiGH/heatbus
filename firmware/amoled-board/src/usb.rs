@@ -80,17 +80,17 @@ fn serial_number() -> &'static str {
 /// `product` names the firmware; the serial port's name in
 /// `/dev/serial/by-id` carries it.
 pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogPort, Console) {
-    let mut config = embassy_usb::Config::new(VID, PID);
-    config.manufacturer = Some("heatbus");
-    config.product = Some(product);
-    config.serial_number = Some(serial_number());
-    config.max_power = 250;
-
     static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
     static BOS_DESCRIPTOR: StaticCell<[u8; 64]> = StaticCell::new();
     static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static CDC_STATE: StaticCell<cdc_acm::State> = StaticCell::new();
     static RESET: StaticCell<ResetInterface> = StaticCell::new();
+
+    let mut config = embassy_usb::Config::new(VID, PID);
+    config.manufacturer = Some("heatbus");
+    config.product = Some(product);
+    config.serial_number = Some(serial_number());
+    config.max_power = 250;
 
     let mut builder = Builder::new(
         driver,

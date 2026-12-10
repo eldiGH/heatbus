@@ -34,9 +34,9 @@ impl DeciCelsius {
 impl CentiCelsius {
     /// Rounded to the nearest 0.1 °C, halves away from zero.
     pub const fn to_deci(self) -> DeciCelsius {
-        let v = self.0 as i32;
-        let r = if v >= 0 { (v + 5) / 10 } else { (v - 5) / 10 };
-        DeciCelsius(r as i16)
+        // The remainder decides, so nothing can overflow.
+        let half = if self.0 >= 0 { 5 } else { -5 };
+        DeciCelsius(self.0 / 10 + (self.0 % 10 + half) / 10)
     }
 
     /// In °C, for control maths.
@@ -52,11 +52,11 @@ impl CentiPercent {
     }
 }
 
-fn fixed(f: &mut fmt::Formatter<'_>, v: i32, decimals: u32, unit: &str) -> fmt::Result {
-    let scale = 10i32.pow(decimals);
+fn fixed(f: &mut fmt::Formatter<'_>, v: i32, decimals: u8, unit: &str) -> fmt::Result {
+    let scale = 10u32.pow(u32::from(decimals));
     let sign = if v < 0 { "-" } else { "" };
     let a = v.unsigned_abs();
-    write!(f, "{sign}{}.{:0w$} {unit}", a / scale as u32, a % scale as u32, w = decimals as usize)
+    write!(f, "{sign}{}.{:0w$} {unit}", a / scale, a % scale, w = usize::from(decimals))
 }
 
 impl fmt::Display for DeciCelsius {
@@ -87,6 +87,9 @@ mod tests {
         assert_eq!(CentiCelsius(2154).to_deci(), DeciCelsius(215));
         assert_eq!(CentiCelsius(2155).to_deci(), DeciCelsius(216));
         assert_eq!(CentiCelsius(-5).to_deci(), DeciCelsius(-1));
+        assert_eq!(CentiCelsius(-4).to_deci(), DeciCelsius(0));
+        assert_eq!(CentiCelsius(i16::MAX).to_deci(), DeciCelsius(3277));
+        assert_eq!(CentiCelsius(i16::MIN).to_deci(), DeciCelsius(-3277));
         assert_eq!(DeciCelsius(i16::MAX).to_centi(), CentiCelsius(i16::MAX));
     }
 

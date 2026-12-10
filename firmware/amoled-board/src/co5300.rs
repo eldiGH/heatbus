@@ -137,6 +137,7 @@ pub struct Co5300<'d, PIO: Instance, const SM: usize> {
 impl<'d, PIO: Instance, const SM: usize> Co5300<'d, PIO, SM> {
     /// Loads the bus program and starts its state machine. `cs` must be
     /// high.
+    #[expect(clippy::needless_pass_by_value, reason = "the driver takes the pins, so nothing else drives them")]
     pub fn new(
         common: &mut Common<'d, PIO>,
         mut sm: StateMachine<'d, PIO, SM>,

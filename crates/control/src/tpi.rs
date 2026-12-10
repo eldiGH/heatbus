@@ -24,7 +24,7 @@ pub struct TpiConfig {
 
 /// `clamp(kp · (setpoint − measured), 0, 1)`.
 pub fn duty(cfg: &TpiConfig, setpoint: CentiCelsius, measured: CentiCelsius) -> f32 {
-    let error_k = (i32::from(setpoint.0) - i32::from(measured.0)) as f32 / 100.0;
+    let error_k = (f32::from(setpoint.0) - f32::from(measured.0)) / 100.0;
     (error_k * cfg.kp).clamp(0.0, 1.0)
 }
 
@@ -34,6 +34,12 @@ pub fn on_time_s(cfg: &TpiConfig, duty: f32) -> u32 {
     if duty <= 0.0 || duty.is_nan() {
         return 0;
     }
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a cycle is minutes long, and the product lies between 0 and the cycle"
+    )]
     let on = ((cfg.cycle_s as f32 * duty.min(1.0)) as u32).max(cfg.min_on_s);
     if cfg.cycle_s.saturating_sub(on) < cfg.min_on_s { cfg.cycle_s } else { on }
 }
@@ -82,6 +88,7 @@ mod tests {
     const CFG: TpiConfig = TpiConfig { cycle_s: 1800, min_on_s: 300, phase_s: 0, kp: 0.5 };
 
     #[test]
+    #[expect(clippy::float_cmp, reason = "exact results: a half, and the clamp's ends")]
     fn duty_is_proportional_and_clamped() {
         assert_eq!(duty(&CFG, CentiCelsius(2100), CentiCelsius(2000)), 0.5);
         assert_eq!(duty(&CFG, CentiCelsius(2100), CentiCelsius(2200)), 0.0);

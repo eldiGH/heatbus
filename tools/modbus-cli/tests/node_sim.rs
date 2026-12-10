@@ -2,6 +2,8 @@
 //! simulated room unit on a pseudo-terminal: the path a real adapter takes,
 //! minus the wire. Real time, so the poll test takes a few seconds.
 
+#![expect(clippy::unwrap_used, reason = "a test: a panic is the test failing")]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -75,7 +77,7 @@ fn registers_by_name() {
 
     // Signed and scaled.
     write(&mut m, &["cal_temp_offset=-0.25".into()]).unwrap();
-    assert_eq!(read(&mut m, ru::CAL_TEMP_OFFSET.addr, 1).unwrap(), [(-25i16) as u16]);
+    assert_eq!(read(&mut m, ru::CAL_TEMP_OFFSET.addr, 1).unwrap(), [(-25i16).cast_unsigned()]);
 
     // The device's answers come back as errors.
     let err = write(&mut m, &["setpoint_effective=20".into()]).unwrap_err().to_string();

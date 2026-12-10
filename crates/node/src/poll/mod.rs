@@ -299,6 +299,7 @@ enum Step {
 }
 
 /// One room unit on one port, as the coordinator sees it.
+#[expect(clippy::struct_excessive_bools, reason = "four separate facts, each set and cleared by its own events")]
 pub struct RoomUnitPoller {
     unit: u8,
     image: [u16; LEN],
@@ -450,11 +451,11 @@ impl RoomUnitPoller {
                     self.image[index(addr)] = w;
                     self.image[index(source)] = w;
                 }
-                self.step = if self.image[CHANGE_COUNTER] != self.seen_counter {
+                self.step = if self.image[CHANGE_COUNTER] == self.seen_counter {
+                    Step::Wait
+                } else {
                     self.attempt = 0;
                     Step::Send(Read::Full)
-                } else {
-                    Step::Wait
                 };
                 None
             }
@@ -515,7 +516,7 @@ impl RoomUnitPoller {
 
     /// Only a good full read ends staleness, so a stale device gets one
     /// every cycle until it succeeds.
-    fn full_due(&self, now_ms: u64) -> bool {
+    const fn full_due(&self, now_ms: u64) -> bool {
         !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
     }
 
@@ -532,7 +533,7 @@ impl RoomUnitPoller {
         first.then_some(Event::Incompatible { protocol_version, device_type, fw_version })
     }
 
-    fn failed(&mut self, read: Read, now_ms: u64) -> Option<Event> {
+    const fn failed(&mut self, read: Read, now_ms: u64) -> Option<Event> {
         if self.attempt < RETRIES {
             self.attempt += 1;
             bump(&mut self.counters.retries);
@@ -561,11 +562,11 @@ impl RoomUnitPoller {
 }
 
 /// A room unit speaking this map's major.
-fn compatible(protocol_version: u16, device_type: u16) -> bool {
+const fn compatible(protocol_version: u16, device_type: u16) -> bool {
     heatbus_registers::compatible(protocol_version) && device_type == DeviceType::RoomUnit.raw()
 }
 
-fn bump(c: &mut u32) {
+const fn bump(c: &mut u32) {
     *c = c.wrapping_add(1);
 }
 
@@ -607,7 +608,7 @@ mod tests {
     fn bench() -> Bench<RoomUnit> {
         let mut ru = RoomUnit::new(CFG, Persistent::DEFAULT);
         ru.update_readings(Readings { temp_air: Some(2137), humidity: Some(4550), ..Readings::default() });
-        Bench::new(ru, |ru, s| ru.advance(s))
+        Bench::new(ru, RoomUnit::advance)
     }
 
     impl<B: RegisterBank> Bench<B> {
@@ -626,7 +627,7 @@ mod tests {
         /// Move the clock, ticking the device on whole seconds.
         fn advance_to(&mut self, t: u64) {
             if t / 1000 > self.now / 1000 {
-                (self.tick)(&mut self.device, (t / 1000) as u32);
+                (self.tick)(&mut self.device, u32::try_from(t / 1000).unwrap());
             }
             self.now = self.now.max(t);
         }
@@ -770,8 +771,7 @@ mod tests {
 
     #[test]
     fn each_hot_word_has_the_address_of_the_word_it_copies() {
-        for (i, &source) in HOT_SOURCES.iter().enumerate() {
-            let addr = ru::RANGE_HOT.first + i as u16;
+        for (addr, &source) in (ru::RANGE_HOT.first..).zip(&HOT_SOURCES) {
             let copy = ru::BLOCK.at(addr).unwrap();
             let original = copy.alias_of.unwrap();
             assert_eq!(source, original.addr + (addr - copy.addr), "{}", copy.name);

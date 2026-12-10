@@ -54,7 +54,7 @@ use rs485::Port;
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
-#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
+#[expect(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -96,7 +96,7 @@ static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = embassy_rp::init(Default::default());
+    let p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
         "heatbus room unit {=str}, Modbus RTU unit {=u8} at {=u32} 8N1",
         env!("CARGO_PKG_VERSION"),
@@ -163,7 +163,7 @@ async fn main(spawner: Spawner) {
                 let applied = unit.apply_local(DeciCelsius(next));
                 info!(
                     "bench knob: {} ({=str})",
-                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0 as u16))),
+                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0.cast_unsigned()))),
                     if applied.hold { "hold" } else { "baseline" }
                 );
             }
@@ -216,7 +216,7 @@ fn handle(frame: Result<Adu<'_>, FrameError>, unit: &mut RoomUnit, out: &mut [u8
                 match served.exception {
                     None => debug!("fn {=u8:#04x} {=u16:#06x}+{=u16} ok", served.function, served.start, served.count),
                     Some(e) => {
-                        info!("fn {=u8:#04x} {=u16:#06x}+{=u16} → {}", served.function, served.start, served.count, e)
+                        info!("fn {=u8:#04x} {=u16:#06x}+{=u16} → {}", served.function, served.start, served.count, e);
                     }
                 }
             }
@@ -249,6 +249,7 @@ async fn after_reply(unit: &mut RoomUnit) {
 
 /// The RP2350 temperature sensor: 0.706 V at 27 °C, −1.721 mV/°C, read with
 /// a 3.3 V reference. Accurate to a few degrees; it tracks the board, not the room.
+#[expect(clippy::cast_possible_truncation, reason = "a float cast saturates; a 12-bit reading gives −440 to 1460 °C")]
 fn mcu_centi_celsius(raw: u16) -> i16 {
     let volts = f32::from(raw) * 3.3 / 4096.0;
     let centi = (27.0 - (volts - 0.706) / 0.001_721) * 100.0;

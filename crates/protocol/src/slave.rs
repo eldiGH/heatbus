@@ -79,8 +79,9 @@ fn execute(req: Request<'_>, bank: &mut impl RegisterBank, pdu: &mut [u8]) -> Re
             let words = &mut words[..usize::from(count)];
             bank.read(start, words)?;
             pdu[0] = function::READ_HOLDING;
-            // At most MAX_READ registers: 250 bytes.
-            pdu[1] = (2 * count) as u8;
+            #[expect(clippy::cast_possible_truncation, reason = "at most MAX_READ registers: 250 bytes")]
+            let bytes = (2 * count) as u8;
+            pdu[1] = bytes;
             for (i, w) in words.iter().enumerate() {
                 pdu[2 + 2 * i..4 + 2 * i].copy_from_slice(&w.to_be_bytes());
             }
@@ -99,7 +100,7 @@ fn execute(req: Request<'_>, bank: &mut impl RegisterBank, pdu: &mut [u8]) -> Re
             bank.write(start, words)?;
             pdu[0] = function::WRITE_MULTIPLE;
             pdu[1..3].copy_from_slice(&start.to_be_bytes());
-            pdu[3..5].copy_from_slice(&(words.len() as u16).to_be_bytes());
+            pdu[3..5].copy_from_slice(&req.span().1.to_be_bytes());
             Ok(5)
         }
     }

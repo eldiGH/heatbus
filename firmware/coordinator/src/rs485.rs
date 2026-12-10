@@ -37,7 +37,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     /// Set up the line at `baud`, 8N1. `rx_gpio` is the GPIO number of
     /// `rx_pin`, for its pull-up. `de` must already be low (receive), so the
     /// transceiver does not drive the bus while the PIO starts.
-    #[allow(clippy::too_many_arguments, reason = "the resources of one line: two state machines, their pins, DE")]
+    #[expect(clippy::too_many_arguments, reason = "the resources of one line: two state machines, their pins, DE")]
     pub fn new(
         common: &mut Common<'d, PIO>,
         irq: IrqFlags<'d, PIO>,
@@ -50,6 +50,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         baud: u32,
     ) -> Self {
         // 8 PIO cycles per bit. The divider has 8 fractional bits.
+        #[expect(clippy::cast_possible_truncation, reason = "the bauds `cmd` offers give dividers far inside u32")]
         let divider = FixedU32::<U8>::from_bits(((u64::from(clk_sys_freq()) * 256) / (8 * u64::from(baud))) as u32);
 
         let tx_program = pio::pio_asm!(
@@ -170,7 +171,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         let jmp = pio::InstructionOperands::JMP { condition: pio::JmpCondition::Always, address: self.rx_start };
         // SAFETY: the state machine is disabled; jumping to the start of its
         // program only makes it wait for the next start bit.
-        #[allow(unsafe_code, reason = "embassy-rp offers no safe way to restart a program at its origin")]
+        #[expect(unsafe_code, reason = "embassy-rp offers no safe way to restart a program at its origin")]
         unsafe {
             self.rx.exec_instr(jmp.encode());
         }
@@ -183,7 +184,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         self.count_framing_error();
         match select(self.rx.rx().wait_pull(), Timer::at(deadline)).await {
             // The byte arrives in the top 8 bits and `in null 24` shifts it down.
-            Either::First(word) => Some(word as u8),
+            Either::First(word) => Some(word.to_le_bytes()[0]),
             Either::Second(()) => None,
         }
     }
@@ -200,7 +201,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
 
     /// Characters dropped for a bad stop bit (noise, a break, or a baud
     /// mismatch), since start. Wraps.
-    pub fn framing_errors(&self) -> u32 {
+    pub const fn framing_errors(&self) -> u32 {
         self.framing_errors
     }
 
@@ -212,8 +213,9 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     const FRAMING_FLAG: usize = 4 + RX % 4;
 
     fn count_framing_error(&mut self) {
-        // A flag number, 4 to 7.
-        if self.irq.check(Self::FRAMING_FLAG as u8) {
+        #[expect(clippy::cast_possible_truncation, reason = "a flag number, 4 to 7")]
+        let flag = Self::FRAMING_FLAG as u8;
+        if self.irq.check(flag) {
             self.irq.clear(Self::FRAMING_FLAG);
             self.framing_errors = self.framing_errors.wrapping_add(1);
         }

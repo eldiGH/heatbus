@@ -106,7 +106,7 @@ impl Sim {
         log
     }
 
-    fn flush_nvm(&mut self) {
+    const fn flush_nvm(&mut self) {
         self.nvm = self.ru.persistent();
         self.persist_due = None;
     }
@@ -166,6 +166,7 @@ impl Sim {
             ["status"] => self.status(),
             ["knob", _] => match num(1) {
                 Some(c) => {
+                    #[expect(clippy::cast_possible_truncation, reason = "a float cast saturates; the model clamps")]
                     let a = self.ru.apply_local(DeciCelsius((c * 10.0).round() as i16));
                     let limit = match a.limit {
                         Some(Limit::Min) => " MIN",
@@ -219,7 +220,7 @@ impl Sim {
                 self.ru.set_condition(c, *onoff == "on");
                 format!("{which} fault {onoff}")
             }
-            ["drop", _] | ["corrupt", _] | ["delay", _] => match words[1].parse::<u32>() {
+            ["drop" | "corrupt" | "delay", _] => match words[1].parse::<u32>() {
                 Ok(n) => {
                     match words[0] {
                         "drop" => self.faults.drop = n,

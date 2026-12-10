@@ -867,13 +867,14 @@ fn floor_mark(s: &mut Scene, floor: DeciCelsius, view: &View) {
 /// brighter; nothing where home is the only page.
 fn page_dots(s: &mut Scene, current: Page, sensors: u16) {
     let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
+    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "at most Page::ALL's few pages")]
     let count = shown().count() as i32;
     if count < 2 {
         return;
     }
     let left = MIDDLE_PX - DOTS_SPACING_PX * (count - 1) / 2;
-    for (i, page) in shown().enumerate() {
-        let centre = at_px(left + DOTS_SPACING_PX * i as i32, DOTS_Y);
+    for (i, page) in (0..).zip(shown()) {
+        let centre = at_px(left + DOTS_SPACING_PX * i, DOTS_Y);
         if page == current {
             s.disc(centre, 6 * SUB, Ink::WHITE);
         } else {
@@ -1083,7 +1084,7 @@ mod tests {
             let lit: Vec<u16> = (90..376).filter(|&x| (334..400).any(|y| f.get(x, y) != 0)).collect();
             let (left, right) = (i32::from(lit[0]), i32::from(lit[lit.len() - 1]));
             assert!(right - left <= HOLD_LINE_MAX_PX, "{left}..{right} for {:?}", v.appearance);
-            assert!(((left + right) / 2 - MIDDLE_PX).abs() <= 2, "centred: {left}..{right}");
+            assert!((left.midpoint(right) - MIDDLE_PX).abs() <= 2, "centred: {left}..{right}");
         }
     }
 
@@ -1143,7 +1144,7 @@ mod tests {
         let full = |v: &View, columns: core::ops::Range<u16>| {
             let mut f = Frame::new();
             draw(&mut f, v);
-            let rows = (TARGET_Y - 20) as u16..(TARGET_Y + 20) as u16;
+            let rows = u16::try_from(TARGET_Y - 20).unwrap()..u16::try_from(TARGET_Y + 20).unwrap();
             let full = Ink::ACCENT.shade(crate::frame::COVERED);
             rows.flat_map(|y| columns.clone().map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) == full).count()
         };
@@ -1154,8 +1155,8 @@ mod tests {
         let run = |v: &View| {
             let mut f = Frame::new();
             draw(&mut f, v);
-            let row = TARGET_Y as u16;
-            (60..MIDDLE_PX as u16)
+            let row = u16::try_from(TARGET_Y).unwrap();
+            (60..u16::try_from(MIDDLE_PX).unwrap())
                 .fold((0, 0), |(run, longest), x| {
                     let run = if f.get(x, row) != 0 { run + 1 } else { 0 };
                     (run, longest.max(run))
@@ -1202,9 +1203,9 @@ mod tests {
         let min = unit.setpoint().policy().min;
         unit.heard();
         assert_eq!(View::of(&ui, &unit).floor, None, "none written");
-        unit.write(ru::CONDENSATION_FLOOR.addr, &[min.0 as u16]).unwrap();
+        unit.write(ru::CONDENSATION_FLOOR.addr, &[min.0.cast_unsigned()]).unwrap();
         assert_eq!(View::of(&ui, &unit).floor, None, "no setpoint can be below it");
-        unit.write(ru::CONDENSATION_FLOOR.addr, &[(min.0 + 5) as u16]).unwrap();
+        unit.write(ru::CONDENSATION_FLOOR.addr, &[(min.0 + 5).cast_unsigned()]).unwrap();
         assert_eq!(View::of(&ui, &unit).floor, Some(DeciCelsius(min.0 + 5)));
         unit.advance(heatbus_node::room_unit::LINK_LOST_S);
         assert!(unit.link_lost());

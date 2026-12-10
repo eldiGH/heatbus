@@ -1,6 +1,8 @@
 //! End to end through a real pseudo-terminal: a client opens the pty slave,
 //! as mbpoll would, and talks Modbus RTU to the simulator.
 
+#![expect(clippy::unwrap_used, reason = "a test: a panic is the test failing")]
+
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -78,8 +80,8 @@ fn modbus_over_a_pty() {
     // The whole block in one read.
     let block = client.read(0, 125).unwrap();
     let mut img = ru::Image::default();
-    for (i, w) in block.iter().enumerate() {
-        img.set_word(i as u16, *w);
+    for (i, &w) in (0..).zip(&block) {
+        img.set_word(i, w);
     }
     assert_eq!(img.device_type, 2);
     assert!((1900..2200).contains(&img.temp_air), "simulated room ≈ 20.5 °C, got {}", img.temp_air);

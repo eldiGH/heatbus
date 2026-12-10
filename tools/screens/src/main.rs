@@ -34,6 +34,20 @@ const OUTSIDE: [u8; 3] = [0x20, 0x20, 0x20];
 fn main() -> Result<()> {
     let args = Args::parse();
     fs::create_dir_all(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
+    let mut frame = Frame::new();
+    for (name, view) in views() {
+        frame.clear();
+        screen::draw(&mut frame, &view);
+        let path = args.out.join(format!("{name}.png"));
+        write_png(&frame, &Palette::new(screen::tint(&view)), &path)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// Every screen drawn, by file name.
+#[expect(clippy::too_many_lines, reason = "a table, one entry per screen")]
+fn views() -> impl IntoIterator<Item = (&'static str, View)> {
     let base = View {
         screen: Screen::Display { page: Page::Home },
         temp_air: Some(CentiCelsius(2_143)),
@@ -99,7 +113,7 @@ fn main() -> Result<()> {
     let english = Appearance { language: Language::English, ..default };
     let dated = |date_format| look(Appearance { date_format, ..default }, base);
     let accent = |accent| look(Appearance { accent, ..default }, held);
-    let views = [
+    [
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
         ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
@@ -194,16 +208,7 @@ fn main() -> Result<()> {
                 View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child },
             ),
         ),
-    ];
-    let mut frame = Frame::new();
-    for (name, view) in views {
-        frame.clear();
-        screen::draw(&mut frame, &view);
-        let path = args.out.join(format!("{name}.png"));
-        write_png(&frame, &Palette::new(screen::tint(&view)), &path)?;
-        println!("{}", path.display());
-    }
-    Ok(())
+    ]
 }
 
 /// The frame as an RGB PNG, through `palette`, as the panel shows it.
@@ -222,6 +227,7 @@ fn write_png(frame: &Frame, palette: &Palette, path: &Path) -> Result<()> {
             }
             let v = u16::from_be_bytes([px[0], px[1]]);
             let (r, g, b) = (v >> 11, (v >> 5) & 0x3f, v & 0x1f);
+            #[expect(clippy::cast_possible_truncation, reason = "each channel scaled to at most 255")]
             rgb.extend([r * 255 / 31, g * 255 / 63, b * 255 / 31].map(|c| c as u8));
         }
     }

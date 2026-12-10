@@ -19,6 +19,14 @@ fn doc(out: &mut String, indent: &str, text: &str) {
     }
 }
 
+/// `n` as a Rust hex literal, its digits in groups of four: `0xffff_ffff`.
+fn hex(n: u64) -> String {
+    let width = format!("{n:x}").len().div_ceil(4) * 4;
+    let digits: Vec<char> = format!("{n:0width$x}").chars().collect();
+    let groups: Vec<String> = digits.chunks(4).map(|group| group.iter().collect()).collect();
+    format!("0x{}", groups.join("_"))
+}
+
 fn opt<T: std::fmt::Display>(v: Option<T>) -> String {
     match v {
         Some(v) => format!("Some({v})"),
@@ -189,7 +197,7 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
         let _ = writeln!(o, "        nvm: {},", r.nvm);
         let _ = writeln!(o, "        default: {},", opt(r.default));
         let _ = writeln!(o, "        range: {},", opt(r.range.map(|[a, z]| format!("({a}, {z})"))));
-        let _ = writeln!(o, "        na: {},", opt(r.na.map(|n| format!("{n:#x}"))));
+        let _ = writeln!(o, "        na: {},", opt(r.na.map(hex)));
         let _ = writeln!(o, "        kind: {},", kind(r));
         let _ =
             writeln!(o, "        alias_of: {},", opt(r.alias_of.as_ref().map(|n| format!("&{}", n.to_uppercase()))));
@@ -258,26 +266,32 @@ fn emit_image(o: &mut String, block: &BlockSpec) {
     // word()
     o.push_str("        /// The word at `addr`: `None` outside the block, `Some(0)` in its gaps.\n");
     o.push_str("        pub const fn word(&self, addr: u16) -> Option<u16> {\n            match addr {\n");
+    // Each word's expression, then one arm per expression: a copy reads
+    // what its original reads.
+    let mut words: Vec<(u16, String)> = Vec::new();
     for r in &block.registers {
         let field = r.alias_of.as_deref().unwrap_or(&r.name);
-        if r.access == AccessSpec::W {
-            let _ = writeln!(o, "                {:#06x} => Some(0),", r.addr);
-            continue;
-        }
-        match r.ty {
-            TypeSpec::U16 => {
-                let _ = writeln!(o, "                {:#06x} => Some(self.{field}),", r.addr);
-            }
-            TypeSpec::I16 => {
-                let _ = writeln!(o, "                {:#06x} => Some(self.{field} as u16),", r.addr);
-            }
-            TypeSpec::U32 | TypeSpec::I32 => {
-                let as_u32 =
-                    if r.ty == TypeSpec::U32 { format!("self.{field}") } else { format!("(self.{field} as u32)") };
-                let _ = writeln!(o, "                {:#06x} => Some(({as_u32} >> 16) as u16),", r.addr);
-                let _ = writeln!(o, "                {:#06x} => Some({as_u32} as u16),", r.addr + 1);
+        match (r.access, r.ty) {
+            (AccessSpec::W, _) => words.push((r.addr, "Some(0)".into())),
+            (_, TypeSpec::U16) => words.push((r.addr, format!("Some(self.{field})"))),
+            (_, TypeSpec::I16) => words.push((r.addr, format!("Some(self.{field}.cast_unsigned())"))),
+            (_, TypeSpec::U32 | TypeSpec::I32) => {
+                let both = format!("crate::words_of(self.{field}.to_be_bytes())");
+                words.push((r.addr, format!("Some({both}[0])")));
+                words.push((r.addr + 1, format!("Some({both}[1])")));
             }
         }
+    }
+    let mut arms: Vec<(Vec<u16>, &str)> = Vec::new();
+    for (addr, expr) in &words {
+        match arms.iter_mut().find(|(_, e)| e == expr) {
+            Some((addrs, _)) => addrs.push(*addr),
+            None => arms.push((vec![*addr], expr)),
+        }
+    }
+    for (addrs, expr) in arms {
+        let pattern: Vec<String> = addrs.iter().map(|a| format!("{a:#06x}")).collect();
+        let _ = writeln!(o, "                {} => {expr},", pattern.join(" | "));
     }
     o.push_str("                a if a.wrapping_sub(BASE) < LEN => Some(0),\n");
     o.push_str("                _ => None,\n            }\n        }\n\n");
@@ -293,7 +307,7 @@ fn emit_image(o: &mut String, block: &BlockSpec) {
                 let _ = writeln!(o, "                {:#06x} => self.{f} = word,", r.addr);
             }
             TypeSpec::I16 => {
-                let _ = writeln!(o, "                {:#06x} => self.{f} = word as i16,", r.addr);
+                let _ = writeln!(o, "                {:#06x} => self.{f} = word.cast_signed(),", r.addr);
             }
             TypeSpec::U32 => {
                 let _ = writeln!(
@@ -310,12 +324,12 @@ fn emit_image(o: &mut String, block: &BlockSpec) {
             TypeSpec::I32 => {
                 let _ = writeln!(
                     o,
-                    "                {:#06x} => self.{f} = (((self.{f} as u32) & 0x0000_ffff) | (u32::from(word) << 16)) as i32,",
+                    "                {:#06x} => self.{f} = ((self.{f}.cast_unsigned() & 0x0000_ffff) | (u32::from(word) << 16)).cast_signed(),",
                     r.addr
                 );
                 let _ = writeln!(
                     o,
-                    "                {:#06x} => self.{f} = (((self.{f} as u32) & 0xffff_0000) | u32::from(word)) as i32,",
+                    "                {:#06x} => self.{f} = ((self.{f}.cast_unsigned() & 0xffff_0000) | u32::from(word)).cast_signed(),",
                     r.addr + 1
                 );
             }

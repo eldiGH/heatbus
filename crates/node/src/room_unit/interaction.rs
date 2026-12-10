@@ -119,10 +119,10 @@ pub const STEP: DeciCelsius = DeciCelsius(5);
 /// from 30 min to 12 h (owner, 2026-12-10), 23 detents end to end.
 pub const DURATIONS_S: [u16; 24] = {
     let mut steps = [0; 24];
-    let mut i = 0;
-    while i < steps.len() {
-        steps[i] = 1_800 * (i as u16 + 1);
-        i += 1;
+    let mut n: u16 = 0;
+    while (n as usize) < steps.len() {
+        steps[n as usize] = 1_800 * (n + 1);
+        n += 1;
     }
     steps
 };
@@ -386,6 +386,7 @@ impl Interaction {
             Input::Button if !matches!(self.screen, Screen::Adjust { .. } | Screen::Timer { .. }) => Input::Press,
             input => input,
         };
+        #[expect(clippy::match_same_arms, reason = "the arms between them come first")]
         let next = match (self.screen, input) {
             (_, Input::Rotate(0)) => return,
             (Screen::Off, _) => HOME,
@@ -430,7 +431,7 @@ impl Interaction {
                 HOME
             }
             (Screen::Timer { span }, Input::Rotate(detents)) => {
-                let from = span.unwrap_or(Span::For(unit.setpoint().remaining_s()));
+                let from = span.unwrap_or_else(|| Span::For(unit.setpoint().remaining_s()));
                 Screen::Timer { span: Some(from.step(detents, Span::End, longest(policy))) }
             }
             (Screen::Timer { span }, Input::Press) => {
@@ -444,7 +445,7 @@ impl Interaction {
     }
 
     /// Shows `screen` from `from_ms`, with its timeout.
-    fn show(&mut self, screen: Screen, from_ms: u64) {
+    const fn show(&mut self, screen: Screen, from_ms: u64) {
         let timeout = match screen {
             Screen::Off | Screen::Display { .. } => DISPLAY_TIMEOUT_MS,
             Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } => EDIT_TIMEOUT_MS,
@@ -501,7 +502,7 @@ fn time_left(unit: &RoomUnit) -> Option<Span> {
 /// DURATION's length: the one chosen, else the running hold's time left,
 /// else where DURATION starts.
 fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
-    span.or(time_left(unit)).unwrap_or(duration_start(unit.setpoint().policy()))
+    span.or_else(|| time_left(unit)).unwrap_or_else(|| duration_start(unit.setpoint().policy()))
 }
 
 /// The longest the ring offers: ∞ where the policy offers it.
@@ -512,7 +513,7 @@ const fn longest(policy: Policy) -> Span {
 /// Applies ADJUST's `value` as a press does: during a hold, held until the
 /// hold's end; else for the zone's default.
 fn confirm(unit: &mut RoomUnit, value: DeciCelsius) {
-    let span = time_left(unit).unwrap_or(default_span(unit.setpoint().policy()));
+    let span = time_left(unit).unwrap_or_else(|| default_span(unit.setpoint().policy()));
     commit(unit, value, span);
 }
 

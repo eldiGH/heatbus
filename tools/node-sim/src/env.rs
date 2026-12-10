@@ -43,7 +43,7 @@ fn wave(t: f64, period_s: f64) -> f64 {
 
 impl Environment {
     /// Every sensor working, nothing pinned; `seed` starts the noise.
-    pub fn new(seed: u64) -> Environment {
+    pub const fn new(seed: u64) -> Environment {
         Environment { rng: seed | 1, temp: None, rh: None, co2: None, sensors: [SensorState::Ok; 5] }
     }
 
@@ -52,7 +52,9 @@ impl Environment {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
-        (self.rng >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        #[expect(clippy::cast_precision_loss, reason = "53 bits, exact in an f64")]
+        let noise = (self.rng >> 11) as f64 / (1u64 << 52) as f64 - 1.0;
+        noise
     }
 
     /// The index in [`SENSORS`] of the sensor called `name`.
@@ -70,10 +72,15 @@ impl Environment {
     }
 
     /// Readings at `t` seconds of simulated time.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a float cast saturates, as a sensor pinned out of its range reads"
+    )]
     pub fn sample(&mut self, t: f64) -> Readings {
-        let temp = self.temp.unwrap_or(20.5 + 0.3 * wave(t, 1800.0)) + 0.01 * self.noise();
-        let rh = self.rh.unwrap_or(45.0 + 3.0 * wave(t, 3600.0)) + 0.05 * self.noise();
-        let co2 = self.co2.unwrap_or(650.0 + 150.0 * wave(t, 2400.0)) + 3.0 * self.noise();
+        let temp = self.temp.unwrap_or_else(|| 20.5 + 0.3 * wave(t, 1800.0)) + 0.01 * self.noise();
+        let rh = self.rh.unwrap_or_else(|| 45.0 + 3.0 * wave(t, 3600.0)) + 0.05 * self.noise();
+        let co2 = self.co2.unwrap_or_else(|| 650.0 + 150.0 * wave(t, 2400.0)) + 3.0 * self.noise();
         let pressure = 98_300.0 + 50.0 * wave(t, 7200.0) + 2.0 * self.noise();
         let mcu = 26.0 + 0.5 * wave(t, 600.0);
         let ok = |i: usize| self.sensors[i] == SensorState::Ok;

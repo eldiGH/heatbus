@@ -61,7 +61,7 @@ use display::Display;
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
-#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
+#[expect(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -121,7 +121,7 @@ const _: () = assert!(co5300::WIDTH == frame::SIZE && co5300::HEIGHT == frame::S
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let after_panic = panic::restore();
-    let p = embassy_rp::init(Default::default());
+    let p = embassy_rp::init(embassy_rp::config::Config::default());
 
     let (device, log_port, console) = usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus ui bench");
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
@@ -139,13 +139,12 @@ async fn main(spawner: Spawner) {
     i2c_config.scl_pullup = true;
     let mut i2c = I2c::new_async(p.I2C1, p.PIN_7, p.PIN_6, Irqs, i2c_config);
     let mut touch_reset = Output::new(p.PIN_17, Level::High);
-    match touch::detect(&mut i2c, &mut touch_reset).await {
-        Some(controller) => {
-            info!("touch controller {} (board {=str})", controller, controller.board());
-            let int = embassy_rp::gpio::Input::new(p.PIN_20, Pull::Up);
-            spawner.spawn(touch::task(i2c, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
-        }
-        None => warn!("no touch controller answered: the console is the only knob"),
+    if let Some(controller) = touch::detect(&mut i2c, &mut touch_reset).await {
+        info!("touch controller {} (board {=str})", controller, controller.board());
+        let int = embassy_rp::gpio::Input::new(p.PIN_20, Pull::Up);
+        spawner.spawn(touch::task(i2c, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
+    } else {
+        warn!("no touch controller answered: the console is the only knob");
     }
 
     let mut power = Output::new(p.PIN_19, Level::Low);
@@ -296,22 +295,22 @@ impl Bench {
             Key::Clock(minutes) => self.bus_write(ru::LOCAL_TIME, minutes),
             Key::Date(days) => self.bus_write(ru::LOCAL_DATE, days),
             Key::Language => {
-                self.bus_write(ru::LANGUAGE, next(self.unit.appearance().language.raw(), Language::from_raw))
+                self.bus_write(ru::LANGUAGE, next(self.unit.appearance().language.raw(), Language::from_raw));
             }
             Key::ClockShow => {
-                self.bus_write(ru::CLOCK_SHOW, next(self.unit.appearance().clock_show.raw(), ClockShow::from_raw))
+                self.bus_write(ru::CLOCK_SHOW, next(self.unit.appearance().clock_show.raw(), ClockShow::from_raw));
             }
             Key::DateFormat => {
-                self.bus_write(ru::DATE_FORMAT, next(self.unit.appearance().date_format.raw(), DateFormat::from_raw))
+                self.bus_write(ru::DATE_FORMAT, next(self.unit.appearance().date_format.raw(), DateFormat::from_raw));
             }
             Key::TimeFormat => {
-                self.bus_write(ru::TIME_FORMAT, next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw))
+                self.bus_write(ru::TIME_FORMAT, next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw));
             }
             Key::Accent => self.bus_write(ru::ACCENT, next(self.unit.appearance().accent.raw(), Accent::from_raw)),
             Key::Floor => {
                 let now = self.unit.condensation_floor();
                 let at = FLOORS.iter().position(|&f| f == now).map_or(0, |i| (i + 1) % FLOORS.len());
-                self.bus_write(ru::CONDENSATION_FLOOR, FLOORS[at].map_or(na::I16, |f| f.0) as u16);
+                self.bus_write(ru::CONDENSATION_FLOOR, FLOORS[at].map_or(na::I16, |f| f.0).cast_unsigned());
             }
             Key::Coordinator => {
                 self.coordinator = !self.coordinator;

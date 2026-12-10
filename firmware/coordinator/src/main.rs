@@ -46,7 +46,7 @@ use rs485::Rs485;
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
 // the image; nothing else is placed there or reads it at run time.
-#[allow(unsafe_code, reason = "binary info for picotool lives in its own link section")]
+#[expect(unsafe_code, reason = "binary info for picotool lives in its own link section")]
 #[unsafe(link_section = ".bi_entries")]
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
@@ -80,7 +80,7 @@ static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = embassy_rp::init(Default::default());
+    let p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
         "heatbus coordinator {=str}, polling room unit {=u8} at {=u32} 8N1 on PIO0",
         env!("CARGO_PKG_VERSION"),
@@ -105,13 +105,20 @@ async fn main(spawner: Spawner) {
     // PIO programs, stays alive here: main never returns.
     loop {
         Timer::after_secs(1).await;
-        let since = (Instant::now().as_millis() as u32).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
+        let since = low_ms(Instant::now()).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
         if u64::from(since) <= ALIVE_WITHIN.as_millis() {
             watchdog.feed(WATCHDOG);
         } else {
             warn!("the port task stopped; the watchdog will reset");
         }
     }
+}
+
+/// The low 32 bits of `t` in milliseconds, for [`PORT_ALIVE_MS`]: it wraps
+/// after 49 days, and is compared with `wrapping_sub`.
+#[expect(clippy::cast_possible_truncation, reason = "wraps on purpose")]
+const fn low_ms(t: Instant) -> u32 {
+    t.as_millis() as u32
 }
 
 /// One room-unit port: poll it, keep its mirror, and log what happens.
@@ -123,7 +130,7 @@ async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
     let mut req = [0u8; MAX_ADU];
     loop {
         let now = Instant::now();
-        PORT_ALIVE_MS.store(now.as_millis() as u32, Ordering::Relaxed);
+        PORT_ALIVE_MS.store(low_ms(now), Ordering::Relaxed);
         if now >= next_stats {
             next_stats += STATS;
             info!("{} framing_errors: {=u32}", poller.counters(), port.framing_errors());

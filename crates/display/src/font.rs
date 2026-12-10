@@ -39,7 +39,8 @@ struct Glyph {
 }
 
 /// The glyph for `c`; `None` for a character the font does not have.
-fn glyph(c: char) -> Option<Glyph> {
+#[expect(clippy::too_many_lines, reason = "a table, one arm per glyph")]
+const fn glyph(c: char) -> Option<Glyph> {
     let (width, strokes): (i16, &'static [Stroke]) = match c {
         '0' | 'O' => {
             (56, &[Line(0, 28, 0, 72), Line(56, 28, 56, 72), Arc(28, 28, 28, 180, 360), Arc(28, 72, 28, 0, 180)])
@@ -231,7 +232,7 @@ pub fn fitted(text: &str, style: &Style, max: i32) -> Style {
 }
 
 /// Whether the font has a glyph for `c`.
-pub fn has(c: char) -> bool {
+pub const fn has(c: char) -> bool {
     glyph(c).is_some()
 }
 
@@ -257,7 +258,7 @@ pub fn draw_centred(frame: &mut Frame, text: &str, centre: Point, style: &Style)
 }
 
 /// The top of the grid for text centred on `centre`, in subpixels.
-pub(crate) fn top(centre: Point, style: &Style) -> i32 {
+pub(crate) const fn top(centre: Point, style: &Style) -> i32 {
     centre.y - style.scale(EM) / 2
 }
 
@@ -319,6 +320,7 @@ pub(crate) fn glyph_bounds(c: char, at: Point, style: &Style) -> Option<Rect> {
     // A stroke reaches half its width past its spine and a dot two thirds;
     // the edge pixel's anti-aliasing one subpixel more.
     let reach = style.stroke() + SUB;
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to the panel")]
     let px = |v: i32| v.div_euclid(SUB).clamp(0, i32::from(SIZE)) as u16;
     let (left, top) = (px(x(x0) - reach), px(y(y0) - reach));
     let (right, bottom) = ((px(x(x1) + reach) + 1).min(SIZE), (px(y(y1) + reach) + 1).min(SIZE));
@@ -388,8 +390,8 @@ mod tests {
         let mut f = Frame::new();
         draw_centred(&mut f, "20.5", Point { x: 233 * SUB, y: 233 * SUB }, &STYLE);
         let (left, top, right, bottom) = ink_box(&f);
-        let mid_x = (i32::from(left) + i32::from(right)) / 2;
-        let mid_y = (i32::from(top) + i32::from(bottom)) / 2;
+        let mid_x = i32::from(left.midpoint(right));
+        let mid_y = i32::from(top.midpoint(bottom));
         assert!((mid_x - 233).abs() <= 2, "across: {left}–{right}");
         assert!((mid_y - 233).abs() <= 2, "down: {top}–{bottom}");
         assert!((105..=112).contains(&(bottom - top)), "a grid 100 px tall, plus the ink's overhang: {}", bottom - top);

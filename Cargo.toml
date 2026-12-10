@@ -50,10 +50,28 @@ missing_docs = "warn"
 # On top of clippy's defaults (CLAUDE.md, "Code quality"). The firmware
 # workspace has the same list.
 [workspace.lints.clippy]
-# Lossless conversions with From, so a later change of type cannot make
-# them truncate silently; `as` is left for deliberate truncation.
-cast_lossless = "warn"
-# Every `#[allow]` says why.
+# The pedantic group, less the three lints below that do not fit this
+# codebase.
+pedantic = { level = "warn", priority = -1 }
+# A pure function's result is all it does; `#[must_use]` on each of them
+# would be noise.
+must_use_candidate = "allow"
+# Doc comments say in their own words when a function fails or gives
+# `None`, rather than under an `# Errors` heading.
+missing_errors_doc = "allow"
+# `expect` marks only a broken invariant (CLAUDE.md), never a panic a
+# caller could cause, so there is no panic to document.
+missing_panics_doc = "allow"
+# From the nursery: `const fn` wherever it costs nothing (CLAUDE.md), and
+# nothing computed that may not be needed.
+missing_const_for_fn = "warn"
+or_fun_call = "warn"
+useless_let_if_seq = "warn"
+# From the restriction group: `unwrap` only in tests (clippy.toml); every
+# exception is an `#[expect]` that says why, so one that no longer applies
+# is caught.
+unwrap_used = "warn"
+allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 undocumented_unsafe_blocks = "warn"
 dbg_macro = "warn"

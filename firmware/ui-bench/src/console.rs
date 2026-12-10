@@ -123,10 +123,11 @@ impl Field {
         match self {
             Field::Clock => {
                 let (hours, minutes) = (value / 100, value % 100);
-                (hours < 24 && minutes < 60).then(|| Key::Clock((hours * 60 + minutes) as u16))
+                let minute = (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)?;
+                u16::try_from(minute).ok().map(Key::Clock)
             }
             Field::Date => {
-                let (year, month, day) = ((value / 10_000) as i32, value / 100 % 100, value % 100);
+                let (year, month, day) = (i32::try_from(value / 10_000).ok()?, value / 100 % 100, value % 100);
                 let days = time::days_from_civil(year, month, day);
                 // Not a date that exists (31.02), or outside `local_date`.
                 let real = time::civil_from_days(days) == (year, month, day);

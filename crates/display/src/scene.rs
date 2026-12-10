@@ -245,7 +245,7 @@ impl Item {
         match *self {
             Item::Line { a, b, width, ink } => shape::line(frame, a, b, width, ink),
             Item::Arc { centre, radius, from, to, width, ink } => {
-                shape::arc(frame, centre, radius, from, to, width, ink)
+                shape::arc(frame, centre, radius, from, to, width, ink);
             }
             Item::Disc { centre, radius, ink } => shape::disc(frame, centre, radius, ink),
             Item::Text { text, centre, style } => font::draw_centred(frame, text.as_str(), centre, &style),
@@ -344,11 +344,10 @@ impl Item {
     /// that moved on, began or ended, only its band.
     fn changed_from(&self, before: &Item) -> Option<Rect> {
         match (*self, *before) {
-            (
-                Item::Arc { centre, radius, from, to, width, ink },
-                Item::Arc { centre: c, radius: r, from: f, to: t, width: w, ink: i },
-            ) if (centre, radius, from, width, ink) == (c, r, f, w, i) => {
-                shape::arc_bounds(centre, radius, to.min(t), to.max(t), width)
+            (Item::Arc { centre, radius, from, to, width, ink }, Item::Arc { to: was, .. })
+                if *before == (Item::Arc { centre, radius, from, to: was, width, ink }) =>
+            {
+                shape::arc_bounds(centre, radius, to.min(was), to.max(was), width)
             }
             (roll @ Item::Roll { .. }, other) | (other, roll @ Item::Roll { .. }) if roll.same_roll(&other) => {
                 roll.band()

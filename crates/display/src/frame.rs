@@ -29,18 +29,17 @@ pub(crate) const WHITE_LEVELS: u8 = 8;
 
 /// The light of each value, 0–255, so a fainter edge never covers a
 /// brighter stroke where two shapes meet.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a level of its ramp, times 255 over the ramp's length: at most 255"
+)]
 const LIGHT: [u8; 16] = {
     let mut light = [0u8; 16];
-    let mut i = 0;
-    while i < 16 {
-        light[i] = if i == 0 {
-            0
-        } else if i < WHITE_BASE as usize {
-            ((i as u32 - ACCENT_BASE as u32 + 1) * 255 / ACCENT_LEVELS as u32) as u8
-        } else {
-            ((i as u32 - WHITE_BASE as u32 + 1) * 255 / WHITE_LEVELS as u32) as u8
-        };
-        i += 1;
+    let mut value: u8 = 1;
+    while value < 16 {
+        let (base, levels) = if value < WHITE_BASE { (ACCENT_BASE, ACCENT_LEVELS) } else { (WHITE_BASE, WHITE_LEVELS) };
+        light[value as usize] = ((value - base + 1) as u32 * 255 / levels as u32) as u8;
+        value += 1;
     }
     light
 };
@@ -75,7 +74,7 @@ impl Ink {
     /// [`COVERED`]; 0 (black) where that rounds to no light.
     pub const fn shade(self, coverage: u8) -> u8 {
         let coverage = if coverage < COVERED { coverage } else { COVERED };
-        // At most `level`, below 16.
+        #[expect(clippy::cast_possible_truncation, reason = "at most `level`, below 16")]
         let level = ((self.level as u16 * coverage as u16 + COVERED as u16 / 2) / COVERED as u16) as u8;
         if level == 0 { 0 } else { self.base + level - 1 }
     }
@@ -121,6 +120,7 @@ impl Rect {
     }
 
     /// The smallest rectangle holding both.
+    #[must_use]
     pub fn union(self, other: Rect) -> Rect {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
@@ -130,7 +130,8 @@ impl Rect {
     }
 
     /// Grown to even edges, as the panel's windows need (`co5300::Area`).
-    pub fn to_even(self) -> Rect {
+    #[must_use]
+    pub const fn to_even(self) -> Rect {
         let x = self.x & !1;
         let y = self.y & !1;
         let right = (self.x + self.width + 1) & !1;
@@ -160,6 +161,7 @@ impl Default for Frame {
 
 impl Frame {
     /// All black.
+    #[expect(clippy::large_stack_arrays, reason = "the firmware builds its frames in statics, at compile time")]
     pub const fn new() -> Frame {
         Frame { pixels: [0; BYTES], clip: None }
     }
@@ -176,13 +178,13 @@ impl Frame {
         // Even edges: whole bytes.
         for y in r.y..r.y + r.height {
             let row = usize::from(y) * ROW_BYTES;
-            self.pixels[row + usize::from(r.x / 2)..row + usize::from((r.x + r.width) / 2)].fill(0);
+            self.pixels[row + usize::from(r.x) / 2..row + usize::from(r.x + r.width) / 2].fill(0);
         }
         r
     }
 
     /// Confines drawing to `rect` until [`Frame::reset_clip`].
-    pub fn set_clip(&mut self, rect: Rect) {
+    pub const fn set_clip(&mut self, rect: Rect) {
         self.clip = Some(rect);
     }
 
@@ -195,7 +197,7 @@ impl Frame {
     }
 
     /// Drawing lands anywhere on the panel again.
-    pub fn reset_clip(&mut self) {
+    pub const fn reset_clip(&mut self) {
         self.clip = None;
     }
 

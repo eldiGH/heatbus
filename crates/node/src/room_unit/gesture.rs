@@ -194,6 +194,7 @@ mod tests {
     }
 
     /// The point at `degrees` clockwise from 12 o'clock, `radius` from the centre.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a point on the panel")]
     fn on_circle(degrees: f64, radius: f64) -> Point {
         let r = degrees.to_radians();
         let c = f64::from(PANEL_PX / 2);
@@ -202,14 +203,16 @@ mod tests {
 
     /// Drags along a circle from `from` to `to` degrees in 3° steps, 20 ms
     /// apart, then lifts. Returns every input reported.
-    fn drag(g: &mut Gestures, from: f64, to: f64, radius: f64) -> Vec<Input> {
-        let steps = ((to - from).abs() / 3.0) as usize;
+    fn drag(g: &mut Gestures, from: i32, to: i32, radius: f64) -> Vec<Input> {
+        let steps = (to - from).abs() / 3;
         let mut out = Vec::new();
+        let mut t = 0;
         for i in 0..=steps {
-            let deg = from + (to - from) * i as f64 / steps as f64;
-            out.extend(g.sample(20 * i as u64, Some(on_circle(deg, radius))));
+            let deg = f64::from(from) + f64::from(to - from) * f64::from(i) / f64::from(steps);
+            out.extend(g.sample(t, Some(on_circle(deg, radius))));
+            t += 20;
         }
-        out.extend(g.sample(20 * steps as u64 + 20, None));
+        out.extend(g.sample(t, None));
         out
     }
 
@@ -258,7 +261,7 @@ mod tests {
     #[test]
     fn a_quarter_turn_clockwise_is_six_detents_warmer() {
         let mut g = Gestures::new();
-        let inputs = drag(&mut g, 0.0, 93.0, 200.0);
+        let inputs = drag(&mut g, 0, 93, 200.0);
         assert!(inputs.iter().all(|i| matches!(i, Input::Rotate(n) if *n > 0)), "{inputs:?}");
         assert_eq!(detents(&inputs), 6);
     }
@@ -266,26 +269,28 @@ mod tests {
     #[test]
     fn counter_clockwise_is_cooler_and_across_12_oclock() {
         let mut g = Gestures::new();
-        assert_eq!(detents(&drag(&mut g, 30.0, -63.0, 190.0)), -6);
+        assert_eq!(detents(&drag(&mut g, 30, -63, 190.0)), -6);
     }
 
     #[test]
     fn a_full_turn_is_a_full_turn_of_detents() {
         let mut g = Gestures::new();
-        assert_eq!(detents(&drag(&mut g, 0.0, 363.0, 210.0)), i32::from(DETENTS_PER_TURN));
+        assert_eq!(detents(&drag(&mut g, 0, 363, 210.0)), i32::from(DETENTS_PER_TURN));
     }
 
     #[test]
     fn a_drag_inside_the_band_turns_nothing() {
         let mut g = Gestures::new();
-        assert_eq!(drag(&mut g, 0.0, 90.0, 100.0), []);
+        assert_eq!(drag(&mut g, 0, 90, 100.0), []);
     }
 
     /// A straight drag from `from` to `to` in 10 steps, 20 ms apart, then a lift.
     fn line(g: &mut Gestures, from: Point, to: Point) -> Vec<Input> {
         let mut out = Vec::new();
         for i in 0..=10u16 {
-            let at = |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(i) / 10) as u16;
+            let at = |a: u16, b: u16| {
+                u16::try_from(i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(i) / 10).unwrap()
+            };
             out.extend(g.sample(20 * u64::from(i), Some(p(at(from.x, to.x), at(from.y, to.y)))));
         }
         out.extend(g.sample(240, None));
@@ -317,8 +322,8 @@ mod tests {
     fn turning_back_and_forth_ends_where_it_started() {
         let mut g = Gestures::new();
         let mut inputs = Vec::new();
-        for (i, deg) in [0.0, 20.0, 40.0, 60.0, 40.0, 20.0, 0.0].into_iter().enumerate() {
-            inputs.extend(g.sample(20 * i as u64, Some(on_circle(deg, 200.0))));
+        for (t, deg) in (0..).step_by(20).zip([0.0, 20.0, 40.0, 60.0, 40.0, 20.0, 0.0]) {
+            inputs.extend(g.sample(t, Some(on_circle(deg, 200.0))));
         }
         inputs.extend(g.sample(200, None));
         assert_eq!(detents(&inputs), 0);

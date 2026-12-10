@@ -66,6 +66,7 @@ impl Fade {
     /// it changed since the last call.
     pub fn step(&mut self, now_ms: u64) -> Option<u8> {
         self.advance(now_ms);
+        #[expect(clippy::cast_possible_truncation, reason = "at most `full`: `at` never passes SCALE")]
         let level = (u64::from(self.full) * self.at * self.at / (SCALE * SCALE)) as u8;
         (level != self.sent).then(|| {
             self.sent = level;

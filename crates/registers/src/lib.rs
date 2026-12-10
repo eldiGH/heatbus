@@ -34,12 +34,25 @@ pub use generated::*;
 
 /// The major part of a `major << 8 | minor` version.
 pub const fn major(version: u16) -> u8 {
-    (version >> 8) as u8
+    version.to_be_bytes()[0]
 }
 
 /// The minor part of a `major << 8 | minor` version.
 pub const fn minor(version: u16) -> u8 {
-    version as u8
+    version.to_be_bytes()[1]
+}
+
+/// The two words of a 32-bit value given as its bytes, high word first,
+/// as the wire carries them.
+const fn words_of(bytes: [u8; 4]) -> [u16; 2] {
+    let [a, b, c, d] = bytes;
+    [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
+}
+
+/// The low 32 bits of `v`, two's complement: what two registers hold of it.
+const fn low_bits(value: i64) -> u32 {
+    let [.., a, b, c, d] = value.to_be_bytes();
+    u32::from_be_bytes([a, b, c, d])
 }
 
 /// Whether a device reporting `protocol_version` speaks this map: the same
@@ -53,13 +66,13 @@ pub const fn compatible(protocol_version: u16) -> bool {
 /// measurement reads when there is no value. The generator checks that every
 /// register's `na` is the sentinel of its type.
 pub mod na {
-    /// 0xFFFF.
+    /// `0xFFFF`.
     pub const U16: u16 = u16::MAX;
-    /// 0x8000.
+    /// `0x8000`.
     pub const I16: i16 = i16::MIN;
-    /// 0xFFFF_FFFF.
+    /// `0xFFFF_FFFF`.
     pub const U32: u32 = u32::MAX;
-    /// 0x8000_0000.
+    /// `0x8000_0000`.
     pub const I32: i32 = i32::MIN;
 }
 
@@ -95,9 +108,12 @@ impl Type {
     pub const fn value(self, bits: u32) -> i64 {
         match self {
             Type::U16 => (bits & 0xFFFF) as i64,
-            Type::I16 => (bits as u16) as i16 as i64,
+            Type::I16 => {
+                let [.., hi, lo] = bits.to_be_bytes();
+                i16::from_be_bytes([hi, lo]) as i64
+            }
             Type::U32 => bits as i64,
-            Type::I32 => bits as i32 as i64,
+            Type::I32 => bits.cast_signed() as i64,
         }
     }
 
@@ -105,9 +121,9 @@ impl Type {
     pub const fn na(self) -> u32 {
         match self {
             Type::U16 => na::U16 as u32,
-            Type::I16 => na::I16 as u16 as u32,
+            Type::I16 => na::I16.cast_unsigned() as u32,
             Type::U32 => na::U32,
-            Type::I32 => na::I32 as u32,
+            Type::I32 => na::I32.cast_unsigned(),
         }
     }
 
@@ -306,7 +322,7 @@ impl Reg {
     }
 
     /// Displayable physical value of a raw bit pattern: `21.37 °C`, `heat`, `n/a`.
-    pub fn display(&self, bits: u32) -> RegValue<'_> {
+    pub const fn display(&self, bits: u32) -> RegValue<'_> {
         RegValue { reg: self, bits }
     }
 
@@ -345,7 +361,7 @@ impl Reg {
             return Err(ParseError::OutOfType);
         }
         // Two's complement, cut to the register's width.
-        Ok(raw as u32 & mask)
+        Ok(low_bits(raw) & mask)
     }
 }
 
@@ -414,12 +430,15 @@ impl fmt::Display for RegValue<'_> {
         }
         let raw = reg.ty.value(self.bits);
         match reg.kind {
-            Kind::Enum(def) => match def.name_of(raw as u16) {
+            Kind::Enum(def) => match u16::try_from(raw).ok().and_then(|v| def.name_of(v)) {
                 Some(name) => f.write_str(name),
                 None => write!(f, "{raw} (unknown {})", def.name),
             },
-            Kind::Bits(_) => write!(f, "{:#06x}", raw),
-            Kind::Version => write!(f, "{}.{}", major(raw as u16), minor(raw as u16)),
+            Kind::Bits(_) => write!(f, "{raw:#06x}"),
+            Kind::Version => {
+                let [.., major, minor] = self.bits.to_be_bytes();
+                write!(f, "{major}.{minor}")
+            }
             Kind::Plain => {
                 fmt_scaled(f, raw, reg.decimals)?;
                 if !reg.unit.is_empty() {
@@ -436,10 +455,10 @@ fn fmt_scaled(f: &mut fmt::Formatter<'_>, raw: i64, decimals: u8) -> fmt::Result
     if decimals == 0 {
         return write!(f, "{raw}");
     }
-    let scale = 10i64.pow(u32::from(decimals));
+    let scale = 10u64.pow(u32::from(decimals));
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
-    let (int, frac) = (abs / scale as u64, abs % scale as u64);
+    let (int, frac) = (abs / scale, abs % scale);
     write!(f, "{sign}{int}.{frac:0width$}", width = usize::from(decimals))
 }
 
@@ -524,7 +543,7 @@ mod tests {
     fn displays_scaled_values() {
         let r = room_unit::TEMP_AIR;
         assert_eq!(r.display(2137).to_string(), "21.37 °C");
-        assert_eq!(r.display(u32::from((-5i16) as u16)).to_string(), "-0.05 °C");
+        assert_eq!(r.display(u32::from((-5i16).cast_unsigned())).to_string(), "-0.05 °C");
         assert_eq!(r.display(0x8000).to_string(), "n/a");
         assert_eq!(room_unit::SETPOINT_BASELINE.display(215).to_string(), "21.5 °C");
         assert_eq!(room_unit::MODE.display(1).to_string(), "heat");
@@ -632,7 +651,7 @@ mod tests {
     fn aliases_follow_their_target() {
         let img = room_unit::Image { change_counter: 7, temp_air: -120, ..Default::default() };
         assert_eq!(img.word(room_unit::HOT_CHANGE_COUNTER.addr), Some(7));
-        assert_eq!(img.word(room_unit::HOT_TEMP_AIR.addr), Some((-120i16) as u16));
+        assert_eq!(img.word(room_unit::HOT_TEMP_AIR.addr), Some((-120i16).cast_unsigned()));
     }
 
     #[test]

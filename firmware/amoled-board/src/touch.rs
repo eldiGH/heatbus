@@ -83,15 +83,12 @@ pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> O
         if i2c.read_async(address, &mut [0u8; 1]).await.is_err() {
             continue;
         }
-        match Controller::ALL.into_iter().find(|c| c.address() == address) {
-            Some(controller) => {
-                info!("I2C1 0x{=u8:02x}: touch, {}", address, controller);
-                found = Some(controller);
-            }
-            None => {
-                let name = OTHERS.iter().find(|(a, _)| *a == address).map_or("unknown", |(_, name)| *name);
-                info!("I2C1 0x{=u8:02x}: {=str}", address, name);
-            }
+        if let Some(controller) = Controller::ALL.into_iter().find(|c| c.address() == address) {
+            info!("I2C1 0x{=u8:02x}: touch, {}", address, controller);
+            found = Some(controller);
+        } else {
+            let name = OTHERS.iter().find(|(a, _)| *a == address).map_or("unknown", |(_, name)| *name);
+            info!("I2C1 0x{=u8:02x}: {=str}", address, name);
         }
     }
     found
@@ -101,8 +98,10 @@ pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> O
 async fn read(i2c: &mut I2c<'_, I2C1, Async>, controller: Controller) -> Result<Option<Point>, Error> {
     let mut buf = [0u8; 5];
     i2c.write_read_async(controller.address(), [REG_TOUCHES], &mut buf).await?;
-    let [count, xh, xl, yh, yl] = buf;
-    if count & 0x0f == 0 {
+    let [status, xh, xl, yh, yl] = buf;
+    // The low nibble counts the fingers down.
+    let fingers = status & 0x0f;
+    if fingers == 0 {
         return Ok(None);
     }
     let x = (u16::from(xh & 0x0f) << 8) | u16::from(xl);

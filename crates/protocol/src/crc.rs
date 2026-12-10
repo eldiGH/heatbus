@@ -5,15 +5,15 @@ const TABLE: [u16; 256] = table();
 
 const fn table() -> [u16; 256] {
     let mut t = [0u16; 256];
-    let mut i = 0;
+    let mut i: u16 = 0;
     while i < 256 {
-        let mut c = i as u16;
+        let mut c = i;
         let mut bit = 0;
         while bit < 8 {
             c = if c & 1 != 0 { (c >> 1) ^ 0xA001 } else { c >> 1 };
             bit += 1;
         }
-        t[i] = c;
+        t[i as usize] = c;
         i += 1;
     }
     t
@@ -23,8 +23,9 @@ const fn table() -> [u16; 256] {
 pub fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFF_u16;
     for &b in data {
-        // The low byte of the CRC, deliberately truncated, indexes the table.
-        crc = (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ b)];
+        // The low byte of the CRC indexes the table.
+        let [low, _] = crc.to_le_bytes();
+        crc = (crc >> 8) ^ TABLE[usize::from(low ^ b)];
     }
     crc
 }

@@ -44,7 +44,7 @@ enum Command {
     },
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
-    /// change_counter moves, or every 30 s. Prints events, failures, and
+    /// change counter moves, or every 30 s. Prints events, failures, and
     /// what changed by each full read; uptime and countdowns only with -v.
     Poll {
         /// Stop after this many seconds; without it, run until interrupted.
@@ -157,5 +157,5 @@ fn describe_event(event: Event) -> String {
 }
 
 fn stamp(ms: u64) -> String {
-    format!("{:>9.3}", ms as f64 / 1000.0)
+    format!("{:>5}.{:03}", ms / 1000, ms % 1000)
 }

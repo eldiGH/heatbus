@@ -137,8 +137,14 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
   - `expect` is only for a broken invariant, and its message names the invariant.
   - `unwrap` is only for tests.
   - A configuration with invariants, such as a TPI cycle that must not be 0, gets a validating constructor before it becomes configurable.
-- Write lossless conversions with `From` (lint `cast_lossless`). Use `as` only where truncation or sign reinterpretation is the point, as when packing words for the wire.
-- `unsafe` is forbidden on the host. In firmware it is denied, and each site that needs it carries `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment. Every `#[allow]` gives a `reason`.
+- Conversions say what they do:
+  - lossless ones are `From` (lint `cast_lossless`);
+  - fallible ones are `try_from`, saturating where a saturated value is the right answer;
+  - a sign reinterpretation is `cast_signed` / `cast_unsigned`;
+  - a 32-bit value splits into words with `to_be_bytes`.
+  - An `as` that narrows is left only where the bound is known and a check would cost (per pixel, in `const`), and it carries an `#[expect]` whose reason names the bound.
+- `unsafe` is forbidden on the host. In firmware it is denied, and each site that needs it carries `#[expect(unsafe_code, reason = "…")]` and a `// SAFETY:` comment.
+- A lint is set aside only by `#[expect(lint, reason = "…")]`, never `#[allow]` (lint `allow_attributes`), so one that no longer applies warns.
 
 **Performance (the targets are microcontrollers)**
 
@@ -162,7 +168,12 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
 - `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change.
 - The docs that describe the change are updated in the same commit: this file, the README, the bench READMEs, and the design document where the owner decided something.
 
-The lint list in both workspace manifests enforces part of this. Add to it rather than adding `#[allow]`s.
+The lint list in both workspace manifests enforces part of this:
+- clippy's pedantic group, less `must_use_candidate`, `missing_errors_doc` and `missing_panics_doc`;
+- from the nursery, `missing_const_for_fn`, `or_fun_call` and `useless_let_if_seq`;
+- from the restriction group, `unwrap_used` (tests may unwrap, `clippy.toml`) and `allow_attributes`.
+
+Add to the list rather than adding `#[expect]`s.
 
 ## Firmware notes (embassy-rp 0.10, RP2350)
 

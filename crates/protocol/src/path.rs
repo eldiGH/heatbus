@@ -97,13 +97,14 @@ impl Path {
 
     /// The port the next hop leaves through.
     pub const fn first(self) -> Option<u8> {
-        match self.0 & 0xF {
+        match first_hop(self.0) {
             0 => None,
-            port => Some(port as u8),
+            port => Some(port),
         }
     }
 
     /// The path as seen from the next hop: the first hop stripped.
+    #[must_use]
     pub const fn rest(self) -> Path {
         Path(self.0 >> 4)
     }
@@ -123,7 +124,7 @@ impl Path {
     pub fn hops(self) -> impl Iterator<Item = u8> {
         let mut rest = self.0;
         core::iter::from_fn(move || {
-            let port = (rest & 0xF) as u8;
+            let port = first_hop(rest);
             rest >>= 4;
             (port != 0).then_some(port)
         })
@@ -131,7 +132,8 @@ impl Path {
 
     /// The two selector registers, high word first.
     pub const fn to_words(self) -> [u16; 2] {
-        [(self.0 >> 16) as u16, self.0 as u16]
+        let [a, b, c, d] = self.0.to_be_bytes();
+        [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
     }
 
     /// The path in two selector registers, high word first.
@@ -179,6 +181,11 @@ impl FromStr for Path {
         }
         Path::from_hops(&hops[..n])
     }
+}
+
+/// The lowest nibble of a raw path: its first hop, 0 at the end.
+const fn first_hop(raw: u32) -> u8 {
+    raw.to_le_bytes()[0] & 0xF
 }
 
 #[cfg(test)]

@@ -435,7 +435,7 @@ pub mod enums {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum DateFormat {
-        /// The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC.
+        /// The language's default, `weekday_day_month_name` in both: CZ 10 GRU, THU 10 DEC.
         ByLanguage = 0,
         /// CZ 10 GRU, THU 10 DEC.
         WeekdayDayMonthName = 1,
@@ -458,7 +458,7 @@ pub mod enums {
             doc: "How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "by_language", value: 0, doc: "The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC." },
+                crate::EnumValue { name: "by_language", value: 0, doc: "The language's default, `weekday_day_month_name` in both: CZ 10 GRU, THU 10 DEC." },
                 crate::EnumValue { name: "weekday_day_month_name", value: 1, doc: "CZ 10 GRU, THU 10 DEC." },
                 crate::EnumValue { name: "weekday_day_month", value: 2, doc: "CZ 10.12, THU 10.12." },
                 crate::EnumValue { name: "day_month", value: 3, doc: "10.12." },
@@ -786,7 +786,7 @@ pub mod room_unit {
 
     /// `0x0007` `setpoint_min`: i16, R/W, 0.1 °C, NVM.
     ///
-    /// Policy: lowest setpoint the knob or the bus can set. Must stay ≤ setpoint_max.
+    /// Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`.
     pub const SETPOINT_MIN: crate::Reg = crate::Reg {
         name: "setpoint_min",
         addr: 0x0007,
@@ -802,7 +802,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Policy: lowest setpoint the knob or the bus can set. Must stay ≤ setpoint_max.",
+        doc: "Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`.",
     };
 
     /// `0x0008` `setpoint_max`: i16, R/W, 0.1 °C, NVM.
@@ -849,7 +849,7 @@ pub mod room_unit {
 
     /// `0x000a` `setpoint_override`: i16, R/W, 0.1 °C.
     ///
-    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long.
+    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long.
     pub const SETPOINT_OVERRIDE: crate::Reg = crate::Reg {
         name: "setpoint_override",
         addr: 0x000a,
@@ -865,12 +865,12 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long.",
+        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long.",
     };
 
     /// `0x000b` `override_remaining`: u16, R/W, s.
     ///
-    /// Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s.
+    /// Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.
     pub const OVERRIDE_REMAINING: crate::Reg = crate::Reg {
         name: "override_remaining",
         addr: 0x000b,
@@ -886,12 +886,12 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s.",
+        doc: "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.",
     };
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
     ///
-    /// What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as setpoint_override says.
+    /// What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says.
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x000c,
@@ -907,7 +907,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as setpoint_override says.",
+        doc: "What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says.",
     };
 
     /// `0x000d` `mode`: u16, R/W.
@@ -954,7 +954,7 @@ pub mod room_unit {
 
     /// `0x000f` `policy_version`: u16, R.
     ///
-    /// Increments when setpoint_min, setpoint_max, override_duration or override_permanent changes, so the parent can detect drift.
+    /// Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift.
     pub const POLICY_VERSION: crate::Reg = crate::Reg {
         name: "policy_version",
         addr: 0x000f,
@@ -970,7 +970,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Increments when setpoint_min, setpoint_max, override_duration or override_permanent changes, so the parent can detect drift.",
+        doc: "Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift.",
     };
 
     /// `0x0010` `temp_air`: i16, R, 0.01 °C.
@@ -1028,7 +1028,7 @@ pub mod room_unit {
         nvm: false,
         default: None,
         range: None,
-        na: Some(0xffffffff),
+        na: Some(0xffff_ffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 0,
@@ -1290,7 +1290,7 @@ pub mod room_unit {
 
     /// `0x0040` `override_permanent`: u16, R/W, NVM, since protocol 1.1, provisional.
     ///
-    /// Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.
+    /// Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.
     pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
         name: "override_permanent",
         addr: 0x0040,
@@ -1306,12 +1306,12 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.",
+        doc: "Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.",
     };
 
     /// `0x0041` `local_time`: u16, R/W, min, since protocol 1.1, provisional.
     ///
-    /// Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.
+    /// Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
     pub const LOCAL_TIME: crate::Reg = crate::Reg {
         name: "local_time",
         addr: 0x0041,
@@ -1327,12 +1327,12 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.",
+        doc: "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.",
     };
 
     /// `0x0042` `local_date`: u16, R/W, d, since protocol 1.1, provisional.
     ///
-    /// The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.
+    /// The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`.
     pub const LOCAL_DATE: crate::Reg = crate::Reg {
         name: "local_date",
         addr: 0x0042,
@@ -1348,7 +1348,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.",
+        doc: "The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`.",
     };
 
     /// `0x0043` `language`: u16, R/W, NVM, since protocol 1.1, provisional.
@@ -1458,7 +1458,7 @@ pub mod room_unit {
 
     /// `0x0048` `condensation_floor`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
     ///
-    /// The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first.
+    /// The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
     pub const CONDENSATION_FLOOR: crate::Reg = crate::Reg {
         name: "condensation_floor",
         addr: 0x0048,
@@ -1474,7 +1474,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first.",
+        doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.",
     };
 
     /// `0x0050` `error_flags`: u16, R.
@@ -1584,7 +1584,7 @@ pub mod room_unit {
 
     /// `0x0070` `hot_change_counter`: u16, R.
     ///
-    /// Hot block: alias of change_counter.
+    /// Hot block: alias of `change_counter`.
     pub const HOT_CHANGE_COUNTER: crate::Reg = crate::Reg {
         name: "hot_change_counter",
         addr: 0x0070,
@@ -1600,12 +1600,12 @@ pub mod room_unit {
         alias_of: Some(&CHANGE_COUNTER),
         since_minor: 0,
         provisional: false,
-        doc: "Hot block: alias of change_counter.",
+        doc: "Hot block: alias of `change_counter`.",
     };
 
     /// `0x0071` `hot_setpoint_effective`: i16, R, 0.1 °C.
     ///
-    /// Hot block: alias of setpoint_effective.
+    /// Hot block: alias of `setpoint_effective`.
     pub const HOT_SETPOINT_EFFECTIVE: crate::Reg = crate::Reg {
         name: "hot_setpoint_effective",
         addr: 0x0071,
@@ -1621,12 +1621,12 @@ pub mod room_unit {
         alias_of: Some(&SETPOINT_EFFECTIVE),
         since_minor: 0,
         provisional: false,
-        doc: "Hot block: alias of setpoint_effective.",
+        doc: "Hot block: alias of `setpoint_effective`.",
     };
 
     /// `0x0072` `hot_temp_air`: i16, R, 0.01 °C.
     ///
-    /// Hot block: alias of temp_air.
+    /// Hot block: alias of `temp_air`.
     pub const HOT_TEMP_AIR: crate::Reg = crate::Reg {
         name: "hot_temp_air",
         addr: 0x0072,
@@ -1642,7 +1642,7 @@ pub mod room_unit {
         alias_of: Some(&TEMP_AIR),
         since_minor: 0,
         provisional: false,
-        doc: "Hot block: alias of temp_air.",
+        doc: "Hot block: alias of `temp_air`.",
     };
 
     /// `0x0073` `hot_humidity`: u16, R, 0.01 %RH.
@@ -1668,7 +1668,7 @@ pub mod room_unit {
 
     /// `0x0074` `hot_error_flags`: u16, R.
     ///
-    /// Hot block: alias of error_flags.
+    /// Hot block: alias of `error_flags`.
     pub const HOT_ERROR_FLAGS: crate::Reg = crate::Reg {
         name: "hot_error_flags",
         addr: 0x0074,
@@ -1684,12 +1684,12 @@ pub mod room_unit {
         alias_of: Some(&ERROR_FLAGS),
         since_minor: 0,
         provisional: false,
-        doc: "Hot block: alias of error_flags.",
+        doc: "Hot block: alias of `error_flags`.",
     };
 
     /// `0x0075` `hot_override_remaining`: u16, R, s.
     ///
-    /// Hot block: alias of override_remaining.
+    /// Hot block: alias of `override_remaining`.
     pub const HOT_OVERRIDE_REMAINING: crate::Reg = crate::Reg {
         name: "hot_override_remaining",
         addr: 0x0075,
@@ -1705,7 +1705,7 @@ pub mod room_unit {
         alias_of: Some(&OVERRIDE_REMAINING),
         since_minor: 0,
         provisional: false,
-        doc: "Hot block: alias of override_remaining.",
+        doc: "Hot block: alias of `override_remaining`.",
     };
 
     /// Every register of the block, by address.
@@ -1762,12 +1762,12 @@ pub mod room_unit {
         HOT_OVERRIDE_REMAINING,
     ];
 
-    /// `0x0070–0x0075`: Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when change_counter moves or every 30 s.
+    /// `0x0070–0x0075`: Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.
     pub const RANGE_HOT: crate::RangeDef = crate::RangeDef {
         name: "hot",
         first: 0x0070,
         last: 0x0075,
-        doc: "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when change_counter moves or every 30 s.",
+        doc: "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.",
     };
 
     /// Every named range of the block, by address.
@@ -1886,35 +1886,35 @@ pub mod room_unit {
                 0x0000 => Some(self.protocol_version),
                 0x0001 => Some(self.device_type),
                 0x0002 => Some(self.fw_version),
-                0x0003 => Some((self.uptime >> 16) as u16),
-                0x0004 => Some(self.uptime as u16),
-                0x0005 => Some(self.setpoint_effective as u16),
+                0x0003 => Some(crate::words_of(self.uptime.to_be_bytes())[0]),
+                0x0004 => Some(crate::words_of(self.uptime.to_be_bytes())[1]),
+                0x0005 | 0x0071 => Some(self.setpoint_effective.cast_unsigned()),
                 0x0006 => Some(self.setpoint_version),
-                0x0007 => Some(self.setpoint_min as u16),
-                0x0008 => Some(self.setpoint_max as u16),
-                0x0009 => Some(self.setpoint_baseline as u16),
-                0x000a => Some(self.setpoint_override as u16),
-                0x000b => Some(self.override_remaining),
+                0x0007 => Some(self.setpoint_min.cast_unsigned()),
+                0x0008 => Some(self.setpoint_max.cast_unsigned()),
+                0x0009 => Some(self.setpoint_baseline.cast_unsigned()),
+                0x000a => Some(self.setpoint_override.cast_unsigned()),
+                0x000b | 0x0075 => Some(self.override_remaining),
                 0x000c => Some(self.override_duration),
                 0x000d => Some(self.mode),
                 0x000e => Some(self.lock_state),
                 0x000f => Some(self.policy_version),
-                0x0010 => Some(self.temp_air as u16),
-                0x0011 => Some(self.humidity),
-                0x0012 => Some((self.pressure >> 16) as u16),
-                0x0013 => Some(self.pressure as u16),
+                0x0010 | 0x0072 => Some(self.temp_air.cast_unsigned()),
+                0x0011 | 0x0073 => Some(self.humidity),
+                0x0012 => Some(crate::words_of(self.pressure.to_be_bytes())[0]),
+                0x0013 => Some(crate::words_of(self.pressure.to_be_bytes())[1]),
                 0x0014 => Some(self.co2),
                 0x0015 => Some(self.voc_index),
                 0x0016 => Some(self.nox_index),
                 0x0017 => Some(self.illuminance),
-                0x0020 => Some(self.temp_mcu as u16),
+                0x0020 => Some(self.temp_mcu.cast_unsigned()),
                 0x0021 => Some(self.v_supply),
-                0x0022 => Some(self.change_counter),
+                0x0022 | 0x0070 => Some(self.change_counter),
                 0x0023 => Some(self.sensor_flags),
-                0x0030 => Some(self.cal_temp_offset as u16),
-                0x0031 => Some(self.cal_rh_offset as u16),
-                0x0032 => Some(self.cal_co2_offset as u16),
-                0x0033 => Some(self.cal_pressure_offset as u16),
+                0x0030 => Some(self.cal_temp_offset.cast_unsigned()),
+                0x0031 => Some(self.cal_rh_offset.cast_unsigned()),
+                0x0032 => Some(self.cal_co2_offset.cast_unsigned()),
+                0x0033 => Some(self.cal_pressure_offset.cast_unsigned()),
                 0x0040 => Some(self.override_permanent),
                 0x0041 => Some(self.local_time),
                 0x0042 => Some(self.local_date),
@@ -1923,18 +1923,12 @@ pub mod room_unit {
                 0x0045 => Some(self.time_format),
                 0x0046 => Some(self.date_format),
                 0x0047 => Some(self.accent),
-                0x0048 => Some(self.condensation_floor as u16),
-                0x0050 => Some(self.error_flags),
+                0x0048 => Some(self.condensation_floor.cast_unsigned()),
+                0x0050 | 0x0074 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
                 0x0053 => Some(self.last_error_age),
                 0x0060 => Some(0),
-                0x0070 => Some(self.change_counter),
-                0x0071 => Some(self.setpoint_effective as u16),
-                0x0072 => Some(self.temp_air as u16),
-                0x0073 => Some(self.humidity),
-                0x0074 => Some(self.error_flags),
-                0x0075 => Some(self.override_remaining),
                 a if a.wrapping_sub(BASE) < LEN => Some(0),
                 _ => None,
             }
@@ -1949,18 +1943,18 @@ pub mod room_unit {
                 0x0002 => self.fw_version = word,
                 0x0003 => self.uptime = (self.uptime & 0x0000_ffff) | (u32::from(word) << 16),
                 0x0004 => self.uptime = (self.uptime & 0xffff_0000) | u32::from(word),
-                0x0005 => self.setpoint_effective = word as i16,
+                0x0005 => self.setpoint_effective = word.cast_signed(),
                 0x0006 => self.setpoint_version = word,
-                0x0007 => self.setpoint_min = word as i16,
-                0x0008 => self.setpoint_max = word as i16,
-                0x0009 => self.setpoint_baseline = word as i16,
-                0x000a => self.setpoint_override = word as i16,
+                0x0007 => self.setpoint_min = word.cast_signed(),
+                0x0008 => self.setpoint_max = word.cast_signed(),
+                0x0009 => self.setpoint_baseline = word.cast_signed(),
+                0x000a => self.setpoint_override = word.cast_signed(),
                 0x000b => self.override_remaining = word,
                 0x000c => self.override_duration = word,
                 0x000d => self.mode = word,
                 0x000e => self.lock_state = word,
                 0x000f => self.policy_version = word,
-                0x0010 => self.temp_air = word as i16,
+                0x0010 => self.temp_air = word.cast_signed(),
                 0x0011 => self.humidity = word,
                 0x0012 => self.pressure = (self.pressure & 0x0000_ffff) | (u32::from(word) << 16),
                 0x0013 => self.pressure = (self.pressure & 0xffff_0000) | u32::from(word),
@@ -1968,14 +1962,14 @@ pub mod room_unit {
                 0x0015 => self.voc_index = word,
                 0x0016 => self.nox_index = word,
                 0x0017 => self.illuminance = word,
-                0x0020 => self.temp_mcu = word as i16,
+                0x0020 => self.temp_mcu = word.cast_signed(),
                 0x0021 => self.v_supply = word,
                 0x0022 => self.change_counter = word,
                 0x0023 => self.sensor_flags = word,
-                0x0030 => self.cal_temp_offset = word as i16,
-                0x0031 => self.cal_rh_offset = word as i16,
-                0x0032 => self.cal_co2_offset = word as i16,
-                0x0033 => self.cal_pressure_offset = word as i16,
+                0x0030 => self.cal_temp_offset = word.cast_signed(),
+                0x0031 => self.cal_rh_offset = word.cast_signed(),
+                0x0032 => self.cal_co2_offset = word.cast_signed(),
+                0x0033 => self.cal_pressure_offset = word.cast_signed(),
                 0x0040 => self.override_permanent = word,
                 0x0041 => self.local_time = word,
                 0x0042 => self.local_date = word,
@@ -1984,7 +1978,7 @@ pub mod room_unit {
                 0x0045 => self.time_format = word,
                 0x0046 => self.date_format = word,
                 0x0047 => self.accent = word,
-                0x0048 => self.condensation_floor = word as i16,
+                0x0048 => self.condensation_floor = word.cast_signed(),
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,
@@ -2140,20 +2134,20 @@ pub mod coordinator {
         SELECTOR,
     ];
 
-    /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, config_version. TODO: itemise (step 3).
+    /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity, state, port modes, RTC status, uplink status, error registers, config_version. TODO: itemise (step 3).",
+        doc: "Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3).",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy: 10 zones × 8 slots × 3 registers (day_mask, start_min, setpoint; §8.2), plus mode and away_setpoint per zone. TODO: itemise.
+    /// `0x0100–0x03ff`: Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise.
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy: 10 zones × 8 slots × 3 registers (day_mask, start_min, setpoint; §8.2), plus mode and away_setpoint per zone. TODO: itemise.",
+        doc: "Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise.",
     };
 
     /// `0x0400–0x04ff`: Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.
@@ -2164,12 +2158,12 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open.
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a `pending_flags` bit stands for is still open.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open.",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a `pending_flags` bit stands for is still open.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers.

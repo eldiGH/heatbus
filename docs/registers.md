@@ -30,15 +30,15 @@ Base `0x0000`, 125 registers.
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
 | `0x0005` | `setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Computed: the override while one is active, else the baseline. Read-only. |
 | `0x0006` | `setpoint_version` | u16 | R |  |  |  |  | Increments on any change of the setpoint state (baseline, override, hold start, expiry, cancel); not on the countdown. |
-| `0x0007` | `setpoint_min` | i16 | R/W | 0.1 °C | yes | 50 (5.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | Policy: lowest setpoint the knob or the bus can set. Must stay ≤ setpoint_max. |
+| `0x0007` | `setpoint_min` | i16 | R/W | 0.1 °C | yes | 50 (5.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`. |
 | `0x0008` | `setpoint_max` | i16 | R/W | 0.1 °C | yes | 300 (30.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | Policy: highest setpoint the knob or the bus can set. |
 | `0x0009` | `setpoint_baseline` | i16 | R/W | 0.1 °C | yes | 200 (20.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | The real target. HA and the schedule write here. Clamped to [min, max]. |
-| `0x000a` | `setpoint_override` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with override_duration 0 it sets setpoint_baseline, otherwise it holds for override_duration. Written in one request with override_remaining, it holds for that long. |
-| `0x000b` | `override_remaining` | u16 | R/W | s |  |  |  | Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with setpoint_override: hold that value for n s. |
-| `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as setpoint_override says. |
+| `0x000a` | `setpoint_override` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long. |
+| `0x000b` | `override_remaining` | u16 | R/W | s |  |  |  | Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s. |
+| `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says. |
 | `0x000d` | `mode` | u16 | R/W |  |  | 1 (heat) |  | off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot. Enum [`Mode`](#mode). |
 | `0x000e` | `lock_state` | u16 | R/W |  |  |  | 0 … 0 | Reserved, not implemented (§9.7). Reads 0; only 0 may be written. |
-| `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when setpoint_min, setpoint_max, override_duration or override_permanent changes, so the parent can detect drift. |
+| `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift. |
 | `0x0010` | `temp_air` | i16 | R | 0.01 °C |  |  |  | Air temperature, offset-corrected. Not available: `0x8000`. |
 | `0x0011` | `humidity` | u16 | R | 0.01 %RH |  |  |  | Relative humidity, offset-corrected. Not available: `0xFFFF`. |
 | `0x0012–0x0013` | `pressure` | u32 | R | Pa |  |  |  | Barometric pressure, offset-corrected. Not available: `0xFFFFFFFF`. |
@@ -54,30 +54,30 @@ Base `0x0000`, 125 registers.
 | `0x0031` | `cal_rh_offset` | i16 | R/W | 0.01 %RH | yes | 0 (0.00 %RH) |  | Added to the raw humidity. |
 | `0x0032` | `cal_co2_offset` | i16 | R/W | ppm | yes | 0 |  | Added to the raw CO₂. |
 | `0x0033` | `cal_pressure_offset` | i16 | R/W | Pa | yes | 0 |  | Added to the raw pressure. |
-| `0x0040` | `override_permanent` | u16 | R/W |  | yes | 0 | 0 … 1 | Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0041` | `local_time` | u16 | R/W | min |  |  | 0 … 1439 | Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0042` | `local_date` | u16 | R/W | d |  |  | 0 … 65534 | The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0040` | `override_permanent` | u16 | R/W |  | yes | 0 | 0 … 1 | Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0041` | `local_time` | u16 | R/W | min |  |  | 0 … 1439 | Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0042` | `local_date` | u16 | R/W | d |  |  | 0 … 65534 | The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0043` | `language` | u16 | R/W |  | yes | 0 (polish) |  | The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit. Enum [`Language`](#language). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0044` | `clock_show` | u16 | R/W |  | yes | 0 (date_and_time) |  | Whether the screens show the time and, on home, the date. Enum [`ClockShow`](#clockshow). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0045` | `time_format` | u16 | R/W |  | yes | 0 (by_language) |  | How times of day are written: the clock and a hold's end. Enum [`TimeFormat`](#timeformat). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0046` | `date_format` | u16 | R/W |  | yes | 0 (by_language) |  | How the date on home is written. Enum [`DateFormat`](#dateformat). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0047` | `accent` | u16 | R/W |  | yes | 0 (amber) |  | The primary colour of the screens. Enum [`Accent`](#accent). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0048` | `condensation_floor` | i16 | R/W | 0.1 °C |  |  | -400 (-40.0 °C) … 600 (60.0 °C) | The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0048` | `condensation_floor` | i16 | R/W | 0.1 °C |  |  | -400 (-40.0 °C) … 600 (60.0 °C) | The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0050` | `error_flags` | u16 | R |  |  |  |  | Currently active conditions. Bitfield [`ErrorFlags`](#errorflags). |
 | `0x0051` | `error_count` | u16 | R |  |  |  |  | Error events since boot. Saturates. |
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
 | `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
-| `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of change_counter. |
-| `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of setpoint_effective. |
-| `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of temp_air. Not available: `0x8000`. |
+| `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of `change_counter`. |
+| `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of `setpoint_effective`. |
+| `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of `temp_air`. Not available: `0x8000`. |
 | `0x0073` | `hot_humidity` | u16 | R | 0.01 %RH |  |  |  | Hot block: alias of humidity. Not available: `0xFFFF`. |
-| `0x0074` | `hot_error_flags` | u16 | R |  |  |  |  | Hot block: alias of error_flags. Bitfield [`ErrorFlags`](#errorflags). |
-| `0x0075` | `hot_override_remaining` | u16 | R | s |  |  |  | Hot block: alias of override_remaining. |
+| `0x0074` | `hot_error_flags` | u16 | R |  |  |  |  | Hot block: alias of `error_flags`. Bitfield [`ErrorFlags`](#errorflags). |
+| `0x0075` | `hot_override_remaining` | u16 | R | s |  |  |  | Hot block: alias of `override_remaining`. |
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0070–0x0075` | `hot` | Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when change_counter moves or every 30 s. |
+| `0x0070–0x0075` | `hot` | Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s. |
 
 Reading it with mbpoll (`-1` polls once; without it mbpoll polls every second):
 
@@ -105,10 +105,10 @@ Base `0x0000`, 2048 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, config_version. TODO: itemise (step 3). |
-| `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (day_mask, start_min, setpoint; §8.2), plus mode and away_setpoint per zone. TODO: itemise. |
+| `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3). |
+| `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise. |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
-| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, refresh_now 0x0504–0x0505 (a path), pending_flags 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a pending_flags bit stands for is still open. |
+| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side; what a `pending_flags` bit stands for is still open. |
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers. |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise. |
 
@@ -191,7 +191,7 @@ How the room unit writes the date on home. The examples are Thursday 10 December
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | `by_language` | The language's default, weekday_day_month_name in both: CZ 10 GRU, THU 10 DEC. |
+| 0 | `by_language` | The language's default, `weekday_day_month_name` in both: CZ 10 GRU, THU 10 DEC. |
 | 1 | `weekday_day_month_name` | CZ 10 GRU, THU 10 DEC. |
 | 2 | `weekday_day_month` | CZ 10.12, THU 10.12. |
 | 3 | `day_month` | 10.12. |
@@ -245,15 +245,15 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
 
-- `room_unit.override_permanent` (`0x0040`): Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.
-- `room_unit.local_time` (`0x0041`): Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by change_counter. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks Reg::present_on first.
-- `room_unit.local_date` (`0x0042`): The local date in days since 2000-01-01, for the date on home. Written with local_time in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (local_time unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing local_time. Not counted by change_counter.
+- `room_unit.override_permanent` (`0x0040`): Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.
+- `room_unit.local_time` (`0x0041`): Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
+- `room_unit.local_date` (`0x0042`): The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`.
 - `room_unit.language` (`0x0043`): The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.
 - `room_unit.clock_show` (`0x0044`): Whether the screens show the time and, on home, the date.
 - `room_unit.time_format` (`0x0045`): How times of day are written: the clock and a hold's end.
 - `room_unit.date_format` (`0x0046`): How the date on home is written.
 - `room_unit.accent` (`0x0047`): The primary colour of the screens.
-- `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and setpoint_effective, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by change_counter. An older unit lacks it, so a coordinator checks Reg::present_on first.
+- `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.

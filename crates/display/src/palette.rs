@@ -106,6 +106,12 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small table indices, and fractions of 2¹⁶"
+    )]
     fn the_gamma_tables_are_the_formula() {
         for (table, n) in [(&GAMMA_7[..], 7.0), (&GAMMA_8[..], 8.0)] {
             for (k, &f) in table.iter().enumerate() {
@@ -117,6 +123,8 @@ mod tests {
 
     /// The formula in the module doc, to the nearest RGB565 step.
     #[test]
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "channels of 0 to 255, scaled down")]
+    #[expect(clippy::many_single_char_names, reason = "r, g, b, k and f as in the module doc's formula")]
     fn levels_are_gamma_encoded() {
         let rgb565 = |[r, g, b]: [f64; 3]| {
             ((r * 31.0 / 255.0).round() as u16) << 11
@@ -144,7 +152,8 @@ mod tests {
     fn amber_is_the_palette_the_screens_were_drawn_in() {
         let amber = [0x6a40, 0x9320, 0xabc0, 0xc440, 0xdca0, 0xed20, 0xfd60];
         let p = Palette::new(Tint::Accent(Accent::Amber));
-        assert_eq!(core::array::from_fn::<u16, 7, _>(|k| p.colour(ACCENT_BASE + k as u8)), amber);
+        let colours: Vec<u16> = (0..7).map(|k| p.colour(ACCENT_BASE + k)).collect();
+        assert_eq!(colours, amber);
         assert_eq!(p.pair(0x1f), &[0x6a, 0x40, 0xff, 0xff]);
     }
 }

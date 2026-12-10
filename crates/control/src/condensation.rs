@@ -18,7 +18,9 @@ pub fn dew_point(temp: CentiCelsius, rh: CentiPercent) -> Option<CentiCelsius> {
     }
     let gamma = libm::logf(rh / 100.0) + A * t / (B + t);
     let td = B * gamma / (A - gamma);
-    Some(CentiCelsius(libm::roundf(td * 100.0) as i16))
+    #[expect(clippy::cast_possible_truncation, reason = "a dew point lies below its temperature, well inside i16")]
+    let td = libm::roundf(td * 100.0) as i16;
+    Some(CentiCelsius(td))
 }
 
 /// The zone's effective minimum: `T_min`, raised to the dew point plus
@@ -29,7 +31,8 @@ pub fn floor(t_min: DeciCelsius, dew: Option<CentiCelsius>, margin: DeciCelsius)
         Some(dew) => {
             let centi = i32::from(dew.0) + i32::from(margin.0) * 10;
             let deci = centi.div_euclid(10) + i32::from(centi.rem_euclid(10) != 0);
-            t_min.max(DeciCelsius(deci.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
+            let deci = i16::try_from(deci).unwrap_or(if deci < 0 { i16::MIN } else { i16::MAX });
+            t_min.max(DeciCelsius(deci))
         }
         None => t_min,
     }

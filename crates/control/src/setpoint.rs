@@ -59,7 +59,7 @@ impl Policy {
     /// [`Policy::override_permanent`] to offer it.
     pub fn new(min: DeciCelsius, max: DeciCelsius, override_duration_s: u16) -> Result<Policy, PolicyError> {
         let p = Policy { min, max, override_duration_s, override_permanent: false };
-        p.validate().map(|_| p)
+        p.validate().map(|()| p)
     }
 
     /// Whether both limits lie in the absolute range, in order.
@@ -219,7 +219,8 @@ impl Setpoint {
         if self.remaining_s == 0 {
             return false;
         }
-        self.remaining_s = u32::from(self.remaining_s).saturating_sub(elapsed_s) as u16;
+        // More than a u16 of seconds ends any hold.
+        self.remaining_s = u16::try_from(elapsed_s).map_or(0, |elapsed_s| self.remaining_s.saturating_sub(elapsed_s));
         self.remaining_s == 0
     }
 }

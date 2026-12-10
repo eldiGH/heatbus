@@ -33,7 +33,7 @@ pub enum Freshness {
 }
 
 /// `age_s`: seconds since the last valid reading, `None` if there never was one.
-pub fn freshness(cfg: &StalenessConfig, age_s: Option<u32>) -> Freshness {
+pub const fn freshness(cfg: &StalenessConfig, age_s: Option<u32>) -> Freshness {
     match age_s {
         Some(a) if a < cfg.hold_after_s => Freshness::Fresh,
         Some(a) if a < cfg.safe_after_s => Freshness::Holding,
@@ -42,7 +42,7 @@ pub fn freshness(cfg: &StalenessConfig, age_s: Option<u32>) -> Freshness {
 }
 
 /// The duty a zone runs: the regulator's, unless the reading is lost.
-pub fn zone_duty(cfg: &StalenessConfig, freshness: Freshness, regulated: f32) -> f32 {
+pub const fn zone_duty(cfg: &StalenessConfig, freshness: Freshness, regulated: f32) -> f32 {
     match freshness {
         Freshness::Lost => cfg.safe_duty,
         Freshness::Fresh | Freshness::Holding => regulated,
@@ -120,6 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(clippy::float_cmp, reason = "the duty is passed through or replaced, never computed")]
     fn ladder_levels_1_and_2() {
         let cfg = StalenessConfig::DEFAULT;
         assert_eq!(freshness(&cfg, Some(299)), Freshness::Fresh);
