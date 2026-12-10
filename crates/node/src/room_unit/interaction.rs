@@ -10,7 +10,8 @@
 //!  │  TIMER     the hold's time left; rotate to change it, down to END and up
 //!  │            to ∞ where the policy allows; press, or 8 s → applied
 //!  │            (never ∞ by the timeout where the default is a hold),
-//!  │            DISPLAY; untouched, nothing changes
+//!  │            DISPLAY; untouched, nothing changes; its end button →
+//!  │            the hold ends, DISPLAY
 //!  │ rotate, on any page: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
@@ -46,7 +47,9 @@
 //!   ADJUST, so nobody gets lost among pages;
 //! - a press on the home page while a hold runs opens TIMER, where the hold
 //!   can be changed or ended (END), visibly rather than only by the long
-//!   press;
+//!   press: by its button, which a newcomer finds (owner, 2026-12-10, who
+//!   found turning down to END and the long press hidden), or by turning
+//!   down to END;
 //! - a hold can be chosen at the wall in every zone, an evening's 8 h at
 //!   18 °C for one: ADJUST shows a hold button beside the confirming press,
 //!   which leads to DURATION. A press confirms with the zone's default, as
@@ -137,9 +140,10 @@ pub enum Input {
     Rotate(i16),
     /// A short press: a tap on the glass.
     Press,
-    /// A tap on ADJUST's hold button, at the bottom of the glass
-    /// (`gesture::BUTTON_FROM_Y_PX`). Where no button is shown, a press.
-    HoldButton,
+    /// A tap on the screen's button, at the bottom of the glass
+    /// (`gesture::BUTTON_FROM_Y_PX`): ADJUST's hold button, TIMER's end
+    /// button. Where no button is shown, a press.
+    Button,
     /// A press held for [`LONG_PRESS_MS`], reported once while it is still
     /// held. Its release is not also a [`Input::Press`].
     LongPress,
@@ -363,7 +367,7 @@ impl Interaction {
         self.tick(now_ms, unit);
         let policy = unit.setpoint().policy();
         let input = match input {
-            Input::HoldButton if !matches!(self.screen, Screen::Adjust { .. }) => Input::Press,
+            Input::Button if !matches!(self.screen, Screen::Adjust { .. } | Screen::Timer { .. }) => Input::Press,
             input => input,
         };
         let next = match (self.screen, input) {
@@ -391,15 +395,17 @@ impl Interaction {
             }
             // Holding the baseline would change nothing until the hold
             // ended: the button does nothing there but keep ADJUST open.
-            (Screen::Adjust { candidate, .. }, Input::HoldButton) if candidate == unit.setpoint().baseline() => {
-                self.screen
-            }
-            (Screen::Adjust { candidate, .. }, Input::HoldButton) => {
+            (Screen::Adjust { candidate, .. }, Input::Button) if candidate == unit.setpoint().baseline() => self.screen,
+            (Screen::Adjust { candidate, .. }, Input::Button) => {
                 // During a hold, its time left until the ring turns.
                 let span = if unit.setpoint().hold_active() { None } else { Some(duration_start(policy)) };
                 Screen::Duration { value: candidate, span }
             }
-            (_, Input::HoldButton) => return,
+            (Screen::Timer { .. }, Input::Button) => {
+                unit.cancel_hold();
+                HOME
+            }
+            (_, Input::Button) => return,
             (Screen::Duration { value, span }, Input::Rotate(detents)) => {
                 Screen::Duration { value, span: Some(chosen(span, unit).step(detents, SHORTEST, longest(policy))) }
             }
@@ -613,7 +619,7 @@ mod tests {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(-5), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         assert_eq!(ui.screen(), duration(180, HOLD_START_S), "2 h first");
         ui.input(Input::Rotate(12), 300, &mut u);
         assert_eq!(ui.screen(), duration(180, 8 * 3600), "half an hour a detent");
@@ -632,7 +638,7 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(1), 100, &mut u);
         assert_eq!(ui.screen(), adjusting(200));
-        ui.input(Input::HoldButton, 5_000, &mut u);
+        ui.input(Input::Button, 5_000, &mut u);
         assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(200), Some(5_000 + EDIT_TIMEOUT_MS)));
         // Where the default is a hold, a press holds nothing either.
         ui.input(Input::Press, 5_100, &mut u);
@@ -653,7 +659,7 @@ mod tests {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(-4), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         assert_eq!(ui.screen(), duration(185, HOLD_START_S));
         write(&mut u, ru::SETPOINT_BASELINE.addr, &[185]).unwrap();
         ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
@@ -695,7 +701,7 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(1), 100, &mut u);
         ui.input(Input::Rotate(2), 200, &mut u);
-        ui.input(Input::HoldButton, 300, &mut u);
+        ui.input(Input::Button, 300, &mut u);
         assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(240), span: None });
         u.advance(1_005);
         ui.input(Input::Press, 400, &mut u);
@@ -705,7 +711,7 @@ mod tests {
         // Turned, it steps from the time left; so does its timeout.
         let mut ui = awake(&mut u, 1_000);
         ui.input(Input::Rotate(1), 1_100, &mut u);
-        ui.input(Input::HoldButton, 1_200, &mut u);
+        ui.input(Input::Button, 1_200, &mut u);
         ui.input(Input::Rotate(1), 1_300, &mut u);
         assert_eq!(ui.screen(), duration(240, 7_200), "1h43 up to 2 h");
         ui.input(Input::Rotate(-1), 1_400, &mut u);
@@ -714,7 +720,7 @@ mod tests {
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400);
         let mut ui = awake(&mut u, 20_000);
         ui.input(Input::Rotate(1), 20_100, &mut u);
-        ui.input(Input::HoldButton, 20_200, &mut u);
+        ui.input(Input::Button, 20_200, &mut u);
         ui.tick(20_200 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400, "untouched, the end stays");
 
@@ -722,7 +728,7 @@ mod tests {
         let mut ui = awake(&mut u, 40_000);
         ui.input(Input::Rotate(1), 40_100, &mut u);
         ui.input(Input::Rotate(-1), 40_200, &mut u);
-        ui.input(Input::HoldButton, 40_300, &mut u);
+        ui.input(Input::Button, 40_300, &mut u);
         u.advance(1_005 + 5_400);
         ui.tick(40_400, &mut u);
         assert_eq!(ui.screen(), duration(235, 7_200), "the zone's length");
@@ -731,14 +737,32 @@ mod tests {
     }
 
     #[test]
-    fn the_hold_button_is_only_on_adjust() {
+    fn a_button_only_on_adjust_and_timer() {
         let mut u = held_unit(false);
         let mut ui = awake(&mut u, 0);
-        ui.input(Input::HoldButton, 100, &mut u);
+        ui.input(Input::Button, 100, &mut u);
         assert_eq!(ui.screen(), Screen::Timer { span: None }, "a press on home during a hold");
-        ui.input(Input::HoldButton, 200, &mut u);
-        assert_eq!(ui.screen(), HOME, "a press on TIMER");
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200);
+        ui.input(Input::Button, 200, &mut u);
+        assert_eq!(ui.screen(), HOME, "TIMER's button");
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0, "ends the hold");
+        ui.input(Input::Button, 300, &mut u);
+        assert_eq!(ui.screen(), HOME, "a press on home without a hold");
+    }
+
+    #[test]
+    fn the_timers_button_ends_the_hold_however_it_was_turned() {
+        // Turning down to KONIEC also ends it, and a long press does
+        // anywhere, but a newcomer finds neither (owner, 2026-12-10).
+        for detents in [0, 3, -2, 30] {
+            let mut u = held_unit(true);
+            let mut ui = awake(&mut u, 0);
+            ui.input(Input::Press, 100, &mut u);
+            ui.input(Input::Rotate(detents), 200, &mut u);
+            ui.input(Input::Button, 300, &mut u);
+            assert_eq!(ui.screen(), HOME);
+            assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_EFFECTIVE)), (0, 200));
+            assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200, "{detents}: not kept for good");
+        }
     }
 
     #[test]
@@ -838,7 +862,7 @@ mod tests {
         let mut u = holding_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         assert_eq!(ui.screen(), duration(205, 7_200), "the zone's length first");
         ui.input(Input::Rotate(3), 300, &mut u);
         assert_eq!(ui.screen(), duration(205, 12_600), "2 h → 2½ → 3 → 3½ h");
@@ -853,7 +877,7 @@ mod tests {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.input(Input::Rotate(3), 300, &mut u);
         ui.tick(300 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!(ui.screen(), HOME);
@@ -866,7 +890,7 @@ mod tests {
         let mut u = holding_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.tick(60_000, &mut u);
         assert_eq!(ui.screen(), Screen::Off);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200, "the hold committed on the way");
@@ -1057,7 +1081,7 @@ mod tests {
         write(&mut u, ru::OVERRIDE_PERMANENT.addr, &[1]).unwrap();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(3), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.input(Input::Rotate(20), 300, &mut u);
         assert_eq!(ui.screen(), duration(210, 43_200));
         ui.input(Input::Rotate(5), 400, &mut u);
@@ -1074,7 +1098,7 @@ mod tests {
         write(&mut u, ru::OVERRIDE_PERMANENT.addr, &[1]).unwrap();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(3), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.input(Input::Rotate(30), 300, &mut u);
         assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Some(Span::Always) });
         ui.tick(300 + EDIT_TIMEOUT_MS, &mut u);
@@ -1087,7 +1111,7 @@ mod tests {
         let mut u = holding_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(3), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.input(Input::Rotate(30), 300, &mut u);
         assert_eq!(ui.screen(), duration(210, 43_200));
     }
@@ -1111,7 +1135,7 @@ mod tests {
         write(&mut u, ru::OVERRIDE_PERMANENT.addr, &[1]).unwrap();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(3), 100, &mut u);
-        ui.input(Input::HoldButton, 200, &mut u);
+        ui.input(Input::Button, 200, &mut u);
         ui.input(Input::Rotate(30), 300, &mut u);
         write(&mut u, ru::OVERRIDE_PERMANENT.addr, &[0]).unwrap();
         ui.input(Input::Press, 400, &mut u);

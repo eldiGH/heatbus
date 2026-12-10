@@ -13,7 +13,7 @@
 //! | `+` or `.`   | one detent warmer (or longer) |
 //! | `-` or `,`   | one detent cooler (or shorter) |
 //! | `p` or space | a press (a tap) |
-//! | `t`          | a tap on the hold button (ADJUST's clock) |
+//! | `t`          | a tap on the button at the bottom (ADJUST's clock, TIMER's ZAKOŃCZ) |
 //! | `l`          | a long press |
 //! | `>`, `<`     | a swipe to the next page, the page before |
 //! | `]`, `[`     | the room 0.1 °C warmer, cooler |
@@ -74,7 +74,7 @@ impl Key {
             b'+' | b'.' => Some(Key::Input(Input::Rotate(1))),
             b'-' | b',' => Some(Key::Input(Input::Rotate(-1))),
             b'p' | b' ' => Some(Key::Input(Input::Press)),
-            b't' => Some(Key::Input(Input::HoldButton)),
+            b't' => Some(Key::Input(Input::Button)),
             b'l' => Some(Key::Input(Input::LongPress)),
             b'>' => Some(Key::Input(Input::Swipe(Swipe::Next))),
             b'<' => Some(Key::Input(Input::Swipe(Swipe::Previous))),

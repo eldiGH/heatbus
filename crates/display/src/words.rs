@@ -28,6 +28,8 @@ pub struct Words {
     /// The hold ends: TIMER turned below its shortest length, and above
     /// ADJUST's candidate where a press ends the running hold.
     pub end: &'static str,
+    /// TIMER's button, which ends the hold now.
+    pub end_now: &'static str,
     /// The candidate stands at the policy's upper limit (§9.6).
     pub max: &'static str,
     /// The candidate stands at the policy's lower limit.
@@ -68,6 +70,8 @@ pub const POLISH: Words = Words {
     then: "POTEM",
     // "End".
     end: "KONIEC",
+    // "End [it]": TIMER's button.
+    end_now: "ZAKOŃCZ",
     // "Max.", "min.".
     max: "MAKS",
     min: "MIN",
@@ -95,6 +99,7 @@ pub const ENGLISH: Words = Words {
     until: "UNTIL",
     then: "THEN",
     end: "END",
+    end_now: "END NOW",
     max: "MAX",
     min: "MIN",
     minutes: "min",
@@ -133,6 +138,7 @@ mod tests {
                 w.until,
                 w.then,
                 w.end,
+                w.end_now,
                 w.max,
                 w.min,
                 w.minutes,
