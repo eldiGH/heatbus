@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         screen: Screen::Display,
         temp_air: Some(CentiCelsius(2_143)),
         setpoint: DeciCelsius(215),
-        hold_remaining_s: 0,
+        hold_remaining_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
     };
@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     let views = [
         ("1-off", View { screen: Screen::Off, ..base }),
         ("2-display", base),
-        ("3-display-hold", View { setpoint: DeciCelsius(230), hold_remaining_s: 10_200, ..base }),
+        ("3-display-hold", View { setpoint: DeciCelsius(230), hold_remaining_min: 170, ..base }),
         ("4-display-no-sensor", View { temp_air: None, ..base }),
         ("5-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
         (

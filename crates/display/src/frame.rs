@@ -15,7 +15,7 @@ const BYTES: usize = SIZE as usize * SIZE as usize / 2;
 const ROW_BYTES: usize = SIZE as usize / 2;
 const _: () = assert!(SIZE.is_multiple_of(2), "two pixels to a byte");
 
-/// Full coverage of a pixel by a shape, in [`Frame::plot`]'s units.
+/// Full coverage of a pixel by a shape, in [`Ink::shade`]'s units.
 pub const COVERED: u8 = 16;
 
 /// RGB565 for each 4-bit value: 0 is black, 1–7 amber (255, 176, 0) and
@@ -74,6 +74,27 @@ impl Ink {
     pub const fn white(level: u8) -> Ink {
         Ink { base: WHITE_BASE, level: if level > WHITE_LEVELS { WHITE_LEVELS } else { level } }
     }
+
+    /// The palette value this ink gives a pixel at `coverage` of
+    /// [`COVERED`]; 0 (black) where that rounds to no light.
+    pub const fn shade(self, coverage: u8) -> u8 {
+        let coverage = if coverage < COVERED { coverage } else { COVERED };
+        // At most `level`, below 16.
+        let level = ((self.level as u16 * coverage as u16 + COVERED as u16 / 2) / COVERED as u16) as u8;
+        if level == 0 { 0 } else { self.base + level - 1 }
+    }
+
+    /// [`Ink::shade`] at every coverage from 0 to [`COVERED`], for a shape
+    /// to look up per pixel.
+    pub const fn shades(self) -> [u8; COVERED as usize + 1] {
+        let mut shades = [0; COVERED as usize + 1];
+        let mut c = 0;
+        while c <= COVERED {
+            shades[c as usize] = self.shade(c);
+            c += 1;
+        }
+        shades
+    }
 }
 
 /// A rectangle of the panel, in pixels.
@@ -103,10 +124,6 @@ impl Rect {
         let right = (self.x + self.width + 1) & !1;
         let bottom = (self.y + self.height + 1) & !1;
         Rect { x, y, width: right - x, height: bottom - y }
-    }
-
-    fn with(self, x: u16, y: u16) -> Rect {
-        self.union(Rect { x, y, width: 1, height: 1 })
     }
 }
 
@@ -150,8 +167,9 @@ impl Frame {
         }
     }
 
-    /// What the panel needs since the last call: this frame's drawing and
-    /// what the frames before it drew. `None` if nothing changed.
+    /// The rectangle to send to the panel: what this frame drew, and what
+    /// earlier frames drew and no call has returned yet. `None` if both are
+    /// empty. Call it once per frame.
     pub fn take_dirty(&mut self) -> Option<Rect> {
         union(self.erased.take(), self.drawn)
     }
@@ -168,24 +186,35 @@ impl Frame {
         let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
             return;
         };
+        if self.light(x, y, ink.shade(coverage)) {
+            self.mark(Rect { x, y, width: 1, height: 1 });
+        }
+    }
+
+    /// Lights (`x`, `y`) with palette `value` ([`Ink::shade`]) unless it
+    /// already shows a brighter one, and says whether it changed. Off the
+    /// panel, nothing happens. Unlike [`Frame::plot`] it does not record the
+    /// change: a shape lights many pixels, then marks their box once.
+    #[inline]
+    pub fn light(&mut self, x: u16, y: u16, value: u8) -> bool {
         if x >= SIZE || y >= SIZE {
-            return;
+            return false;
         }
-        let level =
-            (u16::from(ink.level) * u16::from(coverage.min(COVERED)) + u16::from(COVERED / 2)) / u16::from(COVERED);
-        let Ok(level) = u8::try_from(level) else {
-            return;
-        };
-        if level == 0 {
-            return;
-        }
-        let value = ink.base + level - 1;
-        if LIGHT[usize::from(value)] <= LIGHT[usize::from(self.get(x, y))] {
-            return;
-        }
+        let value = value & 0x0f;
         let byte = &mut self.pixels[usize::from(y) * ROW_BYTES + usize::from(x / 2)];
-        *byte = if x.is_multiple_of(2) { (*byte & 0x0f) | (value << 4) } else { (*byte & 0xf0) | value };
-        self.drawn = Some(self.drawn.map_or(Rect { x, y, width: 1, height: 1 }, |r| r.with(x, y)));
+        let shift = if x.is_multiple_of(2) { 4 } else { 0 };
+        if LIGHT[usize::from(value)] <= LIGHT[usize::from((*byte >> shift) & 0x0f)] {
+            return false;
+        }
+        *byte = (*byte & !(0x0f << shift)) | (value << shift);
+        true
+    }
+
+    /// Records that the pixels in `rect`, on the panel, may have changed.
+    pub fn mark(&mut self, rect: Rect) {
+        if rect.width > 0 && rect.height > 0 {
+            self.drawn = union(self.drawn, Some(rect));
+        }
     }
 
     /// Row `y` from column `x` as the panel takes it: RGB565, high byte

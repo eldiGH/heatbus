@@ -52,8 +52,9 @@ pub struct View {
     pub temp_air: Option<CentiCelsius>,
     /// The effective setpoint.
     pub setpoint: DeciCelsius,
-    /// A hold's time left; 0 without one.
-    pub hold_remaining_s: u16,
+    /// A hold's time left in whole minutes, rounded up as the screen shows
+    /// it, so a view changes once a minute during a hold; 0 without one.
+    pub hold_remaining_min: u16,
     /// The policy's range, the ring's scale.
     pub min: DeciCelsius,
     pub max: DeciCelsius,
@@ -67,7 +68,7 @@ impl View {
             screen: ui.screen(),
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
             setpoint: DeciCelsius(img.setpoint_effective),
-            hold_remaining_s: img.override_remaining,
+            hold_remaining_min: img.override_remaining.div_ceil(60),
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
         }
@@ -91,9 +92,9 @@ pub fn draw(frame: &mut Frame, view: &View) {
             text.clear();
             text.degrees(i32::from(view.setpoint.0));
             font::draw_centred(frame, text.as_str(), at_px(233, 318), &TARGET);
-            if view.hold_remaining_s > 0 {
+            if view.hold_remaining_min > 0 {
                 text.clear();
-                text.duration(view.hold_remaining_s);
+                text.duration(view.hold_remaining_min);
                 font::draw_centred(frame, text.as_str(), at_px(233, 376), &HOLD);
             }
         }
@@ -117,7 +118,7 @@ pub fn draw(frame: &mut Frame, view: &View) {
             text.degrees(i32::from(value.0));
             font::draw_centred(frame, text.as_str(), at_px(233, 118), &HELD_VALUE);
             text.clear();
-            text.duration(duration_s);
+            text.duration(duration_s.div_ceil(60));
             font::draw_centred(frame, text.as_str(), at_px(233, 250), &LENGTH);
         }
     }
@@ -183,9 +184,8 @@ impl Text {
         let _ = write!(self, "{sign}{}.{}°", a / 10, a % 10);
     }
 
-    /// A length of time as "30m", "2h", "2h30", minutes rounded up.
-    fn duration(&mut self, seconds: u16) {
-        let minutes = u32::from(seconds).div_ceil(60);
+    /// A length of time in minutes as "30m", "2h", "2h30".
+    fn duration(&mut self, minutes: u16) {
         let (h, m) = (minutes / 60, minutes % 60);
         let _ = match (h, m) {
             (0, m) => write!(self, "{m}m"),
@@ -219,13 +219,23 @@ mod tests {
     fn numbers_read_as_the_design_writes_them() {
         assert_eq!(text(|t| t.degrees(215)), "21.5°");
         assert_eq!(text(|t| t.degrees(-5)), "-0.5°");
-        assert_eq!(text(|t| t.duration(10_200)), "2h50");
-        assert_eq!(text(|t| t.duration(10_199)), "2h50", "a part of a minute counts as one");
-        assert_eq!(text(|t| t.duration(7_200)), "2h");
-        assert_eq!(text(|t| t.duration(1_800)), "30m");
-        assert_eq!(text(|t| t.duration(7_141)), "2h", "1h59m01s rounds up to 2h");
+        assert_eq!(text(|t| t.duration(170)), "2h50");
+        assert_eq!(text(|t| t.duration(120)), "2h");
+        assert_eq!(text(|t| t.duration(30)), "30m");
+        assert_eq!(text(|t| t.duration(721)), "12h01");
         assert_eq!(tenths(CentiCelsius(2_146)), 215);
         assert_eq!(tenths(CentiCelsius(-2_146)), -215);
+    }
+
+    #[test]
+    fn a_hold_shows_its_minutes_rounded_up() {
+        use heatbus_node::room_unit::{Config, Persistent};
+        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let ui = Interaction::new();
+        for (seconds, minutes) in [(10_200, 170), (10_199, 170), (7_141, 120), (59, 1), (0, 0)] {
+            unit.apply_local_hold(DeciCelsius(230), seconds);
+            assert_eq!(View::of(&ui, &unit).hold_remaining_min, minutes, "{seconds} s");
+        }
     }
 
     fn view(screen: Screen) -> View {
@@ -233,7 +243,7 @@ mod tests {
             screen,
             temp_air: Some(CentiCelsius(2_143)),
             setpoint: DeciCelsius(215),
-            hold_remaining_s: 0,
+            hold_remaining_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
         }
@@ -278,7 +288,7 @@ mod tests {
             let mut f = Frame::new();
             let mut v = view(screen);
             v.temp_air = Some(CentiCelsius(-1_999));
-            v.hold_remaining_s = 43_200;
+            v.hold_remaining_min = 720;
             draw(&mut f, &v);
             let r = f32::from(SIZE) / 2.0;
             for y in 0..SIZE {
