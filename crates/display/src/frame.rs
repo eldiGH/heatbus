@@ -1,0 +1,276 @@
+//! The frame the room unit draws into (§7.1): 466×466 pixels at 4 bits
+//! each, 106 KiB, where a 16-bit frame (434 KB) does not fit beside the
+//! firmware. Each value indexes [`PALETTE`]: black, seven levels of amber
+//! and eight of white, the only colours the design draws in. The levels
+//! carry anti-aliasing; [`Frame::row_rgb565`] expands a row through the
+//! palette on its way to the panel.
+//!
+//! Contract: draw after [`Frame::clear`], then send [`Frame::take_dirty`]
+//! to the panel. It covers what this frame drew and what the last one did,
+//! so a value that moved leaves nothing behind.
+
+/// The panel's side, in pixels.
+pub const SIZE: u16 = 466;
+const BYTES: usize = SIZE as usize * SIZE as usize / 2;
+const ROW_BYTES: usize = SIZE as usize / 2;
+const _: () = assert!(SIZE.is_multiple_of(2), "two pixels to a byte");
+
+/// Full coverage of a pixel by a shape, in [`Frame::plot`]'s units.
+pub const COVERED: u8 = 16;
+
+/// RGB565 for each 4-bit value: 0 is black, 1–7 amber (255, 176, 0) and
+/// 8–15 white, each level a fraction of full light encoded with gamma 2.2,
+/// so an edge pixel half covered emits half the light.
+pub const PALETTE: [u16; 16] = [
+    0x0000, 0x6a40, 0x9320, 0xabc0, 0xc440, 0xdca0, 0xed20, 0xfd60, 0x630c, 0x8c51, 0xa514, 0xbdd7, 0xce79, 0xdefb,
+    0xef7d, 0xffff,
+];
+/// The first value of each colour.
+const AMBER_BASE: u8 = 1;
+const WHITE_BASE: u8 = 8;
+const AMBER_LEVELS: u8 = 7;
+const WHITE_LEVELS: u8 = 8;
+
+/// The light of each value, 0–255, so a fainter edge never covers a
+/// brighter stroke where two shapes meet.
+const LIGHT: [u8; 16] = {
+    let mut light = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        light[i] = if i == 0 {
+            0
+        } else if i < WHITE_BASE as usize {
+            ((i as u32 - AMBER_BASE as u32 + 1) * 255 / AMBER_LEVELS as u32) as u8
+        } else {
+            ((i as u32 - WHITE_BASE as u32 + 1) * 255 / WHITE_LEVELS as u32) as u8
+        };
+        i += 1;
+    }
+    light
+};
+
+/// What a shape is drawn in: amber or white, and how bright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Ink {
+    /// The palette value of level 1.
+    base: u8,
+    /// The brightest level used, at full coverage.
+    level: u8,
+}
+
+impl Ink {
+    /// Full amber: what can be changed, or has not been confirmed.
+    pub const AMBER: Ink = Ink::amber(AMBER_LEVELS);
+    /// Full white: what is measured.
+    pub const WHITE: Ink = Ink::white(WHITE_LEVELS);
+
+    /// Amber at `level` of 7; higher values are full amber.
+    pub const fn amber(level: u8) -> Ink {
+        Ink { base: AMBER_BASE, level: if level > AMBER_LEVELS { AMBER_LEVELS } else { level } }
+    }
+
+    /// White at `level` of 8; higher values are full white.
+    pub const fn white(level: u8) -> Ink {
+        Ink { base: WHITE_BASE, level: if level > WHITE_LEVELS { WHITE_LEVELS } else { level } }
+    }
+}
+
+/// A rectangle of the panel, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Rect {
+    /// The smallest rectangle holding both.
+    pub fn union(self, other: Rect) -> Rect {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Rect { x, y, width: right - x, height: bottom - y }
+    }
+
+    /// Grown to even edges, as the panel's windows need (`co5300::Area`).
+    pub fn to_even(self) -> Rect {
+        let x = self.x & !1;
+        let y = self.y & !1;
+        let right = (self.x + self.width + 1) & !1;
+        let bottom = (self.y + self.height + 1) & !1;
+        Rect { x, y, width: right - x, height: bottom - y }
+    }
+
+    fn with(self, x: u16, y: u16) -> Rect {
+        self.union(Rect { x, y, width: 1, height: 1 })
+    }
+}
+
+fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// The frame, two pixels to a byte, the left one in the high nibble.
+pub struct Frame {
+    pixels: [u8; BYTES],
+    /// What this frame has drawn.
+    drawn: Option<Rect>,
+    /// What earlier frames drew and the panel has not been told is gone.
+    erased: Option<Rect>,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Frame {
+    /// All black.
+    pub const fn new() -> Frame {
+        Frame { pixels: [0; BYTES], drawn: None, erased: None }
+    }
+
+    /// Black again, to draw the next frame.
+    pub fn clear(&mut self) {
+        if let Some(r) = self.drawn.take() {
+            for y in r.y..r.y + r.height {
+                let row = usize::from(y) * ROW_BYTES;
+                self.pixels[row + usize::from(r.x / 2)..row + usize::from((r.x + r.width).div_ceil(2))].fill(0);
+            }
+            self.erased = union(self.erased, Some(r));
+        }
+    }
+
+    /// What the panel needs since the last call: this frame's drawing and
+    /// what the frames before it drew. `None` if nothing changed.
+    pub fn take_dirty(&mut self) -> Option<Rect> {
+        union(self.erased.take(), self.drawn)
+    }
+
+    /// The palette value at (`x`, `y`).
+    pub fn get(&self, x: u16, y: u16) -> u8 {
+        let byte = self.pixels[usize::from(y) * ROW_BYTES + usize::from(x / 2)];
+        if x.is_multiple_of(2) { byte >> 4 } else { byte & 0x0f }
+    }
+
+    /// Lights (`x`, `y`) with `ink` at `coverage` of [`COVERED`]. A pixel
+    /// already brighter keeps its value. Off the panel, nothing happens.
+    pub fn plot(&mut self, x: i32, y: i32, ink: Ink, coverage: u8) {
+        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
+            return;
+        };
+        if x >= SIZE || y >= SIZE {
+            return;
+        }
+        let level =
+            (u16::from(ink.level) * u16::from(coverage.min(COVERED)) + u16::from(COVERED / 2)) / u16::from(COVERED);
+        let Ok(level) = u8::try_from(level) else {
+            return;
+        };
+        if level == 0 {
+            return;
+        }
+        let value = ink.base + level - 1;
+        if LIGHT[usize::from(value)] <= LIGHT[usize::from(self.get(x, y))] {
+            return;
+        }
+        let byte = &mut self.pixels[usize::from(y) * ROW_BYTES + usize::from(x / 2)];
+        *byte = if x.is_multiple_of(2) { (*byte & 0x0f) | (value << 4) } else { (*byte & 0xf0) | value };
+        self.drawn = Some(self.drawn.map_or(Rect { x, y, width: 1, height: 1 }, |r| r.with(x, y)));
+    }
+
+    /// Row `y` from column `x` as the panel takes it: RGB565, high byte
+    /// first, `out.len() / 2` pixels. `x` must be even.
+    pub fn row_rgb565(&self, y: u16, x: u16, out: &mut [u8]) {
+        let start = usize::from(y) * ROW_BYTES + usize::from(x / 2);
+        for (pair, two) in out.chunks_exact_mut(4).zip(&self.pixels[start..]) {
+            let [a, b] = [two >> 4, two & 0x0f].map(|v| PALETTE[usize::from(v)].to_be_bytes());
+            pair.copy_from_slice(&[a[0], a[1], b[0], b[1]]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The palette is the formula in its doc, to the nearest RGB565 step.
+    #[test]
+    fn the_palette_is_gamma_encoded_amber_and_white() {
+        let rgb565 = |r: f64, g: f64, b: f64| {
+            ((r * 31.0 / 255.0).round() as u16) << 11
+                | ((g * 63.0 / 255.0).round() as u16) << 5
+                | (b * 31.0 / 255.0).round() as u16
+        };
+        let gamma = |k: u8, n: u8| (f64::from(k) / f64::from(n)).powf(1.0 / 2.2);
+        assert_eq!(PALETTE[0], 0);
+        for k in 1..=AMBER_LEVELS {
+            let f = gamma(k, AMBER_LEVELS);
+            let want = rgb565(255.0 * f, 176.0 * f, 0.0);
+            let got = PALETTE[usize::from(AMBER_BASE + k - 1)];
+            assert!(want.abs_diff(got) <= 0x20, "amber {k}: {got:#06x}, want {want:#06x}");
+        }
+        for k in 1..=WHITE_LEVELS {
+            let f = gamma(k, WHITE_LEVELS);
+            assert_eq!(PALETTE[usize::from(WHITE_BASE + k - 1)], rgb565(255.0 * f, 255.0 * f, 255.0 * f), "white {k}");
+        }
+    }
+
+    #[test]
+    fn a_brighter_pixel_stays() {
+        let mut f = Frame::new();
+        f.plot(10, 10, Ink::WHITE, COVERED);
+        f.plot(10, 10, Ink::WHITE, COVERED / 2);
+        assert_eq!(f.get(10, 10), 15);
+        f.plot(11, 10, Ink::amber(3), COVERED);
+        f.plot(11, 10, Ink::WHITE, COVERED);
+        assert_eq!((f.get(11, 10), f.get(10, 10)), (15, 15), "neighbours in one byte");
+    }
+
+    #[test]
+    fn off_the_panel_is_ignored() {
+        let mut f = Frame::new();
+        f.plot(-1, 0, Ink::WHITE, COVERED);
+        f.plot(0, i32::from(SIZE), Ink::WHITE, COVERED);
+        assert_eq!(f.take_dirty(), None);
+    }
+
+    #[test]
+    fn dirty_covers_the_old_drawing_and_the_new() {
+        let mut f = Frame::new();
+        f.plot(10, 20, Ink::WHITE, COVERED);
+        assert_eq!(f.take_dirty(), Some(Rect { x: 10, y: 20, width: 1, height: 1 }));
+        f.clear();
+        f.plot(30, 5, Ink::WHITE, COVERED);
+        assert_eq!(f.take_dirty(), Some(Rect { x: 10, y: 5, width: 21, height: 16 }));
+        assert_eq!(f.get(10, 20), 0, "cleared");
+        f.clear();
+        assert_eq!(f.take_dirty(), Some(Rect { x: 30, y: 5, width: 1, height: 1 }), "a blank frame erases");
+        assert_eq!(f.take_dirty(), None);
+    }
+
+    #[test]
+    fn rows_expand_through_the_palette() {
+        let mut f = Frame::new();
+        f.plot(2, 1, Ink::WHITE, COVERED);
+        f.plot(3, 1, Ink::AMBER, COVERED);
+        let mut out = [0u8; 8];
+        f.row_rgb565(1, 2, &mut out);
+        assert_eq!(out, [0xff, 0xff, 0xfd, 0x60, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rects_grow_to_even_edges() {
+        let r = Rect { x: 3, y: 4, width: 4, height: 3 }.to_even();
+        assert_eq!(r, Rect { x: 2, y: 4, width: 6, height: 4 });
+    }
+}

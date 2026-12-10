@@ -1,0 +1,21 @@
+[package]
+name = "heatbus-display"
+description = "heatbus room unit screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts of the §9.5 states. no_std, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+defmt = ["dep:defmt", "heatbus-node/defmt", "heatbus-control/defmt", "heatbus-protocol/defmt", "heatbus-registers/defmt"]
+
+[dependencies]
+heatbus-node.workspace = true
+heatbus-control.workspace = true
+heatbus-protocol.workspace = true
+heatbus-registers.workspace = true
+defmt = { workspace = true, optional = true }
+
+[lints]
+workspace = true

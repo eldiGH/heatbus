@@ -43,11 +43,13 @@ crates/
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       and its knob-and-screen state machine; the coordinator's poller for a room-unit port
+  display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
   modbus-cli/         a Modbus master: registers by name, and the coordinator's poll loop
+  screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture
 firmware/
   room-unit/          RP2350 room unit firmware
@@ -70,6 +72,14 @@ cargo run -p heatbus-regen       # regenerate after editing spec/registers.toml
 ```
 
 Both workspaces stay warning-free under `cargo clippy` and formatted with `cargo fmt`. The rules for where code goes and how it is written are in [`CLAUDE.md`](CLAUDE.md), under "Project structure" and "Code quality".
+
+### Look at the room unit's screens
+
+```sh
+cargo run -p heatbus-screens -- --out screens
+```
+
+It draws every state of the knob-and-screen interaction to a PNG file in `screens/`, exactly as the firmware draws it on the round panel.
 
 ### Talk to a simulated room unit
 

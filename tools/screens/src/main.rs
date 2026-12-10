@@ -1,0 +1,96 @@
+//! Draws the room unit's screens (`heatbus-display`) to PNG files, one per
+//! state of the interaction (§9.5) and its variants, exactly as the
+//! firmware draws them, so the look can be reviewed without a board. The
+//! corners outside the round panel are dark grey, to show its edge.
+
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use heatbus_control::setpoint::Limit;
+use heatbus_display::frame::{Frame, SIZE};
+use heatbus_display::screen::{self, View};
+use heatbus_node::room_unit::interaction::Screen;
+use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+
+/// Draws every screen of the room unit to a PNG file.
+#[derive(Parser)]
+struct Args {
+    /// Directory for the PNG files; created if missing.
+    #[arg(long, default_value = "screens")]
+    out: PathBuf,
+}
+
+/// The corners outside the round panel.
+const OUTSIDE: [u8; 3] = [0x20, 0x20, 0x20];
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    fs::create_dir_all(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
+    let base = View {
+        screen: Screen::Display,
+        temp_air: Some(CentiCelsius(2_143)),
+        setpoint: DeciCelsius(215),
+        hold_remaining_s: 0,
+        min: DeciCelsius(50),
+        max: DeciCelsius(300),
+    };
+    let child = View { min: DeciCelsius(180), max: DeciCelsius(220), ..base };
+    let views = [
+        ("1-off", View { screen: Screen::Off, ..base }),
+        ("2-display", base),
+        ("3-display-hold", View { setpoint: DeciCelsius(230), hold_remaining_s: 10_200, ..base }),
+        ("4-display-no-sensor", View { temp_air: None, ..base }),
+        ("5-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
+        (
+            "6-adjust-max",
+            View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
+        ),
+        (
+            "7-adjust-min",
+            View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
+        ),
+        ("8-duration", View { screen: Screen::Duration { value: DeciCelsius(225), duration_s: 9_000 }, ..base }),
+        ("9-duration-30m", View { screen: Screen::Duration { value: DeciCelsius(225), duration_s: 1_800 }, ..base }),
+    ];
+    let mut frame = Frame::new();
+    for (name, view) in views {
+        frame.clear();
+        screen::draw(&mut frame, &view);
+        let path = args.out.join(format!("{name}.png"));
+        write_png(&frame, &path)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// The frame as an RGB PNG, through the panel's palette.
+fn write_png(frame: &Frame, path: &Path) -> Result<()> {
+    let side = usize::from(SIZE);
+    let radius = f64::from(SIZE) / 2.0;
+    let mut rgb = Vec::with_capacity(side * side * 3);
+    let mut row = vec![0u8; side * 2];
+    for y in 0..SIZE {
+        frame.row_rgb565(y, 0, &mut row);
+        for (x, px) in (0..SIZE).zip(row.chunks_exact(2)) {
+            let (dx, dy) = (f64::from(x) + 0.5 - radius, f64::from(y) + 0.5 - radius);
+            if dx.hypot(dy) > radius {
+                rgb.extend(OUTSIDE);
+                continue;
+            }
+            let v = u16::from_be_bytes([px[0], px[1]]);
+            let (r, g, b) = (v >> 11, (v >> 5) & 0x3f, v & 0x1f);
+            rgb.extend([r * 255 / 31, g * 255 / 63, b * 255 / 31].map(|c| c as u8));
+        }
+    }
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut encoder = png::Encoder::new(BufWriter::new(file), u32::from(SIZE), u32::from(SIZE));
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().with_context(|| format!("writing {}", path.display()))?;
+    writer.write_image_data(&rgb).with_context(|| format!("writing {}", path.display()))?;
+    writer.finish().with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}

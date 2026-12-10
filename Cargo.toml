@@ -7,10 +7,12 @@ members = [
     "crates/protocol",
     "crates/control",
     "crates/node",
+    "crates/display",
     "tools/regen",
     "tools/serial",
     "tools/node-sim",
     "tools/modbus-cli",
+    "tools/screens",
 ]
 exclude = ["firmware"]
 
@@ -26,6 +28,7 @@ heatbus-registers = { path = "crates/registers" }
 heatbus-protocol = { path = "crates/protocol" }
 heatbus-control = { path = "crates/control" }
 heatbus-node = { path = "crates/node" }
+heatbus-display = { path = "crates/display" }
 heatbus-serial = { path = "tools/serial" }
 heatbus-node-sim = { path = "tools/node-sim" }
 
@@ -35,6 +38,7 @@ libm = "0.2.16"
 anyhow = "1.0.105"
 clap = { version = "4.6", features = ["derive"] }
 nix = { version = "0.32", features = ["term", "poll", "fs"] }
+png = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2"
 

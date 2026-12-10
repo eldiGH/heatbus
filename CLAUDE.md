@@ -29,13 +29,16 @@ heatbus/
 │   ├── protocol/            # heatbus-protocol — no_std, no I/O: CRC, RTU framing, PDUs, slave dispatch, master codec, path encoding, units
 │   ├── control/             # heatbus-control — no_std pure functions: setpoint policy/override, schedule + local time/DST, hysteresis, TPI,
 │   │                        #   failsafe ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
-│   └── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim,
-│                            #   its interaction state machine (§9.5) and touch gestures; the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
+│   ├── node/                # heatbus-node — no_std device models: the room unit's register bank and behaviour, shared by firmware and node-sim,
+│   │                        #   its interaction state machine (§9.5) and touch gestures; the coordinator's room-unit port poller (hot/cold polling, mirror, staleness, link counters, what changed)
+│   └── display/             # heatbus-display — no_std room unit screens: a 4-bit frame with an amber and white palette, anti-aliased
+│                            #   shapes in integers, a stroke font, the layouts of the §9.5 states
 ├── tools/
 │   ├── regen/               # heatbus-regen — the generator: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
 │   ├── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
 │   ├── modbus-cli/          # heatbus-modbus-cli — host Modbus master: registers by name, and the coordinator's poll loop
+│   ├── screens/             # heatbus-screens — draws the room unit's screens to PNG files, to review them without a board
 │   └── bench/               # Python bench scripts: b1_timing.py (RTU timing from a sigrok VCD) and its synthetic tests
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 └── firmware/
@@ -54,7 +57,7 @@ Still to come, per §12.2: `crates/sensors`, `tools/replay`, `tools/calibrate`. 
 Where code goes decides what can be tested on the host and what can drift. These rules keep it decidable:
 
 - **`crates/`: `no_std` libraries, no I/O, no heap.** Everything that both a firmware and a host tool need lives here, so it is written once and tested on the host. A model is sans-I/O: time comes in as an argument, bytes in and bytes out, and the platform keeps the contract written in the module docs (`heatbus_node::poll` is the pattern).
-- **Dependencies point one way.** `registers` and `protocol` depend on nothing of ours. `control` depends on `protocol` for the unit types. `node` depends on all three. Nothing in `crates/` depends on `tools/` or `firmware/`, and `protocol` (the wire) never learns the register map.
+- **Dependencies point one way.** `registers` and `protocol` depend on nothing of ours. `control` depends on `protocol` for the unit types. `node` depends on all three. `display` depends on `node` and the crates below it. Nothing in `crates/` depends on `tools/` or `firmware/`, and `protocol` (the wire) never learns the register map.
 - **`tools/`: host only.** Binaries, and the host-only libraries they share (`serial`), use `std` and `anyhow`. A tool that tests drive is a library with a thin `main.rs` (`node-sim`), so the tests call the library, not a process.
 - **`firmware/<device>/`: one thin binary per device.** `main.rs` wires peripherals and spawns tasks. Each peripheral or concern gets a module: the line driver in `rs485.rs`, the master's transaction in `port.rs`. Behaviour goes in `heatbus-node`, regulation in `heatbus-control`. Firmware holds only what cannot run on a PC. Code that two firmwares need goes into a shared crate, never into a copy.
 - **One home per fact.** Register addresses, ranges, defaults and the "not available" sentinels come from `heatbus_registers` (`ru::CMD.addr`, `na::U16`), never from literals. A crate that keeps its own copy, as `heatbus-control` does with the setpoint limits, has a test pinning it to the spec (`the_control_limits_are_the_specs`). Logic that two binaries need, such as `FullReadLog` or the errors' `Display`, lives in the crate below them.
@@ -93,6 +96,7 @@ cargo clippy --workspace --all-targets       # kept warning-free, in both worksp
 cargo fmt                                    # both workspaces (run it in firmware/ too); width 120, see rustfmt.toml
 cargo run -p heatbus-regen                   # regenerate after editing spec/registers.toml
 cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (prints the /dev/pts path) or on --device
+cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files
 cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
