@@ -6,7 +6,8 @@
 //! - [`touch`]: the touch controller on I²C1, and which board revision it
 //!   tells.
 //! - [`usb`]: the board's only link to a PC, as it has no SWD: a serial port
-//!   carrying the defmt log, and picotool's reset interface.
+//!   carrying the defmt log out and a bench console's keys in, and
+//!   picotool's reset interface.
 //! - [`log`], [`panic`]: the defmt global logger behind that port, and a
 //!   panic handler that keeps the log across the reboot. Linking this crate
 //!   installs both.

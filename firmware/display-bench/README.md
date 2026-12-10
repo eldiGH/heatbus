@@ -9,7 +9,7 @@ What the firmware does:
 - draws a test pattern: eight colour bars, a white cross through the centre, a white ring at the panel's edge;
 - then leaves an amber dot wherever the panel is touched, and logs where each touch starts and ends.
 
-What it does not do yet: no sensors, no RS-485, no encoder, no partial or 4-bit frame buffer (§7.1).
+What it does not do: no sensors, no RS-485, no encoder, no 4-bit frame. The room unit's screens run on this board in `firmware/ui-bench`.
 
 ## The board has no SWD
 
@@ -74,7 +74,8 @@ First run, 2026-12-10:
 - **Flashing and the log.** The first flash needed BOOT and RST; every later one was `picotool load -f`, with no button. The whole start-up log reaches a port opened seconds after boot. Two bugs found on the way, both fixed: picotool's reset arrives as a class request, not a vendor request, and a log packet armed at enumeration never reached the PC (see the notes in `firmware/amoled-board/src/usb.rs`).
 - **Check 1.** Board revision V2.0: the FT6146 at 0x38, the RTC at 0x51, the IMU at 0x6b.
 - **Check 2.** A full frame takes 12.83–12.85 ms, against 11.6 ms for the pixels alone at 37.5 MB/s. The rest is probably the window commands and the gaps between rows' DMA transfers (not measured). The test pattern takes 55.7 ms: computing a row of it takes longer than sending one.
-- **Check 3.** The colour bars and the white cross show.
+- **Check 2, colours.** The five fills appear in the order red, green, blue, white, black (seen by eye, 2026-12-10).
+- **Check 3.** The colour bars, the white cross and the ring at the edge show.
 - **Check 4.** A touch leaves a dot under the finger.
 
-Still to look at: the order of the five fills (check 2), the ring all round the edge (check 3), and the coordinates the controller reports at the edge (check 4).
+Still to look at: the coordinates the controller reports near the edge (check 4), postponed. The interface bench (`firmware/ui-bench`) relies on them: a drag round the edge turns the ring.

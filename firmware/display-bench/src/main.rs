@@ -66,7 +66,7 @@ async fn main(spawner: Spawner) {
     let after_panic = panic::restore();
     let p = embassy_rp::init(Default::default());
 
-    let (device, log_port) = usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus display bench");
+    let (device, log_port, _console) = usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus display bench");
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
     spawner.spawn(usb::log_task(log_port).expect("the log task is spawned once"));
     info!("heatbus display bench {=str}", env!("CARGO_PKG_VERSION"));

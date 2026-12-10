@@ -1,0 +1,78 @@
+"""The interface bench's console (firmware/ui-bench): sends keys to the
+board's USB serial port and copies the board's defmt log to stdout, for
+`defmt-print -e ELF stdin` to decode. One program does both because
+defmt-print opens a serial port exclusively.
+
+Interactive, keys go to the board as they are typed (Ctrl-C ends):
+
+  python3 tools/bench/ui_console.py PORT | defmt-print -e ELF stdin
+
+Scripted, for a repeatable run: each STEP is SECONDS:KEYS, sent that many
+seconds after the start, and the run ends after --seconds:
+
+  python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
+
+The keys are listed in firmware/ui-bench/src/console.rs: + - p l [ ] h.
+"""
+
+import argparse
+import os
+import select
+import sys
+import termios
+import time
+import tty
+
+
+def parse_step(text):
+    at, sep, keys = text.partition(":")
+    if not sep or not keys:
+        raise argparse.ArgumentTypeError(f"{text!r} is not SECONDS:KEYS")
+    try:
+        return float(at), keys.encode()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{at!r} is not a number of seconds") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("port", help="the board's serial port, e.g. /dev/serial/by-id/usb-heatbus_heatbus_ui_bench_*-if00")
+    parser.add_argument("steps", nargs="*", type=parse_step, help="SECONDS:KEYS to send, instead of the keyboard")
+    parser.add_argument("--seconds", type=float, help="end the run after this long")
+    args = parser.parse_args()
+
+    port = os.open(args.port, os.O_RDWR | os.O_NOCTTY)
+    try:
+        tty.setraw(port)
+    except termios.error:
+        sys.exit(f"{args.port} is not a serial port")
+    plan = sorted(args.steps)
+    keyboard = None if plan or not sys.stdin.isatty() else sys.stdin.fileno()
+    saved = termios.tcgetattr(keyboard) if keyboard is not None else None
+    if keyboard is not None:
+        # Keys without Enter and without echo; output still ends lines as usual.
+        tty.setcbreak(keyboard)
+    out = sys.stdout.buffer
+    start = time.monotonic()
+    try:
+        while args.seconds is None or time.monotonic() - start < args.seconds:
+            now = time.monotonic() - start
+            while plan and plan[0][0] <= now:
+                os.write(port, plan.pop(0)[1])
+            watched = [port] + ([keyboard] if keyboard is not None else [])
+            ready, _, _ = select.select(watched, [], [], 0.05)
+            if port in ready:
+                out.write(os.read(port, 4096))
+                out.flush()
+            if keyboard is not None and keyboard in ready:
+                os.write(port, os.read(keyboard, 64))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if saved is not None:
+            termios.tcsetattr(keyboard, termios.TCSADRAIN, saved)
+        os.close(port)
+
+
+if __name__ == "__main__":
+    main()

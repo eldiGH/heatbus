@@ -3,3 +3,4 @@
 CLAUDE.local.md
 /.rumdl_cache/
 /screens/
+__pycache__/

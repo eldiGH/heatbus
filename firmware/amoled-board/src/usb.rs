@@ -1,7 +1,9 @@
 //! USB, the board's only link to the PC (it has no SWD): a CDC-ACM serial
-//! port carrying the defmt log (`crate::log`), and picotool's reset
-//! interface, so `picotool load -f` reboots the running firmware into the
-//! boot ROM and no button press is needed after the first flash.
+//! port carrying the defmt log (`crate::log`) to the PC and, the other way,
+//! whatever the firmware takes as a bench console ([`Console`]); and
+//! picotool's reset interface, so `picotool load -f` reboots the running
+//! firmware into the boot ROM and no button press is needed after the first
+//! flash.
 //!
 //! The device takes Raspberry Pi's vendor id and the product id of the Pico
 //! SDK's USB serial on the RP2350 (2e8a:0009), as SDK firmware does: picotool
@@ -52,9 +54,17 @@ const NO_RETURN_ON_SUCCESS: u32 = 0x0100;
 /// The Pico SDK's delay before the reboot.
 const REBOOT_DELAY_MS: u32 = 10;
 
-/// The USB device and the log's serial port.
+/// The USB device.
 pub type Device = UsbDevice<'static, Driver<'static, USB>>;
-pub type LogPort = CdcAcmClass<'static, Driver<'static, USB>>;
+/// What the PC writes to the serial port. A firmware without a console
+/// drops it, and the PC's writes then wait unread.
+pub type Console = cdc_acm::Receiver<'static, Driver<'static, USB>>;
+
+/// The serial port's way to the PC, for [`log_task`].
+pub struct LogPort {
+    sender: cdc_acm::Sender<'static, Driver<'static, USB>>,
+    control: cdc_acm::ControlChanged<'static>,
+}
 
 /// The USB serial number: the chip id in hex, as the boot ROM gives it in
 /// its USB mode. picotool follows a device across `load -f` by it.
@@ -69,10 +79,10 @@ fn serial_number() -> &'static str {
     core::str::from_utf8(serial).expect("hex digits are ASCII")
 }
 
-/// Builds the device: the log port, then the reset interface.
+/// Builds the device: the serial port, then the reset interface.
 /// `product` names the firmware; the serial port's name in
 /// `/dev/serial/by-id` carries it.
-pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogPort) {
+pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogPort, Console) {
     let mut config = embassy_usb::Config::new(VID, PID);
     config.manufacturer = Some("heatbus");
     config.product = Some(product);
@@ -93,7 +103,8 @@ pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogP
         &mut [],
         CONTROL_BUF.init([0; 64]),
     );
-    let log_port = CdcAcmClass::new(&mut builder, CDC_STATE.init(cdc_acm::State::new()), MAX_PACKET);
+    let serial = CdcAcmClass::new(&mut builder, CDC_STATE.init(cdc_acm::State::new()), MAX_PACKET);
+    let (sender, console, control) = serial.split_with_control();
 
     let mut function = builder.function(RESET_INTERFACE_CLASS, RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL);
     let mut interface = function.interface();
@@ -102,7 +113,7 @@ pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogP
     drop(function);
     builder.handler(RESET.init(ResetInterface { number }));
 
-    (builder.build(), log_port)
+    (builder.build(), LogPort { sender, control }, console)
 }
 
 /// Runs the USB device.
@@ -120,7 +131,7 @@ pub async fn device_task(mut device: Device) -> ! {
 /// still armed when the port closes reaches the next opener first.
 #[embassy_executor::task]
 pub async fn log_task(port: LogPort) -> ! {
-    let (mut sender, _receiver, control) = port.split_with_control();
+    let LogPort { mut sender, control } = port;
     let mut buf = [0u8; MAX_PACKET as usize];
     // Bytes taken from the pipe and not sent yet.
     let mut len = 0;

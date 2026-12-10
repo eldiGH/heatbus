@@ -1,0 +1,32 @@
+[package]
+name = "heatbus-ui-bench"
+description = "heatbus bench step 2: the room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+heatbus-amoled-board = { path = "../amoled-board" }
+heatbus-control = { path = "../../crates/control", features = ["defmt"] }
+heatbus-display = { path = "../../crates/display", features = ["defmt"] }
+heatbus-node = { path = "../../crates/node", features = ["defmt"] }
+heatbus-protocol = { path = "../../crates/protocol", features = ["defmt"] }
+heatbus-registers = { path = "../../crates/registers", features = ["defmt"] }
+cortex-m-rt = "0.7.7"
+defmt = "1.2"
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-futures = "0.1.2"
+embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+static_cell = "2.1"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "heatbus-ui-bench"
+test = false
+bench = false

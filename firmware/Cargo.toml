@@ -2,7 +2,7 @@
 # The no_std crates in ../crates are shared with the host workspace.
 [workspace]
 resolver = "3"
-members = ["room-unit", "coordinator", "amoled-board", "display-bench"]
+members = ["room-unit", "coordinator", "amoled-board", "display-bench", "ui-bench"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,3 +32,7 @@ opt-level = "s"
 
 [profile.dev]
 opt-level = 1
+
+# The screens are drawn while the knob turns, so speed counts there.
+[profile.release.package.heatbus-display]
+opt-level = 3
