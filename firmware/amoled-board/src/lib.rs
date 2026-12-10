@@ -32,7 +32,7 @@
 //!
 //! | Connector | Pins |
 //! |-----------|------|
-//! | J8, 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+//! | J8, SH1.0 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
 //! | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND, 13 3V3 |
 //! | J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB), 6 GND |
 //!

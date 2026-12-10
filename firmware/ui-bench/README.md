@@ -51,11 +51,19 @@ Where the bus comes out, from Waveshare's schematic:
 
 | Connector | Pins |
 |---|---|
-| J8, 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+| J8, SH1.0 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
 | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND (13 is 3V3 too) |
 | J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB, for the SCD41), 6 GND |
 
-**Wire by signal name, not by pin number or cable colour.** J8 counts its pins the other way round from STEMMA QT (1 GND, 2 V+, 3 SDA, 4 SCL), so a STEMMA QT cable plugged straight into it would cross supply and signals. Before the first sensor goes on, power the board and measure at the connector you use: 3.3 V between 3V3 and GND. SDA and SCL read 3.3 V too, through their pull-ups; swapping those two harms nothing, the sensors just do not answer. Jumper wires are 2.54 mm and do not fit the 1.27 mm sockets: use a 1.27 mm pin header pushed into the socket, with the wires soldered to it, or J8 with a cable that fits it.
+**J8 is the way in:** an SH1.0 4-pin connector (Waveshare: "UART and I2C SH1.0 4PIN"), the size of STEMMA QT and Qwiic, and the board comes with two SH1.0 4-pin cables. Along the connector the order is GND, 3V3, SDA, SCL, as on STEMMA QT, but the schematic numbers it from the other end, so whether a cable lands the right way round depends on the cable. **Find the wires by measuring, not by number or colour.** With the cable in J8, the board on USB and nothing at the far end:
+
+- GND is the end wire against which the other three all read +3.3 V.
+- The wire beside it is 3V3, then SDA, then SCL.
+- To be sure of 3V3, load it with 10 kΩ to GND: it stays at 3.3 V, where SDA or SCL would drop to about 1.5–2 V.
+
+Swapping SDA and SCL harms nothing; the sensors just do not answer. Do not plug a cable from J8 straight into a breakout's STEMMA QT socket until those measurements show that it lands the right way round. To reach a breadboard, use a cable whose far end is 2.54 mm (female: male jumpers into it), or cut an SH1.0 cable in half and solder each wire to a male jumper wire, with nothing connected to either.
+
+J3's sockets are 1.27 mm, and 2.54 mm jumper pins do not fit. Do not force them: they spread the contacts. A jumper wire with its pin cut off, 2–3 mm stripped, twisted and tinned, fits instead, and its insulation keeps the neighbouring wires, 1.27 mm apart, from touching. Push them in with the board unplugged.
 
 On a breadboard:
 
