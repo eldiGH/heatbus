@@ -13,7 +13,7 @@
 //! | `+` or `.`   | one detent warmer (or longer) |
 //! | `-` or `,`   | one detent cooler (or shorter) |
 //! | `p` or space | a press (a tap) |
-//! | `t`          | a tap on the hold button (ADJUST's stopwatch) |
+//! | `t`          | a tap on the hold button (ADJUST's clock) |
 //! | `l`          | a long press |
 //! | `>`, `<`     | a swipe to the next page, the page before |
 //! | `]`, `[`     | the room 0.1 °C warmer, cooler |

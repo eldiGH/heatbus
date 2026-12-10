@@ -99,15 +99,17 @@ const WARNING_GAP_PX: i32 = 8;
 /// in, and DURATION's and TIMER's, higher up.
 const HOLD_LINE_MAX_PX: i32 = 260;
 const END_LINE_MAX_PX: i32 = 300;
-/// The hold button, a stopwatch: its face's centre and radius, how far its
-/// crown stands above the face, and the width of its strokes, in pixels.
+/// The hold button, a clock in a round border: their centre, the border's
+/// radius, the clock's, and the width of their strokes, in pixels.
 const BUTTON_Y: i32 = 386;
-const STOPWATCH_RADIUS_PX: i32 = 26;
-const CROWN_PX: i32 = 8;
-const STOPWATCH_STROKE_PX: i32 = 3;
+const BUTTON_RADIUS_PX: i32 = 34;
+const BUTTON_CLOCK_PX: i32 = 18;
+const BUTTON_STROKE_PX: i32 = 3;
+/// Between the small clock and the hold's end line, in pixels.
+const CLOCK_GAP_PX: i32 = 11;
 
 const _: () = assert!(
-    BUTTON_Y - STOPWATCH_RADIUS_PX - CROWN_PX - STOPWATCH_STROKE_PX >= gesture::BUTTON_FROM_Y_PX as i32,
+    BUTTON_Y - BUTTON_RADIUS_PX - BUTTON_STROKE_PX >= gesture::BUTTON_FROM_Y_PX as i32,
     "the hold button is drawn where a tap is the button"
 );
 const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
@@ -449,7 +451,8 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
 }
 
 /// A running hold's end, at `y_px`: "05:47 → 20,0°", when it ends and what
-/// returns then, or the time left without a clock.
+/// returns then, or the time left without a clock; a small clock before it,
+/// the hold button's, centred together.
 fn hold_end(s: &mut Scene, view: &View, y_px: i32, words: &Words) {
     let mut text = Text::new();
     match view.hold_end_min {
@@ -458,8 +461,16 @@ fn hold_end(s: &mut Scene, view: &View, y_px: i32, words: &Words) {
     }
     text.push(" → ");
     text.degrees(i32::from(view.baseline.0), words.decimal);
-    let style = font::fitted(text.as_str(), &HOLD, HOLD_LINE_MAX_PX * SUB);
-    s.text(text.as_str(), at_px(233, y_px), &style);
+    let gap = CLOCK_GAP_PX * SUB;
+    let room = HOLD_LINE_MAX_PX * SUB - HOLD.height * SUB - HOLD.stroke() - gap;
+    let style = font::fitted(text.as_str(), &HOLD, room);
+    // The clock as tall as the digits, in their stroke.
+    let (radius, stroke) = (style.height * SUB / 2, style.stroke());
+    let (icon, width) = (2 * radius + stroke, font::width(text.as_str(), &style));
+    let left = CENTRE.x - (icon + gap + width) / 2;
+    let y = y_px * SUB;
+    clock(s, Point { x: left + icon / 2, y }, radius, stroke, style.ink);
+    s.text(text.as_str(), Point { x: left + icon + gap + width / 2, y }, &style);
 }
 
 /// When a hold of `span` started now would end, in minutes since local
@@ -575,22 +586,23 @@ fn hold(
     }
 }
 
-/// ADJUST's hold button: a stopwatch at the bottom of the glass, in the
-/// ring's gap, inside the zone where a tap is the button (an image, not a
-/// word: owner, 2026-12-10); grey where it does nothing.
+/// ADJUST's hold button: a clock in a round border at the bottom of the
+/// glass, in the ring's gap, inside the zone where a tap is the button (a
+/// picture, not a word: owner, 2026-12-10); grey where it does nothing.
 fn hold_button(s: &mut Scene, active: bool) {
-    let ink = if active { Ink::ACCENT } else { Ink::white(3) };
-    let (width, r) = (STOPWATCH_STROKE_PX * SUB, STOPWATCH_RADIUS_PX * SUB);
-    let centre = at_px(233, BUTTON_Y);
-    s.arc(centre, r, 0, 360, width, ink);
-    // The crown on its stem, and the pusher beside it.
-    let crown = Point { x: centre.x, y: centre.y - r - CROWN_PX * SUB };
-    s.line(Point { x: centre.x, y: centre.y - r }, crown, width, ink);
-    s.line(Point { x: crown.x - CROWN_PX * SUB, ..crown }, Point { x: crown.x + CROWN_PX * SUB, ..crown }, width, ink);
-    s.line(centre.at(r + 4 * SUB, 315), centre.at(r + 8 * SUB, 315), width, ink);
-    // The hand, at ten past, on its hub.
-    s.line(centre, centre.at(r * 3 / 5, 330), width, ink);
-    s.disc(centre, 3 * SUB, ink);
+    let (border, ink) = if active { (Ink::ACCENT, Ink::ACCENT) } else { (Ink::white(2), Ink::white(3)) };
+    let (centre, stroke) = (at_px(233, BUTTON_Y), BUTTON_STROKE_PX * SUB);
+    s.arc(centre, BUTTON_RADIUS_PX * SUB, 0, 360, stroke, border);
+    clock(s, centre, BUTTON_CLOCK_PX * SUB, stroke, ink);
+}
+
+/// A clock face of `radius` round `centre`, its strokes `stroke` wide
+/// (subpixels): the rim, the minute hand at twelve and the hour hand at
+/// four, the picture of a hold.
+fn clock(s: &mut Scene, centre: Point, radius: i32, stroke: i32, ink: Ink) {
+    s.arc(centre, radius, 0, 360, stroke, ink);
+    s.line(centre, centre.at(radius * 3 / 5, 270), stroke, ink);
+    s.line(centre, centre.at(radius * 2 / 5, 30), stroke, ink);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
@@ -785,6 +797,28 @@ mod tests {
         assert_eq!(drawn(&changed), alone(&|s| hold_end(s, &changed, 118, words)), "00:37 → 20,0°, not NA 2h");
         assert_eq!(drawn(&back), alone(&|s| s.text(words.end, at_px(233, 118), &HOLD)), "KONIEC at the baseline");
         assert!(drawn(&changed).iter().any(|&p| p != 0));
+    }
+
+    #[test]
+    fn a_holds_end_fits_with_its_clock() {
+        use heatbus_registers::enums::{Language, TimeFormat};
+        let held = View {
+            setpoint: DeciCelsius(230),
+            hold_remaining_min: 170,
+            hold_end_min: Some(37),
+            ..view(Screen::Display { page: Page::Home })
+        };
+        let mut english = held;
+        (english.appearance.language, english.appearance.time_format) = (Language::English, TimeFormat::H12);
+        for v in [held, english, View { clock_min: None, hold_end_min: None, ..held }] {
+            let mut f = Frame::new();
+            draw(&mut f, &v);
+            // The line's rows, inside the ring.
+            let lit: Vec<u16> = (90..376).filter(|&x| (360..394).any(|y| f.get(x, y) != 0)).collect();
+            let (left, right) = (i32::from(lit[0]), i32::from(lit[lit.len() - 1]));
+            assert!(right - left <= HOLD_LINE_MAX_PX, "{left}..{right} for {:?}", v.appearance);
+            assert!(((left + right) / 2 - 233).abs() <= 2, "centred: {left}..{right}");
+        }
     }
 
     #[test]

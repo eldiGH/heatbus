@@ -209,6 +209,11 @@ impl Style {
         units * self.height * SUB / EM
     }
 
+    /// The stroke's width, in subpixels.
+    pub(crate) fn stroke(&self) -> i32 {
+        self.scale(self.weight)
+    }
+
     /// The gap between two glyphs' strokes, in grid units: wider for a
     /// heavier stroke, so the ink between them stays the same.
     fn gap(&self) -> i32 {
