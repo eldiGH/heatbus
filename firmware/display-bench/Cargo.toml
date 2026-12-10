@@ -8,13 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-heatbus-amoled-board = { path = "../amoled-board" }
-cortex-m-rt = "0.7.7"
-defmt = "1.2"
-embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }
-embassy-sync = { version = "0.8.0", features = ["defmt"] }
-embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+heatbus-amoled-board.workspace = true
+cortex-m-rt.workspace = true
+defmt.workspace = true
+embassy-executor.workspace = true
+embassy-rp.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
 
 [lints]
 workspace = true

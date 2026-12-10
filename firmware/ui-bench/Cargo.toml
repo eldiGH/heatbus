@@ -8,20 +8,20 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-heatbus-amoled-board = { path = "../amoled-board" }
-heatbus-control = { path = "../../crates/control", features = ["defmt"] }
-heatbus-display = { path = "../../crates/display", features = ["defmt"] }
-heatbus-node = { path = "../../crates/node", features = ["defmt"] }
-heatbus-protocol = { path = "../../crates/protocol", features = ["defmt"] }
-heatbus-registers = { path = "../../crates/registers", features = ["defmt"] }
-cortex-m-rt = "0.7.7"
-defmt = "1.2"
-embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-futures = "0.1.2"
-embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }
-embassy-sync = { version = "0.8.0", features = ["defmt"] }
-embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
-static_cell = "2.1"
+heatbus-amoled-board.workspace = true
+heatbus-control.workspace = true
+heatbus-display.workspace = true
+heatbus-node.workspace = true
+heatbus-protocol.workspace = true
+heatbus-registers.workspace = true
+cortex-m-rt.workspace = true
+defmt.workspace = true
+embassy-executor.workspace = true
+embassy-futures.workspace = true
+embassy-rp.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
+static_cell.workspace = true
 
 [lints]
 workspace = true

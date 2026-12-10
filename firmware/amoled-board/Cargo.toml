@@ -8,19 +8,18 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-cortex-m = { version = "0.7.7", features = ["inline-asm"] }
-critical-section = "1.2"
+cortex-m.workspace = true
+critical-section.workspace = true
 # The log leaves over USB (src/log.rs), not RTT: the board has no SWD.
-defmt = "1.2"
-embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }
-embassy-sync = { version = "0.8.0", features = ["defmt"] }
-embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
-# 0.6, not 0.7: embassy-rp 0.10 implements embassy-usb-driver 0.2.
-embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
-fixed = "1.31"
-pio = "0.3"
-static_cell = "2.1"
+defmt.workspace = true
+embassy-executor.workspace = true
+embassy-rp.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
+embassy-usb.workspace = true
+fixed.workspace = true
+pio.workspace = true
+static_cell.workspace = true
 
 [lints]
 workspace = true

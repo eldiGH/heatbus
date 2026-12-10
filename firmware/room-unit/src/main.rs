@@ -249,7 +249,10 @@ async fn after_reply(unit: &mut RoomUnit) {
 
 /// The RP2350 temperature sensor: 0.706 V at 27 °C, −1.721 mV/°C, read with
 /// a 3.3 V reference. Accurate to a few degrees; it tracks the board, not the room.
-#[expect(clippy::cast_possible_truncation, reason = "a float cast saturates; a 12-bit reading gives −440 to 1460 °C")]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a float cast saturates: a 12-bit reading spans 437 to −1480 °C, and one pinned low reads as not available"
+)]
 fn mcu_centi_celsius(raw: u16) -> i16 {
     let volts = f32::from(raw) * 3.3 / 4096.0;
     let centi = (27.0 - (volts - 0.706) / 0.001_721) * 100.0;

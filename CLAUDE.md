@@ -74,7 +74,7 @@ Where code goes decides what can be tested on the host and what can drift. These
   - One concept per module. Its `//!` doc says what the module is, which § it implements, and the contract it expects from its caller.
   - When a file grows a second concept, split it. Related parts become a directory module, as with `poll/` (the poller) and `poll/changes.rs` (what its mirror changed).
   - Unit tests sit in the file they test, in `#[cfg(test)] mod tests`. Tests that need a pty or a process go in the crate's `tests/`.
-- **A new crate** is a workspace member, takes `version`, `edition`, `rust-version`, `publish` and `license` from the workspace, and has `[lints] workspace = true` and a crate doc. It goes into the layout here, in the README and in §12.2.
+- **A new crate** is a workspace member, takes `version`, `edition`, `rust-version`, `publish` and `license` from the workspace, takes each dependency from the workspace's `[workspace.dependencies]` (`name.workspace = true`), where its version and features are set once, and has `[lints] workspace = true` and a crate doc. It goes into the layout here, in the README and in §12.2.
 
 ## The register map
 
