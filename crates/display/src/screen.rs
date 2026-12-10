@@ -12,7 +12,9 @@
 //!   which): when it ends, "◷ DO 05:30" (until), or the time left, "◷ 2h50",
 //!   without a clock; and dimmer, what returns then, "POTEM 20,0°" (then).
 //!   A ring of the policy's range runs
-//!   round the edge, with an amber dot at the setpoint. Below the clock,
+//!   round the edge, with an amber dot at the setpoint and a smaller white
+//!   one at the room's temperature, which shows inside the amber one where
+//!   they meet (owner, 2026-12-10). Below the clock,
 //!   the date, as `date_format` says, where `clock_show` asks for it.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
 //!   its unit below, and the ring as its gauge: a brighter band where the
@@ -106,6 +108,11 @@ const HOLD_LINE_MAX_PX: i32 = 260;
 const THEN_STEP_PX: i32 = 33;
 /// What returns when a hold ends: dimmer than the hold, not in effect yet.
 const THEN: Style = Style { height: 24, weight: 10, ink: Ink::accent(2) };
+/// Home's dots on the ring: the setpoint's, amber, and the room's, white,
+/// smaller, drawn over it; their radii in pixels (owner, 2026-12-10: the
+/// room on the ring too, visible where the two meet).
+const SETPOINT_DOT_PX: i32 = 11;
+const ROOM_DOT_PX: i32 = 5;
 /// Home's setpoint, under the room's temperature, in pixels.
 const TARGET_Y: i32 = 304;
 /// The buttons' centre line, in the ring's gap: ADJUST's hold button, a
@@ -449,8 +456,8 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 }
 
 /// DISPLAY's home page, but for the room's temperature (the figure): the
-/// date, or that the coordinator is silent; the setpoint's dot at `ring`,
-/// the setpoint, and a hold's end.
+/// date, or that the coordinator is silent; the setpoint's dot at `ring`
+/// and the room's over it, the setpoint, and a hold's end.
 fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let mut text = Text::new();
     let a = &view.appearance;
@@ -468,7 +475,13 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     }
     ring_track(s);
     if let Some(at) = ring {
-        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::ACCENT);
+        s.disc(CENTRE.at(RING_RADIUS, at), SETPOINT_DOT_PX * SUB, Ink::ACCENT);
+    }
+    // The room on the same scale, smaller and white, so that it shows
+    // inside the setpoint's dot where the two meet (white wins).
+    if let Some(room) = view.temp_air {
+        let room = DeciCelsius(i16::try_from(tenths(room)).unwrap_or(i16::MAX));
+        s.disc(CENTRE.at(RING_RADIUS, ring_angle(room, view)), ROOM_DOT_PX * SUB, Ink::WHITE);
     }
     text.degrees(i32::from(view.setpoint.0), words.decimal);
     s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET);
@@ -888,6 +901,27 @@ mod tests {
             assert!(right - left <= HOLD_LINE_MAX_PX, "{left}..{right} for {:?}", v.appearance);
             assert!(((left + right) / 2 - 233).abs() <= 2, "centred: {left}..{right}");
         }
+    }
+
+    #[test]
+    fn home_shows_the_room_on_the_ring_even_inside_the_setpoints_dot() {
+        let home = |room: Option<i16>, setpoint: i16| View {
+            temp_air: room.map(CentiCelsius),
+            setpoint: DeciCelsius(setpoint),
+            ..view(Screen::Display { page: Page::Home })
+        };
+        let at = |v: &View, tenths: i16| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            let p = CENTRE.at(RING_RADIUS, ring_angle(DeciCelsius(tenths), v));
+            f.get(u16::try_from(p.x / SUB).unwrap(), u16::try_from(p.y / SUB).unwrap())
+        };
+        let full = crate::frame::COVERED;
+        let (white, amber) = (Ink::WHITE.shade(full), Ink::ACCENT.shade(full));
+        let apart = home(Some(1_820), 215);
+        assert_eq!((at(&apart, 182), at(&apart, 215)), (white, amber), "a white dot, an amber one");
+        assert_eq!(at(&home(Some(2_150), 215), 215), white, "the room inside the setpoint's dot");
+        assert_ne!(at(&home(None, 215), 182), white, "no sensor, no dot");
     }
 
     #[test]

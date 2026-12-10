@@ -79,6 +79,7 @@ fn main() -> Result<()> {
     let views = [
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
+        ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
         ("03-home-hold", held),
         ("03-home-hold-no-clock", View { clock_min: None, hold_end_min: None, ..held }),
         ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
