@@ -246,6 +246,7 @@ const FAR_OFF: Style = Style { ink: Ink::ACCENT, ..ROOM };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct View {
+    /// The state and page of the interaction (§9.5).
     pub screen: Screen,
     /// The room's temperature; `None` without a sensor.
     pub temp_air: Option<CentiCelsius>,
@@ -278,8 +279,9 @@ pub struct View {
     /// What a press in ADJUST applies, the zone's default: 0 keeps the
     /// value for good, else holds it this many minutes (`override_duration`).
     pub default_hold_min: u16,
-    /// The policy's range, the ring's scale.
+    /// The policy's minimum, where the ring's scale starts.
     pub min: DeciCelsius,
+    /// The policy's maximum, where the ring's scale ends.
     pub max: DeciCelsius,
     /// `sensor_flags`: which pages there are.
     pub sensors: u16,
@@ -287,8 +289,9 @@ pub struct View {
     pub humidity: Option<u16>,
     /// CO₂ in ppm.
     pub co2: Option<u16>,
-    /// The VOC and NOx indices, 0–500.
+    /// The VOC index, 0–500.
     pub voc: Option<u16>,
+    /// The NOx index, 0–500.
     pub nox: Option<u16>,
     /// Barometric pressure in Pa.
     pub pressure: Option<u32>,

@@ -24,6 +24,7 @@ pub mod enums {
     }
 
     impl DeviceType {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "DeviceType",
             doc: "What answers at this address (§5.6 0x0001).",
@@ -34,6 +35,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 1 => Some(Self::Coordinator),
@@ -42,10 +44,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::Coordinator => "coordinator",
@@ -74,6 +78,7 @@ pub mod enums {
     }
 
     impl Mode {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Mode",
             doc: "Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).",
@@ -84,6 +89,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::Off),
@@ -92,10 +98,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::Off => "off",
@@ -130,6 +138,7 @@ pub mod enums {
     }
 
     impl Command {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Command",
             doc: "Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent. `reboot`, `bootloader` and the baud values never change: every device is updated through them.",
@@ -143,6 +152,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 1 => Some(Self::Reboot),
@@ -154,10 +164,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::Reboot => "reboot",
@@ -195,6 +207,7 @@ pub mod enums {
     }
 
     impl ErrorCode {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ErrorCode",
             doc: "Values of `last_error_code` (§5.6 0x0052).",
@@ -208,6 +221,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::None),
@@ -219,10 +233,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::None => "none",
@@ -254,6 +270,7 @@ pub mod enums {
     }
 
     impl Language {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Language",
             doc: "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.",
@@ -264,6 +281,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::Polish),
@@ -272,10 +290,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::Polish => "polish",
@@ -306,6 +326,7 @@ pub mod enums {
     }
 
     impl ClockShow {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ClockShow",
             doc: "What the top of the room unit's screens shows once the coordinator has set the time (§9.5).",
@@ -317,6 +338,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::DateAndTime),
@@ -326,10 +348,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::DateAndTime => "date_and_time",
@@ -361,6 +385,7 @@ pub mod enums {
     }
 
     impl TimeFormat {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "TimeFormat",
             doc: "How the room unit writes a time of day: the clock and a hold's end.",
@@ -372,6 +397,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::ByLanguage),
@@ -381,10 +407,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::ByLanguage => "by_language",
@@ -424,6 +452,7 @@ pub mod enums {
     }
 
     impl DateFormat {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "DateFormat",
             doc: "How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.",
@@ -439,6 +468,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::ByLanguage),
@@ -452,10 +482,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::ByLanguage => "by_language",
@@ -495,6 +527,7 @@ pub mod enums {
     }
 
     impl Accent {
+        /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Accent",
             doc: "The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.",
@@ -508,6 +541,7 @@ pub mod enums {
             ],
         };
 
+        /// The value a register holding `raw` has; `None` if `raw` names none.
         pub const fn from_raw(raw: u16) -> Option<Self> {
             match raw {
                 0 => Some(Self::Amber),
@@ -519,10 +553,12 @@ pub mod enums {
             }
         }
 
+        /// The value as a register holds it.
         pub const fn raw(self) -> u16 {
             self as u16
         }
 
+        /// The value's name in the spec.
         pub const fn name(self) -> &'static str {
             match self {
                 Self::Amber => "amber",
@@ -569,6 +605,7 @@ pub mod bits {
         /// Last light read succeeded.
         pub const APDS9960_HEALTHY: u16 = 0x1000; // bit 12
 
+        /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "SensorFlags",
             doc: "Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3).",
@@ -599,6 +636,7 @@ pub mod bits {
         /// A malformed frame arrived in the last 60 s.
         pub const BUS_ERRORS: u16 = 0x0008; // bit 3
 
+        /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ErrorFlags",
             doc: "Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`.",
@@ -615,7 +653,9 @@ pub mod bits {
 
 /// Room unit: The room unit's whole device block (§5.6): one read of 125 registers fetches it. Gaps read 0.
 pub mod room_unit {
+    /// The block's first address.
     pub const BASE: u16 = 0x0000;
+    /// The block's length, in registers.
     pub const LEN: u16 = 0x007d;
 
     /// `0x0000` `protocol_version`: u16, R.
@@ -1730,10 +1770,12 @@ pub mod room_unit {
         doc: "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when change_counter moves or every 30 s.",
     };
 
+    /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_HOT,
     ];
 
+    /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "room_unit",
         title: "Room unit",
@@ -1749,48 +1791,91 @@ pub mod room_unit {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     pub struct Image {
+        /// The raw value of [`PROTOCOL_VERSION`].
         pub protocol_version: u16,
+        /// The raw value of [`DEVICE_TYPE`].
         pub device_type: u16,
+        /// The raw value of [`FW_VERSION`].
         pub fw_version: u16,
+        /// The raw value of [`UPTIME`].
         pub uptime: u32,
+        /// The raw value of [`SETPOINT_EFFECTIVE`].
         pub setpoint_effective: i16,
+        /// The raw value of [`SETPOINT_VERSION`].
         pub setpoint_version: u16,
+        /// The raw value of [`SETPOINT_MIN`].
         pub setpoint_min: i16,
+        /// The raw value of [`SETPOINT_MAX`].
         pub setpoint_max: i16,
+        /// The raw value of [`SETPOINT_BASELINE`].
         pub setpoint_baseline: i16,
+        /// The raw value of [`SETPOINT_OVERRIDE`].
         pub setpoint_override: i16,
+        /// The raw value of [`OVERRIDE_REMAINING`].
         pub override_remaining: u16,
+        /// The raw value of [`OVERRIDE_DURATION`].
         pub override_duration: u16,
+        /// The raw value of [`MODE`].
         pub mode: u16,
+        /// The raw value of [`LOCK_STATE`].
         pub lock_state: u16,
+        /// The raw value of [`POLICY_VERSION`].
         pub policy_version: u16,
+        /// The raw value of [`TEMP_AIR`].
         pub temp_air: i16,
+        /// The raw value of [`HUMIDITY`].
         pub humidity: u16,
+        /// The raw value of [`PRESSURE`].
         pub pressure: u32,
+        /// The raw value of [`CO2`].
         pub co2: u16,
+        /// The raw value of [`VOC_INDEX`].
         pub voc_index: u16,
+        /// The raw value of [`NOX_INDEX`].
         pub nox_index: u16,
+        /// The raw value of [`ILLUMINANCE`].
         pub illuminance: u16,
+        /// The raw value of [`TEMP_MCU`].
         pub temp_mcu: i16,
+        /// The raw value of [`V_SUPPLY`].
         pub v_supply: u16,
+        /// The raw value of [`CHANGE_COUNTER`].
         pub change_counter: u16,
+        /// The raw value of [`SENSOR_FLAGS`].
         pub sensor_flags: u16,
+        /// The raw value of [`CAL_TEMP_OFFSET`].
         pub cal_temp_offset: i16,
+        /// The raw value of [`CAL_RH_OFFSET`].
         pub cal_rh_offset: i16,
+        /// The raw value of [`CAL_CO2_OFFSET`].
         pub cal_co2_offset: i16,
+        /// The raw value of [`CAL_PRESSURE_OFFSET`].
         pub cal_pressure_offset: i16,
+        /// The raw value of [`OVERRIDE_PERMANENT`].
         pub override_permanent: u16,
+        /// The raw value of [`LOCAL_TIME`].
         pub local_time: u16,
+        /// The raw value of [`LOCAL_DATE`].
         pub local_date: u16,
+        /// The raw value of [`LANGUAGE`].
         pub language: u16,
+        /// The raw value of [`CLOCK_SHOW`].
         pub clock_show: u16,
+        /// The raw value of [`TIME_FORMAT`].
         pub time_format: u16,
+        /// The raw value of [`DATE_FORMAT`].
         pub date_format: u16,
+        /// The raw value of [`ACCENT`].
         pub accent: u16,
+        /// The raw value of [`CONDENSATION_FLOOR`].
         pub condensation_floor: i16,
+        /// The raw value of [`ERROR_FLAGS`].
         pub error_flags: u16,
+        /// The raw value of [`ERROR_COUNT`].
         pub error_count: u16,
+        /// The raw value of [`LAST_ERROR_CODE`].
         pub last_error_code: u16,
+        /// The raw value of [`LAST_ERROR_AGE`].
         pub last_error_age: u16,
     }
 
@@ -1914,7 +1999,9 @@ pub mod room_unit {
 
 /// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3).
 pub mod coordinator {
+    /// The block's first address.
     pub const BASE: u16 = 0x0000;
+    /// The block's length, in registers.
     pub const LEN: u16 = 0x0800;
 
     /// `0x0000` `protocol_version`: u16, R.
@@ -2101,6 +2188,7 @@ pub mod coordinator {
         doc: "Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise.",
     };
 
+    /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
         RANGE_SCHEDULE,
@@ -2110,6 +2198,7 @@ pub mod coordinator {
         RANGE_INVENTORY,
     ];
 
+    /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",

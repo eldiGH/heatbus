@@ -9,6 +9,7 @@ use core::fmt;
 use crate::pdu::{Exception, MAX_READ, MAX_WRITE, Words, function};
 use crate::rtu::{self, Adu, MAX_ADU};
 
+/// Why a response does not answer the request that was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum MasterError {
@@ -40,7 +41,8 @@ impl fmt::Display for MasterError {
 impl core::error::Error for MasterError {}
 
 impl MasterError {
-    pub fn exception(&self) -> Option<Exception> {
+    /// The exception the slave answered with, if it is one Modbus defines.
+    pub const fn exception(&self) -> Option<Exception> {
         match *self {
             MasterError::Exception(code) => Exception::from_code(code),
             _ => None,
@@ -68,11 +70,12 @@ pub fn write_single(unit: u8, addr: u16, value: u16, out: &mut [u8; MAX_ADU]) ->
 /// Request to write `values` from `start`. `None` if there are 0 or more
 /// than 123 values.
 pub fn write_multiple(unit: u8, start: u16, values: &[u16], out: &mut [u8; MAX_ADU]) -> Option<usize> {
-    if values.is_empty() || values.len() > MAX_WRITE as usize {
+    if values.is_empty() || values.len() > usize::from(MAX_WRITE) {
         return None;
     }
     out[1] = function::WRITE_MULTIPLE;
     out[2..4].copy_from_slice(&start.to_be_bytes());
+    // At most MAX_WRITE values, so neither count is truncated.
     out[4..6].copy_from_slice(&(values.len() as u16).to_be_bytes());
     out[6] = (2 * values.len()) as u8;
     for (i, v) in values.iter().enumerate() {
@@ -96,9 +99,9 @@ fn check_header(adu: &Adu<'_>, unit: u8, fc: u8) -> Result<(), MasterError> {
 /// The registers of a response to [`read_holding`] of `count` registers.
 pub fn read_response<'a>(adu: Adu<'a>, unit: u8, count: u16) -> Result<Words<'a>, MasterError> {
     check_header(&adu, unit, function::READ_HOLDING)?;
-    let bytes = 2 * count as usize;
+    let bytes = 2 * usize::from(count);
     match adu.pdu {
-        [_, n, data @ ..] if *n as usize == bytes && data.len() == bytes => {
+        [_, n, data @ ..] if usize::from(*n) == bytes && data.len() == bytes => {
             Words::new(data).ok_or(MasterError::Mismatch)
         }
         _ => Err(MasterError::Mismatch),
@@ -107,20 +110,19 @@ pub fn read_response<'a>(adu: Adu<'a>, unit: u8, count: u16) -> Result<Words<'a>
 
 /// Check the echo of a [`write_single`].
 pub fn write_single_response(adu: Adu<'_>, unit: u8, addr: u16, value: u16) -> Result<(), MasterError> {
-    check_header(&adu, unit, function::WRITE_SINGLE)?;
-    let mut want = [function::WRITE_SINGLE, 0, 0, 0, 0];
-    want[1..3].copy_from_slice(&addr.to_be_bytes());
-    want[3..5].copy_from_slice(&value.to_be_bytes());
-    if adu.pdu == want { Ok(()) } else { Err(MasterError::Mismatch) }
+    check_echo(&adu, unit, function::WRITE_SINGLE, [addr, value])
 }
 
 /// Check the reply to a [`write_multiple`].
 pub fn write_multiple_response(adu: Adu<'_>, unit: u8, start: u16, count: u16) -> Result<(), MasterError> {
-    check_header(&adu, unit, function::WRITE_MULTIPLE)?;
-    let mut want = [function::WRITE_MULTIPLE, 0, 0, 0, 0];
-    want[1..3].copy_from_slice(&start.to_be_bytes());
-    want[3..5].copy_from_slice(&count.to_be_bytes());
-    if adu.pdu == want { Ok(()) } else { Err(MasterError::Mismatch) }
+    check_echo(&adu, unit, function::WRITE_MULTIPLE, [start, count])
+}
+
+/// Check a write's reply: its function code, then the two words it echoes.
+fn check_echo(adu: &Adu<'_>, unit: u8, fc: u8, words: [u16; 2]) -> Result<(), MasterError> {
+    check_header(adu, unit, fc)?;
+    let [a, b] = words.map(u16::to_be_bytes);
+    if adu.pdu == [fc, a[0], a[1], b[0], b[1]] { Ok(()) } else { Err(MasterError::Mismatch) }
 }
 
 #[cfg(test)]

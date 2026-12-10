@@ -28,7 +28,9 @@ const SCALE: u64 = 1_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Aim {
+    /// Full brightness.
     Lit,
+    /// Off.
     Dark,
 }
 

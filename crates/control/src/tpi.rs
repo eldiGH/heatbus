@@ -5,6 +5,8 @@
 
 use crate::CentiCelsius;
 
+/// One zone's PWM tuning. `cycle_s` must not be 0: it gets a validating
+/// constructor before it becomes configurable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TpiConfig {
@@ -55,10 +57,13 @@ pub struct TpiZone {
 }
 
 impl TpiZone {
+    /// Before the first cycle.
     pub const fn new() -> TpiZone {
         TpiZone { cycle: None, on_s: 0 }
     }
 
+    /// Whether the zone is open at `now_s`, for the cycle's duty: `duty`
+    /// is taken only when a cycle starts.
     pub fn step(&mut self, cfg: &TpiConfig, duty: f32, now_s: u32) -> bool {
         let shifted = now_s.wrapping_add(cfg.phase_s);
         let cycle = shifted / cfg.cycle_s;

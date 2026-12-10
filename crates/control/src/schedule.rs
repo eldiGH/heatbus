@@ -14,15 +14,25 @@ pub const SLOTS_PER_ZONE: usize = 8;
 
 /// Day bits of [`Slot::day_mask`]: bit 0 = Monday … bit 6 = Sunday.
 pub mod days {
+    /// Monday.
     pub const MON: u8 = 1 << 0;
+    /// Tuesday.
     pub const TUE: u8 = 1 << 1;
+    /// Wednesday.
     pub const WED: u8 = 1 << 2;
+    /// Thursday.
     pub const THU: u8 = 1 << 3;
+    /// Friday.
     pub const FRI: u8 = 1 << 4;
+    /// Saturday.
     pub const SAT: u8 = 1 << 5;
+    /// Sunday.
     pub const SUN: u8 = 1 << 6;
+    /// Monday to Friday.
     pub const WEEKDAYS: u8 = MON | TUE | WED | THU | FRI;
+    /// Saturday and Sunday.
     pub const WEEKEND: u8 = SAT | SUN;
+    /// The whole week.
     pub const EVERY_DAY: u8 = WEEKDAYS | WEEKEND;
 }
 
@@ -35,12 +45,15 @@ pub struct Slot {
     pub day_mask: u8,
     /// Local time, 0–1439.
     pub start_min: u16,
+    /// The baseline from then on.
     pub setpoint: DeciCelsius,
 }
 
 impl Slot {
+    /// A slot that takes no part (its `day_mask` is 0).
     pub const UNUSED: Slot = Slot { day_mask: 0, start_min: 0, setpoint: DeciCelsius(0) };
 
+    /// From `hour:minute` on the days in `day_mask`, `setpoint`.
     pub const fn new(day_mask: u8, hour: u8, minute: u8, setpoint: DeciCelsius) -> Slot {
         Slot { day_mask, start_min: hour as u16 * 60 + minute as u16, setpoint }
     }
@@ -87,21 +100,27 @@ pub enum ZoneMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BaselineSource {
+    /// The slot in effect.
     Schedule,
+    /// The house is away (§8.3).
     Away,
     /// No valid time (§10.4 level 4), or no active slot.
     Fallback,
 }
 
+/// What [`scheduled_baseline`] decides from, for one zone.
 #[derive(Clone, Copy, Debug)]
 pub struct BaselineInputs<'a> {
+    /// The zone's mode.
     pub mode: ZoneMode,
     /// The house-wide away flag (§8.3).
     pub away: bool,
     /// Local time, or `None` while the RTC is not valid (§8.1: never run a
     /// schedule on unvalidated time).
     pub now: Option<LocalTime>,
+    /// The zone's schedule.
     pub slots: &'a [Slot],
+    /// The zone's baseline while the house is away.
     pub away_setpoint: DeciCelsius,
     /// Per-zone default for when the schedule cannot run.
     pub fallback: DeciCelsius,

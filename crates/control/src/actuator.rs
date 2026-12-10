@@ -4,6 +4,7 @@
 //! length) decides *open* or *closed*. Only here does that become a coil
 //! state: `energise = want_open XOR (type == NO)`.
 
+/// How an actuator's valve rests when its coil is not powered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ActuatorType {
@@ -22,6 +23,7 @@ pub const fn energise(want_open: bool, ty: ActuatorType) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Detected {
+    /// An actuator of this type.
     Type(ActuatorType),
     /// No voltage on `OUT` at all: nothing connected, or a broken actuator or cable.
     OpenCircuit,

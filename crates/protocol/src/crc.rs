@@ -19,10 +19,12 @@ const fn table() -> [u16; 256] {
     t
 }
 
+/// The CRC of `data`, to be sent low byte first.
 pub fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFF_u16;
     for &b in data {
-        crc = (crc >> 8) ^ TABLE[((crc ^ u16::from(b)) & 0xFF) as usize];
+        // The low byte of the CRC, deliberately truncated, indexes the table.
+        crc = (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ b)];
     }
     crc
 }

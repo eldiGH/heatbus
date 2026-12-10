@@ -126,7 +126,9 @@ pub struct Readings {
     pub pressure: Option<u32>,
     /// ppm
     pub co2: Option<u16>,
+    /// Sensirion's VOC index, 1–500.
     pub voc_index: Option<u16>,
+    /// Sensirion's NOx index, 1–500.
     pub nox_index: Option<u16>,
     /// lx
     pub illuminance: Option<u16>,
@@ -154,9 +156,13 @@ pub struct Calibration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Persistent {
+    /// The setpoint's limits and what the ring's changes do.
     pub policy: Policy,
+    /// The setpoint when no hold runs.
     pub baseline: DeciCelsius,
+    /// The sensors' offsets.
     pub cal: Calibration,
+    /// How the screens look.
     pub appearance: Appearance,
 }
 
@@ -202,8 +208,11 @@ impl Persistent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Condition {
+    /// A fitted sensor does not answer, or answers nonsense.
     SensorFault,
+    /// NVM cannot be read or written.
     NvmFault,
+    /// The supply voltage is below what the unit needs.
     SupplyLow,
 }
 
@@ -243,6 +252,8 @@ struct Reported {
     pressure: Option<i32>,
 }
 
+/// One room unit: its register block as the bus sees it, and its
+/// behaviour; see the module docs for how the platform drives it.
 pub struct RoomUnit {
     cfg: Config,
     uptime_s: u32,
@@ -302,15 +313,18 @@ impl RoomUnit {
         }
     }
 
-    pub fn setpoint(&self) -> &Setpoint {
+    /// The setpoint: baseline, hold, and the policy over them.
+    pub const fn setpoint(&self) -> &Setpoint {
         &self.setpoint
     }
 
-    pub fn mode(&self) -> Mode {
+    /// The zone's mode, as the coordinator last wrote it.
+    pub const fn mode(&self) -> Mode {
         self.mode
     }
 
-    pub fn change_counter(&self) -> u16 {
+    /// `change_counter` as it reads (§13.4).
+    pub const fn change_counter(&self) -> u16 {
         self.change_counter
     }
 
@@ -330,20 +344,20 @@ impl RoomUnit {
     }
 
     /// How the screens look.
-    pub fn appearance(&self) -> Appearance {
+    pub const fn appearance(&self) -> Appearance {
         self.appearance
     }
 
     /// The lowest temperature the coordinator's condensation guard lets
     /// the zone reach (`condensation_floor`, §10.5); `None` while its guard
     /// is off, or until it writes one.
-    pub fn condensation_floor(&self) -> Option<DeciCelsius> {
+    pub const fn condensation_floor(&self) -> Option<DeciCelsius> {
         self.condensation_floor
     }
 
     /// A frame addressed to the unit arrived (`serve` did not ignore it):
     /// the coordinator is there.
-    pub fn heard(&mut self) {
+    pub const fn heard(&mut self) {
         self.heard_at = Some(self.uptime_s);
     }
 
@@ -354,11 +368,12 @@ impl RoomUnit {
     }
 
     /// Which sensors are present and healthy, as `sensor_flags` reads.
-    pub fn sensor_flags(&self) -> u16 {
+    pub const fn sensor_flags(&self) -> u16 {
         self.sensor_flags
     }
 
-    pub fn persistent(&self) -> Persistent {
+    /// What NVM is to keep, as it stands.
+    pub const fn persistent(&self) -> Persistent {
         Persistent {
             policy: self.setpoint.policy(),
             baseline: self.setpoint.baseline(),
@@ -374,11 +389,11 @@ impl RoomUnit {
     }
 
     /// A command written to `cmd`. Take it after the reply has been sent.
-    pub fn take_command(&mut self) -> Option<Command> {
+    pub const fn take_command(&mut self) -> Option<Command> {
         self.command.take()
     }
 
-    fn changed(&mut self) {
+    const fn changed(&mut self) {
         self.change_counter = self.change_counter.wrapping_add(1);
     }
 

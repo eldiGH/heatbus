@@ -2,7 +2,9 @@
 //! and minute, with the EU daylight-saving rule computed in firmware so no
 //! uplink is needed for the offset. Schedule slots are stored in local time.
 
+/// Minutes in a day.
 pub const MINUTES_PER_DAY: u16 = 1440;
+/// Minutes in a week.
 pub const MINUTES_PER_WEEK: u32 = 7 * MINUTES_PER_DAY as u32;
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -48,25 +50,30 @@ pub const fn last_sunday(year: i32, month: u32) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Dst {
+    /// No daylight saving: the standard offset all year.
     None,
     /// EU: +1 h from the last Sunday of March 01:00 UTC to the last Sunday
     /// of October 01:00 UTC.
     Eu,
 }
 
+/// A time zone: its standard offset and its daylight-saving rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TimeZone {
     /// Offset from UTC outside daylight saving, minutes.
     pub std_offset_min: i16,
+    /// When daylight saving adds an hour.
     pub dst: Dst,
 }
 
 impl TimeZone {
+    /// UTC, without daylight saving.
     pub const UTC: TimeZone = TimeZone { std_offset_min: 0, dst: Dst::None };
     /// Central European Time with EU daylight saving (CET/CEST).
     pub const CET: TimeZone = TimeZone { std_offset_min: 60, dst: Dst::Eu };
 
+    /// Whether daylight saving is in force at `utc_s` (Unix seconds).
     pub fn dst_active(&self, utc_s: i64) -> bool {
         match self.dst {
             Dst::None => false,
@@ -104,6 +111,7 @@ pub struct LocalTime {
 }
 
 impl LocalTime {
+    /// `hour:minute` on `weekday` (0 = Monday).
     pub const fn new(weekday: u8, hour: u8, minute: u8) -> LocalTime {
         LocalTime { weekday, minute: hour as u16 * 60 + minute as u16 }
     }

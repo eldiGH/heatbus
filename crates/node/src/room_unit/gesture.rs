@@ -53,7 +53,9 @@ const _: () = assert!(RING_FROM_PX < PANEL_PX / 2, "the ring band lies on the pa
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Point {
+    /// Across, from the left edge.
     pub x: u16,
+    /// Down, from the top edge.
     pub y: u16,
 }
 

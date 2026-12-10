@@ -52,9 +52,12 @@ const _: () = assert!(SLIDE_PX % 2 == 0, "slides move whole bytes");
 pub enum Kind {
     /// The new screen shows through the old.
     Fade,
-    /// The inside of the ring slides sideways; `forward`, leftwards, the
-    /// new page coming in from the right, as a swipe to the next page.
-    Slide { forward: bool },
+    /// The inside of the ring slides sideways.
+    Slide {
+        /// Leftwards, the new page coming in from the right, as a swipe to
+        /// the next page.
+        forward: bool,
+    },
 }
 
 impl Kind {

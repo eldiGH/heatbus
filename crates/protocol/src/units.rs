@@ -20,15 +20,12 @@ pub struct CentiCelsius(pub i16);
 pub struct CentiPercent(pub u16);
 
 impl DeciCelsius {
-    pub const fn from_celsius_tenths(t: i16) -> Self {
-        DeciCelsius(t)
-    }
-
     /// Exact (saturating at the i16 limits).
     pub const fn to_centi(self) -> CentiCelsius {
         CentiCelsius(self.0.saturating_mul(10))
     }
 
+    /// In °C, for control maths.
     pub fn as_f32(self) -> f32 {
         f32::from(self.0) / 10.0
     }
@@ -42,12 +39,14 @@ impl CentiCelsius {
         DeciCelsius(r as i16)
     }
 
+    /// In °C, for control maths.
     pub fn as_f32(self) -> f32 {
         f32::from(self.0) / 100.0
     }
 }
 
 impl CentiPercent {
+    /// In %RH, for control maths.
     pub fn as_f32(self) -> f32 {
         f32::from(self.0) / 100.0
     }

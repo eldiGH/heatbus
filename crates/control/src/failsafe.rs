@@ -15,13 +15,16 @@ pub struct StalenessConfig {
 }
 
 impl StalenessConfig {
+    /// 5 min, 30 min, 30 % (§10.4).
     pub const DEFAULT: StalenessConfig =
         StalenessConfig { hold_after_s: 5 * 60, safe_after_s: 30 * 60, safe_duty: 0.3 };
 }
 
+/// How far down the ladder a zone's reading is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Freshness {
+    /// Regulate on the reading.
     Fresh,
     /// Level 1: regulate on the last known temperature; report stale.
     Holding,
@@ -55,19 +58,23 @@ pub struct BootGate {
 }
 
 impl BootGate {
+    /// Closed: every zone open.
     pub const fn new() -> BootGate {
         BootGate { released: false }
     }
 
     /// Call when the first valid poll cycle has completed.
-    pub fn release(&mut self) {
+    pub const fn release(&mut self) {
         self.released = true;
     }
 
+    /// Whether regulation has taken over.
     pub const fn released(&self) -> bool {
         self.released
     }
 
+    /// Whether the zone is to be open: always before release, then as
+    /// regulation says (`regulated`).
     pub const fn want_open(&self, regulated: bool) -> bool {
         !self.released || regulated
     }
@@ -79,6 +86,7 @@ impl BootGate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SwitchOnLimiter {
+    /// The shortest time between two switch-ons, seconds.
     pub interval_s: u32,
     last_on_s: Option<u32>,
 }

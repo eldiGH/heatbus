@@ -20,7 +20,9 @@ pub const MAX_ADU: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Direction {
+    /// Master to slave.
     Request,
+    /// Slave to master.
     Response,
 }
 
@@ -47,7 +49,7 @@ pub fn expected_len(dir: Direction, adu: &[u8]) -> Expect {
             | function::WRITE_SINGLE_COIL
             | function::WRITE_SINGLE => Expect::Len(8),
             function::WRITE_MULTIPLE_COILS | function::WRITE_MULTIPLE => match adu.get(6) {
-                Some(&bytes) => Expect::Len(9 + bytes as usize),
+                Some(&bytes) => Expect::Len(9 + usize::from(bytes)),
                 None => Expect::More,
             },
             _ => Expect::Unknown,
@@ -56,7 +58,7 @@ pub fn expected_len(dir: Direction, adu: &[u8]) -> Expect {
             f if f & function::EXCEPTION_BIT != 0 => Expect::Len(5),
             function::READ_COILS | function::READ_DISCRETE_INPUTS | function::READ_HOLDING | function::READ_INPUT => {
                 match adu.get(2) {
-                    Some(&bytes) => Expect::Len(5 + bytes as usize),
+                    Some(&bytes) => Expect::Len(5 + usize::from(bytes)),
                     None => Expect::More,
                 }
             }
@@ -72,6 +74,7 @@ pub fn expected_len(dir: Direction, adu: &[u8]) -> Expect {
 /// A received frame with a valid CRC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adu<'a> {
+    /// The unit id it is addressed to (a request) or comes from (a reply).
     pub unit: u8,
     /// Function code and data, CRC stripped.
     pub pdu: &'a [u8],
@@ -119,6 +122,7 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// Empty, assembling `dir`'s frames.
     pub const fn new(dir: Direction) -> Receiver {
         Receiver { dir, buf: [0; MAX_ADU], len: 0, state: State::Collecting }
     }
@@ -142,7 +146,7 @@ impl Receiver {
                 self.state = State::Discarding;
                 Some(Err(FrameError::Overflow))
             }
-            Expect::Len(n) if n == self.len => self.finish(),
+            Expect::Len(n) if n == self.len => Some(self.finish()),
             _ => None,
         }
     }
@@ -157,7 +161,7 @@ impl Receiver {
             }
             State::Collecting if self.len == 0 => None,
             State::Collecting => match expected_len(self.dir, &self.buf[..self.len]) {
-                Expect::Unknown => self.finish(),
+                Expect::Unknown => Some(self.finish()),
                 _ => {
                     self.clear();
                     Some(Err(FrameError::Truncated))
@@ -180,25 +184,25 @@ impl Receiver {
         self.state != State::Done && self.len > 0
     }
 
-    pub fn clear(&mut self) {
+    /// Drops whatever was received: the next byte starts a frame.
+    pub const fn clear(&mut self) {
         self.len = 0;
         self.state = State::Collecting;
     }
 
-    fn finish(&mut self) -> Option<Result<Adu<'_>, FrameError>> {
+    /// The frame received whole: checked, and returned if its CRC holds.
+    fn finish(&mut self) -> Result<Adu<'_>, FrameError> {
         if self.len >= 4 && crc::check(&self.buf[..self.len]) {
             self.state = State::Done;
-            Some(Ok(self.adu()))
+            Ok(self.adu())
         } else {
             // Whatever follows a corrupt frame cannot be trusted to start a
             // new one: wait for silence.
             self.state = State::Discarding;
-            Some(Err(FrameError::Crc))
+            Err(FrameError::Crc)
         }
     }
-}
 
-impl Receiver {
     /// The frame in the buffer: unit id, then the PDU without the CRC.
     fn adu(&self) -> Adu<'_> {
         Adu { unit: self.buf[0], pdu: &self.buf[1..self.len - 2] }

@@ -9,19 +9,22 @@ pub const MAX_ZONES: usize = 32;
 /// `l_min_m`. `open[i]` and `lengths_m[i]` describe zone `i`. Returns a mask
 /// of the zones that were forced open (bit i = zone i). If every zone is
 /// open and the length is still short, nothing more can be done.
+///
+/// The slices come from configuration, so they need not agree: a zone
+/// without a length, or past [`MAX_ZONES`], is never forced, and a priority
+/// naming a zone that does not exist is skipped.
 pub fn enforce(open: &mut [bool], lengths_m: &[u16], priority: &[usize], l_min_m: u32) -> u32 {
-    assert!(open.len() <= MAX_ZONES && lengths_m.len() == open.len());
     let mut total: u32 = open.iter().zip(lengths_m).filter(|(o, _)| **o).map(|(_, l)| u32::from(*l)).sum();
     let mut forced = 0u32;
-    for &zone in priority {
+    for &zone in priority.iter().filter(|&&zone| zone < MAX_ZONES) {
         if total >= l_min_m {
             break;
         }
-        if let Some(o) = open.get_mut(zone)
+        if let (Some(o), Some(&length)) = (open.get_mut(zone), lengths_m.get(zone))
             && !*o
         {
             *o = true;
-            total += u32::from(lengths_m[zone]);
+            total += u32::from(length);
             forced |= 1 << zone;
         }
     }
@@ -53,6 +56,21 @@ mod tests {
         let mut open = [false; 4];
         let forced = enforce(&mut open, &LENGTHS, &PRIORITY, 340);
         assert_eq!(forced, 0b0101, "284 is short, 284 + 70 is enough");
+    }
+
+    #[test]
+    fn a_configuration_that_does_not_fit_is_not_a_panic() {
+        // Lengths for fewer zones than there are, a priority naming a zone
+        // that does not exist: those zones are never forced.
+        let mut open = [false; 4];
+        assert_eq!(enforce(&mut open, &LENGTHS[..2], &[7, 1, 3, 0], 10_000), 0b0011);
+        assert_eq!(open, [true, true, false, false]);
+        // More zones than the mask holds: the ones past it are never forced.
+        let mut open = [false; MAX_ZONES + 1];
+        let lengths = [10; MAX_ZONES + 1];
+        let forced = enforce(&mut open, &lengths, &[MAX_ZONES, 0], 10_000);
+        assert_eq!(forced, 0b1);
+        assert!(!open[MAX_ZONES]);
     }
 
     #[test]

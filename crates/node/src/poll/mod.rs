@@ -206,10 +206,17 @@ pub enum Event {
     /// Stale for [`REMOVE_AFTER_MS`]: the mirror is dropped.
     Removed,
     /// The device answers, but its header shows another major
-    /// `protocol_version`, or a device that is not a room unit. The mirror is dropped and its
-    /// data not used. The header is read again every cycle, so an update or
+    /// `protocol_version`, or a device that is not a room unit. The mirror
+    /// is dropped and its data not used. The header is read again every cycle, so an update or
     /// a replacement is found.
-    Incompatible { protocol_version: u16, device_type: u16, fw_version: u16 },
+    Incompatible {
+        /// The header's `protocol_version`.
+        protocol_version: u16,
+        /// The header's `device_type`.
+        device_type: u16,
+        /// The header's `fw_version`.
+        fw_version: u16,
+    },
 }
 
 /// Link health (§13.8: the error rate and its trend are the diagnostic).
@@ -346,7 +353,7 @@ impl RoomUnitPoller {
 
     /// When the next request is due, in the platform's milliseconds.
     /// `u64::MAX` while a reply is awaited.
-    pub fn due_ms(&self) -> u64 {
+    pub const fn due_ms(&self) -> u64 {
         match self.step {
             Step::Wait => self.next_cycle_ms,
             Step::Send(_) => 0,
@@ -480,7 +487,7 @@ impl RoomUnitPoller {
 
     /// One mirrored register, if there is a mirror.
     pub fn word(&self, addr: u16) -> Option<u16> {
-        self.mirror().and_then(|m| m.get(addr.checked_sub(ru::BASE)? as usize).copied())
+        self.mirror().and_then(|m| m.get(usize::from(addr.checked_sub(ru::BASE)?)).copied())
     }
 
     /// Time since the last good hot or full read (§4.5: the age travels with
@@ -490,16 +497,19 @@ impl RoomUnitPoller {
         self.have_image.then(|| now_ms.saturating_sub(self.last_ok_ms))
     }
 
-    pub fn is_stale(&self) -> bool {
+    /// Whether [`STALE_AFTER`] polls in a row failed, and no good full read
+    /// came since.
+    pub const fn is_stale(&self) -> bool {
         self.stale_since_ms.is_some()
     }
 
     /// What went wrong with the last request; `None` if its reply was good.
-    pub fn last_problem(&self) -> Option<Problem> {
+    pub const fn last_problem(&self) -> Option<Problem> {
         self.last_problem
     }
 
-    pub fn counters(&self) -> &Counters {
+    /// The link's health since start.
+    pub const fn counters(&self) -> &Counters {
         &self.counters
     }
 

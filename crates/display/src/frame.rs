@@ -97,9 +97,13 @@ impl Ink {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Rect {
+    /// The left edge.
     pub x: u16,
+    /// The top edge.
     pub y: u16,
+    /// Across, in pixels.
     pub width: u16,
+    /// Down, in pixels.
     pub height: u16,
 }
 

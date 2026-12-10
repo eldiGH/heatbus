@@ -53,9 +53,13 @@ pub const fn compatible(protocol_version: u16) -> bool {
 /// measurement reads when there is no value. The generator checks that every
 /// register's `na` is the sentinel of its type.
 pub mod na {
+    /// 0xFFFF.
     pub const U16: u16 = u16::MAX;
+    /// 0x8000.
     pub const I16: i16 = i16::MIN;
+    /// 0xFFFF_FFFF.
     pub const U32: u32 = u32::MAX;
+    /// 0x8000_0000.
     pub const I32: i32 = i32::MIN;
 }
 
@@ -63,9 +67,13 @@ pub mod na {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Type {
+    /// Unsigned, one register.
     U16,
+    /// Two's complement, one register.
     I16,
+    /// Unsigned, two registers, high word first.
     U32,
+    /// Two's complement, two registers, high word first.
     I32,
 }
 
@@ -78,6 +86,7 @@ impl Type {
         }
     }
 
+    /// Whether the type is two's complement.
     pub const fn signed(self) -> bool {
         matches!(self, Type::I16 | Type::I32)
     }
@@ -102,6 +111,7 @@ impl Type {
         }
     }
 
+    /// The type's name in the spec: `u16`.
     pub const fn name(self) -> &'static str {
         match self {
             Type::U16 => "u16",
@@ -116,17 +126,21 @@ impl Type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Access {
+    /// Read-only; a write gets exception 02.
     Read,
+    /// Read and written.
     ReadWrite,
     /// Write-only; reads return 0.
     Write,
 }
 
 impl Access {
+    /// Whether a write may reach the register.
     pub const fn writable(self) -> bool {
         matches!(self, Access::ReadWrite | Access::Write)
     }
 
+    /// The access as the reference shows it: `R`, `R/W`, `W`.
     pub const fn name(self) -> &'static str {
         match self {
             Access::Read => "R",
@@ -139,54 +153,78 @@ impl Access {
 /// How a register's value is interpreted beyond its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// A number, scaled by the register's `decimals`.
     Plain,
+    /// One of an enum's values.
     Enum(&'static EnumDef),
+    /// A set of flags.
     Bits(&'static BitfieldDef),
     /// `major << 8 | minor`, shown as `major.minor`.
     Version,
 }
 
+/// An `[[enum]]` of the spec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnumDef {
+    /// Its Rust name: `Mode`.
     pub name: &'static str,
+    /// What it stands for.
     pub doc: &'static str,
+    /// A choice made in code where the design is silent.
     pub provisional: bool,
+    /// Its values, in order.
     pub values: &'static [EnumValue],
 }
 
 impl EnumDef {
+    /// The name of `value`, if it is one of the enum's.
     pub fn name_of(&self, value: u16) -> Option<&'static str> {
         self.values.iter().find(|v| v.value == value).map(|v| v.name)
     }
 
+    /// The value named `name`, if there is one.
     pub fn value_of(&self, name: &str) -> Option<u16> {
         self.values.iter().find(|v| v.name == name).map(|v| v.value)
     }
 }
 
+/// One value of an [`EnumDef`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnumValue {
+    /// Its name in the spec: `heat`.
     pub name: &'static str,
+    /// The raw register value.
     pub value: u16,
+    /// What it means.
     pub doc: &'static str,
 }
 
+/// A `[[bitfield]]` of the spec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BitfieldDef {
+    /// Its name in the spec: `ErrorFlags`.
     pub name: &'static str,
+    /// What it stands for.
     pub doc: &'static str,
+    /// A choice made in code where the design is silent.
     pub provisional: bool,
+    /// Its bits, in order.
     pub bits: &'static [Bit],
 }
 
+/// One bit of a [`BitfieldDef`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bit {
+    /// Its name in the spec: `sensor_fault`.
     pub name: &'static str,
+    /// Its position, 0 for the least significant.
     pub bit: u8,
+    /// What it means while set.
     pub doc: &'static str,
 }
 
 impl Bit {
+    /// The bit as a mask of the register.
     pub const fn mask(&self) -> u16 {
         1 << self.bit
     }
@@ -195,14 +233,19 @@ impl Bit {
 /// One register (or register pair, for 32-bit values) of a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reg {
+    /// Its name in the spec: `setpoint_effective`.
     pub name: &'static str,
+    /// Its (first) address.
     pub addr: u16,
+    /// Its type on the wire.
     pub ty: Type,
+    /// Who may write it.
     pub access: Access,
     /// Physical unit, empty for plain counts and enums.
     pub unit: &'static str,
     /// Physical value = raw / 10^decimals.
     pub decimals: u8,
+    /// Kept in NVM across a reboot.
     pub nvm: bool,
     /// Raw value at first boot or after NVM loss.
     pub default: Option<i32>,
@@ -210,6 +253,7 @@ pub struct Reg {
     pub range: Option<(i32, i32)>,
     /// Raw bit pattern meaning "not available".
     pub na: Option<u32>,
+    /// How the value reads beyond its number.
     pub kind: Kind,
     /// The register this one is a read-only copy of (the hot block, §5.4).
     pub alias_of: Option<&'static Reg>,
@@ -217,6 +261,7 @@ pub struct Reg {
     pub since_minor: u8,
     /// A choice made in code where the design is silent.
     pub provisional: bool,
+    /// What it holds, from the spec.
     pub doc: &'static str,
 }
 
@@ -228,6 +273,7 @@ impl Reg {
         minor(protocol_version) >= self.since_minor
     }
 
+    /// Number of 16-bit registers the value occupies.
     pub const fn words(&self) -> u16 {
         self.ty.words()
     }
@@ -237,6 +283,7 @@ impl Reg {
         self.addr + self.ty.words() - 1
     }
 
+    /// Whether `addr` is one of the register's words.
     pub const fn contains(&self, addr: u16) -> bool {
         addr >= self.addr && addr <= self.last()
     }
@@ -340,14 +387,14 @@ fn parse_scaled(text: &str, decimals: u8) -> Result<i64, ParseError> {
     if int.is_empty() || !all_digits(int) || !all_digits(frac) || digits.ends_with('.') {
         return Err(ParseError::Invalid);
     }
-    if frac.len() > decimals as usize {
+    if frac.len() > usize::from(decimals) {
         return Err(ParseError::TooPrecise);
     }
     let mut value: i64 = 0;
     for b in int.bytes().chain(frac.bytes()) {
         value = value.checked_mul(10).and_then(|v| v.checked_add(i64::from(b - b'0'))).ok_or(ParseError::OutOfType)?;
     }
-    for _ in frac.len()..decimals as usize {
+    for _ in frac.len()..usize::from(decimals) {
         value = value.checked_mul(10).ok_or(ParseError::OutOfType)?;
     }
     Ok(if negative { -value } else { value })
@@ -393,27 +440,34 @@ fn fmt_scaled(f: &mut fmt::Formatter<'_>, raw: i64, decimals: u8) -> fmt::Result
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
     let (int, frac) = (abs / scale as u64, abs % scale as u64);
-    write!(f, "{sign}{int}.{frac:0width$}", width = decimals as usize)
+    write!(f, "{sign}{int}.{frac:0width$}", width = usize::from(decimals))
 }
 
 /// A named address range of a block: reserved, or not itemised yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeDef {
+    /// Its name in the spec: `schedule`.
     pub name: &'static str,
+    /// Its first address.
     pub first: u16,
+    /// Its last address, inclusive.
     pub last: u16,
+    /// What it is kept for.
     pub doc: &'static str,
 }
 
 impl RangeDef {
+    /// Number of registers in the range.
     pub const fn len(&self) -> u16 {
         self.last - self.first + 1
     }
 
+    /// Never: a range holds at least its first register.
     pub const fn is_empty(&self) -> bool {
         false
     }
 
+    /// Whether `addr` lies in the range.
     pub const fn contains(&self, addr: u16) -> bool {
         addr >= self.first && addr <= self.last
     }
@@ -422,16 +476,24 @@ impl RangeDef {
 /// A block of registers at a fixed base address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
+    /// Its module's name: `room_unit`.
     pub name: &'static str,
+    /// Its heading in the reference: `Room unit`.
     pub title: &'static str,
+    /// What it is, from the spec.
     pub doc: &'static str,
+    /// Its first address.
     pub base: u16,
+    /// Its length, in registers.
     pub len: u16,
+    /// Its registers, by address.
     pub registers: &'static [Reg],
+    /// Its named ranges, by address.
     pub ranges: &'static [RangeDef],
 }
 
 impl Block {
+    /// Whether `addr` lies in the block.
     pub const fn contains(&self, addr: u16) -> bool {
         addr >= self.base && (addr - self.base) < self.len
     }
@@ -441,10 +503,12 @@ impl Block {
         self.registers.iter().find(|r| r.contains(addr))
     }
 
+    /// The register named `name`, if any.
     pub fn by_name(&self, name: &str) -> Option<&'static Reg> {
         self.registers.iter().find(|r| r.name == name)
     }
 
+    /// The range named `name`, if any.
     pub fn range(&self, name: &str) -> Option<&'static RangeDef> {
         self.ranges.iter().find(|r| r.name == name)
     }

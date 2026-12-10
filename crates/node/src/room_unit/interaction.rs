@@ -168,10 +168,13 @@ pub enum Swipe {
 pub enum Page {
     /// The room's temperature, the setpoint, and a hold's time left (§9.6).
     Home,
+    /// Relative humidity.
     Humidity,
+    /// CO₂ (the full variant's SCD4x).
     Co2,
     /// The VOC and NOx indices.
     Air,
+    /// Air pressure.
     Pressure,
 }
 
@@ -260,19 +263,32 @@ impl Span {
 pub enum Screen {
     /// IDLE: dark.
     Off,
-    /// DISPLAY, showing `page`.
-    Display { page: Page },
-    /// ADJUST: a setpoint not applied yet, shown large, the end of the
-    /// policy range it stands at (§9.6: "22.0 MAX"), and the hold button.
-    Adjust { candidate: DeciCelsius, limit: Option<Limit> },
-    /// DURATION: how long `value` will last, not applied yet. `None` until
-    /// the ring turns where a hold runs: the hold's time left, its end
-    /// kept. Then the choice.
-    Duration { value: DeciCelsius, span: Option<Span> },
-    /// TIMER: the running hold's time left. `None` until the ring turns:
-    /// the screen shows the time counting down, and a press changes
-    /// nothing. Then the choice, not applied yet.
-    Timer { span: Option<Span> },
+    /// DISPLAY.
+    Display {
+        /// The page shown.
+        page: Page,
+    },
+    /// ADJUST, with the hold button.
+    Adjust {
+        /// The setpoint not applied yet, shown large.
+        candidate: DeciCelsius,
+        /// The end of the policy's range it stands at (§9.6: "22.0 MAX").
+        limit: Option<Limit>,
+    },
+    /// DURATION: how long a value will last, not applied yet.
+    Duration {
+        /// The setpoint the hold will keep.
+        value: DeciCelsius,
+        /// The length chosen. `None` until the ring turns where a hold
+        /// runs: the hold's time left, its end kept.
+        span: Option<Span>,
+    },
+    /// TIMER: the running hold's time left.
+    Timer {
+        /// The choice, not applied yet. `None` until the ring turns: the
+        /// screen shows the time counting down, and a press changes nothing.
+        span: Option<Span>,
+    },
 }
 
 /// DISPLAY's first page, where every wake starts.

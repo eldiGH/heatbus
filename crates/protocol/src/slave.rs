@@ -19,10 +19,13 @@ pub trait RegisterBank {
 pub struct Served {
     /// Length of the reply in the output buffer; `None` = send nothing.
     pub reply: Option<usize>,
+    /// The request's function code (0 for an empty frame).
     pub function: u8,
     /// First register and count the request asked for (0, 0 if undecodable).
     pub start: u16,
+    /// See `start`.
     pub count: u16,
+    /// The exception the request was refused with, answered or not.
     pub exception: Option<Exception>,
     /// The frame was for another unit id.
     pub ignored: bool,
@@ -73,14 +76,15 @@ fn execute(req: Request<'_>, bank: &mut impl RegisterBank, pdu: &mut [u8]) -> Re
     match req {
         Request::ReadHolding { start, count } => {
             let mut words = [0u16; pdu::MAX_READ as usize];
-            let words = &mut words[..count as usize];
+            let words = &mut words[..usize::from(count)];
             bank.read(start, words)?;
             pdu[0] = function::READ_HOLDING;
+            // At most MAX_READ registers: 250 bytes.
             pdu[1] = (2 * count) as u8;
             for (i, w) in words.iter().enumerate() {
                 pdu[2 + 2 * i..4 + 2 * i].copy_from_slice(&w.to_be_bytes());
             }
-            Ok(2 + 2 * count as usize)
+            Ok(2 + 2 * usize::from(count))
         }
         Request::WriteSingle { addr, value } => {
             bank.write(addr, &[value])?;

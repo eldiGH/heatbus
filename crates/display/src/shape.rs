@@ -31,7 +31,9 @@ const Q14: i64 = 1 << 14;
 /// A point, in subpixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point {
+    /// Across, from the left edge.
     pub x: i32,
+    /// Down, from the top edge.
     pub y: i32,
 }
 

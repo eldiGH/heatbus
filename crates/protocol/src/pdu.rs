@@ -5,13 +5,21 @@ use core::fmt;
 /// Function codes heatbus uses, and the standard ones whose frame length a
 /// receiver must know to find the end of a frame it will refuse.
 pub mod function {
+    /// Read coils (not used by heatbus).
     pub const READ_COILS: u8 = 0x01;
+    /// Read discrete inputs (not used by heatbus).
     pub const READ_DISCRETE_INPUTS: u8 = 0x02;
+    /// Read holding registers.
     pub const READ_HOLDING: u8 = 0x03;
+    /// Read input registers (not used by heatbus).
     pub const READ_INPUT: u8 = 0x04;
+    /// Write a single coil (not used by heatbus).
     pub const WRITE_SINGLE_COIL: u8 = 0x05;
+    /// Write a single holding register.
     pub const WRITE_SINGLE: u8 = 0x06;
+    /// Write multiple coils (not used by heatbus).
     pub const WRITE_MULTIPLE_COILS: u8 = 0x0F;
+    /// Write multiple holding registers.
     pub const WRITE_MULTIPLE: u8 = 0x10;
     /// Set in the function code of an exception response.
     pub const EXCEPTION_BIT: u8 = 0x80;
@@ -24,27 +32,40 @@ pub const MAX_WRITE: u16 = 123;
 /// Largest PDU.
 pub const MAX_PDU: usize = 253;
 
-/// Modbus exception codes.
+/// Modbus exception codes. A heatbus slave answers with the first three;
+/// the rest are named so that a master can report them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum Exception {
+    /// 01: a function code the slave does not support.
     IllegalFunction = 0x01,
+    /// 02: a register outside the device's block, or not writable.
     IllegalDataAddress = 0x02,
+    /// 03: a malformed request, or a value the register does not take.
     IllegalDataValue = 0x03,
+    /// 04: the slave failed while carrying the request out.
     ServerDeviceFailure = 0x04,
+    /// 05: accepted, but it will take long.
     Acknowledge = 0x05,
+    /// 06: busy with an earlier request.
     ServerDeviceBusy = 0x06,
+    /// 08: the slave's memory failed a parity check.
     MemoryParityError = 0x08,
+    /// 0A: a gateway has no path to the target.
     GatewayPathUnavailable = 0x0A,
+    /// 0B: a gateway's target did not answer.
     GatewayTargetFailed = 0x0B,
 }
 
 impl Exception {
+    /// The code as the exception response carries it.
     pub const fn code(self) -> u8 {
         self as u8
     }
 
+    /// The exception a response's code names; `None` for a code Modbus
+    /// does not define.
     pub const fn from_code(code: u8) -> Option<Exception> {
         Some(match code {
             0x01 => Exception::IllegalFunction,
@@ -90,19 +111,22 @@ impl<'a> Words<'a> {
         bytes.len().is_multiple_of(2).then_some(Words(bytes))
     }
 
-    pub fn len(&self) -> usize {
+    /// The number of words.
+    pub const fn len(&self) -> usize {
         self.0.len() / 2
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// Whether there are no words.
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Word `i`, if there is one.
     pub fn get(&self, i: usize) -> Option<u16> {
-        let b = self.0.get(2 * i..2 * i + 2)?;
-        Some(u16::from_be_bytes([b[0], b[1]]))
+        self.iter().nth(i)
     }
 
+    /// The words in order.
     pub fn iter(&self) -> impl Iterator<Item = u16> + 'a {
         self.0.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]))
     }
@@ -117,12 +141,31 @@ impl<'a> Words<'a> {
     }
 }
 
-/// A request as a slave receives it.
+/// A request as a slave receives it: register addresses, and counts of
+/// registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request<'a> {
-    ReadHolding { start: u16, count: u16 },
-    WriteSingle { addr: u16, value: u16 },
-    WriteMultiple { start: u16, values: Words<'a> },
+    /// Function 0x03: `count` registers from `start`.
+    ReadHolding {
+        /// The first register.
+        start: u16,
+        /// How many, 1 to [`MAX_READ`].
+        count: u16,
+    },
+    /// Function 0x06: `value` into the register at `addr`.
+    WriteSingle {
+        /// The register.
+        addr: u16,
+        /// What it is to hold.
+        value: u16,
+    },
+    /// Function 0x10: `values` into the registers from `start`.
+    WriteMultiple {
+        /// The first register.
+        start: u16,
+        /// 1 to [`MAX_WRITE`] values, in order.
+        values: Words<'a>,
+    },
 }
 
 impl<'a> Request<'a> {
@@ -152,8 +195,8 @@ impl<'a> Request<'a> {
                 if pdu.len() < 6 {
                     return Err(Exception::IllegalDataValue);
                 }
-                let (start, count, bytes) = (be(1), be(3), pdu[5] as usize);
-                if count == 0 || count > MAX_WRITE || bytes != 2 * count as usize || pdu.len() != 6 + bytes {
+                let (start, count, bytes) = (be(1), be(3), usize::from(pdu[5]));
+                if count == 0 || count > MAX_WRITE || bytes != 2 * usize::from(count) || pdu.len() != 6 + bytes {
                     return Err(Exception::IllegalDataValue);
                 }
                 check_span(start, count)?;
@@ -163,7 +206,8 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub fn function(&self) -> u8 {
+    /// The request's function code.
+    pub const fn function(&self) -> u8 {
         match self {
             Request::ReadHolding { .. } => function::READ_HOLDING,
             Request::WriteSingle { .. } => function::WRITE_SINGLE,
@@ -172,7 +216,7 @@ impl<'a> Request<'a> {
     }
 
     /// First register and number of registers the request touches.
-    pub fn span(&self) -> (u16, u16) {
+    pub const fn span(&self) -> (u16, u16) {
         match *self {
             Request::ReadHolding { start, count } => (start, count),
             Request::WriteSingle { addr, .. } => (addr, 1),
@@ -180,7 +224,8 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub fn is_write(&self) -> bool {
+    /// Whether the request writes (a broadcast may only write).
+    pub const fn is_write(&self) -> bool {
         !matches!(self, Request::ReadHolding { .. })
     }
 }

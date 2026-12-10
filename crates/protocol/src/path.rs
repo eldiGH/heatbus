@@ -10,9 +10,12 @@
 use core::fmt;
 use core::str::FromStr;
 
+/// The most hops a path holds: 8 nibbles of 32 bits.
 pub const MAX_HOPS: usize = 8;
+/// The highest port number; 0 ends a path.
 pub const MAX_PORT: u8 = 15;
 
+/// Why a path is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PathError {
@@ -37,6 +40,8 @@ impl fmt::Display for PathError {
 
 impl core::error::Error for PathError {}
 
+/// A device's address: the ports from the asking node to it, valid by
+/// construction.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Path(u32);
@@ -45,6 +50,7 @@ impl Path {
     /// `[]`: the node being asked.
     pub const HERE: Path = Path(0);
 
+    /// The path a raw 32-bit value encodes.
     pub const fn from_raw(raw: u32) -> Result<Path, PathError> {
         // Valid iff the nonzero nibbles form a contiguous run from the bottom.
         let mut rest = raw;
@@ -54,10 +60,12 @@ impl Path {
         if rest == 0 { Ok(Path(raw)) } else { Err(PathError::Malformed) }
     }
 
+    /// The path encoded in 32 bits.
     pub const fn raw(self) -> u32 {
         self.0
     }
 
+    /// The path through `hops`, first hop first.
     pub fn from_hops(hops: &[u8]) -> Result<Path, PathError> {
         if hops.len() > MAX_HOPS {
             return Err(PathError::TooLong);
@@ -77,6 +85,7 @@ impl Path {
         (32 - self.0.leading_zeros() as usize).div_ceil(4)
     }
 
+    /// Whether the path leads nowhere: the node being asked.
     pub const fn is_here(self) -> bool {
         self.0 == 0
     }
@@ -110,6 +119,7 @@ impl Path {
         Ok(Path((self.0 << 4) | port as u32))
     }
 
+    /// The ports, first hop first.
     pub fn hops(self) -> impl Iterator<Item = u8> {
         let mut rest = self.0;
         core::iter::from_fn(move || {
@@ -124,6 +134,7 @@ impl Path {
         [(self.0 >> 16) as u16, self.0 as u16]
     }
 
+    /// The path in two selector registers, high word first.
     pub const fn from_words(words: [u16; 2]) -> Result<Path, PathError> {
         Path::from_raw(((words[0] as u32) << 16) | words[1] as u32)
     }

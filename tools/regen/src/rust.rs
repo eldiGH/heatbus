@@ -64,6 +64,7 @@ fn emit_enums(o: &mut String, spec: &Spec) {
         o.push_str("    }\n\n");
 
         let _ = writeln!(o, "    impl {} {{", e.name);
+        o.push_str("        /// The enum as the spec describes it.\n");
         o.push_str("        pub const DEF: crate::EnumDef = crate::EnumDef {\n");
         let _ = writeln!(o, "            name: {},", lit(&e.name));
         let _ = writeln!(o, "            doc: {},", lit(&e.doc));
@@ -80,12 +81,15 @@ fn emit_enums(o: &mut String, spec: &Spec) {
         }
         o.push_str("            ],\n        };\n\n");
 
+        o.push_str("        /// The value a register holding `raw` has; `None` if `raw` names none.\n");
         o.push_str("        pub const fn from_raw(raw: u16) -> Option<Self> {\n            match raw {\n");
         for v in &e.values {
             let _ = writeln!(o, "                {} => Some(Self::{}),", v.value, pascal(&v.name));
         }
         o.push_str("                _ => None,\n            }\n        }\n\n");
+        o.push_str("        /// The value as a register holds it.\n");
         o.push_str("        pub const fn raw(self) -> u16 {\n            self as u16\n        }\n\n");
+        o.push_str("        /// The value's name in the spec.\n");
         o.push_str("        pub const fn name(self) -> &'static str {\n            match self {\n");
         for v in &e.values {
             let _ = writeln!(o, "                Self::{} => {},", pascal(&v.name), lit(&v.name));
@@ -118,7 +122,8 @@ fn emit_bitfields(o: &mut String, spec: &Spec) {
                 bit.bit
             );
         }
-        o.push_str("\n        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {\n");
+        o.push_str("\n        /// The bitfield as the spec describes it.\n");
+        o.push_str("        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {\n");
         let _ = writeln!(o, "            name: {},", lit(&b.name));
         let _ = writeln!(o, "            doc: {},", lit(&b.doc));
         let _ = writeln!(o, "            provisional: {},", b.provisional);
@@ -152,7 +157,9 @@ fn kind(r: &RegSpec) -> String {
 fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
     doc(o, "", &format!("{}: {}", block.title, block.doc));
     let _ = writeln!(o, "pub mod {} {{", block.name);
+    o.push_str("    /// The block's first address.\n");
     let _ = writeln!(o, "    pub const BASE: u16 = {:#06x};", block.base);
+    o.push_str("    /// The block's length, in registers.\n");
     let _ = writeln!(o, "    pub const LEN: u16 = {:#06x};", block.len);
 
     for r in &block.registers {
@@ -209,12 +216,14 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
         let _ = writeln!(o, "        doc: {},", lit(&rg.doc));
         o.push_str("    };\n");
     }
-    o.push_str("\n    pub const RANGES: &[crate::RangeDef] = &[\n");
+    o.push_str("\n    /// Every named range of the block, by address.\n");
+    o.push_str("    pub const RANGES: &[crate::RangeDef] = &[\n");
     for rg in &block.ranges {
         let _ = writeln!(o, "        RANGE_{},", rg.name.to_uppercase());
     }
     o.push_str("    ];\n\n");
 
+    o.push_str("    /// The block as a whole, for tools that walk it.\n");
     o.push_str("    pub const BLOCK: crate::Block = crate::Block {\n");
     let _ = writeln!(o, "        name: {},", lit(&block.name));
     let _ = writeln!(o, "        title: {},", lit(&block.title));
@@ -241,6 +250,7 @@ fn emit_image(o: &mut String, block: &BlockSpec) {
     o.push_str("    #[cfg_attr(feature = \"defmt\", derive(defmt::Format))]\n");
     o.push_str("    pub struct Image {\n");
     for r in &stored {
+        let _ = writeln!(o, "        /// The raw value of [`{}`].", r.name.to_uppercase());
         let _ = writeln!(o, "        pub {}: {},", r.name, r.ty.name());
     }
     o.push_str("    }\n\n    impl Image {\n");

@@ -9,9 +9,11 @@ use super::{LEN, Read, RoomUnitPoller, index};
 /// A register whose value differs between two mirrors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
+    /// The register.
     pub reg: &'static Reg,
-    /// `None` when there was no mirror before.
+    /// Its raw bits before; `None` when there was no mirror before.
     pub old: Option<u32>,
+    /// Its raw bits now.
     pub new: u32,
 }
 
@@ -54,6 +56,7 @@ pub struct FullReadLog {
 }
 
 impl FullReadLog {
+    /// Nothing read yet.
     pub const fn new() -> FullReadLog {
         FullReadLog { last: None }
     }

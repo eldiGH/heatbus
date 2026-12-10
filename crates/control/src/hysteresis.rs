@@ -4,6 +4,7 @@
 
 use crate::CentiCelsius;
 
+/// The regulator's tuning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct HysteresisConfig {
@@ -27,10 +28,12 @@ pub struct Hysteresis {
 }
 
 impl Hysteresis {
+    /// Closed.
     pub const fn new() -> Hysteresis {
         Hysteresis { open: false, since_s: 0 }
     }
 
+    /// Whether the zone is open.
     pub const fn is_open(&self) -> bool {
         self.open
     }

@@ -15,7 +15,9 @@ pub const ABS_MAX: DeciCelsius = DeciCelsius(300);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Policy {
+    /// The lowest setpoint the zone takes.
     pub min: DeciCelsius,
+    /// The highest setpoint the zone takes.
     pub max: DeciCelsius,
     /// What a change confirmed at the knob does, and a change the bus
     /// writes through the knob's path: 0 = permanent, else a hold this
@@ -27,6 +29,7 @@ pub struct Policy {
     pub override_permanent: bool,
 }
 
+/// Why a policy is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PolicyError {
@@ -59,6 +62,7 @@ impl Policy {
         p.validate().map(|_| p)
     }
 
+    /// Whether both limits lie in the absolute range, in order.
     pub fn validate(&self) -> Result<(), PolicyError> {
         let in_abs = |v: DeciCelsius| (ABS_MIN..=ABS_MAX).contains(&v);
         if !in_abs(self.min) || !in_abs(self.max) {
@@ -87,7 +91,9 @@ impl Policy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Limit {
+    /// [`Policy::min`].
     Min,
+    /// [`Policy::max`].
     Max,
 }
 
@@ -97,6 +103,7 @@ pub enum Limit {
 pub struct Applied {
     /// The value set, after clamping.
     pub value: DeciCelsius,
+    /// The limit that clamped it, if one did.
     pub limit: Option<Limit>,
     /// `true` if it became a hold, `false` if it became the baseline.
     pub hold: bool,
@@ -120,28 +127,34 @@ impl Setpoint {
         Setpoint { policy, baseline, hold: baseline, remaining_s: 0 }
     }
 
-    pub fn policy(&self) -> Policy {
+    /// The policy over the setpoint.
+    pub const fn policy(&self) -> Policy {
         self.policy
     }
 
-    pub fn baseline(&self) -> DeciCelsius {
+    /// The setpoint while no hold runs.
+    pub const fn baseline(&self) -> DeciCelsius {
         self.baseline
     }
 
     /// The hold value, active or not.
-    pub fn hold(&self) -> DeciCelsius {
+    pub const fn hold(&self) -> DeciCelsius {
         self.hold
     }
 
-    pub fn remaining_s(&self) -> u16 {
+    /// Seconds left of the hold; 0 when none runs.
+    pub const fn remaining_s(&self) -> u16 {
         self.remaining_s
     }
 
-    pub fn hold_active(&self) -> bool {
+    /// Whether a hold runs.
+    pub const fn hold_active(&self) -> bool {
         self.remaining_s > 0
     }
 
-    pub fn effective(&self) -> DeciCelsius {
+    /// What the zone regulates to: the hold while it runs, else the
+    /// baseline.
+    pub const fn effective(&self) -> DeciCelsius {
         if self.hold_active() { self.hold } else { self.baseline }
     }
 
@@ -187,7 +200,7 @@ impl Setpoint {
     }
 
     /// Set the time left of the hold; 0 cancels it (the 2-second long press, §9.5).
-    pub fn set_remaining(&mut self, seconds: u16) {
+    pub const fn set_remaining(&mut self, seconds: u16) {
         self.remaining_s = seconds;
     }
 
