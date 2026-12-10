@@ -99,15 +99,15 @@ const WARNING_GAP_PX: i32 = 8;
 /// in, and DURATION's and TIMER's, higher up.
 const HOLD_LINE_MAX_PX: i32 = 260;
 const END_LINE_MAX_PX: i32 = 300;
-const BUTTON: Style = Style { height: 26, weight: 10, ink: Ink::ACCENT };
-/// The hold button where it does nothing: grey, as unavailable.
-const BUTTON_INACTIVE: Style = Style { ink: Ink::white(3), ..BUTTON };
-/// The hold button's centre line and half its height, in pixels.
-const BUTTON_Y: i32 = 382;
-const BUTTON_HALF_HEIGHT: i32 = 26;
+/// The hold button, a stopwatch: its face's centre and radius, how far its
+/// crown stands above the face, and the width of its strokes, in pixels.
+const BUTTON_Y: i32 = 386;
+const STOPWATCH_RADIUS_PX: i32 = 26;
+const CROWN_PX: i32 = 8;
+const STOPWATCH_STROKE_PX: i32 = 3;
 
 const _: () = assert!(
-    BUTTON_Y - BUTTON_HALF_HEIGHT >= gesture::BUTTON_FROM_Y_PX as i32,
+    BUTTON_Y - STOPWATCH_RADIUS_PX - CROWN_PX - STOPWATCH_STROKE_PX >= gesture::BUTTON_FROM_Y_PX as i32,
     "the hold button is drawn where a tap is the button"
 );
 const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
@@ -259,7 +259,12 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
         Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
         Screen::Display { page } => reading(&mut s, view, page, ring, words),
         Screen::Adjust { candidate, limit } => adjust(&mut s, view, candidate, limit, ring, words),
-        Screen::Duration { value, span } => hold(&mut s, value, span, ends_in(span, view), view, ring, words),
+        Screen::Duration { value, span: Some(span) } => {
+            hold(&mut s, value, span, ends_in(span, view), view, ring, words)
+        }
+        Screen::Duration { value, span: None } => {
+            hold(&mut s, value, timer_left(view), view.hold_end_min, view, ring, words)
+        }
         Screen::Timer { span: None } => {
             hold(&mut s, view.setpoint, timer_left(view), view.hold_end_min, view, ring, words)
         }
@@ -357,13 +362,18 @@ pub(crate) fn moving(view: &View) -> Moving {
             text.degrees(i32::from(candidate.0), words.decimal);
             (Kind::Candidate, i32::from(candidate.0), CANDIDATE, at_px(233, 222), Some(ring_angle(candidate, view)))
         }
-        Screen::Duration { span, .. } | Screen::Timer { span: Some(span) } => length(&mut text, span, words),
-        Screen::Timer { span: None } => length(&mut text, timer_left(view), words),
+        Screen::Duration { span: Some(span), .. } | Screen::Timer { span: Some(span) } => {
+            length(&mut text, span, words)
+        }
+        Screen::Duration { span: None, .. } | Screen::Timer { span: None } => {
+            length(&mut text, timer_left(view), words)
+        }
     };
     Moving { figure: Some(Figure { kind, order, text, style, centre }), ring }
 }
 
-/// TIMER before it is turned: the time left.
+/// TIMER, and DURATION during a hold, before they are turned: the hold's
+/// time left.
 fn timer_left(view: &View) -> Span {
     Span::For(view.hold_remaining_min.saturating_mul(60))
 }
@@ -434,16 +444,22 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     text.degrees(i32::from(view.setpoint.0), words.decimal);
     s.text(text.as_str(), at_px(233, 318), &TARGET);
     if view.hold_remaining_min > 0 {
-        text.clear();
-        match view.hold_end_min {
-            Some(end) => text.time(end, a.time_format, words),
-            None => text.duration(view.hold_remaining_min, words),
-        }
-        text.push(" → ");
-        text.degrees(i32::from(view.baseline.0), words.decimal);
-        let style = font::fitted(text.as_str(), &HOLD, HOLD_LINE_MAX_PX * SUB);
-        s.text(text.as_str(), at_px(233, 376), &style);
+        hold_end(s, view, 376, words);
     }
+}
+
+/// A running hold's end, at `y_px`: "05:47 → 20,0°", when it ends and what
+/// returns then, or the time left without a clock.
+fn hold_end(s: &mut Scene, view: &View, y_px: i32, words: &Words) {
+    let mut text = Text::new();
+    match view.hold_end_min {
+        Some(end) => text.time(end, view.appearance.time_format, words),
+        None => text.duration(view.hold_remaining_min, words),
+    }
+    text.push(" → ");
+    text.degrees(i32::from(view.baseline.0), words.decimal);
+    let style = font::fitted(text.as_str(), &HOLD, HOLD_LINE_MAX_PX * SUB);
+    s.text(text.as_str(), at_px(233, y_px), &style);
 }
 
 /// When a hold of `span` started now would end, in minutes since local
@@ -498,8 +514,10 @@ impl Gauge {
     }
 }
 
-/// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
-/// the limit or the default hold above, the hold button below.
+/// ADJUST, but for the candidate (the figure): the ring filled to `ring`;
+/// above, the limit, else what a press does: during a hold, when it still
+/// ends (a press keeps its end), or KONIEC where the press ends it; else
+/// the default hold; the hold button below.
 fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
@@ -511,6 +529,8 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
     match limit {
         Some(Limit::Max) => s.text(words.max, at_px(233, 118), &LIMIT),
         Some(Limit::Min) => s.text(words.min, at_px(233, 118), &LIMIT),
+        None if view.hold_remaining_min > 0 && holds => hold_end(s, view, 118, words),
+        None if view.hold_remaining_min > 0 => s.text(words.end, at_px(233, 118), &HOLD),
         None if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
@@ -520,7 +540,7 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
         }
         None => {}
     }
-    button(s, words.hold_button, holds);
+    hold_button(s, holds);
 }
 
 /// DURATION and TIMER, but for the length (the figure): `value` held,
@@ -555,22 +575,22 @@ fn hold(
     }
 }
 
-/// ADJUST's hold button: `label` in a rounded outline across the bottom of
-/// the glass, inside the zone where a tap is the button.
-fn button(s: &mut Scene, label: &str, active: bool) {
-    let radius = BUTTON_HALF_HEIGHT * SUB;
-    let reach = font::width(label, &BUTTON) / 2 + 6 * SUB;
+/// ADJUST's hold button: a stopwatch at the bottom of the glass, in the
+/// ring's gap, inside the zone where a tap is the button (an image, not a
+/// word: owner, 2026-12-10); grey where it does nothing.
+fn hold_button(s: &mut Scene, active: bool) {
+    let ink = if active { Ink::ACCENT } else { Ink::white(3) };
+    let (width, r) = (STOPWATCH_STROKE_PX * SUB, STOPWATCH_RADIUS_PX * SUB);
     let centre = at_px(233, BUTTON_Y);
-    let left = Point { x: centre.x - reach, y: centre.y };
-    let right = Point { x: centre.x + reach, y: centre.y };
-    let (width, ink, text) =
-        if active { (3 * SUB, Ink::accent(4), BUTTON) } else { (3 * SUB, Ink::white(2), BUTTON_INACTIVE) };
-    s.arc(left, radius, 90, 270, width, ink);
-    s.arc(right, radius, 270, 450, width, ink);
-    for y in [centre.y - radius, centre.y + radius] {
-        s.line(Point { x: left.x, y }, Point { x: right.x, y }, width, ink);
-    }
-    s.text(label, centre, &text);
+    s.arc(centre, r, 0, 360, width, ink);
+    // The crown on its stem, and the pusher beside it.
+    let crown = Point { x: centre.x, y: centre.y - r - CROWN_PX * SUB };
+    s.line(Point { x: centre.x, y: centre.y - r }, crown, width, ink);
+    s.line(Point { x: crown.x - CROWN_PX * SUB, ..crown }, Point { x: crown.x + CROWN_PX * SUB, ..crown }, width, ink);
+    s.line(centre.at(r + 4 * SUB, 315), centre.at(r + 8 * SUB, 315), width, ink);
+    // The hand, at ten past, on its hub.
+    s.line(centre, centre.at(r * 3 / 5, 330), width, ink);
+    s.disc(centre, 3 * SUB, ink);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
@@ -738,6 +758,36 @@ mod tests {
     }
 
     #[test]
+    fn a_change_during_a_hold_shows_the_end_it_keeps() {
+        let in_hold = |candidate| View {
+            hold_remaining_min: 170,
+            hold_end_min: Some(37),
+            default_hold_min: 120,
+            ..view(Screen::Adjust { candidate: DeciCelsius(candidate), limit: None })
+        };
+        // The line above the figure, inside the ring.
+        let line = |f: &Frame| -> Vec<u8> {
+            (100..136).flat_map(|y| (150..316).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
+        };
+        let drawn = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            line(&f)
+        };
+        let alone = |put: &dyn Fn(&mut Scene)| {
+            let (mut s, mut f) = (Scene::new(), Frame::new());
+            put(&mut s);
+            s.render(&mut f);
+            line(&f)
+        };
+        let words = words::of(view(Screen::Off).appearance.language);
+        let (changed, back) = (in_hold(240), in_hold(200));
+        assert_eq!(drawn(&changed), alone(&|s| hold_end(s, &changed, 118, words)), "00:37 → 20,0°, not NA 2h");
+        assert_eq!(drawn(&back), alone(&|s| s.text(words.end, at_px(233, 118), &HOLD)), "KONIEC at the baseline");
+        assert!(drawn(&changed).iter().any(|&p| p != 0));
+    }
+
+    #[test]
     fn the_clock_shows_on_every_lit_screen() {
         let top = |v: &View| {
             let mut f = Frame::new();
@@ -858,8 +908,8 @@ mod tests {
         let mut all: Vec<Screen> = Page::ALL.into_iter().map(|page| Screen::Display { page }).collect();
         all.extend([
             Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) },
-            Screen::Duration { value: DeciCelsius(300), span: Span::For(43_200) },
-            Screen::Duration { value: DeciCelsius(300), span: Span::Always },
+            Screen::Duration { value: DeciCelsius(300), span: Some(Span::For(43_200)) },
+            Screen::Duration { value: DeciCelsius(300), span: Some(Span::Always) },
             Screen::Timer { span: None },
             Screen::Timer { span: Some(Span::End) },
         ]);

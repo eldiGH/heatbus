@@ -307,7 +307,14 @@ mod tests {
     fn partial_redraws_match_whole_ones() {
         let home =
             |room: i16| View { temp_air: Some(CentiCelsius(room)), ..view(Screen::Display { page: Page::Home }) };
-        let duration = |span| view(Screen::Duration { value: DeciCelsius(180), span });
+        let duration = |span| view(Screen::Duration { value: DeciCelsius(180), span: Some(span) });
+        // During a hold of 23.0 until 00:37, back to 21.0 then.
+        let in_hold = |screen| View {
+            setpoint: DeciCelsius(230),
+            hold_remaining_min: 170,
+            hold_end_min: Some(37),
+            ..view(screen)
+        };
         let mut co2 = view(Screen::Display { page: Page::Co2 });
         let views = [
             home(2_140),
@@ -324,6 +331,11 @@ mod tests {
             duration(Span::For(1_800)),
             duration(Span::End),
             duration(Span::Always),
+            in_hold(Screen::Adjust { candidate: DeciCelsius(230), limit: None }),
+            in_hold(Screen::Adjust { candidate: DeciCelsius(220), limit: None }),
+            in_hold(Screen::Adjust { candidate: DeciCelsius(210), limit: None }),
+            in_hold(Screen::Duration { value: DeciCelsius(210), span: None }),
+            in_hold(Screen::Duration { value: DeciCelsius(210), span: Some(Span::For(10_800)) }),
             co2,
             {
                 co2.co2 = Some(1_012);

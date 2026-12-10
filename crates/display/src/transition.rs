@@ -345,7 +345,7 @@ mod tests {
         let fade = Some(Kind::Fade);
         assert_eq!(Kind::between(&page(Page::Co2), &adjust(210)), fade);
         assert_eq!(Kind::between(&adjust(210), &page(Page::Home)), fade);
-        let duration = view(Screen::Duration { value: DeciCelsius(180), span: Span::For(7_200) });
+        let duration = view(Screen::Duration { value: DeciCelsius(180), span: Some(Span::For(7_200)) });
         assert_eq!(Kind::between(&adjust(180), &duration), fade);
         assert_eq!(Kind::between(&adjust(210), &adjust(215)), None);
         assert_eq!(Kind::between(&page(Page::Home), &page(Page::Home)), None);

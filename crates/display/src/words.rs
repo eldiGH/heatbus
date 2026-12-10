@@ -18,12 +18,11 @@ pub struct Words {
     pub air: &'static str,
     /// The barometric pressure page's name.
     pub pressure: &'static str,
-    /// ADJUST's hold button, which leads to DURATION.
-    pub hold_button: &'static str,
     /// Before a length: "NA 2h" above ADJUST's candidate where a press
     /// holds for the zone's default.
     pub for_: &'static str,
-    /// TIMER turned below its shortest length ends the hold.
+    /// The hold ends: TIMER turned below its shortest length, and above
+    /// ADJUST's candidate where a press ends the running hold.
     pub end: &'static str,
     /// The candidate stands at the policy's upper limit (§9.6).
     pub max: &'static str,
@@ -59,7 +58,6 @@ pub const POLISH: Words = Words {
     // "Pressure".
     pressure: "CIŚNIENIE",
     // "For a while".
-    hold_button: "CZASOWO",
     // "For".
     for_: "NA",
     // "End".
@@ -87,7 +85,6 @@ pub const ENGLISH: Words = Words {
     co2: "CO₂",
     air: "AIR",
     pressure: "PRESSURE",
-    hold_button: "HOLD",
     for_: "FOR",
     end: "END",
     max: "MAX",
@@ -124,7 +121,6 @@ mod tests {
                 w.co2,
                 w.air,
                 w.pressure,
-                w.hold_button,
                 w.for_,
                 w.end,
                 w.max,

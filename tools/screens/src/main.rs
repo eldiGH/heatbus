@@ -67,6 +67,9 @@ fn main() -> Result<()> {
     let child = View { default_hold_min: 120, ..child };
     let page = |page| View { screen: Screen::Display { page }, ..base };
     let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
+    // A change during that hold: a press keeps its end.
+    let in_hold =
+        |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..held };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
     let look = |appearance: Appearance, view: View| View { appearance, ..view };
     let default = base.appearance;
@@ -92,6 +95,9 @@ fn main() -> Result<()> {
             "11-adjust-hold-baseline",
             View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..child },
         ),
+        ("11-adjust-in-hold", in_hold(240)),
+        ("11-adjust-in-hold-baseline", in_hold(200)),
+        ("11-adjust-in-hold-no-clock", View { clock_min: None, hold_end_min: None, ..in_hold(240) }),
         (
             "12-adjust-max",
             View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
@@ -100,11 +106,12 @@ fn main() -> Result<()> {
             "13-adjust-min",
             View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
         ),
-        ("14-duration", duration(Span::For(7_200))),
-        ("15-duration-night", duration(Span::For(8 * 3_600))),
-        ("16-duration-30m", duration(Span::For(1_800))),
-        ("16-duration-no-clock", View { clock_min: None, ..duration(Span::For(8 * 3_600)) }),
-        ("16-duration-always", duration(Span::Always)),
+        ("14-duration", duration(Some(Span::For(7_200)))),
+        ("14-duration-in-hold", duration(None)),
+        ("15-duration-night", duration(Some(Span::For(8 * 3_600)))),
+        ("16-duration-30m", duration(Some(Span::For(1_800)))),
+        ("16-duration-no-clock", View { clock_min: None, ..duration(Some(Span::For(8 * 3_600))) }),
+        ("16-duration-always", duration(Some(Span::Always))),
         ("17-timer", timer(None)),
         ("18-timer-turned", timer(Some(Span::For(3_600)))),
         ("19-timer-end", timer(Some(Span::End))),

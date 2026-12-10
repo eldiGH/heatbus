@@ -13,11 +13,13 @@
 //!  │ rotate, on any page: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it; 8 s → dropped, DISPLAY
-//!  ├─ press → the zone's default: kept for good where override_duration
+//!  ├─ press → during a hold, the hold takes it and keeps its end; else
+//!  │          the zone's default: kept for good where override_duration
 //!  │          is 0, else held that long → DISPLAY
 //!  │ the hold button
 //! DURATION  how long: a hold's length, or ∞ where the policy offers it;
-//!  │        starts at override_duration, or 2 h where that is 0;
+//!  │        starts at a running hold's time left, else at
+//!  │        override_duration, or 2 h where that is 0;
 //!  │        8 s → the length shown applies (never ∞ where the default is
 //!  │        a hold: the default instead), DISPLAY
 //!  │ press
@@ -59,6 +61,12 @@
 //!   one); what to do instead is a proposal, below.
 //!
 //! Where the design is silent, this module chooses, as proposals:
+//! - during a hold, a change at the wall is a change of the hold: it takes
+//!   the new value and keeps its end, by a press in ADJUST and in DURATION
+//!   until its ring turns (the owner's leaning, 2026-12-10, who saw a
+//!   turn end a hold: a press applied the zone's default, which on the
+//!   bench is for good). Its length changes only where it is chosen, in
+//!   DURATION or TIMER;
 //! - the baseline is never held at the wall: while ADJUST's candidate is
 //!   the baseline, the hold button does nothing (the screen dims it), and
 //!   confirming the baseline as a hold, by press, DURATION or its timeout,
@@ -246,8 +254,10 @@ pub enum Screen {
     /// ADJUST: a setpoint not applied yet, shown large, the end of the
     /// policy range it stands at (§9.6: "22.0 MAX"), and the hold button.
     Adjust { candidate: DeciCelsius, limit: Option<Limit> },
-    /// DURATION: how long `value` will last, not applied yet.
-    Duration { value: DeciCelsius, span: Span },
+    /// DURATION: how long `value` will last, not applied yet. `None` until
+    /// the ring turns where a hold runs: the hold's time left, its end
+    /// kept. Then the choice.
+    Duration { value: DeciCelsius, span: Option<Span> },
     /// TIMER: the running hold's time left. `None` until the ring turns:
     /// the screen shows the time counting down, and a press changes
     /// nothing. Then the choice, not applied yet.
@@ -296,10 +306,17 @@ impl Interaction {
 
     /// Applies every timeout due by `now_ms`. Each one counts from the one
     /// before, not from `now_ms`, so a late tick ends where timely ones would.
-    /// Closes TIMER if its hold has run out.
+    /// Closes TIMER if its hold has run out; DURATION, if it was keeping the
+    /// hold's time left, then starts where it starts without one.
     pub fn tick(&mut self, now_ms: u64, unit: &mut RoomUnit) {
-        if matches!(self.screen, Screen::Timer { .. }) && !unit.setpoint().hold_active() {
-            self.show(HOME, now_ms);
+        if !unit.setpoint().hold_active() {
+            match self.screen {
+                Screen::Timer { .. } => self.show(HOME, now_ms),
+                Screen::Duration { value, span: None } => {
+                    self.screen = Screen::Duration { value, span: Some(chosen(None, unit)) };
+                }
+                _ => {}
+            }
         }
         while let Some(deadline) = self.deadline_ms()
             && deadline <= now_ms
@@ -309,9 +326,9 @@ impl Interaction {
                 Screen::Adjust { .. } | Screen::Timer { .. } => self.show(HOME, deadline),
                 Screen::Duration { value, span } => {
                     let policy = unit.setpoint().policy();
-                    let span = match (span, policy.override_duration_s) {
+                    let span = match (chosen(span, unit), policy.override_duration_s) {
                         (Span::Always, seconds) if seconds != 0 => Span::For(seconds),
-                        _ => span,
+                        (span, _) => span,
                     };
                     commit(unit, value, span);
                     self.show(HOME, deadline);
@@ -348,7 +365,7 @@ impl Interaction {
             }
             (Screen::Adjust { candidate, .. }, Input::Rotate(detents)) => adjust(candidate, detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Press) => {
-                commit(unit, candidate, default_span(policy));
+                commit(unit, candidate, time_left(unit).unwrap_or(default_span(policy)));
                 HOME
             }
             // Holding the baseline would change nothing until the hold
@@ -357,18 +374,16 @@ impl Interaction {
                 self.screen
             }
             (Screen::Adjust { candidate, .. }, Input::HoldButton) => {
-                let start = match policy.override_duration_s {
-                    0 => HOLD_START_S,
-                    seconds => seconds,
-                };
-                Screen::Duration { value: candidate, span: Span::For(start) }
+                // During a hold, its time left until the ring turns.
+                let span = if unit.setpoint().hold_active() { None } else { Some(duration_start(policy)) };
+                Screen::Duration { value: candidate, span }
             }
             (_, Input::HoldButton) => return,
             (Screen::Duration { value, span }, Input::Rotate(detents)) => {
-                Screen::Duration { value, span: span.step(detents, SHORTEST, longest(policy)) }
+                Screen::Duration { value, span: Some(chosen(span, unit).step(detents, SHORTEST, longest(policy))) }
             }
             (Screen::Duration { value, span }, Input::Press) => {
-                commit(unit, value, span);
+                commit(unit, value, chosen(span, unit));
                 HOME
             }
             (Screen::Timer { span }, Input::Rotate(detents)) => {
@@ -422,6 +437,28 @@ const fn default_span(policy: Policy) -> Span {
         0 => Span::Always,
         seconds => Span::For(seconds),
     }
+}
+
+/// Where DURATION starts without a hold: at `override_duration`, or
+/// [`HOLD_START_S`] where that is 0 (for good).
+const fn duration_start(policy: Policy) -> Span {
+    match policy.override_duration_s {
+        0 => Span::For(HOLD_START_S),
+        seconds => Span::For(seconds),
+    }
+}
+
+/// The running hold's time left, what a change during it keeps; `None`
+/// without a hold.
+fn time_left(unit: &RoomUnit) -> Option<Span> {
+    let setpoint = unit.setpoint();
+    setpoint.hold_active().then(|| Span::For(setpoint.remaining_s()))
+}
+
+/// DURATION's length: the one chosen, else the running hold's time left,
+/// else where DURATION starts.
+fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
+    span.or(time_left(unit)).unwrap_or(duration_start(unit.setpoint().policy()))
 }
 
 /// The longest the ring offers: ∞ where the policy offers it.
@@ -503,7 +540,7 @@ mod tests {
 
     /// DURATION for `value`, at `seconds`.
     const fn duration(value: i16, seconds: u16) -> Screen {
-        Screen::Duration { value: DeciCelsius(value), span: Span::For(seconds) }
+        Screen::Duration { value: DeciCelsius(value), span: Some(Span::For(seconds)) }
     }
 
     #[test]
@@ -593,6 +630,76 @@ mod tests {
         write(&mut u, ru::SETPOINT_BASELINE.addr, &[185]).unwrap();
         ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (185, 0));
+    }
+
+    #[test]
+    fn a_change_during_a_hold_keeps_its_end() {
+        // Where the default is for good, as on the bench, a turn confirmed
+        // during a hold made the value the baseline and dropped the hold
+        // (owner, 2026-12-10). The hold takes the value and keeps its end.
+        let mut u = unit();
+        _ = u.apply_local_hold(DeciCelsius(230), 7_200);
+        u.advance(1_000);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 100, &mut u);
+        ui.input(Input::Rotate(2), 200, &mut u);
+        assert_eq!(ui.screen(), adjusting(240));
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 240);
+        assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_BASELINE)), (6_200, 200));
+        assert!(!u.take_persist_request(), "the baseline is untouched");
+
+        // Where the default is a hold, the end stays too: no fresh 2 h.
+        let mut u = held_unit(false);
+        u.advance(1_000);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 100, &mut u);
+        ui.input(Input::Rotate(-4), 200, &mut u);
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 210);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 6_200);
+    }
+
+    #[test]
+    fn the_hold_button_during_a_hold_starts_at_its_time_left() {
+        let mut u = held_unit(false);
+        u.advance(1_000);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 100, &mut u);
+        ui.input(Input::Rotate(2), 200, &mut u);
+        ui.input(Input::HoldButton, 300, &mut u);
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(240), span: None });
+        u.advance(1_005);
+        ui.input(Input::Press, 400, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 240);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 6_195, "the end, to the second");
+
+        // Turned, it steps from the time left; so does its timeout.
+        let mut ui = awake(&mut u, 1_000);
+        ui.input(Input::Rotate(1), 1_100, &mut u);
+        ui.input(Input::HoldButton, 1_200, &mut u);
+        ui.input(Input::Rotate(1), 1_300, &mut u);
+        assert_eq!(ui.screen(), duration(240, 7_200), "1h43 up to 2 h");
+        ui.input(Input::Rotate(-1), 1_400, &mut u);
+        assert_eq!(ui.screen(), duration(240, 5_400), "and back past 1h43 to 1h30");
+        ui.tick(1_400 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400);
+        let mut ui = awake(&mut u, 20_000);
+        ui.input(Input::Rotate(1), 20_100, &mut u);
+        ui.input(Input::HoldButton, 20_200, &mut u);
+        ui.tick(20_200 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400, "untouched, the end stays");
+
+        // A hold that runs out meanwhile leaves the length to choose.
+        let mut ui = awake(&mut u, 40_000);
+        ui.input(Input::Rotate(1), 40_100, &mut u);
+        ui.input(Input::Rotate(-1), 40_200, &mut u);
+        ui.input(Input::HoldButton, 40_300, &mut u);
+        u.advance(1_005 + 5_400);
+        ui.tick(40_400, &mut u);
+        assert_eq!(ui.screen(), duration(235, 7_200), "the zone's length");
+        ui.input(Input::Press, 40_500, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (235, 7_200));
     }
 
     #[test]
@@ -861,7 +968,7 @@ mod tests {
         ui.input(Input::Rotate(20), 300, &mut u);
         assert_eq!(ui.screen(), duration(210, 43_200));
         ui.input(Input::Rotate(5), 400, &mut u);
-        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Span::Always }, "∞ is the end");
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Some(Span::Always) }, "∞ is the end");
         ui.input(Input::Press, 500, &mut u);
         assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 210);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
@@ -876,7 +983,7 @@ mod tests {
         ui.input(Input::Rotate(3), 100, &mut u);
         ui.input(Input::HoldButton, 200, &mut u);
         ui.input(Input::Rotate(30), 300, &mut u);
-        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Span::Always });
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Some(Span::Always) });
         ui.tick(300 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200, "a timeout holds for the default");
         assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200);
