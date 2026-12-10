@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         hold_remaining_min: 0,
         hold_end_min: None,
         clock_min: Some(21 * 60 + 47),
-        holds: false,
+        default_hold_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
         sensors: 0x0F0F,
@@ -56,7 +56,7 @@ fn main() -> Result<()> {
         hold_end_min: Some(37),
         ..base
     };
-    let child = View { holds: true, ..child };
+    let child = View { default_hold_min: 120, ..child };
     let page = |page| View { screen: Screen::Display { page }, ..base };
     let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
@@ -71,7 +71,7 @@ fn main() -> Result<()> {
         ("07-air", page(Page::Air)),
         ("08-pressure", page(Page::Pressure)),
         ("09-co2-stale", View { co2: Some(1_650), ..page(Page::Co2) }),
-        ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(225), limit: None }, ..base }),
+        ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..base }),
         ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         (
             "12-adjust-max",
@@ -81,10 +81,11 @@ fn main() -> Result<()> {
             "13-adjust-min",
             View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
         ),
-        ("14-duration-always", duration(Span::Always)),
+        ("14-duration", duration(Span::For(7_200))),
         ("15-duration-night", duration(Span::For(8 * 3_600))),
         ("16-duration-30m", duration(Span::For(1_800))),
         ("16-duration-no-clock", View { clock_min: None, ..duration(Span::For(8 * 3_600)) }),
+        ("16-duration-always", duration(Span::Always)),
         ("17-timer", timer(None)),
         ("18-timer-turned", timer(Some(Span::For(3_600)))),
         ("19-timer-end", timer(Some(Span::End))),

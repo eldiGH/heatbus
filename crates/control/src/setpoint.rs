@@ -17,8 +17,9 @@ pub const ABS_MAX: DeciCelsius = DeciCelsius(300);
 pub struct Policy {
     pub min: DeciCelsius,
     pub max: DeciCelsius,
-    /// The hold length the knob offers first, and the length of a hold the
-    /// bus starts through the knob's path; 0 = permanent.
+    /// What a change confirmed at the knob does, and a change the bus
+    /// writes through the knob's path: 0 = permanent, else a hold this
+    /// long. The room unit's hold button chooses another length.
     pub override_duration_s: u16,
     /// Where `override_duration_s` is not 0, whether the room unit may still
     /// keep a local change for good: its hold lengths end in ∞ (§9.5,

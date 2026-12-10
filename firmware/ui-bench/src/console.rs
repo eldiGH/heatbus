@@ -11,11 +11,12 @@
 //! | `+` or `.`   | one detent warmer (or longer) |
 //! | `-` or `,`   | one detent cooler (or shorter) |
 //! | `p` or space | a press (a tap) |
+//! | `t`          | a tap on the hold button (ADJUST's CZASOWO) |
 //! | `l`          | a long press |
 //! | `>`, `<`     | a swipe to the next page, the page before |
 //! | `]`, `[`     | the room 0.1 °C warmer, cooler |
 //! | `}`, `{`     | CO₂ 100 ppm higher, lower |
-//! | `h`          | the zone's default, a 2 h hold or ∞: writes `override_duration` |
+//! | `h`          | the zone's default, a 2 h hold or for good: writes `override_duration` |
 //! | `k`          | ∞ offered where the default is a hold, or not: writes `override_permanent` |
 //! | `@HHMM`      | the clock set to HH:MM: writes `local_time` |
 //!
@@ -37,8 +38,8 @@ pub enum Key {
     Room(i16),
     /// The simulated CO₂ moves by this many ppm.
     Co2(i16),
-    /// Toggle the zone's default between ∞ (`override_duration` 0) and a
-    /// hold of [`crate::HOLD_S`].
+    /// Toggle the zone's default between for good (`override_duration` 0)
+    /// and a hold of [`crate::HOLD_S`].
     Holds,
     /// Toggle whether the hold lengths end in ∞ where the default is a hold.
     Permanent,
@@ -52,6 +53,7 @@ impl Key {
             b'+' | b'.' => Some(Key::Input(Input::Rotate(1))),
             b'-' | b',' => Some(Key::Input(Input::Rotate(-1))),
             b'p' | b' ' => Some(Key::Input(Input::Press)),
+            b't' => Some(Key::Input(Input::HoldButton)),
             b'l' => Some(Key::Input(Input::LongPress)),
             b'>' => Some(Key::Input(Input::Swipe(Swipe::Next))),
             b'<' => Some(Key::Input(Input::Swipe(Swipe::Previous))),

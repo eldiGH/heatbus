@@ -551,7 +551,7 @@ pub mod room_unit {
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
     ///
-    /// The hold length the room unit offers first when a change is confirmed at the wall (§9.5), and the one a timeout applies. 0, the default: ∞ first, so a change is permanent unless a length is chosen. Changes written over the bus follow it as setpoint_override says.
+    /// What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as setpoint_override says.
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x000c,
@@ -567,7 +567,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "The hold length the room unit offers first when a change is confirmed at the wall (§9.5), and the one a timeout applies. 0, the default: ∞ first, so a change is permanent unless a length is chosen. Changes written over the bus follow it as setpoint_override says.",
+        doc: "What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as setpoint_override says.",
     };
 
     /// `0x000d` `mode`: u16, R/W.
@@ -950,7 +950,7 @@ pub mod room_unit {
 
     /// `0x0040` `override_permanent`: u16, R/W, NVM, since protocol 1.1, provisional.
     ///
-    /// Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, ∞ is always offered, as the default.
+    /// Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.
     pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
         name: "override_permanent",
         addr: 0x0040,
@@ -966,7 +966,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, ∞ is always offered, as the default.",
+        doc: "Policy: 1 lets the room unit keep a local change for good where override_duration > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where override_duration is 0, a change is kept for good anyway, and the list ends in ∞ too.",
     };
 
     /// `0x0041` `local_time`: u16, R/W, min, since protocol 1.1, provisional.

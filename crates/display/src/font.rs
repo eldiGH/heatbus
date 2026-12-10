@@ -1,9 +1,10 @@
 //! A geometric stroke font, drawn with [`crate::shape`] at any size: the
-//! digits, and the letters and signs the screens need: `h` and `m` for
-//! durations, `MAX` and `MIN` for the policy's limits (§9.6), `HOLD`, `END`,
-//! `∞` and `→` for holds, the pages' names and units. Capitals and digits
-//! fill the grid's height; the small letters stand on the baseline at about
-//! half of it, and `p` reaches below. Each glyph is a handful of lines and
+//! digits, and the letters and signs the screens need: the Polish words of
+//! [`crate::words`] with their accents (`Ś`, `Ć`), `h` and `min` for
+//! durations, `∞` and `→` for holds, the units, and the decimal comma.
+//! Capitals and digits fill the grid's height, and accents rise above it;
+//! the small letters stand on the baseline at about half of it, and `p` and
+//! the comma reach below. Each glyph is a handful of lines and
 //! arcs on a grid 100 units tall, `y` down. A font built from
 //! strokes needs no font file, so there is no licence to carry and no
 //! bitmap to store.
@@ -51,6 +52,7 @@ fn glyph(c: char) -> Option<Glyph> {
         '8' => (56, &[Arc(28, 24, 24, 0, 360), Arc(28, 74, 26, 0, 360)]),
         '9' => (56, &[Arc(28, 28, 28, 0, 360), Line(54, 38, 12, 100)]),
         '.' => (8, &[Dot(4, 96)]),
+        ',' => (10, &[Dot(6, 94), Line(8, 96, 2, 114)]),
         ':' => (8, &[Dot(4, 30), Dot(4, 78)]),
         '°' => (24, &[Arc(12, 12, 12, 0, 360)]),
         '-' => (30, &[Line(0, 54, 30, 54)]),
@@ -68,9 +70,14 @@ fn glyph(c: char) -> Option<Glyph> {
         ),
         'p' => (52, &[Line(0, 44, 0, 128), Arc(26, 72, 26, 0, 360)]),
         'a' => (48, &[Arc(24, 74, 24, 0, 360), Line(48, 50, 48, 100)]),
+        'i' => (0, &[Dot(0, 20), Line(0, 42, 0, 100)]),
+        'n' => (38, &[Line(0, 40, 0, 100), Arc(19, 59, 19, 180, 360), Line(38, 59, 38, 100)]),
         'x' => (44, &[Line(0, 48, 44, 100), Line(44, 48, 0, 100)]),
         'A' => (56, &[Line(0, 100, 28, 0), Line(28, 0, 56, 100), Line(10, 64, 46, 64)]),
         'C' => (50, &[Line(0, 28, 0, 72), Arc(28, 28, 28, 180, 320), Arc(28, 72, 28, 40, 180)]),
+        'Ć' => {
+            (50, &[Line(0, 28, 0, 72), Arc(28, 28, 28, 180, 320), Arc(28, 72, 28, 40, 180), Line(22, -12, 36, -30)])
+        }
         'D' => (
             52,
             &[
@@ -83,8 +90,19 @@ fn glyph(c: char) -> Option<Glyph> {
             ],
         ),
         'E' => (46, &[Line(46, 0, 0, 0), Line(0, 0, 0, 100), Line(0, 100, 46, 100), Line(0, 50, 38, 50)]),
+        'G' => (
+            56,
+            &[
+                Line(0, 28, 0, 72),
+                Arc(28, 28, 28, 180, 330),
+                Arc(28, 72, 28, 0, 180),
+                Line(56, 72, 56, 54),
+                Line(56, 54, 32, 54),
+            ],
+        ),
         'H' => (52, &[Line(0, 0, 0, 100), Line(52, 0, 52, 100), Line(0, 50, 52, 50)]),
         'I' => (0, &[Line(0, 0, 0, 100)]),
+        'K' => (50, &[Line(0, 0, 0, 100), Line(50, 0, 0, 58), Line(16, 39, 50, 100)]),
         'L' => (44, &[Line(0, 0, 0, 100), Line(0, 100, 44, 100)]),
         'M' => (56, &[Line(0, 100, 0, 0), Line(0, 0, 28, 64), Line(28, 64, 56, 0), Line(56, 0, 56, 100)]),
         'N' => (52, &[Line(0, 100, 0, 0), Line(0, 0, 52, 100), Line(52, 100, 52, 0)]),
@@ -101,11 +119,14 @@ fn glyph(c: char) -> Option<Glyph> {
             ],
         ),
         'S' => (50, &[Arc(25, 25, 25, 90, 330), Arc(25, 75, 25, 270, 510)]),
+        'Ś' => (50, &[Arc(25, 25, 25, 90, 330), Arc(25, 75, 25, 270, 510), Line(20, -12, 34, -30)]),
         'T' => (52, &[Line(0, 0, 52, 0), Line(26, 0, 26, 100)]),
         'U' => (52, &[Line(0, 0, 0, 74), Line(52, 0, 52, 74), Arc(26, 74, 26, 0, 180)]),
         'V' => (56, &[Line(0, 0, 28, 100), Line(28, 100, 56, 0)]),
+        'W' => (76, &[Line(0, 0, 19, 100), Line(19, 100, 38, 24), Line(38, 24, 57, 100), Line(57, 100, 76, 0)]),
         'X' => (56, &[Line(0, 0, 56, 100), Line(56, 0, 0, 100)]),
         'Y' => (56, &[Line(0, 0, 28, 52), Line(56, 0, 28, 52), Line(28, 52, 28, 100)]),
+        'Z' => (50, &[Line(0, 0, 50, 0), Line(50, 0, 0, 100), Line(0, 100, 50, 100)]),
         // A subscript 2, for CO₂.
         '₂' => (34, &[Arc(17, 62, 17, 180, 390), Line(32, 71, 0, 100), Line(0, 100, 34, 100)]),
         '%' => (60, &[Arc(12, 14, 12, 0, 360), Arc(48, 86, 12, 0, 360), Line(54, 0, 6, 100)]),
@@ -138,6 +159,21 @@ impl Style {
     fn gap(&self) -> i32 {
         16 + self.weight
     }
+}
+
+/// `style`, made smaller where `text` would be wider than `max` subpixels:
+/// a long word in a slot sized for figures.
+pub fn fitted(text: &str, style: &Style, max: i32) -> Style {
+    let wide = width(text, style);
+    if wide <= max {
+        return *style;
+    }
+    Style { height: style.height * max / wide, ..*style }
+}
+
+/// Whether the font has a glyph for `c`.
+pub fn has(c: char) -> bool {
+    glyph(c).is_some()
 }
 
 /// The width of `text`'s ink, in subpixels.
@@ -202,8 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn fitted_text_fits() {
+        let max = 300 * SUB;
+        assert_eq!(fitted("8h", &STYLE, max), STYLE, "short text keeps its size");
+        let long = "KONIEC KONIEC";
+        assert!(width(long, &STYLE) > max);
+        let small = fitted(long, &STYLE, max);
+        assert!(width(long, &small) <= max && small.height < STYLE.height);
+    }
+
+    #[test]
     fn every_glyph_the_screens_use_exists() {
-        for c in "0123456789.:°- hmpaxACDEHILMNOPRSTUVXY₂%→∞".chars() {
+        for c in "0123456789.,:°- hmpaxinACĆDEGHIKLMNOPRSŚTUVWXYZ₂%→∞".chars() {
             assert!(glyph(c).is_some(), "{c}");
         }
         assert!(glyph('?').is_none());

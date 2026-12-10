@@ -11,6 +11,7 @@
 //! - [`screen`]: the layouts.
 //! - [`fade`]: the panel's brightness fading in on waking and out before
 //!   dark.
+//! - [`words`]: the words on the glass, in Polish.
 #![cfg_attr(not(test), no_std)]
 
 pub mod fade;
@@ -18,3 +19,4 @@ pub mod font;
 pub mod frame;
 pub mod screen;
 pub mod shape;
+pub mod words;

@@ -1,7 +1,9 @@
 //! Touch on the round glass, as [`Input`]s for the interaction state machine
 //! (§9.5, "Inputs on the round unit", a proposal of 07.12.2026):
 //!
-//! - a tap is a press;
+//! - a tap is a press, or the hold button where it lands at the bottom of
+//!   the glass, from [`BUTTON_FROM_Y_PX`] down (ADJUST draws its button
+//!   there, `heatbus_display`; elsewhere it is a press);
 //! - a touch held still for [`LONG_PRESS_MS`] is a long press, reported
 //!   while the finger is still down;
 //! - a drag that starts in the outer band of the glass turns the ring:
@@ -33,6 +35,9 @@ pub const SLOP_PX: u16 = 16;
 /// A drag inside the band is a swipe if it ends this far across from where
 /// it landed: about 6 mm on the 1.43" glass.
 pub const SWIPE_PX: u16 = 80;
+/// Taps this far down the glass or further are on the hold button's place:
+/// the bottom quarter, below ADJUST's candidate.
+pub const BUTTON_FROM_Y_PX: u16 = 340;
 
 /// One detent, in microradians: fine enough that 20 ms steps lose nothing
 /// to rounding.
@@ -101,6 +106,7 @@ impl Gestures {
         let Some(point) = touch else {
             let lifted = self.contact.take()?;
             return match lifted.kind {
+                Kind::Still if lifted.start.y >= BUTTON_FROM_Y_PX => Some(Input::HoldButton),
                 Kind::Still => Some(Input::Press),
                 Kind::Swipe => swipe(lifted.start, lifted.last),
                 Kind::Held | Kind::Ring { .. } => None,
@@ -221,8 +227,19 @@ mod tests {
     #[test]
     fn a_tap_on_the_ring_band_is_a_press_too() {
         let mut g = Gestures::new();
-        g.sample(0, Some(on_circle(90.0, 200.0)));
+        g.sample(0, Some(on_circle(0.0, 200.0)));
         assert_eq!(g.sample(100, None), Some(Input::Press));
+    }
+
+    #[test]
+    fn a_tap_at_the_bottom_is_the_hold_button() {
+        let mut g = Gestures::new();
+        g.sample(0, Some(p(233, BUTTON_FROM_Y_PX)));
+        assert_eq!(g.sample(100, None), Some(Input::HoldButton));
+        g.sample(200, Some(p(233, BUTTON_FROM_Y_PX - 1)));
+        assert_eq!(g.sample(300, None), Some(Input::Press), "just above it");
+        g.sample(400, Some(on_circle(180.0, 200.0)));
+        assert_eq!(g.sample(500, None), Some(Input::HoldButton), "down in the ring's gap");
     }
 
     #[test]

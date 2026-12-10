@@ -162,7 +162,7 @@ async fn main(spawner: Spawner) {
     show(&mut panel, frame, &shown).await;
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
-         or type + - p l > < [ ] {{ }} h k @HHMM into this port"
+         or type + - p t l > < [ ] {{ }} h k @HHMM into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;

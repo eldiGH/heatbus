@@ -4,21 +4,25 @@
 //!   coordinator has set the time (`local_time`).
 //! - **DISPLAY, home:** the room's temperature large in white, the effective
 //!   setpoint below it in amber, and during a hold when it ends and the
-//!   value that returns then (§9.6): "05:30 → 20.0°", or the time left,
-//!   "2h50 → 20.0°", without a clock. A ring of the policy's range runs
+//!   value that returns then (§9.6): "05:30 → 20,0°", or the time left,
+//!   "2h50 → 20,0°", without a clock. A ring of the policy's range runs
 //!   round the edge, with an amber dot at the setpoint.
 //! - **DISPLAY, the other pages:** a reading large in white under its name,
 //!   its unit below, and the ring as its gauge: a brighter band where the
 //!   reading is comfortable, a white dot at the value.
 //! - Dots in the ring's gap at the bottom show which page is up, where
 //!   there is more than one.
-//! - **ADJUST:** the candidate large in amber, the ring filled up to it,
-//!   `HOLD` above it where the zone's default is a hold, and `MAX` or `MIN`
-//!   when it stands at a limit (§9.6).
+//! - **ADJUST:** the candidate large in amber, the ring filled up to it;
+//!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
+//!   "NA 2h" where a press holds for the zone's default; and the hold
+//!   button at the bottom, where a tap is the button (`gesture`).
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
-//!   time left large, or `END`, or `∞` for good; and below, as on home,
-//!   when the hold would end and the value that returns then. The ring is
-//!   filled up to the length out of 12 h.
+//!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
+//!   home, when the hold would end and the value that returns then. The
+//!   ring is filled up to the length out of 12 h.
+//!
+//! The words are Polish, from [`crate::words`], and so is the decimal
+//! comma: "21,5°".
 //! - **IDLE:** nothing.
 //!
 //! White is what is measured; amber is what can be set, or has not been
@@ -29,6 +33,7 @@ use core::fmt::Write;
 
 use heatbus_control::setpoint::Limit;
 use heatbus_node::room_unit::RoomUnit;
+use heatbus_node::room_unit::gesture;
 use heatbus_node::room_unit::interaction::{DURATIONS_S, Interaction, Page, Screen, Span};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::na;
@@ -36,6 +41,7 @@ use heatbus_registers::na;
 use crate::font::{self, Style};
 use crate::frame::{Frame, Ink, SIZE};
 use crate::shape::{self, Point, SUB};
+use crate::words;
 
 /// The panel's centre, in subpixels.
 const CENTRE: Point = Point { x: SIZE as i32 * SUB / 2, y: SIZE as i32 * SUB / 2 };
@@ -53,8 +59,19 @@ const CANDIDATE: Style = Style { height: 116, weight: 7, ink: Ink::AMBER };
 const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::AMBER };
 const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::AMBER };
 const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::AMBER };
+/// The widest the length may be, clear of the ring on either side.
+const LENGTH_MAX_PX: i32 = 330;
 const NAME: Style = Style { height: 24, weight: 10, ink: Ink::white(4) };
 const CLOCK: Style = NAME;
+const BUTTON: Style = Style { height: 26, weight: 10, ink: Ink::AMBER };
+/// The hold button's centre line and half its height, in pixels.
+const BUTTON_Y: i32 = 382;
+const BUTTON_HALF_HEIGHT: i32 = 26;
+
+const _: () = assert!(
+    BUTTON_Y - BUTTON_HALF_HEIGHT >= gesture::BUTTON_FROM_Y_PX as i32,
+    "the hold button is drawn where a tap is the button"
+);
 const UNIT: Style = Style { height: 40, weight: 9, ink: Ink::white(5) };
 
 /// A reading's scale on the ring, in the units the page shows: its ends,
@@ -94,9 +111,9 @@ pub struct View {
     /// The local time in minutes since midnight; `None` until the
     /// coordinator sets it.
     pub clock_min: Option<u16>,
-    /// Whether the zone's default is a hold (`override_duration` > 0), so
-    /// that confirming a value and walking away holds it.
-    pub holds: bool,
+    /// What a press in ADJUST applies, the zone's default: 0 keeps the
+    /// value for good, else holds it this many minutes (`override_duration`).
+    pub default_hold_min: u16,
     /// The policy's range, the ring's scale.
     pub min: DeciCelsius,
     pub max: DeciCelsius,
@@ -132,7 +149,7 @@ impl View {
                 .filter(|_| img.override_remaining > 0)
                 .map(|s| minutes(s + u32::from(img.override_remaining))),
             clock_min: now_s.map(minutes),
-            holds: img.override_duration != 0,
+            default_hold_min: img.override_duration.div_ceil(60),
             min: DeciCelsius(img.setpoint_min),
             max: DeciCelsius(img.setpoint_max),
             sensors: img.sensor_flags,
@@ -169,12 +186,12 @@ pub fn draw(frame: &mut Frame, view: &View) {
                         Some(p) => _ = write!(text, "{p}%"),
                         None => text.push("--"),
                     }
-                    reading(frame, "HUMIDITY", &text, "", &HUMIDITY, percent);
+                    reading(frame, words::HUMIDITY, &text, "", &HUMIDITY, percent);
                 }
                 Page::Co2 => {
                     let ppm = view.co2.map(i32::from);
                     text.number(ppm);
-                    reading(frame, "CO₂", &text, "ppm", &CO2, ppm);
+                    reading(frame, words::CO2, &text, "ppm", &CO2, ppm);
                 }
                 Page::Air => {
                     let voc = view.voc.map(i32::from);
@@ -182,12 +199,12 @@ pub fn draw(frame: &mut Frame, view: &View) {
                     let mut nox = Text::new();
                     nox.push("NOx ");
                     nox.number(view.nox.map(i32::from));
-                    reading(frame, "VOC", &text, nox.as_str(), &VOC, voc);
+                    reading(frame, words::AIR, &text, nox.as_str(), &VOC, voc);
                 }
                 Page::Pressure => {
                     let hpa = view.pressure.map(|pa| i32::try_from(pa.saturating_add(50) / 100).unwrap_or(i32::MAX));
                     text.number(hpa);
-                    reading(frame, "PRESSURE", &text, "hPa", &PRESSURE, hpa);
+                    reading(frame, words::PRESSURE, &text, "hPa", &PRESSURE, hpa);
                 }
             }
             page_dots(frame, page, view.sensors);
@@ -195,18 +212,21 @@ pub fn draw(frame: &mut Frame, view: &View) {
         Screen::Adjust { candidate, limit } => {
             ring_track(frame);
             ring_fill(frame, ring_angle(candidate, view));
-            if view.holds {
-                font::draw_centred(frame, "HOLD", at_px(233, 118), &HOLD);
+            match limit {
+                Some(Limit::Max) => font::draw_centred(frame, words::MAX, at_px(233, 118), &LIMIT),
+                Some(Limit::Min) => font::draw_centred(frame, words::MIN, at_px(233, 118), &LIMIT),
+                None if view.default_hold_min > 0 => {
+                    text.push(words::FOR);
+                    text.push(" ");
+                    text.duration(view.default_hold_min);
+                    font::draw_centred(frame, text.as_str(), at_px(233, 118), &HOLD);
+                    text.clear();
+                }
+                None => {}
             }
             text.degrees(i32::from(candidate.0));
             font::draw_centred(frame, text.as_str(), at_px(233, 222), &CANDIDATE);
-            if let Some(limit) = limit {
-                let word = match limit {
-                    Limit::Max => "MAX",
-                    Limit::Min => "MIN",
-                };
-                font::draw_centred(frame, word, at_px(233, 345), &LIMIT);
-            }
+            button(frame, words::HOLD_BUTTON);
         }
         Screen::Duration { value, span } => hold(frame, value, span, ends_in(span, view), view),
         Screen::Timer { span: None } => {
@@ -295,11 +315,12 @@ fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, end: Option<u16>, vie
     font::draw_centred(frame, text.as_str(), at_px(233, 118), &HELD_VALUE);
     text.clear();
     match span {
-        Span::End => text.push("END"),
+        Span::End => text.push(words::END),
         Span::For(seconds) => text.duration(seconds.div_ceil(60)),
         Span::Always => text.push("∞"),
     }
-    font::draw_centred(frame, text.as_str(), at_px(233, 250), &LENGTH);
+    let style = font::fitted(text.as_str(), &LENGTH, LENGTH_MAX_PX * SUB);
+    font::draw_centred(frame, text.as_str(), at_px(233, 250), &style);
     if span != Span::Always {
         text.clear();
         if let Some(end) = end {
@@ -310,6 +331,23 @@ fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, end: Option<u16>, vie
         text.degrees(i32::from(view.baseline.0));
         font::draw_centred(frame, text.as_str(), at_px(233, 350), &HOLD);
     }
+}
+
+/// ADJUST's hold button: `label` in a rounded outline across the bottom of
+/// the glass, inside the zone where a tap is the button.
+fn button(frame: &mut Frame, label: &str) {
+    let radius = BUTTON_HALF_HEIGHT * SUB;
+    let reach = font::width(label, &BUTTON) / 2 + 6 * SUB;
+    let centre = at_px(233, BUTTON_Y);
+    let left = Point { x: centre.x - reach, y: centre.y };
+    let right = Point { x: centre.x + reach, y: centre.y };
+    let (width, ink) = (3 * SUB, Ink::amber(4));
+    shape::arc(frame, left, radius, 90, 270, width, ink);
+    shape::arc(frame, right, radius, 270, 450, width, ink);
+    for y in [centre.y - radius, centre.y + radius] {
+        shape::line(frame, Point { x: left.x, y }, Point { x: right.x, y }, width, ink);
+    }
+    font::draw_centred(frame, label, centre, &BUTTON);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
@@ -385,11 +423,11 @@ impl Text {
         let _ = self.write_str(s);
     }
 
-    /// `tenths` of a degree, as "21.5°".
+    /// `tenths` of a degree, as "21,5°".
     fn degrees(&mut self, tenths: i32) {
         let sign = if tenths < 0 { "-" } else { "" };
         let a = tenths.unsigned_abs();
-        let _ = write!(self, "{sign}{}.{}°", a / 10, a % 10);
+        let _ = write!(self, "{sign}{}{}{}°", a / 10, words::DECIMAL, a % 10);
     }
 
     /// A whole number, or "--" without one.
@@ -405,11 +443,11 @@ impl Text {
         let _ = write!(self, "{:02}:{:02}", minutes / 60 % 24, minutes % 60);
     }
 
-    /// A length of time in minutes as "30m", "2h", "2h30".
+    /// A length of time in minutes as "30 min", "2h", "2h30".
     fn duration(&mut self, minutes: u16) {
         let (h, m) = (minutes / 60, minutes % 60);
         let _ = match (h, m) {
-            (0, m) => write!(self, "{m}m"),
+            (0, m) => write!(self, "{m} {}", words::MINUTES),
             (h, 0) => write!(self, "{h}h"),
             (h, m) => write!(self, "{h}h{m:02}"),
         };
@@ -440,11 +478,11 @@ mod tests {
 
     #[test]
     fn numbers_read_as_the_design_writes_them() {
-        assert_eq!(text(|t| t.degrees(215)), "21.5°");
-        assert_eq!(text(|t| t.degrees(-5)), "-0.5°");
+        assert_eq!(text(|t| t.degrees(215)), "21,5°");
+        assert_eq!(text(|t| t.degrees(-5)), "-0,5°");
         assert_eq!(text(|t| t.duration(170)), "2h50");
         assert_eq!(text(|t| t.duration(120)), "2h");
-        assert_eq!(text(|t| t.duration(30)), "30m");
+        assert_eq!(text(|t| t.duration(30)), "30 min");
         assert_eq!(text(|t| t.duration(721)), "12h01");
         assert_eq!(text(|t| t.clock(5 * 60 + 7)), "05:07");
         assert_eq!(text(|t| t.clock(23 * 60 + 59)), "23:59");
@@ -488,6 +526,19 @@ mod tests {
     }
 
     #[test]
+    fn the_hold_button_shows_on_adjust_only() {
+        let bottom = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            (370..410).flat_map(|y| (150..316).map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) != 0).count()
+        };
+        for screen in screens() {
+            let lit = bottom(&view(screen));
+            assert_eq!(lit > 200, matches!(screen, Screen::Adjust { .. }), "{screen:?}: {lit}");
+        }
+    }
+
+    #[test]
     fn the_clock_shows_on_every_lit_screen() {
         let top = |v: &View| {
             let mut f = Frame::new();
@@ -510,7 +561,7 @@ mod tests {
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
-            holds: false,
+            default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
             sensors: 0x0F0F,
@@ -612,7 +663,7 @@ mod tests {
             v.hold_remaining_min = 720;
             v.hold_end_min = Some(23 * 60 + 58);
             v.clock_min = Some(23 * 60 + 58);
-            v.holds = true;
+            v.default_hold_min = 720;
             v.baseline = DeciCelsius(-50);
             v.pressure = Some(108_000);
             draw(&mut f, &v);

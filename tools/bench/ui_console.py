@@ -12,7 +12,7 @@ seconds after the start, and the run ends after --seconds:
 
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
-The keys are listed in firmware/ui-bench/src/console.rs: + - p l > < [ ] { } h k @HHMM.
+The keys are listed in firmware/ui-bench/src/console.rs: + - p t l > < [ ] { } h k @HHMM.
 
 The script sets the board's clock as a coordinator would: it sends the PC's
 local time as @HHMM when it starts, again as the next minute starts (so the

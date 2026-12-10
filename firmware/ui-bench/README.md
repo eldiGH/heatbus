@@ -16,9 +16,9 @@ What stands in for what the board lacks:
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
 | The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus, and `@HHMM` writes `local_time` as the coordinator would. `ui_console.py` sends the PC's time when it starts, as the next minute starts, and hourly. |
 
-The glass taps (a press), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one).
+The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one). The words on it are Polish.
 
-DURATION follows every confirmed change. With the spec's defaults it starts at ∞, so a tap, or 8 s, keeps the change for good, and turning down chooses a hold instead. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there too.
+With the spec's defaults, a tap in ADJUST keeps the change for good, and the hold button (CZASOWO) leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
 
 ## Flash, watch the log, drive it
 
@@ -37,11 +37,12 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_be
 | `+` or `.` | one detent warmer (in DURATION and TIMER, longer) |
 | `-` or `,` | one detent cooler (shorter) |
 | `p` or space | a press (a tap) |
+| `t` | a tap on the hold button (CZASOWO) |
 | `l` | a long press |
 | `>`, `<` | a swipe to the next page, the page before |
 | `]`, `[` | the simulated room 0.1 °C warmer, cooler |
 | `}`, `{` | the simulated CO₂ 100 ppm higher, lower |
-| `h` | the zone's default, a 2 h hold or ∞: writes `override_duration` |
+| `h` | the zone's default, a 2 h hold or for good: writes `override_duration` |
 | `k` | ∞ offered where the default is a hold, or not: writes `override_permanent` |
 | `@HHMM` | the clock set to HH:MM: writes `local_time` (the script sends it; `--no-clock` does not) |
 
@@ -60,15 +61,15 @@ INFO  frame: drawn in 26887 us, 436x376 sent in 9982 us
 | # | Do | Expect |
 |---|---|---|
 | 1 | Start | The panel stays dark: IDLE. |
-| 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the PC's time small at the top; the room, 21.0°, large in white; the setpoint, 20.0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
-| 3 | Swipe right to left across the middle, or `>` | The pages in turn: HUMIDITY 45%, CO₂ 840 ppm, VOC 102 with NOx 1, PRESSURE 1013 hPa, then home again; the ring is each reading's gauge, a brighter band where it is comfortable, a white dot at the value. Left to right, or `<`, goes back. `}` moves the CO₂ dot along. |
-| 4 | On any page, drag round the edge, or `+` and `-` | ADJUST: the candidate in large amber figures, 0.5 °C a detent, the ring filled to it. MAX or MIN at 30.0 and 5.0. |
-| 5 | Tap | DURATION: the value small at the top, ∞ large, the ring full, nothing below. A tap, or 8 s, keeps the value as the new setpoint (logged as "would store"), no hold, back to home. |
+| 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the PC's time small at the top; the room, 21,0°, large in white; the setpoint, 20,0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
+| 3 | Swipe right to left across the middle, or `>` | The pages in turn: WILGOTNOŚĆ 45%, CO₂ 840 ppm, POWIETRZE 102 with NOx 1, CIŚNIENIE 1013 hPa, then home again; the ring is each reading's gauge, a brighter band where it is comfortable, a white dot at the value. Left to right, or `<`, goes back. `}` moves the CO₂ dot along. |
+| 4 | On any page, drag round the edge, or `+` and `-` | The first detent opens ADJUST at the setpoint as it is, 20,0°, in large amber figures, the ring filled to it, CZASOWO in an outline at the bottom. Each detent after it moves 0,5 °C. MAKS or MIN at 30,0 and 5,0. |
+| 5 | Tap above the button, or `p` | The value becomes the setpoint for good (logged as "would store"), back to home. |
 | 6 | Wait 8 s in ADJUST | Back to home, the setpoint unchanged. |
-| 7 | Adjust, tap, and turn down in DURATION | 12h, then 1 h steps to 3h, then 30 min steps to 30m, where it stops. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "05:47 → 20.0°". A tap starts the hold, and home shows "05:47 → 20.0°" under the setpoint; without a clock (`--no-clock`), the time left, "8h → 20.0°". No "would store": a hold is not kept over a restart. |
-| 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to END; a tap applies it, END ends the hold. Untouched for 8 s, or a tap before turning, changes nothing. |
-| 9 | `h`, then adjust | HOLD above the candidate: the zone's default is now a hold. A tap opens DURATION at 2h; turning up stops at 12h. Untouched for 8 s, it holds for 2 h. |
-| 10 | `k`, then as 9 | Turning past 12h reaches ∞ again, and TIMER does too; waiting 8 s on ∞ still holds for the default 2 h. |
+| 7 | Adjust, then tap CZASOWO, or `t`, and turn | DURATION: the value small at the top, 2h large, steps of 30 min from 30 min to 12h. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "05:47 → 20,0°". A tap starts the hold, and home shows "05:47 → 20,0°" under the setpoint; without a clock (`--no-clock`), the time left, "8h → 20,0°". Untouched for 8 s, it holds for the length shown. No "would store": a hold is not kept over a restart. |
+| 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to KONIEC; a tap applies it, KONIEC ends the hold. Untouched for 8 s, or a tap before turning, changes nothing. |
+| 9 | `h`, then adjust | NA 2h above the candidate: a tap now holds for 2 h. CZASOWO opens DURATION at 2h; turning up stops at 12h. |
+| 10 | `k`, then as 9 | DURATION past 12h reaches ∞, and TIMER does too; waiting 8 s on ∞ holds for the default 2 h instead. |
 | 11 | Hold a finger still for 2 s, or `l` | A running hold ends; the setpoint goes back to the baseline. |
 | 12 | Watch the clock; type `@2359` | It turns over with the PC's minute; `@2359` sets 23:59, and a minute later it shows 00:00. |
 | 13 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |
@@ -87,3 +88,5 @@ Pages, TIMER, ∞ and the fade, 2026-12-10, from the console only: checks 2–11
 DURATION after every confirm, the clock and when a hold ends, 2026-12-10, from the console: checks 2, 5, 7–11 behave as expected in the log. DURATION opens at ∞, five detents down reach 8h, and a tap holds 18.0 for 480 min; TIMER turns it to 7h; a long press ends it; ∞ tapped keeps 21.0 as the baseline ("would store"). After `h`, DURATION opens at 2h and stops at 12h, and waiting 8 s holds for 2 h even after turning to 12h, as §9.5 decides. The clock redraws as the minute turns.
 
 The owner's first touches, the same day: taps, swipes both ways and the drag round the edge through DURATION work. Two of eight swipes became ring turns: they began near the side edge, and a drag that starts more than `RING_FROM_PX` (150 px) from the centre counts as the ring.
+
+The hold button, the previewing first detent, half-hour steps and Polish, 2026-12-10, from the console: checks 2, 4, 5, 7–9 behave as expected in the log. The first detent opens ADJUST at 20,0° unchanged; two more and a tap keep 21,0° for good; CZASOWO opens DURATION at 2h, twelve detents reach 8h, and a tap holds 18,0° for 480 min; TIMER turns it to 7h30; after `h` a tap holds for 2 h; and a DURATION turned to 3h30 and left alone holds for 3h30. ADJUST now takes 33–37 ms to draw, the button's outline about 8 ms of it; the other screens 22–30 ms, and sending 10–11 ms.
