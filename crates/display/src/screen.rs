@@ -37,8 +37,10 @@
 //!   marked across ADJUST's ring. A candidate below it turns ADJUST red
 //!   ([`tint`]), and above the figure, in the place of the rest, "💧 GRZEJE
 //!   DO 19,5°" (heats to) and, dimmer, "RYZYKO KONDENSACJI" (condensation
-//!   risk). A setpoint below it turns home red, with a drop before the
-//!   setpoint and the floor marked on the ring; home has no room for words.
+//!   risk). A setpoint below it turns home red: the setpoint dimmed, and
+//!   after it what the guard heats to, behind a drop, "17,0°  💧19,5°"
+//!   (owner, 2026-12-10: home must say what the room will be); the floor
+//!   marked on the ring. Home has no room for the words.
 //!   Nothing shows while the coordinator is silent: its guard is off then.
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
 //!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
@@ -144,6 +146,12 @@ const ICON_GAP_PX: i32 = 11;
 const FLOOR_MARK_IN_PX: i32 = 16;
 const FLOOR_MARK_OUT_PX: i32 = 8;
 const FLOOR_MARK_PX: i32 = 4;
+/// Home's setpoint where the condensation guard overrides it, dimmed, and
+/// how far before the drop and the floor that follow it, in pixels; the
+/// widest those two may be.
+const OVERRIDDEN: Style = Style { ink: Ink::accent(3), ..TARGET };
+const OVERRIDDEN_GAP_PX: i32 = 22;
+const FLOOR_MAX_PX: i32 = 200;
 /// The widest ADJUST's warning below the floor may be, above the figure:
 /// its first line, and its second, lower, where the ring is wider.
 const CAUTION_MAX_PX: i32 = 290;
@@ -497,8 +505,9 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 /// DISPLAY's home page, but for the room's temperature (the figure): the
 /// date, or that the coordinator is silent; the room's dot on the ring and
 /// the setpoint's, at `ring`, over it; the setpoint, and a hold's end. A
-/// setpoint below the condensation guard's floor gets a drop before it and
-/// the floor marked on the ring, both red, as the screen is (`tint`).
+/// setpoint below the condensation guard's floor is dimmed, with the floor
+/// after it behind a drop, and marked on the ring; red, as the screen is
+/// (`tint`).
 fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let mut text = Text::new();
     let a = &view.appearance;
@@ -523,18 +532,23 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     if let Some(at) = ring {
         s.disc(CENTRE.at(RING_RADIUS, at), SETPOINT_DOT_PX * SUB, Ink::ACCENT);
     }
-    let floor = below_floor(view.setpoint, view);
-    if let Some(floor) = floor {
-        floor_mark(s, floor, view);
-    }
     text.degrees(i32::from(view.setpoint.0), words.decimal);
-    s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET);
-    if floor.is_some() {
-        // A drop hangs before the setpoint, which stays where it was.
-        let (height, stroke) = (TARGET.height * SUB, TARGET.stroke());
-        let width = Icon::Drop.width(height, stroke);
-        let x = CENTRE.x - font::width(text.as_str(), &TARGET) / 2 - ICON_GAP_PX * SUB - width / 2;
-        Icon::Drop.draw(s, Point { x, y: TARGET_Y * SUB }, height, stroke, TARGET.ink);
+    match below_floor(view.setpoint, view) {
+        None => s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET),
+        Some(floor) => {
+            // "17,0°  💧19,5°": the setpoint dimmed, as the guard overrides
+            // it, and after a drop what the guard heats to instead.
+            floor_mark(s, floor, view);
+            let mut heats = Text::new();
+            heats.degrees(i32::from(floor.0), words.decimal);
+            let set = font::width(text.as_str(), &OVERRIDDEN);
+            let then = iconned_width(Icon::Drop, heats.as_str(), &TARGET);
+            let gap = OVERRIDDEN_GAP_PX * SUB;
+            let (left, y) = (CENTRE.x - (set + gap + then) / 2, TARGET_Y * SUB);
+            s.text(text.as_str(), Point { x: left + set / 2, y }, &OVERRIDDEN);
+            let at = Point { x: left + set + gap + then / 2, y };
+            iconned(s, Icon::Drop, heats.as_str(), at, &TARGET, FLOOR_MAX_PX);
+        }
     }
     if view.hold_remaining_min > 0 {
         hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), TARGET_Y + 46, words);
@@ -558,7 +572,7 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
     }
     let mut y = y_px;
     if !text.as_str().is_empty() {
-        iconned(s, Icon::Clock, text.as_str(), y, &HOLD, HOLD_LINE_MAX_PX);
+        iconned(s, Icon::Clock, text.as_str(), at_px(233, y), &HOLD, HOLD_LINE_MAX_PX);
         y += THEN_STEP_PX;
     }
     text.clear();
@@ -597,18 +611,23 @@ impl Icon {
     }
 }
 
-/// `text` in `style` after `icon`, the two centred together on `y_px`, and
-/// the text made smaller where both would be wider than `max_px`.
-fn iconned(s: &mut Scene, icon: Icon, text: &str, y_px: i32, style: &Style, max_px: i32) {
+/// `text` in `style` after `icon`, the two centred together on `centre`,
+/// and the text made smaller where both would be wider than `max_px`.
+fn iconned(s: &mut Scene, icon: Icon, text: &str, centre: Point, style: &Style, max_px: i32) {
     let gap = ICON_GAP_PX * SUB;
     let room = max_px * SUB - icon.width(style.height * SUB, style.stroke()) - gap;
     let style = font::fitted(text, style, room);
     let (height, stroke) = (style.height * SUB, style.stroke());
     let (picture, width) = (icon.width(height, stroke), font::width(text, &style));
-    let left = CENTRE.x - (picture + gap + width) / 2;
-    let y = y_px * SUB;
-    icon.draw(s, Point { x: left + picture / 2, y }, height, stroke, style.ink);
-    s.text(text, Point { x: left + picture + gap + width / 2, y }, &style);
+    let left = centre.x - iconned_width(icon, text, &style) / 2;
+    icon.draw(s, Point { x: left + picture / 2, y: centre.y }, height, stroke, style.ink);
+    s.text(text, Point { x: left + picture + gap + width / 2, y: centre.y }, &style);
+}
+
+/// How wide [`iconned`] draws `text` in `style` after `icon`, where it
+/// need not make the text smaller.
+fn iconned_width(icon: Icon, text: &str, style: &Style) -> i32 {
+    icon.width(style.height * SUB, style.stroke()) + ICON_GAP_PX * SUB + font::width(text, style)
 }
 
 /// When a hold of `span` started now would end, in minutes since local
@@ -710,7 +729,7 @@ fn caution(s: &mut Scene, floor: DeciCelsius, words: &Words) {
     text.push(words.heats_to);
     text.push(" ");
     text.degrees(i32::from(floor.0), words.decimal);
-    iconned(s, Icon::Drop, text.as_str(), 101, &WARNING, CAUTION_MAX_PX);
+    iconned(s, Icon::Drop, text.as_str(), at_px(233, 101), &WARNING, CAUTION_MAX_PX);
     let style = font::fitted(words.condensation, &THEN, CAUTION_WHY_MAX_PX * SUB);
     s.text(words.condensation, at_px(233, 101 + THEN_STEP_PX), &style);
 }
@@ -1051,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setpoint_below_the_condensation_floor_turns_home_and_adjust_red() {
+    fn a_setpoint_below_the_condensation_floor_turns_home_and_adjust_red_and_shows_it() {
         let floor = Some(DeciCelsius(195));
         let home =
             |setpoint| View { setpoint: DeciCelsius(setpoint), floor, ..view(Screen::Display { page: Page::Home }) };
@@ -1071,10 +1090,21 @@ mod tests {
             f.get(u16::try_from(p.x / SUB).unwrap(), u16::try_from(p.y / SUB).unwrap()) != 0
         };
         let mark = |v: &View| lit_at(v, CENTRE.at(RING_RADIUS - 12 * SUB, ring_angle(DeciCelsius(195), v)));
-        let drop = |v: &View| (120..160).any(|x| lit_at(v, at_px(x, TARGET_Y + 8)));
-        assert!(mark(&home(190)) && drop(&home(190)), "home marks a setpoint below the floor");
-        assert!(!mark(&home(200)) && !drop(&home(200)), "and nothing above it");
+        assert!(mark(&home(190)), "home marks a setpoint below the floor");
+        assert!(!mark(&home(200)), "and nothing above it");
         assert!(mark(&adjust(190)) && mark(&adjust(200)), "ADJUST marks the floor either side of it");
+        // Home's setpoint line: full accent left of the centre, and right
+        // of it, where the floor follows a dimmed setpoint.
+        let full = |v: &View, columns: core::ops::Range<u16>| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            let rows = (TARGET_Y - 20) as u16..(TARGET_Y + 20) as u16;
+            let full = Ink::ACCENT.shade(crate::frame::COVERED);
+            rows.flat_map(|y| columns.clone().map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) == full).count()
+        };
+        assert!(full(&home(200), 100..215) > 100, "the setpoint, in full");
+        assert_eq!(full(&home(190), 100..215), 0, "the setpoint, dimmed");
+        assert!(full(&home(190), 260..380) > 100, "and the floor after it");
     }
 
     #[test]
