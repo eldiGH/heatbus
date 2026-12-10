@@ -37,10 +37,11 @@
 //!   marked across ADJUST's ring. A candidate below it turns ADJUST red
 //!   ([`tint`]), and above the figure, in the place of the rest, "💧 GRZEJE
 //!   DO 19,5°" (heats to) and, dimmer, "RYZYKO KONDENSACJI" (condensation
-//!   risk). A setpoint below it turns home red: the setpoint dimmed, and
-//!   after it what the guard heats to, behind a drop, "17,0°  💧19,5°"
-//!   (owner, 2026-12-10: home must say what the room will be); the floor
-//!   marked on the ring. Home has no room for the words.
+//!   risk). A setpoint below it turns home red: the setpoint dimmed and
+//!   struck through, and after it what the guard heats to, behind a drop,
+//!   "17,0°  💧19,5°" (owner, 2026-12-10: home must say what the room will
+//!   be, and that the setpoint does not hold); the floor marked on the
+//!   ring. Home has no room for the words.
 //!   Nothing shows while the coordinator is silent: its guard is off then.
 //! - **DURATION and TIMER:** the value held, small; the hold's length or
 //!   time left large, or `KONIEC` (end), or `∞` for good; and below, as on
@@ -152,6 +153,10 @@ const FLOOR_MARK_PX: i32 = 4;
 const OVERRIDDEN: Style = Style { ink: Ink::accent(3), ..TARGET };
 const OVERRIDDEN_GAP_PX: i32 = 22;
 const FLOOR_MAX_PX: i32 = 200;
+/// The line struck through that setpoint: its width, and how far it
+/// reaches past the figure either side, in pixels.
+const STRIKE_PX: i32 = 3;
+const STRIKE_REACH_PX: i32 = 4;
 /// The widest ADJUST's warning below the floor may be, above the figure:
 /// its first line, and its second, lower, where the ring is wider.
 const CAUTION_MAX_PX: i32 = 290;
@@ -505,9 +510,9 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 /// DISPLAY's home page, but for the room's temperature (the figure): the
 /// date, or that the coordinator is silent; the room's dot on the ring and
 /// the setpoint's, at `ring`, over it; the setpoint, and a hold's end. A
-/// setpoint below the condensation guard's floor is dimmed, with the floor
-/// after it behind a drop, and marked on the ring; red, as the screen is
-/// (`tint`).
+/// setpoint below the condensation guard's floor is dimmed and struck
+/// through, with the floor after it behind a drop, and marked on the ring;
+/// red, as the screen is (`tint`).
 fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     let mut text = Text::new();
     let a = &view.appearance;
@@ -536,8 +541,8 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     match below_floor(view.setpoint, view) {
         None => s.text(text.as_str(), at_px(233, TARGET_Y), &TARGET),
         Some(floor) => {
-            // "17,0°  💧19,5°": the setpoint dimmed, as the guard overrides
-            // it, and after a drop what the guard heats to instead.
+            // "17,0°  💧19,5°": the setpoint dimmed and struck through, as
+            // the guard overrides it, and after a drop what it heats to.
             floor_mark(s, floor, view);
             let mut heats = Text::new();
             heats.degrees(i32::from(floor.0), words.decimal);
@@ -546,6 +551,9 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
             let gap = OVERRIDDEN_GAP_PX * SUB;
             let (left, y) = (CENTRE.x - (set + gap + then) / 2, TARGET_Y * SUB);
             s.text(text.as_str(), Point { x: left + set / 2, y }, &OVERRIDDEN);
+            let reach = STRIKE_REACH_PX * SUB;
+            let (from, to) = (Point { x: left - reach, y }, Point { x: left + set + reach, y });
+            s.line(from, to, STRIKE_PX * SUB, OVERRIDDEN.ink);
             let at = Point { x: left + set + gap + then / 2, y };
             iconned(s, Icon::Drop, heats.as_str(), at, &TARGET, FLOOR_MAX_PX);
         }
@@ -1105,6 +1113,20 @@ mod tests {
         assert!(full(&home(200), 100..215) > 100, "the setpoint, in full");
         assert_eq!(full(&home(190), 100..215), 0, "the setpoint, dimmed");
         assert!(full(&home(190), 260..380) > 100, "and the floor after it");
+        // Struck through: one unbroken run across the setpoint's middle.
+        let run = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            let row = TARGET_Y as u16;
+            (60..233)
+                .fold((0, 0), |(run, longest), x| {
+                    let run = if f.get(x, row) != 0 { run + 1 } else { 0 };
+                    (run, longest.max(run))
+                })
+                .1
+        };
+        assert!(run(&home(190)) > 80, "struck through: {}", run(&home(190)));
+        assert!(run(&home(200)) < 30, "in effect, not struck: {}", run(&home(200)));
     }
 
     #[test]
