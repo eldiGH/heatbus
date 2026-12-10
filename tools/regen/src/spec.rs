@@ -204,6 +204,9 @@ pub struct RegSpec {
     /// A `major << 8 | minor` version, shown as `major.minor`.
     #[serde(default)]
     pub version: bool,
+    /// The protocol minor that added the register; 0 for the first.
+    #[serde(default)]
+    pub since_minor: u8,
     #[serde(default)]
     pub provisional: bool,
 }
@@ -404,6 +407,15 @@ impl Spec {
             }
             if r.decimals > 6 {
                 err.push(format!("{at}: decimals > 6"));
+            }
+            if r.since_minor > self.meta.protocol_minor {
+                err.push(format!(
+                    "{at}: since_minor {} is later than the protocol's minor {}",
+                    r.since_minor, self.meta.protocol_minor
+                ));
+            }
+            if r.since_minor > 0 && r.default.is_some_and(|d| d != 0) {
+                err.push(format!("{at}: added in a later minor, so its default must be 0, as the gap reads"));
             }
 
             let (lo, hi) = r.ty.bounds();

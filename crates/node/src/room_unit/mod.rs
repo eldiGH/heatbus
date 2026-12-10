@@ -120,6 +120,7 @@ impl Persistent {
             min: DeciCelsius(default_of(ru::SETPOINT_MIN) as i16),
             max: DeciCelsius(default_of(ru::SETPOINT_MAX) as i16),
             override_duration_s: default_of(ru::OVERRIDE_DURATION) as u16,
+            override_permanent: default_of(ru::OVERRIDE_PERMANENT) != 0,
         },
         baseline: DeciCelsius(default_of(ru::SETPOINT_BASELINE) as i16),
         cal: Calibration { temp: 0, rh: 0, co2: 0, pressure: 0 },
@@ -232,6 +233,11 @@ impl RoomUnit {
         self.change_counter
     }
 
+    /// Which sensors are present and healthy, as `sensor_flags` reads.
+    pub fn sensor_flags(&self) -> u16 {
+        self.sensor_flags
+    }
+
     pub fn persistent(&self) -> Persistent {
         Persistent { policy: self.setpoint.policy(), baseline: self.setpoint.baseline(), cal: self.cal }
     }
@@ -287,13 +293,32 @@ impl RoomUnit {
         Applied { value: self.setpoint.hold(), limit, hold: seconds != 0 }
     }
 
+    /// ∞ chosen at the wall (§9.5): `requested`, clamped, becomes the
+    /// baseline and a hold ends. The caller offers ∞ only where the policy
+    /// allows it ([`Policy::override_permanent`]).
+    pub fn keep_local(&mut self, requested: DeciCelsius) -> Applied {
+        let before = self.setpoint;
+        let limit = self.setpoint.keep(requested);
+        self.local_change(before);
+        Applied { value: self.setpoint.baseline(), limit, hold: false }
+    }
+
     /// The 2-second long press (§9.5): ends an active hold, so the baseline
     /// applies again. `false` if no hold was active.
     pub fn cancel_hold(&mut self) -> bool {
+        self.set_hold_remaining(0)
+    }
+
+    /// The hold's timer page (§9.5): `seconds` left of the active hold; 0
+    /// ends it. `false`, and nothing changes, if no hold is active.
+    pub fn set_hold_remaining(&mut self, seconds: u16) -> bool {
         let before = self.setpoint;
-        self.setpoint.set_remaining(0);
+        if !before.hold_active() {
+            return false;
+        }
+        self.setpoint.set_remaining(seconds);
         self.local_change(before);
-        before.hold_active()
+        true
     }
 
     /// Counts a local change of the setpoint, if there was one.
@@ -416,6 +441,7 @@ impl RoomUnit {
             setpoint_override: sp.hold().0,
             override_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
+            override_permanent: u16::from(p.override_permanent),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -452,6 +478,7 @@ struct Staged {
     hold: Option<i16>,
     remaining: Option<u16>,
     duration: Option<u16>,
+    permanent: Option<bool>,
     mode: Option<Mode>,
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
@@ -490,6 +517,7 @@ impl RegisterBank for RoomUnit {
                 a if a == ru::SETPOINT_OVERRIDE.addr => staged.hold = Some(v as i16),
                 a if a == ru::OVERRIDE_REMAINING.addr => staged.remaining = Some(v),
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
+                a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v as i16),
@@ -515,6 +543,7 @@ impl RegisterBank for RoomUnit {
         policy.min = staged.min.map_or(policy.min, DeciCelsius);
         policy.max = staged.max.map_or(policy.max, DeciCelsius);
         policy.override_duration_s = staged.duration.unwrap_or(policy.override_duration_s);
+        policy.override_permanent = staged.permanent.unwrap_or(policy.override_permanent);
         sp.set_policy(policy).map_err(|_| Exception::IllegalDataValue)?;
         if let Some(v) = staged.baseline {
             sp.set_baseline(DeciCelsius(v));
@@ -782,6 +811,35 @@ mod tests {
     }
 
     #[test]
+    fn permanent_is_policy() {
+        let mut ru = unit();
+        let pv = ru.image().policy_version;
+        assert_eq!(read(&mut ru, ru::OVERRIDE_PERMANENT.addr, 1).unwrap(), [0], "off by default");
+        assert_eq!(exception(write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[2])), Exception::IllegalDataValue);
+        write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[1]).unwrap();
+        assert_eq!(read(&mut ru, ru::OVERRIDE_PERMANENT.addr, 1).unwrap(), [1]);
+        assert_eq!(ru.image().policy_version, pv.wrapping_add(1));
+        assert!(ru.take_persist_request());
+        assert!(ru.persistent().policy.override_permanent);
+    }
+
+    #[test]
+    fn the_wall_keeps_a_value_or_resets_the_holds_time() {
+        let mut ru = unit();
+        write(&mut ru, ru::OVERRIDE_DURATION.addr, &[3600]).unwrap();
+        assert!(!ru.set_hold_remaining(600), "no hold to change");
+        ru.apply_local(DeciCelsius(230));
+        assert!(ru.set_hold_remaining(600));
+        assert_eq!(ru.image().override_remaining, 600);
+        ru.take_persist_request();
+        let a = ru.keep_local(DeciCelsius(225));
+        assert_eq!(a, Applied { value: DeciCelsius(225), limit: None, hold: false });
+        let img = ru.image();
+        assert_eq!((img.setpoint_baseline, img.setpoint_effective, img.override_remaining), (225, 225, 0));
+        assert!(ru.take_persist_request(), "a kept value is a new baseline");
+    }
+
+    #[test]
     fn knob_follows_policy() {
         let mut ru = unit();
         write(&mut ru, ru::SETPOINT_MIN.addr, &[180, 220]).unwrap();
@@ -856,7 +914,12 @@ mod tests {
     #[test]
     fn corrupt_nvm_policy_falls_back_to_defaults() {
         let stored = Persistent {
-            policy: Policy { min: DeciCelsius(250), max: DeciCelsius(200), override_duration_s: 0 },
+            policy: Policy {
+                min: DeciCelsius(250),
+                max: DeciCelsius(200),
+                override_duration_s: 0,
+                override_permanent: false,
+            },
             ..Persistent::DEFAULT
         };
         let ru = RoomUnit::new(CFG, stored);

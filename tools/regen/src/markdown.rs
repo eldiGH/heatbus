@@ -139,6 +139,13 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
             if r.version {
                 notes.push_str(" Read as major.minor: `major << 8 | minor`.");
             }
+            if r.since_minor > 0 {
+                let _ = write!(
+                    notes,
+                    " Since protocol {}.{}; reads 0 on an older device.",
+                    spec.meta.protocol_major, r.since_minor
+                );
+            }
             if r.provisional {
                 notes.push_str(" *(provisional)*");
             }

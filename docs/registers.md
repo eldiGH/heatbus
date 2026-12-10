@@ -2,7 +2,7 @@
 
 # heatbus register map
 
-Protocol version **1.0** (register `0x0000` reads `0x0100`: major << 8 | minor). Default unit id 1.
+Protocol version **1.1** (register `0x0000` reads `0x0101`: major << 8 | minor). Default unit id 1.
 
 ## Conventions
 
@@ -38,7 +38,7 @@ Base `0x0000`, 125 registers.
 | `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | Length of a hold started by the knob. 0 = local changes are permanent (the default). |
 | `0x000d` | `mode` | u16 | R/W |  |  | 1 (heat) |  | off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot. Enum [`Mode`](#mode). |
 | `0x000e` | `lock_state` | u16 | R/W |  |  |  | 0 … 0 | Reserved, not implemented (§9.7). Reads 0; only 0 may be written. |
-| `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when setpoint_min, setpoint_max or override_duration changes, so the parent can detect drift. |
+| `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when setpoint_min, setpoint_max, override_duration or override_permanent changes, so the parent can detect drift. |
 | `0x0010` | `temp_air` | i16 | R | 0.01 °C |  |  |  | Air temperature, offset-corrected. Not available: `0x8000`. |
 | `0x0011` | `humidity` | u16 | R | 0.01 %RH |  |  |  | Relative humidity, offset-corrected. Not available: `0xFFFF`. |
 | `0x0012–0x0013` | `pressure` | u32 | R | Pa |  |  |  | Barometric pressure, offset-corrected. Not available: `0xFFFFFFFF`. |
@@ -54,6 +54,7 @@ Base `0x0000`, 125 registers.
 | `0x0031` | `cal_rh_offset` | i16 | R/W | 0.01 %RH | yes | 0 (0.00 %RH) |  | Added to the raw humidity. |
 | `0x0032` | `cal_co2_offset` | i16 | R/W | ppm | yes | 0 |  | Added to the raw CO₂. |
 | `0x0033` | `cal_pressure_offset` | i16 | R/W | Pa | yes | 0 |  | Added to the raw pressure. |
+| `0x0040` | `override_permanent` | u16 | R/W |  | yes | 0 | 0 … 1 | Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0050` | `error_flags` | u16 | R |  |  |  |  | Currently active conditions. Bitfield [`ErrorFlags`](#errorflags). |
 | `0x0051` | `error_count` | u16 | R |  |  |  |  | Error events since boot. Saturates. |
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
@@ -181,4 +182,4 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
 
-None at present.
+- `room_unit.override_permanent` (`0x0040`): Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4).

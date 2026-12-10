@@ -19,7 +19,9 @@
 //!
 //! Versions (§5.2): `protocol_version` is `major << 8 | minor`. The major
 //! changes when a register moves or changes meaning, the minor when registers
-//! are added; see [`compatible`]. The header (`0x0000–0x0002`) and `cmd`
+//! are added; see [`compatible`]. Each register records the minor that added
+//! it ([`Reg::since_minor`]), so a master knows which ones an older device
+//! lacks: there they read 0. The header (`0x0000–0x0002`) and `cmd`
 //! (`0x0060`) never move on any device type, so any master can identify any
 //! device and update it.
 #![no_std]
@@ -211,12 +213,21 @@ pub struct Reg {
     pub kind: Kind,
     /// The register this one is a read-only copy of (the hot block, §5.4).
     pub alias_of: Option<&'static Reg>,
+    /// The protocol minor that added the register (§5.2); 0 for the first.
+    pub since_minor: u8,
     /// A choice made in code where the design is silent.
     pub provisional: bool,
     pub doc: &'static str,
 }
 
 impl Reg {
+    /// Whether a device reporting `protocol_version`, of a [`compatible`]
+    /// major, has this register. On one that lacks it the address is a gap
+    /// and reads 0.
+    pub const fn present_on(&self, protocol_version: u16) -> bool {
+        minor(protocol_version) >= self.since_minor
+    }
+
     pub const fn words(&self) -> u16 {
         self.ty.words()
     }
@@ -490,6 +501,21 @@ mod tests {
         assert!(compatible(PROTOCOL_VERSION + 1), "a later minor only adds registers");
         assert!(!compatible(PROTOCOL_VERSION + 0x0100));
         assert!(!compatible(PROTOCOL_VERSION - 0x0100));
+    }
+
+    #[test]
+    fn a_register_added_later_is_absent_on_an_older_device() {
+        let r = room_unit::OVERRIDE_PERMANENT;
+        assert_eq!(r.since_minor, 1);
+        assert!(!r.present_on(0x0100));
+        assert!(r.present_on(0x0101));
+        assert!(r.present_on(0x0102));
+        assert!(room_unit::SETPOINT_BASELINE.present_on(0x0100), "the first registers are everywhere");
+        for block in [&room_unit::BLOCK, &coordinator::BLOCK] {
+            for r in block.registers {
+                assert!(r.present_on(PROTOCOL_VERSION), "{}: added after this build's minor", r.name);
+            }
+        }
     }
 
     /// Every device ever deployed is identified and updated through these.

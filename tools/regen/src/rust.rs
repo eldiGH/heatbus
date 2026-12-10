@@ -150,7 +150,6 @@ fn kind(r: &RegSpec) -> String {
 }
 
 fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
-    let _ = spec;
     doc(o, "", &format!("{}: {}", block.title, block.doc));
     let _ = writeln!(o, "pub mod {} {{", block.name);
     let _ = writeln!(o, "    pub const BASE: u16 = {:#06x};", block.base);
@@ -165,6 +164,9 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
         }
         if r.nvm {
             summary.push_str(", NVM");
+        }
+        if r.since_minor > 0 {
+            let _ = write!(summary, ", since protocol {}.{}", spec.meta.protocol_major, r.since_minor);
         }
         if r.provisional {
             summary.push_str(", provisional");
@@ -184,6 +186,7 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
         let _ = writeln!(o, "        kind: {},", kind(r));
         let _ =
             writeln!(o, "        alias_of: {},", opt(r.alias_of.as_ref().map(|n| format!("&{}", n.to_uppercase()))));
+        let _ = writeln!(o, "        since_minor: {},", r.since_minor);
         let _ = writeln!(o, "        provisional: {},", r.provisional);
         let _ = writeln!(o, "        doc: {},", lit(&r.doc));
         o.push_str("    };\n");

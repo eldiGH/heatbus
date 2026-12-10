@@ -21,6 +21,8 @@
 #       enum / bitfield         name of an [[enum]] / [[bitfield]] describing the value
 #       alias_of                read-only alias of another register in the same block
 #       version = true          a major << 8 | minor version, shown as major.minor
+#       since_minor = n         added in protocol minor n of this major (default 0); a device of an older minor
+#                               lacks it, and it reads 0 there like any gap, so 0 must mean "as before"
 #       provisional = true      a choice made in code where the design is silent; needs confirmation
 #     [[block.range]]           first, last, name, doc; a reserved or not yet itemised address range
 #
@@ -33,7 +35,7 @@
 
 [meta]
 protocol_major = 1
-protocol_minor = 0
+protocol_minor = 1
 default_unit_id = 1
 
 # ---------------------------------------------------------------- enums
@@ -248,7 +250,7 @@ addr = 0x000F
 name = "policy_version"
 type = "u16"
 access = "r"
-doc = "Increments when setpoint_min, setpoint_max or override_duration changes, so the parent can detect drift."
+doc = "Increments when setpoint_min, setpoint_max, override_duration or override_permanent changes, so the parent can detect drift."
 
 [[block.register]]
 addr = 0x0010
@@ -388,6 +390,18 @@ unit = "Pa"
 nvm = true
 default = 0
 doc = "Added to the raw pressure."
+
+[[block.register]]
+addr = 0x0040
+name = "override_permanent"
+type = "u16"
+access = "rw"
+nvm = true
+default = 0
+range = [0, 1]
+since_minor = 1
+provisional = true
+doc = "Policy: 1 lets the room unit keep a local change for good while holds are on (override_duration > 0): its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: with holds on, a local change is always a hold, and the baseline comes from HA or the schedule (§9.4)."
 
 [[block.register]]
 addr = 0x0050

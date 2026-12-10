@@ -19,6 +19,10 @@ pub struct Policy {
     pub max: DeciCelsius,
     /// Length of a hold started by the knob; 0 = local changes are permanent.
     pub override_duration_s: u16,
+    /// With holds on, whether the room unit may still keep a local change
+    /// for good: its hold lengths end in ∞ (§9.5, provisional). `false`
+    /// unless set: the wall then only ever holds.
+    pub override_permanent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +47,13 @@ impl core::error::Error for PolicyError {}
 
 impl Policy {
     /// Safe defaults (§12.3): 5–30 °C, local changes permanent.
-    pub const DEFAULT: Policy = Policy { min: ABS_MIN, max: ABS_MAX, override_duration_s: 0 };
+    pub const DEFAULT: Policy =
+        Policy { min: ABS_MIN, max: ABS_MAX, override_duration_s: 0, override_permanent: false };
 
+    /// A validated policy that does not offer ∞; set
+    /// [`Policy::override_permanent`] to offer it.
     pub fn new(min: DeciCelsius, max: DeciCelsius, override_duration_s: u16) -> Result<Policy, PolicyError> {
-        let p = Policy { min, max, override_duration_s };
+        let p = Policy { min, max, override_duration_s, override_permanent: false };
         p.validate().map(|_| p)
     }
 
@@ -158,6 +165,17 @@ impl Setpoint {
         limit
     }
 
+    /// ∞ chosen at the wall (§9.5): `v`, clamped, becomes the baseline, and
+    /// a hold ends. Whether ∞ is offered is the caller's business
+    /// ([`Policy::override_permanent`]).
+    pub fn keep(&mut self, v: DeciCelsius) -> Option<Limit> {
+        let (v, limit) = self.policy.clamp(v);
+        self.baseline = v;
+        self.hold = v;
+        self.remaining_s = 0;
+        limit
+    }
+
     /// Hold `v` (clamped) for `seconds`; 0 stores the value without holding.
     pub fn set_hold(&mut self, v: DeciCelsius, seconds: u16) -> Option<Limit> {
         let (v, limit) = self.policy.clamp(v);
@@ -256,7 +274,10 @@ mod tests {
         assert_eq!(Policy::new(d(230), d(220), 0), Err(PolicyError::Inverted));
         assert_eq!(Policy::new(d(40), d(220), 0), Err(PolicyError::OutOfRange));
         let mut sp = Setpoint::new(Policy::DEFAULT, d(200));
-        assert!(sp.set_policy(Policy { min: d(250), max: d(200), override_duration_s: 0 }).is_err());
+        assert!(
+            sp.set_policy(Policy { min: d(250), max: d(200), override_duration_s: 0, override_permanent: false })
+                .is_err()
+        );
         assert_eq!(sp.policy(), Policy::DEFAULT);
     }
 
@@ -267,5 +288,15 @@ mod tests {
         sp.set_remaining(0);
         assert_eq!(sp.effective(), d(200));
         assert_eq!(sp.hold(), d(210), "the hold value stays readable");
+    }
+
+    #[test]
+    fn keeping_makes_the_baseline_and_ends_the_hold() {
+        let mut sp = Setpoint::new(kids_room(), d(200));
+        sp.apply_local(d(210));
+        assert_eq!(sp.keep(d(215)), None);
+        assert_eq!((sp.baseline(), sp.effective(), sp.hold_active()), (d(215), d(215), false));
+        assert_eq!(sp.keep(d(250)), Some(Limit::Max), "clamped like every other way in");
+        assert_eq!(sp.baseline(), d(220));
     }
 }
