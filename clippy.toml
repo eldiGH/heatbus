@@ -3,4 +3,4 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 # Sensor and gas names that are not code.
-doc-valid-idents = ["NOx", "SCD4x", ".."]
+doc-valid-idents = ["NOx", "SCD4x", "SHT4x", ".."]

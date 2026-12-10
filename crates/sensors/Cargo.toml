@@ -1,0 +1,21 @@
+[package]
+name = "heatbus-sensors"
+description = "heatbus room unit sensors as sans-I/O drivers: the I²C exchanges, their checks and conversions, and Sensirion's gas index. no_std, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# One file, src/gas_index.rs, is ported from Sensirion's gas index
+# algorithm and keeps its BSD-3-Clause licence; the notice is in the file.
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+
+[features]
+defmt = ["dep:defmt", "heatbus-registers/defmt"]
+
+[dependencies]
+heatbus-registers.workspace = true
+defmt = { workspace = true, optional = true }
+libm.workspace = true
+
+[lints]
+workspace = true

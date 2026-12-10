@@ -850,6 +850,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "heatbus-sensors"
+version = "0.1.0"
+dependencies = [
+ "defmt",
+ "heatbus-registers",
+ "libm",
+]
+
+[[package]]
 name = "heatbus-ui-bench"
 version = "0.1.0"
 dependencies = [
@@ -866,6 +875,7 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-sensors",
  "static_cell",
 ]
 

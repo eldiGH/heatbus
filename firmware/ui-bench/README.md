@@ -3,6 +3,7 @@
 The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43, the board of `firmware/display-bench`. It runs the code the room unit will run:
 
 - the room unit's register model (`heatbus_node::room_unit`);
+- the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
 - the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top and the date below it on home. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel;
 - the glass's appearance, which the coordinator chooses (all provisional, protocol 1.1): the language (`language`: Polish or English), whether the clock and the date show (`clock_show`), how they are written (`time_format`, `date_format`, by default as the language writes them), and the accent colour (`accent`: amber, blue, green, rose, violet). The accent is applied as rows go to the panel (`heatbus_display::palette`), so a new one only resends what is lit;
@@ -23,7 +24,7 @@ What stands in for what the board lacks:
 | Missing | Stand-in |
 |---|---|
 | The ring (EC11) | A drag that starts near the edge of the glass (`room_unit::gesture`) turns the ring: 24 detents a turn, clockwise warmer. Also keys typed into the log's serial port (below). The product turns a real ring; the glass only taps, holds and swipes there. |
-| The sensors | Simulated readings of the full variant (§7.5), all sensors present: the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂. |
+| The sensors not wired | Each sensor wired to the board's I²C measures (see the wiring below). The others are simulated as the full variant's (§7.5): the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂ while their sensors are not wired. |
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
 | The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@HHMM`, `#YYYYMMDD` and the appearance keys write `local_time`, `local_date` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's time and date when it starts, as the next minute starts, and hourly. |
 | The coordinator | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
@@ -31,6 +32,43 @@ What stands in for what the board lacks:
 The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across the middle (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
 With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
+
+## Sensors: wiring
+
+The room unit's sensors (§7.5) go on the board's I²C1, the bus the touch controller, the IMU and the RTC are on. At start-up the firmware looks for each sensor, four times a second apart, and logs which it found. A sensor that is not wired keeps its simulated readings, so any subset works, one sensor at a time too.
+
+| Sensor | Breakout | Address | Supply | Measures |
+|---|---|---|---|---|
+| SHT45 | Adafruit | 0x44 | 3V3 | temperature, humidity, every second |
+| BMP390 | Waveshare | 0x77 or 0x76 (the firmware tries both) | 3V3 | pressure, every second |
+| APDS-9960 | Adafruit | 0x39 | 3V3 | light, every second (the log only; the glass does not show it) |
+| SGP41 | Adafruit | 0x59 | 3V3 | VOC and NOx, every second |
+| SCD41 | M5Stack U104 | 0x62 | **5 V** | CO₂, every 30 s (§11.2) |
+
+The board's own devices are at 0x38 (touch), 0x51 (RTC) and 0x6b (IMU), so nothing clashes.
+
+Where the bus comes out, from Waveshare's schematic:
+
+| Connector | Pins |
+|---|---|
+| J8, 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+| J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND (13 is 3V3 too) |
+| J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB, for the SCD41), 6 GND |
+
+**Wire by signal name, not by pin number or cable colour.** J8 counts its pins the other way round from STEMMA QT (1 GND, 2 V+, 3 SDA, 4 SCL), so a STEMMA QT cable plugged straight into it would cross supply and signals. Before the first sensor goes on, power the board and measure at the connector you use: 3.3 V between 3V3 and GND. SDA and SCL read 3.3 V too, through their pull-ups; swapping those two harms nothing, the sensors just do not answer. Jumper wires are 2.54 mm and do not fit the 1.27 mm sockets: use a 1.27 mm pin header pushed into the socket, with the wires soldered to it, or J8 with a cable that fits it.
+
+On a breadboard:
+
+1. From the board: 3V3 and GND to the two power rails, SDA and SCL to a row each.
+2. Each Adafruit breakout: VIN to 3V3, GND to GND, SDA to SDA, SCL to SCL. Leave 3Vo and INT open.
+3. The BMP390 (Waveshare): supply to 3V3, GND, SDA and SCL by its silkscreen. If it has a CS pin, tie it to 3V3: CS high keeps the chip in I²C mode. Its address pin (SDO or ADDR) may stay open or go to GND.
+4. The SCD41 (M5Stack U104), with its Grove → 2.54 mm cable: 5 V from J1 pin 4, or from a 5 V supply whose GND joins the board's; GND; SDA and SCL by the unit's silkscreen (M5Stack's Grove colours are usually black GND, red 5 V, yellow SDA, white SCL; the silkscreen decides). **First power it alone,** 5 V and GND only, and measure its SDA and SCL against GND: about 3.3 V, or nothing, is fine. Close to 5 V means its pull-ups go to 5 V; then keep it off this bus until there is a level shifter.
+
+The bus: the board pulls SDA and SCL up with 10 kΩ, and each breakout adds its own pull-ups (10 kΩ on Adafruit's). With all five the bus sees about 2 kΩ or a little less, within I²C's 3 mA at 3.3 V and fine at 400 kHz. Keep the whole bus short, under about 30 cm of wire.
+
+Where things go: the SHT45 away from the board and from the SCD41, both of which warm the air around them; the APDS-9960 facing the room, uncovered.
+
+What to expect: the log's bus scan at start lists every address that answers, the sensors as "not on the board". Within about 4 s comes a line per sensor, "found" or "not found", then every 10 s a line with every measurement ("n/a" where there is none). The glass shows the SHT45's and BMP390's readings within a second, the CO₂ after the first 30 s measurement, and the VOC and NOx indices after about a minute: 10 s of the SGP41 conditioning its NOx heater, then 45 s in which Sensirion's algorithm gives nothing. The VOC index starts low and settles to 100 within minutes; it then learns the room over hours, so its first day says little.
 
 ## Flash, watch the log, drive it
 
@@ -105,6 +143,10 @@ INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 | 23 | Start a hold (`+` three times, `t`, `p`); later `+` twice and `p` | ADJUST shows when the hold ends and what returns then, "◷ DO 05:47" and "POTEM 20,0°", above the figure; the tap changes the hold's value and home shows the same end. Turned back to 20,0°, KONIEC above, and a tap ends the hold. During a hold `t` opens DURATION at the time left (1h43, say) with the same end below; a tap keeps it, a detent steps to the half hours either side. |
 | 24 | On home, `[` and `]` a few times; turn the setpoint to the room's temperature | A large white dot on the ring at the room's temperature moves with it, 0,1 °C a step; the setpoint's amber dot is smaller, and where the two meet it shows inside the white one. |
 | 25 | Setpoint 20,0: `w` (floor 18,5), turn the ring down past it and up again; `w` (21,5) on home; `w` (none); then `w` twice and `c` | ADJUST marks 18,5 across the ring; below it ADJUST turns red, with "💧 GRZEJE DO 18,5°" and "RYZYKO KONDENSACJI" above the figure in place of the rest, and back above it amber again. At 21,5 home turns red: "20,0°  💧21,5°", the 20,0° dimmed and struck through, and the mark on the ring; with no floor, home is as before. With the coordinator silent the warning goes. |
+| 26 | Wire one or more sensors (above); start | The log lists each sensor found and each not found. Their pages carry what they measure: humidity at once, CO₂ after about 30 s, POWIETRZE after about a minute ("--" until then). The pages of sensors not wired keep their simulated values. |
+| 27 | Breathe on the SHT45; then on the SCD41 | The room's temperature and humidity rise within seconds, on home and WILGOTNOŚĆ; the CO₂ rises at its next measurement, and a long breath can take it over 1500 ppm, in red. `[`, `]`, `{` and `}` say in the log that the sensor measures and change nothing on the glass. |
+| 28 | Cover the APDS-9960; then shine a torch on it | The log's light falls to a few lux, then rises. |
+| 29 | Pull one sensor's SDA wire while it runs; put it back | "failed" in the log, and its page shows "--": a failing sensor's values are hidden. Back, "works again" and its values return. Another sensor carries on meanwhile. |
 
 ## Results
 

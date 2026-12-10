@@ -7,13 +7,14 @@
 //! glass (`heatbus_node::room_unit::gesture`: a drag around the edge turns
 //! the ring, a tap presses, a still touch of 2 s is a long press, a swipe
 //! across the middle turns the page), and keys typed into the log's serial
-//! port (`console`). No sensor is fitted either, so the readings are
-//! simulated, every sensor of the full variant present, and the room
-//! temperature and CO₂ move from the console. There is no bus: the console
-//! writes the policy, the clock, the date and the glass's appearance
-//! through the model instead, and what the model would store is logged. A
-//! stand-in for the coordinator tells the model each second that it was
-//! polled, until the console silences it and the link is lost.
+//! port (`console`). The sensors wired to the board's I²C (`sensors`)
+//! measure; the readings of any not wired are simulated, as if the full
+//! variant were fitted, and the room temperature and CO₂ then move from the
+//! console. There is no bus: the console writes the policy, the clock, the
+//! date and the glass's appearance through the model instead, and what the
+//! model would store is logged. A stand-in for the coordinator tells the
+//! model each second that it was polled, until the console silences it and
+//! the link is lost.
 //!
 //! The screens reach the panel through `display`: drawn into 4-bit frames
 //! only where they changed, sent in each screen's colours (red on a
@@ -25,12 +26,13 @@
 
 mod console;
 mod display;
+mod sensors;
 
 use defmt::{info, warn};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
 use embassy_rp::gpio::{Level, Output, Pull};
-use embassy_rp::i2c::{self, I2c};
+use embassy_rp::i2c as rp_i2c;
 use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::{bind_interrupts, dma, usb as rp_usb};
@@ -41,19 +43,20 @@ use static_cell::ConstStaticCell;
 
 use heatbus_amoled_board::co5300::{self, Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
-use heatbus_amoled_board::{panic, usb};
+use heatbus_amoled_board::{i2c, panic, usb};
 use heatbus_display::frame::{self, Frame};
 use heatbus_display::screen::View;
 use heatbus_node::room_unit::gesture::{self, Gestures};
 use heatbus_node::room_unit::interaction::Interaction;
-use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
+use heatbus_node::room_unit::{Condition, Config, Persistent, Readings, RoomUnit};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::Reg;
-use heatbus_registers::bits::sensor_flags as sensors;
+use heatbus_registers::bits::sensor_flags;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
+use heatbus_sensors::Sensor;
 
 use console::Key;
 use display::Display;
@@ -76,7 +79,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
     PIO2_IRQ_0 => pio::InterruptHandler<PIO2>;
-    I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+    I2C1_IRQ => rp_i2c::InterruptHandler<I2C1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
@@ -92,15 +95,16 @@ const SECOND: Duration = Duration::from_secs(1);
 const ROOM_START: i16 = 2_100;
 /// The simulated CO₂ at start, in ppm.
 const CO2_START: u16 = 840;
-/// The full variant's sensors (§7.5), all present and healthy.
-const SENSORS: u16 = sensors::SHT4X_PRESENT
-    | sensors::SCD4X_PRESENT
-    | sensors::SGP4X_PRESENT
-    | sensors::BMP390_PRESENT
-    | sensors::SHT4X_HEALTHY
-    | sensors::SCD4X_HEALTHY
-    | sensors::SGP4X_HEALTHY
-    | sensors::BMP390_HEALTHY;
+/// The simulated sensors: the full variant's (§7.5), all present and
+/// healthy.
+const SENSORS: u16 = sensor_flags::SHT4X_PRESENT
+    | sensor_flags::SCD4X_PRESENT
+    | sensor_flags::SGP4X_PRESENT
+    | sensor_flags::BMP390_PRESENT
+    | sensor_flags::SHT4X_HEALTHY
+    | sensor_flags::SCD4X_HEALTHY
+    | sensor_flags::SGP4X_HEALTHY
+    | sensor_flags::BMP390_HEALTHY;
 /// The default hold the console's `h` sets, in seconds.
 const HOLD_S: u16 = 2 * 3600;
 /// The condensation guard's floors the console's `w` steps through, as the
@@ -112,6 +116,8 @@ const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(Dec
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
 /// Keys, from the console task.
 static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
+/// What the sensors measure, from the sensor task.
+static MEASURED: sensors::Updates = sensors::Updates::new();
 /// The frames the screens are drawn into (106 KiB each), kept off the
 /// stack: the picture, and the one a transition leaves behind.
 static PICTURES: ConstStaticCell<[Frame; 2]> = ConstStaticCell::new([Frame::new(), Frame::new()]);
@@ -132,20 +138,16 @@ async fn main(spawner: Spawner) {
         warn!("restarted after a panic: the lines before this run's banner are the panicked run's");
     }
 
-    let mut i2c_config = i2c::Config::default();
-    i2c_config.frequency = 400_000;
-    // Waveshare's examples enable the internal pull-ups too.
-    i2c_config.sda_pullup = true;
-    i2c_config.scl_pullup = true;
-    let mut i2c = I2c::new_async(p.I2C1, p.PIN_7, p.PIN_6, Irqs, i2c_config);
+    let bus = i2c::bus(p.I2C1, p.PIN_7, p.PIN_6, Irqs);
     let mut touch_reset = Output::new(p.PIN_17, Level::High);
-    if let Some(controller) = touch::detect(&mut i2c, &mut touch_reset).await {
+    if let Some(controller) = touch::detect(bus, &mut touch_reset).await {
         info!("touch controller {} (board {=str})", controller, controller.board());
         let int = embassy_rp::gpio::Input::new(p.PIN_20, Pull::Up);
-        spawner.spawn(touch::task(i2c, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
+        spawner.spawn(touch::task(bus, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
     } else {
         warn!("no touch controller answered: the console is the only knob");
     }
+    spawner.spawn(sensors::task(bus, &MEASURED).expect("the sensor task is spawned once"));
 
     let mut power = Output::new(p.PIN_19, Level::Low);
     let mut reset = Output::new(p.PIN_16, Level::High);
@@ -179,12 +181,13 @@ async fn main(spawner: Spawner) {
             .into_iter()
             .flatten()
             .fold(next_second, Instant::min);
-        let event = select3(TOUCHES.receive(), KEYS.receive(), Timer::at(wake)).await;
+        let event = select4(TOUCHES.receive(), KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
         let now = Instant::now();
         match event {
-            Either3::First(reading) => bench.touch(now, reading),
-            Either3::Second(key) => bench.key(now, key),
-            Either3::Third(()) => {}
+            Either4::First(reading) => bench.touch(now, reading),
+            Either4::Second(key) => bench.key(now, key),
+            Either4::Third(update) => bench.sensed(update),
+            Either4::Fourth(()) => {}
         }
         // Whatever queued while the last frame was sent, so one frame
         // shows all of it.
@@ -220,6 +223,8 @@ struct Bench {
     /// The stand-in coordinator polls once a second; off, the link is lost
     /// after `heatbus_node::room_unit::LINK_LOST_S`.
     coordinator: bool,
+    /// What the sensors wired to the board measure.
+    sensed: sensors::Update,
 }
 
 impl Bench {
@@ -231,24 +236,52 @@ impl Bench {
             room: ROOM_START,
             co2: CO2_START,
             coordinator: true,
+            sensed: sensors::Update::default(),
         };
-        bench.unit.set_sensor_flags(SENSORS);
         bench.measure();
         bench
     }
 
-    /// Hands the simulated readings to the model; the ones the console does
-    /// not move are typical of a living room.
+    /// Hands the readings to the model: a wired sensor's as it measures
+    /// them, failing or not; a missing sensor's simulated, the ones the
+    /// console does not move typical of a living room.
     fn measure(&mut self) {
+        let m = self.sensed.measurements;
+        let (sht, bmp, scd, sgp) = (
+            self.wired(Sensor::Sht4x),
+            self.wired(Sensor::Bmp390),
+            self.wired(Sensor::Scd4x),
+            self.wired(Sensor::Sgp41),
+        );
         self.unit.update_readings(Readings {
-            temp_air: Some(self.room),
-            humidity: Some(4_520),
-            pressure: Some(101_320),
-            co2: Some(self.co2),
-            voc_index: Some(102),
-            nox_index: Some(1),
+            temp_air: if sht { m.temp_air } else { Some(self.room) },
+            humidity: if sht { m.humidity } else { Some(4_520) },
+            pressure: if bmp { m.pressure } else { Some(101_320) },
+            co2: if scd { m.co2 } else { Some(self.co2) },
+            voc_index: if sgp { m.voc_index } else { Some(102) },
+            nox_index: if sgp { m.nox_index } else { Some(1) },
+            illuminance: m.illuminance,
             ..Readings::default()
         });
+        // Each sensor's flags: the wired one's own, or the simulated.
+        let flags = Sensor::ALL.into_iter().fold(0, |flags, s| {
+            let (present, healthy) = s.flags();
+            let from = if self.wired(s) { self.sensed.flags } else { SENSORS };
+            flags | (from & (present | healthy))
+        });
+        self.unit.set_sensor_flags(flags);
+        self.unit.set_condition(Condition::SensorFault, self.sensed.fault);
+    }
+
+    /// Whether `sensor` is wired to the board and answered at start-up.
+    const fn wired(&self, sensor: Sensor) -> bool {
+        self.sensed.flags & sensor.flags().0 != 0
+    }
+
+    /// The sensors measured something new.
+    fn sensed(&mut self, update: sensors::Update) {
+        self.sensed = update;
+        self.measure();
     }
 
     fn view(&self) -> View {
@@ -278,10 +311,16 @@ impl Bench {
             Key::Input(input) => self.ui.input(input, now.as_millis(), &mut self.unit),
             Key::Room(delta) => {
                 self.room = self.room.saturating_add(delta);
+                if self.wired(Sensor::Sht4x) {
+                    info!("the SHT4x measures the room: the key moves nothing on the glass");
+                }
                 self.measure();
             }
             Key::Co2(delta) => {
                 self.co2 = self.co2.saturating_add_signed(delta);
+                if self.wired(Sensor::Scd4x) {
+                    info!("the SCD4x measures the CO2: the key moves nothing on the glass");
+                }
                 self.measure();
             }
             Key::Holds => {

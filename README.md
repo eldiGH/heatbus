@@ -24,7 +24,7 @@ Early: on the bench, nothing installed yet.
   All of these have host tests.
 - **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
 - **Step 3, done on the bench:** coordinator firmware that polls a room unit over RS-485 from a PIO UART, once a second. Overnight, 24,720 polls needed one retry, caused by attaching the debugger. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
-- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, its knob stood in for by touch and keys: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
+- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, its knob stood in for by touch and keys, and reads the room unit's sensors wired to the board's I²C: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
 - **Next:**
   - sensors, the knob, and the display in the room unit firmware;
   - actuator outputs and the hardware failsafe.
@@ -43,6 +43,8 @@ crates/
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       and its knob-and-screen state machine; the coordinator's poller for a room-unit port
+  sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
+                      BMP390, APDS-9960, found at start-up and run on one bus
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
                       redrawn only where they change, rolling figures and a gliding ring, sliding pages and
                       fading screens, the fade; Polish or English, the date and time formats, an accent colour
@@ -142,5 +144,7 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+One file is under a different licence: `crates/sensors/src/gas_index.rs` is ported from Sensirion's gas index algorithm and keeps its BSD-3-Clause notice.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

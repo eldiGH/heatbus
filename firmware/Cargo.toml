@@ -20,6 +20,7 @@ heatbus-protocol = { path = "../crates/protocol", features = ["defmt"] }
 heatbus-control = { path = "../crates/control", features = ["defmt"] }
 heatbus-node = { path = "../crates/node", features = ["defmt"] }
 heatbus-display = { path = "../crates/display", features = ["defmt"] }
+heatbus-sensors = { path = "../crates/sensors", features = ["defmt"] }
 heatbus-amoled-board = { path = "amoled-board" }
 
 cortex-m = { version = "0.7.7", features = ["inline-asm"] }

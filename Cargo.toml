@@ -8,6 +8,7 @@ members = [
     "crates/control",
     "crates/node",
     "crates/display",
+    "crates/sensors",
     "tools/regen",
     "tools/serial",
     "tools/node-sim",
@@ -29,6 +30,7 @@ heatbus-protocol = { path = "crates/protocol" }
 heatbus-control = { path = "crates/control" }
 heatbus-node = { path = "crates/node" }
 heatbus-display = { path = "crates/display" }
+heatbus-sensors = { path = "crates/sensors" }
 heatbus-serial = { path = "tools/serial" }
 heatbus-node-sim = { path = "tools/node-sim" }
 

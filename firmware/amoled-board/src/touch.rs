@@ -1,5 +1,5 @@
-//! The AMOLED's touch layer (§7.1, §9.5) on I²C1, a bus it shares with the
-//! board's IMU and RTC. Waveshare fits one of two controllers: an FT6146 on
+//! The AMOLED's touch layer (§7.1, §9.5) on the board's shared I²C1
+//! ([`crate::i2c`]). Waveshare fits one of two controllers: an FT6146 on
 //! board revision V2.0, a CST820B on V2.1 (since 02.12.2026). Both report
 //! the first touch point in registers 0x02–0x06 in the same layout, so one
 //! reader serves both; which one answers tells the board's revision.
@@ -12,11 +12,12 @@
 
 use defmt::{info, warn};
 use embassy_rp::gpio::{Input, Output};
-use embassy_rp::i2c::{Async, Error, I2c};
-use embassy_rp::peripherals::I2C1;
+use embassy_rp::i2c::Error;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
 use embassy_time::{Duration, Timer};
+
+use crate::i2c::Bus;
 
 /// Register of the touch count; the first point's coordinates follow.
 const REG_TOUCHES: u8 = 0x02;
@@ -64,19 +65,19 @@ pub struct Point {
     pub y: u16,
 }
 
-/// The bus's devices other than the touch controller, by address, for the
-/// scan's log.
+/// The board's other devices on the bus, by address, for the scan's log.
 const OTHERS: [(u8, &str); 3] = [(0x51, "RTC, PCF85063"), (0x6a, "IMU, QMI8658"), (0x6b, "IMU, QMI8658")];
 
 /// Resets the touch controller, logs every device on the bus, and returns
 /// the controller that answers. The CST820B stops answering when it sleeps,
 /// so the scan runs right after the reset.
-pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> Option<Controller> {
+pub async fn detect(bus: &Bus, reset: &mut Output<'_>) -> Option<Controller> {
     reset.set_low();
     Timer::after(RESET_PULSE).await;
     reset.set_high();
     Timer::after(START_UP).await;
 
+    let mut i2c = bus.lock().await;
     let mut found = None;
     // Addresses 0x00–0x07 and 0x78–0x7f are reserved.
     for address in 0x08..=0x77u8 {
@@ -87,7 +88,7 @@ pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> O
             info!("I2C1 0x{=u8:02x}: touch, {}", address, controller);
             found = Some(controller);
         } else {
-            let name = OTHERS.iter().find(|(a, _)| *a == address).map_or("unknown", |(_, name)| *name);
+            let name = OTHERS.iter().find(|(a, _)| *a == address).map_or("not on the board", |(_, name)| *name);
             info!("I2C1 0x{=u8:02x}: {=str}", address, name);
         }
     }
@@ -95,9 +96,9 @@ pub async fn detect(i2c: &mut I2c<'_, I2C1, Async>, reset: &mut Output<'_>) -> O
 }
 
 /// Reads the first touch point, if a finger is down.
-async fn read(i2c: &mut I2c<'_, I2C1, Async>, controller: Controller) -> Result<Option<Point>, Error> {
+async fn read(bus: &Bus, controller: Controller) -> Result<Option<Point>, Error> {
     let mut buf = [0u8; 5];
-    i2c.write_read_async(controller.address(), [REG_TOUCHES], &mut buf).await?;
+    bus.lock().await.write_read_async(controller.address(), [REG_TOUCHES], &mut buf).await?;
     let [status, xh, xl, yh, yl] = buf;
     // The low nibble counts the fingers down.
     let fingers = status & 0x0f;
@@ -113,7 +114,7 @@ async fn read(i2c: &mut I2c<'_, I2C1, Async>, controller: Controller) -> Result<
 /// once it lifts. While `out` is full the readings wait, so none is lost.
 #[embassy_executor::task]
 pub async fn task(
-    mut i2c: I2c<'static, I2C1, Async>,
+    bus: &'static Bus,
     mut int: Input<'static>,
     controller: Controller,
     out: Sender<'static, CriticalSectionRawMutex, Option<Point>, 8>,
@@ -125,7 +126,7 @@ pub async fn task(
         } else {
             int.wait_for_falling_edge().await;
         }
-        match read(&mut i2c, controller).await {
+        match read(bus, controller).await {
             Ok(Some(point)) => {
                 if !down {
                     info!("touch down at {}", point);

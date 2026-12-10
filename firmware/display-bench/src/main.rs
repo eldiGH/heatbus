@@ -18,7 +18,7 @@
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::i2c::{self, I2c};
+use embassy_rp::i2c as rp_i2c;
 use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::{bind_interrupts, dma, usb as rp_usb};
@@ -28,7 +28,7 @@ use embassy_time::{Duration, Instant, Timer};
 
 use heatbus_amoled_board::co5300::{Area, Co5300, HEIGHT, QspiPins, Rgb565, WIDTH};
 use heatbus_amoled_board::touch::{self, Point};
-use heatbus_amoled_board::{panic, usb};
+use heatbus_amoled_board::{i2c, panic, usb};
 
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
@@ -48,7 +48,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
     PIO2_IRQ_0 => pio::InterruptHandler<PIO2>;
-    I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+    I2C1_IRQ => rp_i2c::InterruptHandler<I2C1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
@@ -75,14 +75,9 @@ async fn main(spawner: Spawner) {
         warn!("restarted after a panic: the lines before this run's banner are the panicked run's");
     }
 
-    let mut i2c_config = i2c::Config::default();
-    i2c_config.frequency = 400_000;
-    // Waveshare's examples enable the internal pull-ups too.
-    i2c_config.sda_pullup = true;
-    i2c_config.scl_pullup = true;
-    let mut i2c = I2c::new_async(p.I2C1, p.PIN_7, p.PIN_6, Irqs, i2c_config);
+    let bus = i2c::bus(p.I2C1, p.PIN_7, p.PIN_6, Irqs);
     let mut touch_reset = Output::new(p.PIN_17, Level::High);
-    let controller = touch::detect(&mut i2c, &mut touch_reset).await;
+    let controller = touch::detect(bus, &mut touch_reset).await;
     if let Some(c) = controller {
         info!("touch controller {} (board {=str})", c, c.board());
     } else {
@@ -130,7 +125,7 @@ async fn main(spawner: Spawner) {
 
     if let Some(controller) = controller {
         let int = Input::new(p.PIN_20, Pull::Up);
-        spawner.spawn(touch::task(i2c, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
+        spawner.spawn(touch::task(bus, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
         info!("touch the panel: each touch leaves an amber dot");
     }
     loop {

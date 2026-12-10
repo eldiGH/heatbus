@@ -3,7 +3,9 @@
 //! share, so none of them keeps a copy.
 //!
 //! - [`co5300`]: the 466×466 AMOLED panel over quad-SPI, from PIO and DMA.
-//! - [`touch`]: the touch controller on I²C1, and which board revision it
+//! - [`i2c`]: the board's I²C1, shared by the touch controller and the
+//!   sensors wired to it.
+//! - [`touch`]: the touch controller on it, and which board revision it
 //!   tells.
 //! - [`usb`]: the board's only link to a PC, as it has no SWD: a serial port
 //!   carrying the defmt log out and a bench console's keys in, and
@@ -16,7 +18,7 @@
 //!
 //! | GPIO  | Function |
 //! |-------|----------|
-//! | 6, 7  | I²C1 SDA, SCL: touch, IMU (0x6b), RTC (0x51) |
+//! | 6, 7  | I²C1 SDA, SCL: touch, IMU (0x6b), RTC (0x51); out on J8 and J3 |
 //! | 10    | panel SCLK |
 //! | 11–14 | panel D0–D3 |
 //! | 15    | panel CS, low = selected |
@@ -24,6 +26,15 @@
 //! | 17    | touch reset, low = reset |
 //! | 19    | panel power, high = on |
 //! | 20    | touch interrupt, low = data |
+//!
+//! Where I²C1 comes out, for sensors (pin numbers as on the schematic; J8
+//! counts the other way round from STEMMA QT, so wire by signal name):
+//!
+//! | Connector | Pins |
+//! |-----------|------|
+//! | J8, 4 pins | 1 SCL, 2 SDA, 3 3V3, 4 GND |
+//! | J3, 2×7, 1.27 mm | 1 3V3, 3 SCL, 5 SDA, 7 GND, 13 3V3 |
+//! | J1, 2×7, 1.27 mm | 4 VBUS (5 V from USB), 6 GND |
 //!
 //! Contract: a firmware calls [`panic::restore`] first thing in `main`, then
 //! starts the USB tasks ([`usb::new`], [`usb::device_task`],
@@ -33,6 +44,7 @@
 #![no_std]
 
 pub mod co5300;
+pub mod i2c;
 pub mod log;
 pub mod panic;
 mod rom;
