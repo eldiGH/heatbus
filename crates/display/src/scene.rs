@@ -1,0 +1,428 @@
+//! A screen as a list of what it draws, so that a new picture can be drawn
+//! over the last one by redrawing only where the two differ.
+//!
+//! [`crate::screen`] builds a [`Scene`] for each view; [`Scene::changes`]
+//! compares it with the scene the panel shows, element by element, and
+//! returns the few rectangles where they differ. The platform clears each,
+//! draws the new scene clipped to it ([`Scene::render`]) and sends only
+//! those. That is exact: shapes keep the brighter of two pixels, so the
+//! order they are drawn in does not matter, and every element lights only
+//! pixels inside its bounds. A moving end of an arc changes only the
+//! stretch between its old and new angle, so a gliding ring redraws a
+//! sliver.
+//!
+//! An element can roll: one text giving way to another, the old one moving
+//! out of its line and the new one in, as on a counter's drum. Where the two
+//! have the same characters but for digits, only the digits roll, and the
+//! others slide to their new places.
+
+use crate::font::{self, Style};
+use crate::frame::{Frame, Ink, Rect};
+use crate::shape::{self, Point, SUB};
+use crate::text::Text;
+
+/// Room for the most elements a screen draws: ADJUST draws 10, a page of
+/// readings with its dots 12 (`every_screen_fits_its_scene`).
+pub(crate) const CAPACITY: usize = 16;
+
+/// A roll's progress at its end.
+pub(crate) const DONE: u16 = 1_000;
+
+/// One thing a screen draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Line {
+        a: Point,
+        b: Point,
+        width: i32,
+        ink: Ink,
+    },
+    Arc {
+        centre: Point,
+        radius: i32,
+        from: i32,
+        to: i32,
+        width: i32,
+        ink: Ink,
+    },
+    Disc {
+        centre: Point,
+        radius: i32,
+        ink: Ink,
+    },
+    Text {
+        text: Text,
+        centre: Point,
+        style: Style,
+    },
+    /// `from` rolling out and `to` in, both centred on `centre`; upwards
+    /// when `up`. `progress` runs to [`DONE`].
+    Roll {
+        from: Text,
+        from_style: Style,
+        to: Text,
+        to_style: Style,
+        centre: Point,
+        up: bool,
+        progress: u16,
+    },
+}
+
+/// What a screen draws, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scene {
+    items: [Option<Item>; CAPACITY],
+    len: usize,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scene {
+    /// Nothing: a dark screen.
+    pub const fn new() -> Scene {
+        Scene { items: [None; CAPACITY], len: 0 }
+    }
+
+    fn push(&mut self, item: Item) {
+        // CAPACITY holds every screen (`every_screen_fits_its_scene`).
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = Some(item);
+            self.len += 1;
+        }
+    }
+
+    /// How many elements it holds.
+    #[cfg(test)]
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        self.items[..self.len].iter().flatten()
+    }
+
+    pub(crate) fn line(&mut self, a: Point, b: Point, width: i32, ink: Ink) {
+        self.push(Item::Line { a, b, width, ink });
+    }
+
+    /// An arc from `from` to `to` degrees; nothing unless `to > from`.
+    pub(crate) fn arc(&mut self, centre: Point, radius: i32, from: i32, to: i32, width: i32, ink: Ink) {
+        if to > from {
+            self.push(Item::Arc { centre, radius, from, to, width, ink });
+        }
+    }
+
+    pub(crate) fn disc(&mut self, centre: Point, radius: i32, ink: Ink) {
+        self.push(Item::Disc { centre, radius, ink });
+    }
+
+    pub(crate) fn text(&mut self, text: &str, centre: Point, style: &Style) {
+        self.push(Item::Text { text: Text::of(text), centre, style: *style });
+    }
+
+    /// `from` rolling into `to`, `progress` of [`DONE`] of the way; just
+    /// `to` once done.
+    pub(crate) fn roll(&mut self, from: (Text, Style), to: (Text, Style), centre: Point, up: bool, progress: u16) {
+        if progress >= DONE || from == to {
+            self.push(Item::Text { text: to.0, centre, style: to.1 });
+        } else {
+            let ((from, from_style), (to, to_style)) = (from, to);
+            self.push(Item::Roll { from, from_style, to, to_style, centre, up, progress });
+        }
+    }
+
+    /// Draws every element, within the frame's clip.
+    pub fn render(&self, frame: &mut Frame) {
+        for item in self.items() {
+            item.render(frame);
+        }
+    }
+
+    /// Where the picture of `self` differs from that of `before`.
+    pub fn changes(&self, before: &Scene) -> Changes {
+        let mut changes = Changes::default();
+        if self.len != before.len {
+            self.items().chain(before.items()).filter_map(Item::bounds).for_each(|r| changes.add(r));
+        } else {
+            self.items()
+                .zip(before.items())
+                .filter(|(a, b)| a != b)
+                .filter_map(|(a, b)| a.changed_from(b))
+                .for_each(|r| changes.add(r));
+        }
+        changes
+    }
+}
+
+/// How many rectangles [`Changes`] keeps apart.
+const RECTS: usize = 4;
+
+/// Where two scenes differ: a few rectangles, so that a figure changing in
+/// the middle and the ring's end moving at the edge are redrawn apart, not
+/// as the one rectangle holding both. They may overlap where they were
+/// grown to even edges; redrawing an overlap twice gives the same picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    rects: [Option<Rect>; RECTS],
+}
+
+impl Changes {
+    /// Adds `r`, joined with every rectangle it meets; where all are taken,
+    /// with the one that grows least.
+    fn add(&mut self, mut r: Rect) {
+        loop {
+            let met = self.rects.iter_mut().find(|slot| slot.is_some_and(|s| s.intersect(r).is_some()));
+            match met.and_then(Option::take) {
+                Some(s) => r = r.union(s),
+                None => break,
+            }
+        }
+        if let Some(free) = self.rects.iter_mut().find(|slot| slot.is_none()) {
+            *free = Some(r);
+            return;
+        }
+        let area = |r: Rect| u32::from(r.width) * u32::from(r.height);
+        let nearest =
+            (0..RECTS).filter_map(|i| self.rects[i].map(|s| (i, s))).min_by_key(|&(_, s)| area(s.union(r)) - area(s));
+        if let Some((i, s)) = nearest {
+            // Joined, it may meet another: add it again, one slot freer.
+            self.rects[i] = None;
+            self.add(s.union(r));
+        }
+    }
+
+    /// The rectangles.
+    pub fn rects(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.rects.iter().flatten().copied()
+    }
+
+    /// Whether the scenes are the same.
+    pub fn is_empty(&self) -> bool {
+        self.rects.iter().all(Option::is_none)
+    }
+}
+
+impl Item {
+    fn render(&self, frame: &mut Frame) {
+        match *self {
+            Item::Line { a, b, width, ink } => shape::line(frame, a, b, width, ink),
+            Item::Arc { centre, radius, from, to, width, ink } => {
+                shape::arc(frame, centre, radius, from, to, width, ink)
+            }
+            Item::Disc { centre, radius, ink } => shape::disc(frame, centre, radius, ink),
+            Item::Text { text, centre, style } => font::draw_centred(frame, text.as_str(), centre, &style),
+            Item::Roll { .. } => self.render_roll(frame),
+        }
+    }
+
+    /// A roll: what moves drawn inside its band ([`Item::band`]), the
+    /// characters that stay where they are drawn as they stand.
+    fn render_roll(&self, frame: &mut Frame) {
+        let Item::Roll { from, from_style, to, to_style, centre, up, progress } = *self else {
+            return;
+        };
+        let Some(band) = self.band() else {
+            return;
+        };
+        let outer = frame.clip();
+        let inside = band.intersect(outer);
+        // Far enough to leave the band: its height.
+        let pitch = i32::from(band.height) * SUB;
+        let shift = pitch * i32::from(progress) / i32::from(DONE);
+        let (out, into) = if up { (-shift, pitch - shift) } else { (shift, shift - pitch) };
+        let (from_top, to_top) = (font::top(centre, &from_style), font::top(centre, &to_style));
+        let moving = |frame: &mut Frame, draw: &mut dyn FnMut(&mut Frame)| {
+            if let Some(clip) = inside {
+                frame.set_clip(clip);
+                draw(frame);
+                frame.set_clip(outer);
+            }
+        };
+        if !by_glyph(&from, &from_style, &to, &to_style) {
+            let moved = |c: Point, dy: i32| Point { x: c.x, y: c.y + dy };
+            moving(frame, &mut |f| {
+                font::draw_centred(f, from.as_str(), moved(centre, out), &from_style);
+                font::draw_centred(f, to.as_str(), moved(centre, into), &to_style);
+            });
+            return;
+        }
+        let p = i32::from(progress);
+        let lerp = |a: i32, b: i32| a + (b - a) * p / i32::from(DONE);
+        for ((a, x_from), (b, x_to)) in glyphs(&from, &to, centre, &to_style) {
+            if a == b && x_from == x_to {
+                font::draw_glyph(frame, b, Point { x: x_to, y: to_top }, &to_style);
+            } else if a == b {
+                moving(frame, &mut |f| font::draw_glyph(f, b, Point { x: lerp(x_from, x_to), y: to_top }, &to_style));
+            } else {
+                let x = lerp(x_from, x_to);
+                moving(frame, &mut |f| {
+                    font::draw_glyph(f, a, Point { x, y: from_top + out }, &from_style);
+                    font::draw_glyph(f, b, Point { x, y: to_top + into }, &to_style);
+                });
+            }
+        }
+    }
+
+    /// Where a roll moves anything: where the glyphs that change or slide
+    /// stand before and after, or where either text stands where the whole
+    /// text rolls. `None` for anything else.
+    fn band(&self) -> Option<Rect> {
+        let Item::Roll { from, from_style, to, to_style, centre, .. } = *self else {
+            return None;
+        };
+        if !by_glyph(&from, &from_style, &to, &to_style) {
+            return [font::bounds(from.as_str(), centre, &from_style), font::bounds(to.as_str(), centre, &to_style)]
+                .into_iter()
+                .flatten()
+                .reduce(Rect::union);
+        }
+        let top = font::top(centre, &to_style);
+        glyphs(&from, &to, centre, &to_style)
+            .filter(|((a, x_from), (b, x_to))| (a, x_from) != (b, x_to))
+            .flat_map(|((a, x_from), (b, x_to))| {
+                [
+                    font::glyph_bounds(a, Point { x: x_from, y: top }, &to_style),
+                    font::glyph_bounds(b, Point { x: x_to, y: top }, &to_style),
+                ]
+            })
+            .flatten()
+            .reduce(Rect::union)
+    }
+
+    /// The pixels the element may light.
+    fn bounds(&self) -> Option<Rect> {
+        match *self {
+            Item::Line { a, b, width, .. } => shape::line_bounds(a, b, width),
+            Item::Arc { centre, radius, from, to, width, .. } => shape::arc_bounds(centre, radius, from, to, width),
+            Item::Disc { centre, radius, .. } => shape::disc_bounds(centre, radius),
+            Item::Text { text, centre, style } => font::bounds(text.as_str(), centre, &style),
+            // Where either text stands: a roll draws what moves inside its
+            // band, which lies within them, and the rest where it stands.
+            Item::Roll { from, from_style, to, to_style, centre, .. } => {
+                [font::bounds(from.as_str(), centre, &from_style), font::bounds(to.as_str(), centre, &to_style)]
+                    .into_iter()
+                    .flatten()
+                    .reduce(Rect::union)
+            }
+        }
+    }
+
+    /// Where the picture changes when `before` becomes `self`: for an arc
+    /// whose end moved, only the stretch between the two ends; for a roll
+    /// that moved on, began or ended, only its band.
+    fn changed_from(&self, before: &Item) -> Option<Rect> {
+        match (*self, *before) {
+            (
+                Item::Arc { centre, radius, from, to, width, ink },
+                Item::Arc { centre: c, radius: r, from: f, to: t, width: w, ink: i },
+            ) if (centre, radius, from, width, ink) == (c, r, f, w, i) => {
+                shape::arc_bounds(centre, radius, to.min(t), to.max(t), width)
+            }
+            (roll @ Item::Roll { .. }, other) | (other, roll @ Item::Roll { .. }) if roll.same_roll(&other) => {
+                roll.band()
+            }
+            _ => [self.bounds(), before.bounds()].into_iter().flatten().reduce(Rect::union),
+        }
+    }
+
+    /// Whether `other` is this roll at another stage: further on, the text
+    /// it starts from, or the one it ends at.
+    fn same_roll(&self, other: &Item) -> bool {
+        let Item::Roll { from, from_style, to, to_style, centre, up, .. } = *self else {
+            return false;
+        };
+        match *other {
+            Item::Roll { from: f, from_style: fs, to: t, to_style: ts, centre: c, up: u, .. } => {
+                (from, from_style, to, to_style, centre, up) == (f, fs, t, ts, c, u)
+            }
+            Item::Text { text, centre: c, style } => {
+                c == centre && ((text, style) == (from, from_style) || (text, style) == (to, to_style))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `from` rolls into `to` glyph by glyph: in one style, and
+/// [`digits_roll_alone`].
+fn by_glyph(from: &Text, from_style: &Style, to: &Text, to_style: &Style) -> bool {
+    from_style == to_style && digits_roll_alone(from.as_str(), to.as_str())
+}
+
+/// The glyphs of `from` and `to` side by side, with where each starts
+/// across, both texts centred on `centre`.
+fn glyphs<'a>(
+    from: &'a Text,
+    to: &'a Text,
+    centre: Point,
+    style: &'a Style,
+) -> impl Iterator<Item = ((char, i32), (char, i32))> + 'a {
+    font::lefts(from.as_str(), centre.x, style).zip(font::lefts(to.as_str(), centre.x, style))
+}
+
+/// Whether `from` rolls into `to` digit by digit: the same number of
+/// characters, and where they differ both are digits.
+fn digits_roll_alone(from: &str, to: &str) -> bool {
+    from.chars().count() == to.chars().count()
+        && from.chars().zip(to.chars()).all(|(a, b)| a == b || (a.is_ascii_digit() && b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STYLE: Style = Style { height: 100, weight: 7, ink: Ink::AMBER };
+    const CENTRE: Point = Point { x: 233 * SUB, y: 233 * SUB };
+
+    #[test]
+    fn only_digits_roll_alone() {
+        assert!(digits_roll_alone("21,5°", "22,0°"));
+        assert!(digits_roll_alone("2h", "3h"));
+        assert!(!digits_roll_alone("9,5°", "10,0°"), "a new digit: the whole text rolls");
+        assert!(!digits_roll_alone("1h30", "2h"));
+        assert!(!digits_roll_alone("30 min", "1h"));
+    }
+
+    #[test]
+    fn a_finished_roll_is_plain_text() {
+        let mut a = Scene::new();
+        a.roll((Text::of("20,0°"), STYLE), (Text::of("20,5°"), STYLE), CENTRE, true, DONE);
+        let mut b = Scene::new();
+        b.text("20,5°", CENTRE, &STYLE);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_moved_arc_end_changes_only_the_stretch_between() {
+        let arc = |to| {
+            let mut s = Scene::new();
+            s.arc(CENTRE, 213 * SUB, 135, to, 8 * SUB, Ink::AMBER);
+            s
+        };
+        let changes = arc(200).changes(&arc(205));
+        let r = changes.rects().next().unwrap();
+        let whole = shape::arc_bounds(CENTRE, 213 * SUB, 135, 205, 8 * SUB).unwrap();
+        assert!(u32::from(r.width) * u32::from(r.height) * 10 < u32::from(whole.width) * u32::from(whole.height));
+        assert!(arc(200).changes(&arc(200)).is_empty());
+    }
+
+    #[test]
+    fn changes_stay_apart_until_they_meet() {
+        let mut c = Changes::default();
+        let r = |x, y| Rect { x, y, width: 10, height: 10 };
+        c.add(r(0, 0));
+        c.add(r(100, 0));
+        assert_eq!(c.rects().count(), 2);
+        c.add(r(5, 5));
+        assert_eq!(c.rects().collect::<Vec<_>>(), [Rect { x: 0, y: 0, width: 15, height: 15 }, r(100, 0)]);
+        for x in [200, 300, 400] {
+            c.add(r(x, 0));
+        }
+        assert_eq!(c.rects().count(), RECTS, "the fifth joins its nearest");
+        assert!(c.rects().any(|s| s == Rect { x: 300, y: 0, width: 110, height: 10 }));
+    }
+}

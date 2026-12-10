@@ -4,7 +4,8 @@ The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touc
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
-- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), of which only the rectangle that changed goes to the panel, with the clock at the top;
+- the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel;
+- motion (`heatbus_display::motion`): within a screen, a changed figure rolls, its new value coming in from below as it rises and from above as it falls, only the changed digits where the rest stays; the ring's moving end (ADJUST's fill, home's dot, a hold's length, a reading's dot) glides. Rolls take 180 ms and glides 220 ms, easing out; a new screen or page appears at once;
 - the fade (`heatbus_display::fade`): the panel lights up over 0.2 s as the screen wakes, and dims over 0.5 s before it goes dark.
 
 What stands in for what the board lacks:
@@ -48,12 +49,12 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_be
 
 For a repeatable run, give the keys with their times instead: `ui_console.py PORT --seconds 12 1:p 2:++ 4:p`.
 
-The log names each input, each change of screen and setpoint, and each frame's times:
+The log names each input and each change of screen and setpoint, and sums up each run of frames: a change, or a motion until it settles. It gives the pixels sent by all of them, the longest drawing of one frame, and the longest frame with its sending:
 
 ```text
 INFO  key: Input(Rotate(1))
 INFO  screen Adjust { candidate: DeciCelsius(205), limit: None }
-INFO  frame: drawn in 26887 us, 436x376 sent in 9982 us
+INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 ```
 
 ## Checks
@@ -73,6 +74,7 @@ INFO  frame: drawn in 26887 us, 436x376 sent in 9982 us
 | 11 | Hold a finger still for 2 s, or `l` | A running hold ends; the setpoint goes back to the baseline. |
 | 12 | Watch the clock; type `@2359` | It turns over with the PC's minute; `@2359` sets 23:59, and a minute later it shows 00:00. |
 | 13 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |
+| 14 | Turn slowly in ADJUST, then quickly; `]` on home; turn in DURATION | Each detent rolls the changed digits up (warmer) or down (cooler), and the fill glides after; a quick turn keeps up without jumps in the ring. The room's figure rolls when it changes; the hold's length rolls, into KONIEC and ∞ as a whole. No tearing, nothing left behind. |
 
 ## Results
 
@@ -90,3 +92,5 @@ DURATION after every confirm, the clock and when a hold ends, 2026-12-10, from t
 The owner's first touches, the same day: taps, swipes both ways and the drag round the edge through DURATION work. Two of eight swipes became ring turns: they began near the side edge, and a drag that starts more than `RING_FROM_PX` (150 px) from the centre counts as the ring.
 
 The hold button, the previewing first detent, half-hour steps and Polish, 2026-12-10, from the console: checks 2, 4, 5, 7–9 behave as expected in the log. The first detent opens ADJUST at 20,0° unchanged; two more and a tap keep 21,0° for good; CZASOWO opens DURATION at 2h, twelve detents reach 8h, and a tap holds 18,0° for 480 min; TIMER turns it to 7h30; after `h` a tap holds for 2 h; and a DURATION turned to 3h30 and left alone holds for 3h30. ADJUST now takes 33–37 ms to draw, the button's outline about 8 ms of it; the other screens 22–30 ms, and sending 10–11 ms.
+
+Rolling figures, the gliding ring, and drawing only what changed, 2026-12-10, from the console (check 14 by eye still to do): a detent that changes the last digit (20,0 → 20,5) takes 13 frames of at most 6 ms to draw and 8 ms with sending, an 88 × 136 px column and a 14 px sliver of ring each; one where a narrow 1 comes or goes, so that every glyph slides (20,5 → 21,0), 12 frames of at most 14 and 18 ms. Six detents in one burst roll once. A whole new screen takes 24–39 ms to draw and 35–51 ms with sending, as before. The screens at rest are pixel for pixel those of the previous build (`heatbus-screens`).

@@ -8,7 +8,11 @@
 //!   changed since the panel last saw it.
 //! - [`shape`]: anti-aliased lines, arcs and discs.
 //! - [`font`]: a geometric stroke font.
-//! - [`screen`]: the layouts.
+//! - [`screen`]: the layouts, as [`scene`]s.
+//! - [`scene`]: a screen as a list of what it draws, and where two such
+//!   lists differ, so only that part is drawn again.
+//! - [`motion`]: what moves when a value changes: digits roll and the ring
+//!   glides.
 //! - [`fade`]: the panel's brightness fading in on waking and out before
 //!   dark.
 //! - [`words`]: the words on the glass, in Polish.
@@ -17,6 +21,9 @@
 pub mod fade;
 pub mod font;
 pub mod frame;
+pub mod motion;
+pub mod scene;
 pub mod screen;
 pub mod shape;
+mod text;
 pub mod words;

@@ -1,0 +1,352 @@
+//! What moves when a value on the screen changes (§7.1, a proposal): the
+//! large figure rolls, the new value coming in from below as it rises and
+//! from above as it falls, only its changed digits where the rest stays;
+//! the ring's moving end (ADJUST's fill, home's dot, a hold's length, a
+//! reading's dot) glides to its new place. Both ease out: fast at first,
+//! settling gently.
+//!
+//! Only a change within one screen moves; a new screen or page appears at
+//! once. A change that comes while a glide runs carries it on from where
+//! it is; one that comes while a roll runs starts a new roll from the value
+//! the last one was bringing in.
+//!
+//! The caller's contract: call [`Motion::aim`] with each view the screen
+//! is to show, then draw [`crate::screen::scene`] with [`Motion::pose`] at
+//! the same time, and keep drawing frames while [`Motion::busy`] says so.
+//! Time is the caller's monotonic clock, in ms.
+
+use crate::font::Style;
+use crate::scene::DONE;
+use crate::screen::{Moving, View, moving};
+use crate::text::Text;
+
+/// How long a figure rolls, ms.
+pub const ROLL_MS: u64 = 180;
+/// How long the ring glides, ms.
+pub const GLIDE_MS: u64 = 220;
+
+/// Where what moves stands at one moment: what [`crate::screen::scene`]
+/// draws in place of the screen at rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pose {
+    /// The ring's moving end, degrees; `None` where it is at rest.
+    pub(crate) ring: Option<i32>,
+    /// A figure rolling in; `None` where it is at rest.
+    pub(crate) roll: Option<RollPose>,
+}
+
+impl Pose {
+    /// Everything at rest.
+    pub const STILL: Pose = Pose { ring: None, roll: None };
+}
+
+/// A figure part of the way through rolling in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RollPose {
+    pub from: Text,
+    pub from_style: Style,
+    /// The figure rolling in; the roll applies only while the screen's
+    /// figure is this.
+    pub to: Text,
+    /// Rolling upwards: the new value is the larger.
+    pub up: bool,
+    /// Of [`DONE`].
+    pub progress: u16,
+}
+
+/// The ring's end on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Glide {
+    from: i32,
+    to: i32,
+    start_ms: u64,
+}
+
+/// A figure on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Roll {
+    from: Text,
+    from_style: Style,
+    to: Text,
+    up: bool,
+    start_ms: u64,
+}
+
+/// What moves on the screen, and how far it has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Motion {
+    /// What moves on the last view aimed at, at rest.
+    target: Moving,
+    glide: Option<Glide>,
+    roll: Option<Roll>,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Motion {
+    /// Nothing on the screen, nothing moving.
+    pub const fn new() -> Motion {
+        Motion { target: Moving { figure: None, ring: None }, glide: None, roll: None }
+    }
+
+    /// The screen is to show `view` from `now_ms`: what changed within the
+    /// same screen starts moving.
+    pub fn aim(&mut self, view: &View, now_ms: u64) {
+        let next = moving(view);
+        if next == self.target {
+            return;
+        }
+        let (Some(was), Some(is)) = (self.target.figure, next.figure) else {
+            return self.jump(next);
+        };
+        if was.kind != is.kind {
+            return self.jump(next);
+        }
+        if next.ring != self.target.ring {
+            let from = self.ring_at(now_ms).or(self.target.ring);
+            self.glide = match (from, next.ring) {
+                (Some(from), Some(to)) => Some(Glide { from, to, start_ms: now_ms }),
+                _ => None,
+            };
+        }
+        if was.text != is.text {
+            let up = is.order > was.order;
+            self.roll = Some(Roll { from: was.text, from_style: was.style, to: is.text, up, start_ms: now_ms });
+        }
+        self.target = next;
+    }
+
+    /// A new screen: it shows at once.
+    fn jump(&mut self, next: Moving) {
+        *self = Motion { target: next, glide: None, roll: None };
+    }
+
+    /// Where what moves stands at `now_ms`.
+    pub fn pose(&self, now_ms: u64) -> Pose {
+        let roll = self.roll.and_then(|r| {
+            let progress = eased(now_ms, r.start_ms, ROLL_MS);
+            (progress < DONE).then_some(RollPose {
+                from: r.from,
+                from_style: r.from_style,
+                to: r.to,
+                up: r.up,
+                progress,
+            })
+        });
+        Pose { ring: self.ring_at(now_ms), roll }
+    }
+
+    /// Whether anything still moves at `now_ms`: draw another frame.
+    pub fn busy(&self, now_ms: u64) -> bool {
+        let running = |start_ms: u64, length_ms: u64| now_ms < start_ms + length_ms;
+        self.glide.is_some_and(|g| running(g.start_ms, GLIDE_MS))
+            || self.roll.is_some_and(|r| running(r.start_ms, ROLL_MS))
+    }
+
+    /// The gliding ring's end at `now_ms`; `None` without a glide.
+    fn ring_at(&self, now_ms: u64) -> Option<i32> {
+        self.glide.map(|g| {
+            let p = i32::from(eased(now_ms, g.start_ms, GLIDE_MS));
+            g.from + (g.to - g.from) * p / i32::from(DONE)
+        })
+    }
+}
+
+/// How far a motion that started at `start_ms` and lasts `length_ms` has
+/// got at `now_ms`, of [`DONE`], easing out (a cubic).
+fn eased(now_ms: u64, start_ms: u64, length_ms: u64) -> u16 {
+    let done = u64::from(DONE);
+    let t = (now_ms.saturating_sub(start_ms) * done / length_ms).min(done);
+    let left = done - t;
+    (done - left * left * left / (done * done)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::Frame;
+    use crate::scene::Scene;
+    use crate::screen::scene;
+    use heatbus_control::setpoint::Limit;
+    use heatbus_node::room_unit::interaction::{Page, Screen, Span};
+    use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+
+    fn view(screen: Screen) -> View {
+        View {
+            screen,
+            temp_air: Some(CentiCelsius(2_140)),
+            setpoint: DeciCelsius(210),
+            baseline: DeciCelsius(210),
+            hold_remaining_min: 0,
+            hold_end_min: None,
+            clock_min: Some(21 * 60 + 47),
+            default_hold_min: 0,
+            min: DeciCelsius(50),
+            max: DeciCelsius(300),
+            sensors: 0x0F0F,
+            humidity: Some(4_500),
+            co2: Some(800),
+            voc: Some(100),
+            nox: Some(1),
+            pressure: Some(101_300),
+        }
+    }
+
+    fn adjusting(tenths: i16) -> View {
+        view(Screen::Adjust { candidate: DeciCelsius(tenths), limit: None })
+    }
+
+    #[test]
+    fn easing_starts_fast_and_settles() {
+        assert_eq!(eased(100, 100, 200), 0);
+        assert_eq!(eased(300, 100, 200), DONE);
+        assert_eq!(eased(900, 100, 200), DONE, "and stays done");
+        let half = eased(200, 100, 200);
+        assert!(half > 800, "most of the way at half time: {half}");
+        let mut last = 0;
+        for t in 100..=300 {
+            let e = eased(t, 100, 200);
+            assert!(e >= last);
+            last = e;
+        }
+    }
+
+    #[test]
+    fn a_turn_rolls_the_figure_and_glides_the_ring() {
+        let mut m = Motion::new();
+        m.aim(&adjusting(210), 0);
+        assert!(!m.busy(0), "a new screen shows at once");
+        m.aim(&adjusting(215), 1_000);
+        assert!(m.busy(1_000));
+        let pose = m.pose(1_000);
+        let roll = pose.roll.unwrap();
+        assert_eq!((roll.from.as_str(), roll.to.as_str(), roll.up, roll.progress), ("21,0°", "21,5°", true, 0));
+        let start = moving(&adjusting(210)).ring.unwrap();
+        assert_eq!(pose.ring, Some(start), "the ring starts where it was");
+        let end = moving(&adjusting(215)).ring.unwrap();
+        assert!(end > start);
+        assert_eq!(m.pose(1_000 + GLIDE_MS), Pose { ring: Some(end), roll: None }, "and settles");
+        assert!(!m.busy(1_000 + GLIDE_MS));
+    }
+
+    #[test]
+    fn a_fall_rolls_down() {
+        let mut m = Motion::new();
+        m.aim(&adjusting(210), 0);
+        m.aim(&adjusting(205), 10);
+        assert!(!m.pose(10).roll.unwrap().up);
+    }
+
+    #[test]
+    fn a_new_turn_carries_the_glide_on_from_where_it_is() {
+        let mut m = Motion::new();
+        m.aim(&adjusting(200), 0);
+        m.aim(&adjusting(210), 100);
+        let midway = m.pose(150).ring.unwrap();
+        m.aim(&adjusting(220), 150);
+        assert_eq!(m.pose(150).ring, Some(midway), "no jump");
+        assert_eq!(m.pose(150).roll.unwrap().from.as_str(), "21,0°", "rolls on from the value it was bringing in");
+    }
+
+    #[test]
+    fn a_new_screen_does_not_move() {
+        let mut m = Motion::new();
+        m.aim(&view(Screen::Display { page: Page::Home }), 0);
+        m.aim(&adjusting(215), 10);
+        assert!(!m.busy(10));
+        assert_eq!(m.pose(10), Pose::STILL);
+        m.aim(&view(Screen::Display { page: Page::Co2 }), 20);
+        m.aim(&view(Screen::Display { page: Page::Pressure }), 30);
+        assert!(!m.busy(30), "nor a new page");
+    }
+
+    #[test]
+    fn a_reading_that_changes_rolls_on_its_page() {
+        let mut m = Motion::new();
+        let mut v = view(Screen::Display { page: Page::Co2 });
+        m.aim(&v, 0);
+        v.co2 = Some(812);
+        m.aim(&v, 5);
+        assert!(m.busy(5));
+        assert_eq!(m.pose(5).roll.unwrap().to.as_str(), "812");
+    }
+
+    /// A detent that changes only the last digit redraws that digit's
+    /// column and a sliver of the ring, each frame of the way.
+    #[test]
+    fn a_detent_redraws_little() {
+        let mut m = Motion::new();
+        m.aim(&adjusting(210), 0);
+        m.aim(&adjusting(215), 1_000);
+        let mut shown = scene(&adjusting(210), &Pose::STILL);
+        for t in (1_000..1_000 + GLIDE_MS + 16).step_by(16) {
+            let next = scene(&adjusting(215), &m.pose(t));
+            for r in next.changes(&shown).rects() {
+                assert!(r.width <= 100 && r.height <= 140, "{t} ms: {r:?}");
+            }
+            shown = next;
+        }
+    }
+
+    /// Drawing each frame over the last, only where they differ, gives the
+    /// picture drawing it whole would: the redraw regions are exact. The
+    /// views change every 100 ms, so most come while something still moves.
+    #[test]
+    fn partial_redraws_match_whole_ones() {
+        let home =
+            |room: i16| View { temp_air: Some(CentiCelsius(room)), ..view(Screen::Display { page: Page::Home }) };
+        let duration = |span| view(Screen::Duration { value: DeciCelsius(180), span });
+        let mut co2 = view(Screen::Display { page: Page::Co2 });
+        let views = [
+            home(2_140),
+            home(2_151),
+            home(1_996),
+            adjusting(210),
+            adjusting(215),
+            adjusting(220),
+            adjusting(225),
+            adjusting(95),
+            view(Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) }),
+            duration(Span::For(7_200)),
+            duration(Span::For(9_000)),
+            duration(Span::For(1_800)),
+            duration(Span::End),
+            duration(Span::Always),
+            co2,
+            {
+                co2.co2 = Some(1_012);
+                co2
+            },
+            {
+                co2.co2 = None;
+                co2
+            },
+            view(Screen::Off),
+        ];
+        let mut frame = Frame::new();
+        let mut shown = Scene::new();
+        let mut m = Motion::new();
+        for (i, v) in views.iter().enumerate() {
+            let start = 100 * i as u64;
+            m.aim(v, start);
+            for t in (start..start + 100).step_by(16) {
+                let next = scene(v, &m.pose(t));
+                for region in next.changes(&shown).rects() {
+                    let r = frame.clear_rect(region);
+                    frame.set_clip(r);
+                    next.render(&mut frame);
+                    frame.reset_clip();
+                }
+                shown = next;
+                let mut whole = Frame::new();
+                next.render(&mut whole);
+                assert!(frame.same_pixels(&whole), "view {i} at {t} ms");
+            }
+        }
+        assert!(frame.same_pixels(&Frame::new()), "dark again");
+    }
+}

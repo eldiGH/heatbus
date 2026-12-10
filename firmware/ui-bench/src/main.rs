@@ -13,10 +13,13 @@
 //! writes the policy and the clock through the model instead, and what the
 //! model would store is logged.
 //!
-//! Each change of what the screen shows is drawn into a 4-bit frame, and only
-//! the rectangle that changed goes to the panel. The log gives both times.
-//! The panel fades in as the screen wakes and out before it goes dark
-//! (`heatbus_display::fade`).
+//! Each screen is a list of what it draws (`heatbus_display::scene`). A
+//! change is drawn into a 4-bit frame only where the new list differs from
+//! the one on the panel, and only those rectangles go to the panel. Within a
+//! screen, a changed figure rolls and the ring glides
+//! (`heatbus_display::motion`): frames follow each other while anything
+//! moves, and the log sums each run of them up. The panel fades in as the
+//! screen wakes and out before it goes dark (`heatbus_display::fade`).
 
 #![no_std]
 #![no_main]
@@ -41,6 +44,8 @@ use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{panic, usb};
 use heatbus_display::fade::{Aim, Fade};
 use heatbus_display::frame::Frame;
+use heatbus_display::motion::Motion;
+use heatbus_display::scene::Scene;
 use heatbus_display::screen::{self, View};
 use heatbus_node::room_unit::gesture::{self, Gestures};
 use heatbus_node::room_unit::interaction::{Interaction, Screen};
@@ -83,6 +88,9 @@ const CONFIG: Config = Config {
 const BRIGHTNESS: u8 = 0xa0;
 /// The model's clock: holds count down in seconds.
 const SECOND: Duration = Duration::from_secs(1);
+/// The shortest time between two frames while something moves: about the
+/// panel's 60 Hz.
+const FRAME: Duration = Duration::from_millis(16);
 /// The simulated room at start, in 0.01 °C.
 const ROOM_START: i16 = 2_100;
 /// The simulated CO₂ at start, in ppm.
@@ -104,7 +112,7 @@ static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::ne
 /// Keys, from the console task.
 static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
 /// The frame the screens are drawn into (106 KiB), kept off the stack.
-static FRAME: ConstStaticCell<Frame> = ConstStaticCell::new(Frame::new());
+static PICTURE: ConstStaticCell<Frame> = ConstStaticCell::new(Frame::new());
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -156,21 +164,27 @@ async fn main(spawner: Spawner) {
     panel.display_on().await;
 
     let mut bench = Bench::new();
-    let frame = FRAME.take();
+    let frame = PICTURE.take();
     let mut fade = Fade::new(BRIGHTNESS);
+    let mut motion = Motion::new();
     let mut shown = bench.view();
-    show(&mut panel, frame, &shown).await;
+    // The panel is black: the first pass of the loop draws the screen.
+    let mut on_panel = Scene::new();
+    let mut frames = Frames::default();
     info!(
         "ready: drag round the edge to turn, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < [ ] {{ }} h k @HHMM into this port"
     );
 
     let mut next_second = Instant::now() + SECOND;
+    let mut last_frame = Instant::now();
     loop {
+        let moving = motion.busy(Instant::now().as_millis()).then_some(last_frame + FRAME);
         let wake = [bench.ui.deadline_ms(), fade.next_ms()]
             .into_iter()
             .flatten()
             .map(Instant::from_millis)
+            .chain(moving)
             .fold(next_second, Instant::min);
         let event = select3(TOUCHES.receive(), KEYS.receive(), Timer::at(wake)).await;
         let now = Instant::now();
@@ -204,15 +218,24 @@ async fn main(spawner: Spawner) {
         if dark {
             fade.aim(Aim::Dark, now.as_millis());
         }
-        if view != shown && (!dark || fade.is_dark()) {
+        if !dark || fade.is_dark() {
             if view.screen != shown.screen {
                 info!("screen {}", view.screen);
             }
             if view.setpoint != shown.setpoint || view.hold_remaining_min > shown.hold_remaining_min {
                 info!("setpoint {} (0.1 °C), hold {=u16} min", view.setpoint.0, view.hold_remaining_min);
             }
-            show(&mut panel, frame, &view).await;
             shown = view;
+            let at = Instant::now();
+            motion.aim(&view, at.as_millis());
+            let scene = screen::scene(&view, &motion.pose(at.as_millis()));
+            if scene != on_panel {
+                last_frame = at;
+                on_panel = redraw(&mut panel, frame, scene, &on_panel, &mut frames).await;
+            }
+            if !motion.busy(Instant::now().as_millis()) {
+                frames.log();
+            }
         }
         if !dark {
             fade.aim(Aim::Lit, Instant::now().as_millis());
@@ -309,26 +332,61 @@ impl Bench {
     }
 }
 
-/// Draws `view` and sends what changed to the panel; logs how long each took.
-async fn show(panel: &mut Co5300<'_, PIO2, 0>, frame: &mut Frame, view: &View) {
+/// Draws `scene` over `on_panel` where the two differ, sends those
+/// rectangles to the panel, and returns what the panel now shows.
+async fn redraw(
+    panel: &mut Co5300<'_, PIO2, 0>,
+    frame: &mut Frame,
+    scene: Scene,
+    on_panel: &Scene,
+    frames: &mut Frames,
+) -> Scene {
     let start = Instant::now();
-    frame.clear();
-    screen::draw(frame, view);
-    let drawn = Instant::now();
-    let Some(dirty) = frame.take_dirty() else {
-        return;
-    };
-    let r = dirty.to_even();
-    let Some(area) = Area::new(r.x, r.y, r.width, r.height) else {
-        warn!("dirty rectangle {} is not a panel area", r);
-        return;
-    };
-    panel.draw(area, |y, row| frame.row_rgb565(r.y + y, r.x, row)).await;
-    info!(
-        "frame: drawn in {=u64} us, {=u16}x{=u16} sent in {=u64} us",
-        (drawn - start).as_micros(),
-        r.width,
-        r.height,
-        drawn.elapsed().as_micros()
-    );
+    let changes = scene.changes(on_panel);
+    let mut drawn_us = 0;
+    for region in changes.rects() {
+        let begun = Instant::now();
+        let r = frame.clear_rect(region);
+        frame.set_clip(r);
+        scene.render(frame);
+        frame.reset_clip();
+        drawn_us += begun.elapsed().as_micros();
+        let Some(area) = Area::new(r.x, r.y, r.width, r.height) else {
+            warn!("rectangle {} is not a panel area", r);
+            continue;
+        };
+        panel.draw(area, |y, row| frame.row_rgb565(r.y + y, r.x, row)).await;
+        frames.pixels += u32::from(r.width) * u32::from(r.height);
+    }
+    let total_us = start.elapsed().as_micros();
+    frames.count += 1;
+    frames.drawn_us_max = frames.drawn_us_max.max(drawn_us);
+    frames.total_us_max = frames.total_us_max.max(total_us);
+    scene
+}
+
+/// A run of frames, summed up in one log line: a change, or a motion's
+/// frames until it settles.
+#[derive(Default)]
+struct Frames {
+    count: u32,
+    /// Pixels sent, all frames together.
+    pixels: u32,
+    /// The longest drawing of one frame, and the longest frame with its
+    /// sending, µs.
+    drawn_us_max: u64,
+    total_us_max: u64,
+}
+
+impl Frames {
+    /// Logs the run, if any, and starts the next.
+    fn log(&mut self) {
+        if self.count > 0 {
+            info!(
+                "frames: {=u32}, {=u32} px sent, longest drawn in {=u64} us, with sending {=u64} us",
+                self.count, self.pixels, self.drawn_us_max, self.total_us_max
+            );
+        }
+        *self = Frames::default();
+    }
 }

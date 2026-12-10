@@ -13,7 +13,7 @@
 //! the stroke's width around them, so it reaches half a stroke outside the
 //! grid on every side.
 
-use crate::frame::{Frame, Ink};
+use crate::frame::{Frame, Ink, Rect, SIZE};
 use crate::shape::{self, Point, SUB};
 
 /// Grid units to a glyph's height.
@@ -191,36 +191,84 @@ pub fn width(text: &str, style: &Style) -> i32 {
 /// Draws `text` centred on `centre`: the middle of its ink across, and the
 /// middle of the grid down. Characters the font lacks are skipped.
 pub fn draw_centred(frame: &mut Frame, text: &str, centre: Point, style: &Style) {
-    let left = centre.x - width(text, style) / 2 + style.scale(style.weight) / 2;
-    let top = centre.y - style.scale(EM) / 2;
-    let stroke = style.scale(style.weight);
-    let at =
-        |x: i32, ux: i16, uy: i16| Point { x: x + style.scale(i32::from(ux)), y: top + style.scale(i32::from(uy)) };
-    let mut x = left;
-    for g in text.chars().filter_map(glyph) {
-        for &s in g.strokes {
-            match s {
-                Line(x0, y0, x1, y1) => shape::line(frame, at(x, x0, y0), at(x, x1, y1), stroke, style.ink),
-                Arc(cx, cy, r, from, to) => shape::arc(
-                    frame,
-                    at(x, cx, cy),
-                    style.scale(i32::from(r)),
-                    i32::from(from),
-                    i32::from(to),
-                    stroke,
-                    style.ink,
-                ),
-                Dot(cx, cy) => shape::disc(frame, at(x, cx, cy), stroke * 2 / 3, style.ink),
-            }
-        }
-        x += style.scale(i32::from(g.width) + style.gap());
+    let top = top(centre, style);
+    for (c, left) in lefts(text, centre.x, style) {
+        draw_glyph(frame, c, Point { x: left, y: top }, style);
     }
+}
+
+/// The top of the grid for text centred on `centre`, in subpixels.
+pub(crate) fn top(centre: Point, style: &Style) -> i32 {
+    centre.y - style.scale(EM) / 2
+}
+
+/// Each character of `text` the font has, with where its grid starts
+/// across, for the text centred on `centre_x` subpixels.
+pub(crate) fn lefts<'a>(text: &'a str, centre_x: i32, style: &'a Style) -> impl Iterator<Item = (char, i32)> + 'a {
+    let mut x = centre_x - width(text, style) / 2 + style.scale(style.weight) / 2;
+    text.chars().filter_map(move |c| {
+        let g = glyph(c)?;
+        let left = x;
+        x += style.scale(i32::from(g.width) + style.gap());
+        Some((c, left))
+    })
+}
+
+/// Draws the glyph for `c` with its grid's top left corner at `at`.
+pub(crate) fn draw_glyph(frame: &mut Frame, c: char, at: Point, style: &Style) {
+    let Some(g) = glyph(c) else {
+        return;
+    };
+    let stroke = style.scale(style.weight);
+    let p = |ux: i16, uy: i16| Point { x: at.x + style.scale(i32::from(ux)), y: at.y + style.scale(i32::from(uy)) };
+    for &s in g.strokes {
+        match s {
+            Line(x0, y0, x1, y1) => shape::line(frame, p(x0, y0), p(x1, y1), stroke, style.ink),
+            Arc(cx, cy, r, from, to) => shape::arc(
+                frame,
+                p(cx, cy),
+                style.scale(i32::from(r)),
+                i32::from(from),
+                i32::from(to),
+                stroke,
+                style.ink,
+            ),
+            Dot(cx, cy) => shape::disc(frame, p(cx, cy), stroke * 2 / 3, style.ink),
+        }
+    }
+}
+
+/// The pixels `text` centred on `centre` may light; `None` for no ink.
+pub(crate) fn bounds(text: &str, centre: Point, style: &Style) -> Option<Rect> {
+    let top = top(centre, style);
+    lefts(text, centre.x, style)
+        .filter_map(|(c, left)| glyph_bounds(c, Point { x: left, y: top }, style))
+        .reduce(Rect::union)
+}
+
+/// The pixels the glyph for `c` may light, its grid's top left corner at
+/// `at`; `None` for no ink.
+pub(crate) fn glyph_bounds(c: char, at: Point, style: &Style) -> Option<Rect> {
+    let ink = glyph(c)?.strokes.iter().map(|&s| match s {
+        Line(x0, y0, x1, y1) => (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)),
+        Arc(cx, cy, r, _, _) => (cx - r, cy - r, cx + r, cy + r),
+        Dot(cx, cy) => (cx, cy, cx, cy),
+    });
+    let (x0, y0, x1, y1) = ink.reduce(|(a, b, c, d), (e, f, g, h)| (a.min(e), b.min(f), c.max(g), d.max(h)))?;
+    let x = |v: i16| at.x + style.scale(i32::from(v));
+    let y = |v: i16| at.y + style.scale(i32::from(v));
+    // A stroke reaches half its width past its spine and a dot two thirds;
+    // the edge pixel's anti-aliasing one subpixel more.
+    let reach = style.scale(style.weight) + SUB;
+    let px = |v: i32| v.div_euclid(SUB).clamp(0, i32::from(SIZE)) as u16;
+    let (left, top) = (px(x(x0) - reach), px(y(y0) - reach));
+    let (right, bottom) = ((px(x(x1) + reach) + 1).min(SIZE), (px(y(y1) + reach) + 1).min(SIZE));
+    (right > left && bottom > top).then(|| Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::SIZE;
 
     const STYLE: Style = Style { height: 100, weight: 8, ink: Ink::WHITE };
 
@@ -235,6 +283,27 @@ mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn the_bounds_hold_every_lit_pixel() {
+        let centre = Point { x: 233 * SUB, y: 233 * SUB };
+        for text in ["21,5°", "WILGOTNOŚĆ", "ppm", "30 min", "KONIEC", "∞", "1"] {
+            let mut f = Frame::new();
+            draw_centred(&mut f, text, centre, &STYLE);
+            let b = bounds(text, centre, &STYLE).unwrap();
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    if f.get(x, y) != 0 {
+                        assert!(
+                            (b.x..b.x + b.width).contains(&x) && (b.y..b.y + b.height).contains(&y),
+                            "{text}: ({x}, {y}) outside {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(bounds(" ", centre, &STYLE), None);
     }
 
     #[test]

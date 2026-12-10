@@ -5,9 +5,10 @@
 //! carry anti-aliasing; [`Frame::row_rgb565`] expands a row through the
 //! palette on its way to the panel.
 //!
-//! Contract: draw after [`Frame::clear`], then send [`Frame::take_dirty`]
-//! to the panel. It covers what this frame drew and what the last one did,
-//! so a value that moved leaves nothing behind.
+//! The frame does not track what changed: the screens' scenes do
+//! ([`crate::scene`]). To draw a change, clear the rectangles where the
+//! pictures differ ([`Frame::clear_rect`]), draw the new picture clipped to
+//! each ([`Frame::set_clip`]), and send them to the panel.
 
 /// The panel's side, in pixels.
 pub const SIZE: u16 = 466;
@@ -108,6 +109,18 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The whole panel.
+    pub const FULL: Rect = Rect { x: 0, y: 0, width: SIZE, height: SIZE };
+
+    /// The part of `self` inside `other`; `None` if they do not meet.
+    pub fn intersect(self, other: Rect) -> Option<Rect> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        (right > x && bottom > y).then(|| Rect { x, y, width: right - x, height: bottom - y })
+    }
+
     /// The smallest rectangle holding both.
     pub fn union(self, other: Rect) -> Rect {
         let x = self.x.min(other.x);
@@ -127,21 +140,16 @@ impl Rect {
     }
 }
 
-fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.union(b)),
-        (a, None) => a,
-        (None, b) => b,
-    }
-}
-
 /// The frame, two pixels to a byte, the left one in the high nibble.
+///
+/// Drawing can be confined to a rectangle ([`Frame::set_clip`]): to redraw
+/// part of a picture, clear that part ([`Frame::clear_rect`]), clip to it
+/// and draw everything again; what lies outside is not touched, and a shape
+/// outside it costs next to nothing.
 pub struct Frame {
     pixels: [u8; BYTES],
-    /// What this frame has drawn.
-    drawn: Option<Rect>,
-    /// What earlier frames drew and the panel has not been told is gone.
-    erased: Option<Rect>,
+    /// Where drawing lands; the whole panel unless set.
+    clip: Rect,
 }
 
 impl Default for Frame {
@@ -153,25 +161,44 @@ impl Default for Frame {
 impl Frame {
     /// All black.
     pub const fn new() -> Frame {
-        Frame { pixels: [0; BYTES], drawn: None, erased: None }
+        Frame { pixels: [0; BYTES], clip: Rect::FULL }
     }
 
-    /// Black again, to draw the next frame.
+    /// All black again.
     pub fn clear(&mut self) {
-        if let Some(r) = self.drawn.take() {
-            for y in r.y..r.y + r.height {
-                let row = usize::from(y) * ROW_BYTES;
-                self.pixels[row + usize::from(r.x / 2)..row + usize::from((r.x + r.width).div_ceil(2))].fill(0);
-            }
-            self.erased = union(self.erased, Some(r));
-        }
+        self.pixels.fill(0);
     }
 
-    /// The rectangle to send to the panel: what this frame drew, and what
-    /// earlier frames drew and no call has returned yet. `None` if both are
-    /// empty. Call it once per frame.
-    pub fn take_dirty(&mut self) -> Option<Rect> {
-        union(self.erased.take(), self.drawn)
+    /// `rect`, grown to even edges as the panel takes it ([`Rect::to_even`]),
+    /// black again; returns what was cleared. The rest of the picture stays.
+    pub fn clear_rect(&mut self, rect: Rect) -> Rect {
+        let r = rect.to_even().intersect(Rect::FULL).unwrap_or(Rect { x: 0, y: 0, width: 0, height: 0 });
+        // Even edges: whole bytes.
+        for y in r.y..r.y + r.height {
+            let row = usize::from(y) * ROW_BYTES;
+            self.pixels[row + usize::from(r.x / 2)..row + usize::from((r.x + r.width) / 2)].fill(0);
+        }
+        r
+    }
+
+    /// Confines drawing to `rect` until [`Frame::reset_clip`].
+    pub fn set_clip(&mut self, rect: Rect) {
+        self.clip = rect;
+    }
+
+    /// Where drawing lands now.
+    pub const fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    /// Drawing lands anywhere on the panel again.
+    pub fn reset_clip(&mut self) {
+        self.clip = Rect::FULL;
+    }
+
+    /// Whether both frames hold the same picture.
+    pub fn same_pixels(&self, other: &Frame) -> bool {
+        self.pixels == other.pixels
     }
 
     /// The palette value at (`x`, `y`).
@@ -186,34 +213,26 @@ impl Frame {
         let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
             return;
         };
-        if self.light(x, y, ink.shade(coverage)) {
-            self.mark(Rect { x, y, width: 1, height: 1 });
+        let c = self.clip;
+        if !(c.x..c.x + c.width).contains(&x) || !(c.y..c.y + c.height).contains(&y) {
+            return;
         }
+        self.light(x, y, ink.shade(coverage));
     }
 
     /// Lights (`x`, `y`) with palette `value` ([`Ink::shade`]) unless it
-    /// already shows a brighter one, and says whether it changed. Off the
-    /// panel, nothing happens. Unlike [`Frame::plot`] it does not record the
-    /// change: a shape lights many pixels, then marks their box once.
+    /// already shows a brighter one. Off the panel, nothing happens. Unlike
+    /// [`Frame::plot`] it ignores the clip: a shape clips its spans once.
     #[inline]
-    pub fn light(&mut self, x: u16, y: u16, value: u8) -> bool {
+    pub(crate) fn light(&mut self, x: u16, y: u16, value: u8) {
         if x >= SIZE || y >= SIZE {
-            return false;
+            return;
         }
         let value = value & 0x0f;
         let byte = &mut self.pixels[usize::from(y) * ROW_BYTES + usize::from(x / 2)];
         let shift = if x.is_multiple_of(2) { 4 } else { 0 };
-        if LIGHT[usize::from(value)] <= LIGHT[usize::from((*byte >> shift) & 0x0f)] {
-            return false;
-        }
-        *byte = (*byte & !(0x0f << shift)) | (value << shift);
-        true
-    }
-
-    /// Records that the pixels in `rect`, on the panel, may have changed.
-    pub fn mark(&mut self, rect: Rect) {
-        if rect.width > 0 && rect.height > 0 {
-            self.drawn = union(self.drawn, Some(rect));
+        if LIGHT[usize::from(value)] > LIGHT[usize::from((*byte >> shift) & 0x0f)] {
+            *byte = (*byte & !(0x0f << shift)) | (value << shift);
         }
     }
 
@@ -270,21 +289,24 @@ mod tests {
         let mut f = Frame::new();
         f.plot(-1, 0, Ink::WHITE, COVERED);
         f.plot(0, i32::from(SIZE), Ink::WHITE, COVERED);
-        assert_eq!(f.take_dirty(), None);
+        assert!(f.same_pixels(&Frame::new()));
     }
 
     #[test]
-    fn dirty_covers_the_old_drawing_and_the_new() {
+    fn a_clip_confines_drawing_and_a_partial_clear_keeps_the_rest() {
         let mut f = Frame::new();
-        f.plot(10, 20, Ink::WHITE, COVERED);
-        assert_eq!(f.take_dirty(), Some(Rect { x: 10, y: 20, width: 1, height: 1 }));
+        f.plot(10, 10, Ink::WHITE, COVERED);
+        f.plot(40, 10, Ink::WHITE, COVERED);
+        let r = f.clear_rect(Rect { x: 35, y: 5, width: 9, height: 9 });
+        assert_eq!(r, Rect { x: 34, y: 4, width: 10, height: 10 }, "grown to even edges");
+        assert_eq!((f.get(10, 10), f.get(40, 10)), (15, 0), "the rest stays");
+        f.set_clip(r);
+        f.plot(20, 10, Ink::WHITE, COVERED);
+        f.plot(41, 10, Ink::WHITE, COVERED);
+        f.reset_clip();
+        assert_eq!((f.get(20, 10), f.get(41, 10)), (0, 15), "only inside the clip");
         f.clear();
-        f.plot(30, 5, Ink::WHITE, COVERED);
-        assert_eq!(f.take_dirty(), Some(Rect { x: 10, y: 5, width: 21, height: 16 }));
-        assert_eq!(f.get(10, 20), 0, "cleared");
-        f.clear();
-        assert_eq!(f.take_dirty(), Some(Rect { x: 30, y: 5, width: 1, height: 1 }), "a blank frame erases");
-        assert_eq!(f.take_dirty(), None);
+        assert!(f.same_pixels(&Frame::new()));
     }
 
     #[test]

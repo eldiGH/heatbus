@@ -135,23 +135,42 @@ trait Shape {
     fn coverage(&self, x: u16, y: u16) -> u8;
 }
 
+/// Draws `shape` in `ink`, within the frame's clip.
 fn fill(frame: &mut Frame, shape: &impl Shape, ink: Ink) {
     let shades = ink.shades();
-    let (columns, rows) = shape.bounds();
-    frame.mark(Rect {
-        x: columns.start,
-        y: rows.start,
-        width: columns.end - columns.start,
-        height: rows.end - rows.start,
-    });
+    let Some(r) = rect(shape.bounds()).and_then(|r| r.intersect(frame.clip())) else {
+        return;
+    };
+    let (columns, rows) = (r.x..r.x + r.width, r.y..r.y + r.height);
     for y in rows {
-        for x in shape.spans(y).into_iter().flatten() {
+        for x in shape.spans(y).into_iter().flat_map(|s| clip(s, &columns)) {
             let c = shape.coverage(x, y);
             if c != 0 {
                 frame.light(x, y, shades[usize::from(c)]);
             }
         }
     }
+}
+
+/// Columns and rows as a rectangle; `None` if empty.
+fn rect((columns, rows): (Range<u16>, Range<u16>)) -> Option<Rect> {
+    let (width, height) = (columns.end.saturating_sub(columns.start), rows.end.saturating_sub(rows.start));
+    (width > 0 && height > 0).then_some(Rect { x: columns.start, y: rows.start, width, height })
+}
+
+/// The pixels [`line`] may light; `None` if it lights none.
+pub fn line_bounds(a: Point, b: Point, width: i32) -> Option<Rect> {
+    rect(Segment::new(a, b, width).bounds())
+}
+
+/// The pixels [`arc`] may light; `None` if it lights none.
+pub fn arc_bounds(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<Rect> {
+    if to > from { rect(Arc::new(centre, radius, from, to, width).bounds()) } else { None }
+}
+
+/// The pixels [`disc`] may light; `None` if it lights none.
+pub fn disc_bounds(centre: Point, radius: i32) -> Option<Rect> {
+    rect(Disc { centre: (i64::from(centre.x), i64::from(centre.y)), radius: i64::from(radius) }.bounds())
 }
 
 /// A line from `a` to `b`, `width` subpixels wide, with round ends.

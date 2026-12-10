@@ -21,9 +21,14 @@
 //!   home, when the hold would end and the value that returns then. The
 //!   ring is filled up to the length out of 12 h.
 //!
+//! - **IDLE:** nothing.
+//!
 //! The words are Polish, from [`crate::words`], and so is the decimal
 //! comma: "21,5°".
-//! - **IDLE:** nothing.
+//!
+//! Each screen is built as a [`Scene`], so only what changed is drawn
+//! again, and so what [`crate::motion`] moves can be drawn part of the way:
+//! [`scene`] takes the view and where the moving parts stand.
 //!
 //! White is what is measured; amber is what can be set, or has not been
 //! confirmed yet. A proposal: the design names the two colours (§7.1) but
@@ -40,7 +45,10 @@ use heatbus_registers::na;
 
 use crate::font::{self, Style};
 use crate::frame::{Frame, Ink, SIZE};
-use crate::shape::{self, Point, SUB};
+use crate::motion::Pose;
+use crate::scene::Scene;
+use crate::shape::{Point, SUB};
+use crate::text::Text;
 use crate::words;
 
 /// The panel's centre, in subpixels.
@@ -165,92 +173,161 @@ impl View {
 /// Minutes in a day, where the clock wraps round.
 const MINUTES_A_DAY: u32 = 24 * 60;
 
-/// Draws `view` into `frame`, which must be clear.
+/// Draws `view` at rest into `frame`, which must be clear.
 pub fn draw(frame: &mut Frame, view: &View) {
-    let mut text = Text::new();
-    if view.screen != Screen::Off
-        && let Some(now) = view.clock_min
-    {
+    scene(view, &Pose::STILL).render(frame);
+}
+
+/// What `view` draws, with what moves where `pose` has it ([`Motion`]).
+///
+/// [`Motion`]: crate::motion::Motion
+pub fn scene(view: &View, pose: &Pose) -> Scene {
+    let mut s = Scene::new();
+    if view.screen == Screen::Off {
+        return s;
+    }
+    let moving = moving(view);
+    let ring = pose.ring.or(moving.ring);
+    if let Some(now) = view.clock_min {
+        let mut text = Text::new();
         text.clock(now);
-        font::draw_centred(frame, text.as_str(), at_px(233, 66), &CLOCK);
-        text.clear();
+        s.text(text.as_str(), at_px(233, 66), &CLOCK);
     }
     match view.screen {
         Screen::Off => {}
+        Screen::Display { page: Page::Home } => home(&mut s, view, ring),
+        Screen::Display { page } => reading(&mut s, view, page, ring),
+        Screen::Adjust { limit, .. } => adjust(&mut s, view, limit, ring),
+        Screen::Duration { value, span } => hold(&mut s, value, span, ends_in(span, view), view, ring),
+        Screen::Timer { span: None } => hold(&mut s, view.setpoint, timer_left(view), view.hold_end_min, view, ring),
+        Screen::Timer { span: Some(span) } => hold(&mut s, view.setpoint, span, ends_in(span, view), view, ring),
+    }
+    if let Some(f) = moving.figure {
+        figure(&mut s, &f, pose);
+    }
+    if let Screen::Display { page } = view.screen {
+        page_dots(&mut s, page, view.sensors);
+    }
+    s
+}
+
+/// What moves on a screen: its large figure, and the ring's moving end in
+/// degrees (the fill's end, or a dot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Moving {
+    pub figure: Option<Figure>,
+    pub ring: Option<i32>,
+}
+
+/// A screen's large figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Figure {
+    /// What it shows: a figure rolls only into another of its kind.
+    pub kind: Kind,
+    /// Where its value stands, so a larger one rolls in from below.
+    pub order: i32,
+    pub text: Text,
+    pub style: Style,
+    pub centre: Point,
+}
+
+/// What a figure shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Room,
+    Reading(Page),
+    Candidate,
+    Length,
+}
+
+/// What moves on `view`'s screen, where it stands at rest.
+pub(crate) fn moving(view: &View) -> Moving {
+    let mut text = Text::new();
+    let (kind, order, style, centre, ring) = match view.screen {
+        Screen::Off => return Moving { figure: None, ring: None },
+        Screen::Display { page: Page::Home } => {
+            let room = view.temp_air.map(tenths);
+            match room {
+                Some(t) => text.degrees(t),
+                None => text.push("--"),
+            }
+            (Kind::Room, room.unwrap_or(i32::MIN), ROOM, at_px(233, 200), Some(ring_angle(view.setpoint, view)))
+        }
         Screen::Display { page } => {
-            match page {
-                Page::Home => home(frame, view),
-                Page::Humidity => {
-                    let percent = view.humidity.map(|h| i32::from(h).saturating_add(50) / 100);
-                    match percent {
-                        Some(p) => _ = write!(text, "{p}%"),
-                        None => text.push("--"),
-                    }
-                    reading(frame, words::HUMIDITY, &text, "", &HUMIDITY, percent);
-                }
-                Page::Co2 => {
-                    let ppm = view.co2.map(i32::from);
-                    text.number(ppm);
-                    reading(frame, words::CO2, &text, "ppm", &CO2, ppm);
-                }
-                Page::Air => {
-                    let voc = view.voc.map(i32::from);
-                    text.number(voc);
-                    let mut nox = Text::new();
-                    nox.push("NOx ");
-                    nox.number(view.nox.map(i32::from));
-                    reading(frame, words::AIR, &text, nox.as_str(), &VOC, voc);
-                }
-                Page::Pressure => {
-                    let hpa = view.pressure.map(|pa| i32::try_from(pa.saturating_add(50) / 100).unwrap_or(i32::MAX));
-                    text.number(hpa);
-                    reading(frame, words::PRESSURE, &text, "hPa", &PRESSURE, hpa);
-                }
+            let (value, gauge) = page_value(view, page);
+            match (page, value) {
+                (Page::Humidity, Some(p)) => _ = write!(text, "{p}%"),
+                (_, value) => text.number(value),
             }
-            page_dots(frame, page, view.sensors);
+            let ring = value.map(|v| gauge.angle(v));
+            (Kind::Reading(page), value.unwrap_or(i32::MIN), ROOM, at_px(233, 215), ring)
         }
-        Screen::Adjust { candidate, limit } => {
-            ring_track(frame);
-            ring_fill(frame, ring_angle(candidate, view));
-            match limit {
-                Some(Limit::Max) => font::draw_centred(frame, words::MAX, at_px(233, 118), &LIMIT),
-                Some(Limit::Min) => font::draw_centred(frame, words::MIN, at_px(233, 118), &LIMIT),
-                None if view.default_hold_min > 0 => {
-                    text.push(words::FOR);
-                    text.push(" ");
-                    text.duration(view.default_hold_min);
-                    font::draw_centred(frame, text.as_str(), at_px(233, 118), &HOLD);
-                    text.clear();
-                }
-                None => {}
-            }
+        Screen::Adjust { candidate, .. } => {
             text.degrees(i32::from(candidate.0));
-            font::draw_centred(frame, text.as_str(), at_px(233, 222), &CANDIDATE);
-            button(frame, words::HOLD_BUTTON);
+            (Kind::Candidate, i32::from(candidate.0), CANDIDATE, at_px(233, 222), Some(ring_angle(candidate, view)))
         }
-        Screen::Duration { value, span } => hold(frame, value, span, ends_in(span, view), view),
-        Screen::Timer { span: None } => {
-            let left = Span::For(view.hold_remaining_min.saturating_mul(60));
-            hold(frame, view.setpoint, left, view.hold_end_min, view);
+        Screen::Duration { span, .. } | Screen::Timer { span: Some(span) } => length(&mut text, span),
+        Screen::Timer { span: None } => length(&mut text, timer_left(view)),
+    };
+    Moving { figure: Some(Figure { kind, order, text, style, centre }), ring }
+}
+
+/// TIMER before it is turned: the time left.
+fn timer_left(view: &View) -> Span {
+    Span::For(view.hold_remaining_min.saturating_mul(60))
+}
+
+/// DURATION's and TIMER's figure: `span` as a length, or KONIEC, or ∞; and
+/// the ring filled up to it out of 12 h.
+fn length(text: &mut Text, span: Span) -> (Kind, i32, Style, Point, Option<i32>) {
+    let (order, share) = match span {
+        Span::End => {
+            text.push(words::END);
+            (-1, None)
         }
-        Screen::Timer { span: Some(span) } => hold(frame, view.setpoint, span, ends_in(span, view), view),
+        Span::For(seconds) => {
+            text.duration(seconds.div_ceil(60));
+            (i32::from(seconds), Some(i32::from(seconds).min(LONGEST_HOLD_S)))
+        }
+        Span::Always => {
+            text.push("∞");
+            (i32::MAX, Some(LONGEST_HOLD_S))
+        }
+    };
+    let style = font::fitted(text.as_str(), &LENGTH, LENGTH_MAX_PX * SUB);
+    (Kind::Length, order, style, at_px(233, 250), share.map(|s| RING_FROM + RING_SWEEP * s / LONGEST_HOLD_S))
+}
+
+/// A reading page's value, in the units it shows, and its gauge.
+fn page_value(view: &View, page: Page) -> (Option<i32>, &'static Gauge) {
+    match page {
+        Page::Home | Page::Humidity => (view.humidity.map(|h| i32::from(h).saturating_add(50) / 100), &HUMIDITY),
+        Page::Co2 => (view.co2.map(i32::from), &CO2),
+        Page::Air => (view.voc.map(i32::from), &VOC),
+        Page::Pressure => {
+            (view.pressure.map(|pa| i32::try_from(pa.saturating_add(50) / 100).unwrap_or(i32::MAX)), &PRESSURE)
+        }
     }
 }
 
-/// DISPLAY's home page.
-fn home(frame: &mut Frame, view: &View) {
-    let mut text = Text::new();
-    ring_track(frame);
-    let at = ring_angle(view.setpoint, view);
-    shape::disc(frame, CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::AMBER);
-    match view.temp_air {
-        Some(t) => text.degrees(tenths(t)),
-        None => text.push("--"),
+/// The figure, rolling where `pose` has it roll into this one.
+fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
+    match pose.roll {
+        Some(r) if r.to == f.text => s.roll((r.from, r.from_style), (f.text, f.style), f.centre, r.up, r.progress),
+        _ => s.text(f.text.as_str(), f.centre, &f.style),
     }
-    font::draw_centred(frame, text.as_str(), at_px(233, 200), &ROOM);
-    text.clear();
+}
+
+/// DISPLAY's home page, but for the room's temperature (the figure): the
+/// setpoint's dot at `ring`, the setpoint, and a hold's end.
+fn home(s: &mut Scene, view: &View, ring: Option<i32>) {
+    let mut text = Text::new();
+    ring_track(s);
+    if let Some(at) = ring {
+        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::AMBER);
+    }
     text.degrees(i32::from(view.setpoint.0));
-    font::draw_centred(frame, text.as_str(), at_px(233, 318), &TARGET);
+    s.text(text.as_str(), at_px(233, 318), &TARGET);
     if view.hold_remaining_min > 0 {
         text.clear();
         match view.hold_end_min {
@@ -259,7 +336,7 @@ fn home(frame: &mut Frame, view: &View) {
         }
         text.push(" → ");
         text.degrees(i32::from(view.baseline.0));
-        font::draw_centred(frame, text.as_str(), at_px(233, 376), &HOLD);
+        s.text(text.as_str(), at_px(233, 376), &HOLD);
     }
 }
 
@@ -275,19 +352,36 @@ fn ends_in(span: Span, view: &View) -> Option<u16> {
     }
 }
 
-/// A reading's page: `name` small above, `value` large, `unit` below, and
-/// the ring as `gauge` with a dot at `at`, in the gauge's units.
-fn reading(frame: &mut Frame, name: &str, value: &Text, unit: &str, gauge: &Gauge, at: Option<i32>) {
-    ring_track(frame);
+/// A reading's page, but for the reading (the figure): its name small
+/// above, its unit below, and the ring as its gauge with a dot at `ring`.
+fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>) {
+    let (_, gauge) = page_value(view, page);
+    let mut unit = Text::new();
+    let name = match page {
+        Page::Home | Page::Humidity => words::HUMIDITY,
+        Page::Co2 => {
+            unit.push("ppm");
+            words::CO2
+        }
+        Page::Air => {
+            unit.push("NOx ");
+            unit.number(view.nox.map(i32::from));
+            words::AIR
+        }
+        Page::Pressure => {
+            unit.push("hPa");
+            words::PRESSURE
+        }
+    };
+    ring_track(s);
     if let Some((from, to)) = gauge.band {
-        shape::arc(frame, CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), 7 * SUB, Ink::white(6));
+        s.arc(CENTRE, RING_RADIUS, gauge.angle(from), gauge.angle(to), 7 * SUB, Ink::white(6));
     }
-    if let Some(v) = at {
-        shape::disc(frame, CENTRE.at(RING_RADIUS, gauge.angle(v)), 9 * SUB, Ink::WHITE);
+    if let Some(at) = ring {
+        s.disc(CENTRE.at(RING_RADIUS, at), 9 * SUB, Ink::WHITE);
     }
-    font::draw_centred(frame, name, at_px(233, 112), &NAME);
-    font::draw_centred(frame, value.as_str(), at_px(233, 215), &ROOM);
-    font::draw_centred(frame, unit, at_px(233, 318), &UNIT);
+    s.text(name, at_px(233, 112), &NAME);
+    s.text(unit.as_str(), at_px(233, 318), &UNIT);
 }
 
 impl Gauge {
@@ -297,30 +391,39 @@ impl Gauge {
     }
 }
 
-/// DURATION and TIMER: `value` held, small; `span` large; below, when the
-/// hold ends (`end`, minutes since midnight, if known) and what returns
-/// then; and the ring filled up to `span` out of 12 h.
-fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, end: Option<u16>, view: &View) {
+/// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
+/// the limit or the default hold above, the hold button below.
+fn adjust(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>) {
+    ring_track(s);
+    if let Some(to) = ring {
+        ring_fill(s, to);
+    }
+    match limit {
+        Some(Limit::Max) => s.text(words::MAX, at_px(233, 118), &LIMIT),
+        Some(Limit::Min) => s.text(words::MIN, at_px(233, 118), &LIMIT),
+        None if view.default_hold_min > 0 => {
+            let mut text = Text::new();
+            text.push(words::FOR);
+            text.push(" ");
+            text.duration(view.default_hold_min);
+            s.text(text.as_str(), at_px(233, 118), &HOLD);
+        }
+        None => {}
+    }
+    button(s, words::HOLD_BUTTON);
+}
+
+/// DURATION and TIMER, but for the length (the figure): `value` held,
+/// small; below, when the hold ends (`end`, minutes since midnight, if
+/// known) and what returns then; the ring filled to `ring`.
+fn hold(s: &mut Scene, value: DeciCelsius, span: Span, end: Option<u16>, view: &View, ring: Option<i32>) {
     let mut text = Text::new();
-    ring_track(frame);
-    let share = match span {
-        Span::End => None,
-        Span::For(seconds) => Some(i32::from(seconds).min(LONGEST_HOLD_S)),
-        Span::Always => Some(LONGEST_HOLD_S),
-    };
-    if let Some(share) = share {
-        ring_fill(frame, RING_FROM + RING_SWEEP * share / LONGEST_HOLD_S);
+    ring_track(s);
+    if let Some(to) = ring {
+        ring_fill(s, to);
     }
     text.degrees(i32::from(value.0));
-    font::draw_centred(frame, text.as_str(), at_px(233, 118), &HELD_VALUE);
-    text.clear();
-    match span {
-        Span::End => text.push(words::END),
-        Span::For(seconds) => text.duration(seconds.div_ceil(60)),
-        Span::Always => text.push("∞"),
-    }
-    let style = font::fitted(text.as_str(), &LENGTH, LENGTH_MAX_PX * SUB);
-    font::draw_centred(frame, text.as_str(), at_px(233, 250), &style);
+    s.text(text.as_str(), at_px(233, 118), &HELD_VALUE);
     if span != Span::Always {
         text.clear();
         if let Some(end) = end {
@@ -329,30 +432,30 @@ fn hold(frame: &mut Frame, value: DeciCelsius, span: Span, end: Option<u16>, vie
         }
         text.push("→ ");
         text.degrees(i32::from(view.baseline.0));
-        font::draw_centred(frame, text.as_str(), at_px(233, 350), &HOLD);
+        s.text(text.as_str(), at_px(233, 350), &HOLD);
     }
 }
 
 /// ADJUST's hold button: `label` in a rounded outline across the bottom of
 /// the glass, inside the zone where a tap is the button.
-fn button(frame: &mut Frame, label: &str) {
+fn button(s: &mut Scene, label: &str) {
     let radius = BUTTON_HALF_HEIGHT * SUB;
     let reach = font::width(label, &BUTTON) / 2 + 6 * SUB;
     let centre = at_px(233, BUTTON_Y);
     let left = Point { x: centre.x - reach, y: centre.y };
     let right = Point { x: centre.x + reach, y: centre.y };
     let (width, ink) = (3 * SUB, Ink::amber(4));
-    shape::arc(frame, left, radius, 90, 270, width, ink);
-    shape::arc(frame, right, radius, 270, 450, width, ink);
+    s.arc(left, radius, 90, 270, width, ink);
+    s.arc(right, radius, 270, 450, width, ink);
     for y in [centre.y - radius, centre.y + radius] {
-        shape::line(frame, Point { x: left.x, y }, Point { x: right.x, y }, width, ink);
+        s.line(Point { x: left.x, y }, Point { x: right.x, y }, width, ink);
     }
-    font::draw_centred(frame, label, centre, &BUTTON);
+    s.text(label, centre, &BUTTON);
 }
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
 /// brighter; nothing where home is the only page.
-fn page_dots(frame: &mut Frame, current: Page, sensors: u16) {
+fn page_dots(s: &mut Scene, current: Page, sensors: u16) {
     const SPACING: i32 = 22;
     let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
     let count = shown().count() as i32;
@@ -363,9 +466,9 @@ fn page_dots(frame: &mut Frame, current: Page, sensors: u16) {
     for (i, page) in shown().enumerate() {
         let centre = at_px(left + SPACING * i as i32, 424);
         if page == current {
-            shape::disc(frame, centre, 6 * SUB, Ink::WHITE);
+            s.disc(centre, 6 * SUB, Ink::WHITE);
         } else {
-            shape::disc(frame, centre, 4 * SUB, Ink::white(3));
+            s.disc(centre, 4 * SUB, Ink::white(3));
         }
     }
 }
@@ -375,13 +478,13 @@ const fn at_px(x: i32, y: i32) -> Point {
 }
 
 /// The ring's dim track.
-fn ring_track(frame: &mut Frame) {
-    shape::arc(frame, CENTRE, RING_RADIUS, RING_FROM, RING_FROM + RING_SWEEP, 4 * SUB, Ink::white(2));
+fn ring_track(s: &mut Scene) {
+    s.arc(CENTRE, RING_RADIUS, RING_FROM, RING_FROM + RING_SWEEP, 4 * SUB, Ink::white(2));
 }
 
 /// The ring filled in amber from its start to `to` degrees.
-fn ring_fill(frame: &mut Frame, to: i32) {
-    shape::arc(frame, CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), 8 * SUB, Ink::AMBER);
+fn ring_fill(s: &mut Scene, to: i32) {
+    s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), 8 * SUB, Ink::AMBER);
 }
 
 /// Where `v` falls on the ring, in degrees.
@@ -399,93 +502,14 @@ fn tenths(t: CentiCelsius) -> i32 {
     (c + 5 * c.signum()) / 10
 }
 
-/// A short line of text on the stack.
-struct Text {
-    buf: [u8; 24],
-    len: usize,
-}
-
-impl Text {
-    const fn new() -> Text {
-        Text { buf: [0; 24], len: 0 }
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-
-    fn push(&mut self, s: &str) {
-        // Longer than any line the screens write; a longer one is cut.
-        let _ = self.write_str(s);
-    }
-
-    /// `tenths` of a degree, as "21,5°".
-    fn degrees(&mut self, tenths: i32) {
-        let sign = if tenths < 0 { "-" } else { "" };
-        let a = tenths.unsigned_abs();
-        let _ = write!(self, "{sign}{}{}{}°", a / 10, words::DECIMAL, a % 10);
-    }
-
-    /// A whole number, or "--" without one.
-    fn number(&mut self, n: Option<i32>) {
-        let _ = match n {
-            Some(n) => write!(self, "{n}"),
-            None => self.write_str("--"),
-        };
-    }
-
-    /// A time of day in minutes since midnight, as "05:30".
-    fn clock(&mut self, minutes: u16) {
-        let _ = write!(self, "{:02}:{:02}", minutes / 60 % 24, minutes % 60);
-    }
-
-    /// A length of time in minutes as "30 min", "2h", "2h30".
-    fn duration(&mut self, minutes: u16) {
-        let (h, m) = (minutes / 60, minutes % 60);
-        let _ = match (h, m) {
-            (0, m) => write!(self, "{m} {}", words::MINUTES),
-            (h, 0) => write!(self, "{h}h"),
-            (h, m) => write!(self, "{h}h{m:02}"),
-        };
-    }
-}
-
-impl Write for Text {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len + s.len();
-        let slot = self.buf.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        slot.copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use heatbus_protocol::slave::RegisterBank;
     use heatbus_registers::room_unit as ru;
 
-    fn text(f: impl FnOnce(&mut Text)) -> String {
-        let mut t = Text::new();
-        f(&mut t);
-        t.as_str().to_string()
-    }
-
     #[test]
-    fn numbers_read_as_the_design_writes_them() {
-        assert_eq!(text(|t| t.degrees(215)), "21,5°");
-        assert_eq!(text(|t| t.degrees(-5)), "-0,5°");
-        assert_eq!(text(|t| t.duration(170)), "2h50");
-        assert_eq!(text(|t| t.duration(120)), "2h");
-        assert_eq!(text(|t| t.duration(30)), "30 min");
-        assert_eq!(text(|t| t.duration(721)), "12h01");
-        assert_eq!(text(|t| t.clock(5 * 60 + 7)), "05:07");
-        assert_eq!(text(|t| t.clock(23 * 60 + 59)), "23:59");
+    fn the_room_rounds_to_tenths() {
         assert_eq!(tenths(CentiCelsius(2_146)), 215);
         assert_eq!(tenths(CentiCelsius(-2_146)), -215);
     }
@@ -586,6 +610,18 @@ mod tests {
         all
     }
 
+    #[test]
+    fn every_screen_fits_its_scene() {
+        let mut v = view(Screen::Off);
+        (v.hold_remaining_min, v.hold_end_min, v.default_hold_min) = (170, Some(5 * 60 + 30), 120);
+        let mut all = screens();
+        all.push(Screen::Adjust { candidate: DeciCelsius(215), limit: None });
+        for screen in all {
+            let len = scene(&View { screen, ..v }, &Pose::STILL).len();
+            assert!(len < crate::scene::CAPACITY, "{screen:?}: {len} elements, nothing to spare");
+        }
+    }
+
     fn lit(f: &Frame) -> usize {
         (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y))).filter(|&(x, y)| f.get(x, y) != 0).count()
     }
@@ -618,7 +654,9 @@ mod tests {
     fn the_dots_count_the_fitted_sensors_pages() {
         let dots = |sensors: u16| {
             let mut f = Frame::new();
-            page_dots(&mut f, Page::Home, sensors);
+            let mut s = Scene::new();
+            page_dots(&mut s, Page::Home, sensors);
+            s.render(&mut f);
             // Count the dots along their row.
             let mut count = 0;
             let mut inside = false;
