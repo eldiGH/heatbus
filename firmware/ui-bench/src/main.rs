@@ -17,9 +17,12 @@
 //! change is drawn into a 4-bit frame only where the new list differs from
 //! the one on the panel, and only those rectangles go to the panel. Within a
 //! screen, a changed figure rolls and the ring glides
-//! (`heatbus_display::motion`): frames follow each other while anything
-//! moves, and the log sums each run of them up. The panel fades in as the
-//! screen wakes and out before it goes dark (`heatbus_display::fade`).
+//! (`heatbus_display::motion`). A new screen is drawn whole into a second
+//! frame, and frames composed of the old and the new go to the panel while
+//! pages slide and other screens fade (`heatbus_display::transition`).
+//! Frames follow each other while anything moves, and the log sums each run
+//! of them up. The panel fades in as the screen wakes and out before it goes
+//! dark (`heatbus_display::fade`).
 
 #![no_std]
 #![no_main]
@@ -43,10 +46,11 @@ use heatbus_amoled_board::co5300::{Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{panic, usb};
 use heatbus_display::fade::{Aim, Fade};
-use heatbus_display::frame::Frame;
+use heatbus_display::frame::{Frame, Rect};
 use heatbus_display::motion::Motion;
 use heatbus_display::scene::Scene;
 use heatbus_display::screen::{self, View};
+use heatbus_display::transition::{Kind, Transition};
 use heatbus_node::room_unit::gesture::{self, Gestures};
 use heatbus_node::room_unit::interaction::{Interaction, Screen};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
@@ -111,8 +115,9 @@ const HOLD_S: u16 = 2 * 3600;
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
 /// Keys, from the console task.
 static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
-/// The frame the screens are drawn into (106 KiB), kept off the stack.
-static PICTURE: ConstStaticCell<Frame> = ConstStaticCell::new(Frame::new());
+/// The frames the screens are drawn into (106 KiB each), kept off the
+/// stack: the picture, and the one a transition leaves behind.
+static PICTURES: ConstStaticCell<[Frame; 2]> = ConstStaticCell::new([Frame::new(), Frame::new()]);
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -164,7 +169,8 @@ async fn main(spawner: Spawner) {
     panel.display_on().await;
 
     let mut bench = Bench::new();
-    let frame = PICTURE.take();
+    let [mut front, mut back] = PICTURES.take().each_mut();
+    let mut changing: Option<Changing> = None;
     let mut fade = Fade::new(BRIGHTNESS);
     let mut motion = Motion::new();
     let mut shown = bench.view();
@@ -179,7 +185,7 @@ async fn main(spawner: Spawner) {
     let mut next_second = Instant::now() + SECOND;
     let mut last_frame = Instant::now();
     loop {
-        let moving = motion.busy(Instant::now().as_millis()).then_some(last_frame + FRAME);
+        let moving = (motion.busy(Instant::now().as_millis()) || changing.is_some()).then_some(last_frame + FRAME);
         let wake = [bench.ui.deadline_ms(), fade.next_ms()]
             .into_iter()
             .flatten()
@@ -225,17 +231,55 @@ async fn main(spawner: Spawner) {
             if view.setpoint != shown.setpoint || view.hold_remaining_min > shown.hold_remaining_min {
                 info!("setpoint {} (0.1 °C), hold {=u16} min", view.setpoint.0, view.hold_remaining_min);
             }
+            let kind = Kind::between(&shown, &view);
             shown = view;
             let at = Instant::now();
             motion.aim(&view, at.as_millis());
             let scene = screen::scene(&view, &motion.pose(at.as_millis()));
-            if scene != on_panel {
+            if let Some(kind) = kind {
+                // The old picture stays behind for the transition to leave.
+                core::mem::swap(&mut front, &mut back);
+                front.clear();
+                scene.render(front);
+                info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());
+                // Everything either picture lit, and what a transition
+                // still running had on the panel.
+                let area = [changing.map(|c| c.area), scene.bounds(), on_panel.bounds()]
+                    .into_iter()
+                    .flatten()
+                    .reduce(Rect::union)
+                    .map(Rect::to_even);
+                // From now: drawing took a frame's time or two, and a clock
+                // started before it would skip the transition's first steps.
+                let start = Instant::now().as_millis();
+                changing = area.map(|area| Changing { transition: Transition::new(kind, start), area });
+                on_panel = scene;
+            } else if scene != on_panel {
                 last_frame = at;
-                on_panel = redraw(&mut panel, frame, scene, &on_panel, &mut frames).await;
+                let drawn = scene.redraw(front, &on_panel);
+                on_panel = scene;
+                match &mut changing {
+                    // The transition's next frame sends it.
+                    Some(c) => c.area = drawn.rects().fold(c.area, Rect::union),
+                    None => send(&mut panel, front, drawn.rects(), at, &mut frames).await,
+                }
             }
-            if !motion.busy(Instant::now().as_millis()) {
-                frames.log();
+        }
+        if let Some(c) = changing {
+            let at = Instant::now();
+            last_frame = at;
+            let blend = c.transition.blend(at.as_millis());
+            let a = c.area;
+            if let Some(area) = Area::new(a.x, a.y, a.width, a.height) {
+                panel.draw(area, |y, row| blend.row(back, front, a.y + y, a.x, row)).await;
             }
+            frames.record(0, at.elapsed().as_micros(), u32::from(a.width) * u32::from(a.height));
+            if c.transition.done(at.as_millis()) {
+                changing = None;
+            }
+        }
+        if changing.is_none() && !motion.busy(Instant::now().as_millis()) {
+            frames.log();
         }
         if !dark {
             fade.aim(Aim::Lit, Instant::now().as_millis());
@@ -332,37 +376,32 @@ impl Bench {
     }
 }
 
-/// Draws `scene` over `on_panel` where the two differ, sends those
-/// rectangles to the panel, and returns what the panel now shows.
-async fn redraw(
+/// A transition under way, and the panel's area its frames cover.
+#[derive(Clone, Copy)]
+struct Changing {
+    transition: Transition,
+    area: Rect,
+}
+
+/// Sends `rects` of `frame`, drawn from `start` on, to the panel.
+async fn send(
     panel: &mut Co5300<'_, PIO2, 0>,
-    frame: &mut Frame,
-    scene: Scene,
-    on_panel: &Scene,
+    frame: &Frame,
+    rects: impl Iterator<Item = Rect>,
+    start: Instant,
     frames: &mut Frames,
-) -> Scene {
-    let start = Instant::now();
-    let changes = scene.changes(on_panel);
-    let mut drawn_us = 0;
-    for region in changes.rects() {
-        let begun = Instant::now();
-        let r = frame.clear_rect(region);
-        frame.set_clip(r);
-        scene.render(frame);
-        frame.reset_clip();
-        drawn_us += begun.elapsed().as_micros();
+) {
+    let drawn_us = start.elapsed().as_micros();
+    let mut pixels = 0;
+    for r in rects {
         let Some(area) = Area::new(r.x, r.y, r.width, r.height) else {
             warn!("rectangle {} is not a panel area", r);
             continue;
         };
         panel.draw(area, |y, row| frame.row_rgb565(r.y + y, r.x, row)).await;
-        frames.pixels += u32::from(r.width) * u32::from(r.height);
+        pixels += u32::from(r.width) * u32::from(r.height);
     }
-    let total_us = start.elapsed().as_micros();
-    frames.count += 1;
-    frames.drawn_us_max = frames.drawn_us_max.max(drawn_us);
-    frames.total_us_max = frames.total_us_max.max(total_us);
-    scene
+    frames.record(drawn_us, start.elapsed().as_micros(), pixels);
 }
 
 /// A run of frames, summed up in one log line: a change, or a motion's
@@ -379,6 +418,15 @@ struct Frames {
 }
 
 impl Frames {
+    /// One frame: drawn in `drawn_us`, sent `total_us` after it began,
+    /// `pixels` sent.
+    fn record(&mut self, drawn_us: u64, total_us: u64, pixels: u32) {
+        self.count += 1;
+        self.pixels += pixels;
+        self.drawn_us_max = self.drawn_us_max.max(drawn_us);
+        self.total_us_max = self.total_us_max.max(total_us);
+    }
+
     /// Logs the run, if any, and starts the next.
     fn log(&mut self) {
         if self.count > 0 {

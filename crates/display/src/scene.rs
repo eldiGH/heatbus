@@ -142,6 +142,26 @@ impl Scene {
         }
     }
 
+    /// The pixels the scene may light; `None` for a dark one.
+    pub fn bounds(&self) -> Option<Rect> {
+        self.items().filter_map(Item::bounds).reduce(Rect::union)
+    }
+
+    /// Draws `self` into `frame`, which holds the picture of `before`,
+    /// where the two differ; returns those rectangles, grown to even edges,
+    /// for the panel.
+    pub fn redraw(&self, frame: &mut Frame, before: &Scene) -> Changes {
+        let mut drawn = Changes::default();
+        for (slot, region) in drawn.rects.iter_mut().zip(self.changes(before).rects()) {
+            let r = frame.clear_rect(region);
+            frame.set_clip(r);
+            self.render(frame);
+            frame.reset_clip();
+            *slot = Some(r);
+        }
+        drawn
+    }
+
     /// Where the picture of `self` differs from that of `before`.
     pub fn changes(&self, before: &Scene) -> Changes {
         let mut changes = Changes::default();
@@ -163,8 +183,9 @@ const RECTS: usize = 4;
 
 /// Where two scenes differ: a few rectangles, so that a figure changing in
 /// the middle and the ring's end moving at the edge are redrawn apart, not
-/// as the one rectangle holding both. They may overlap where they were
-/// grown to even edges; redrawing an overlap twice gives the same picture.
+/// as the one rectangle holding both. Once grown to even edges
+/// ([`Scene::redraw`]) they may overlap; redrawing an overlap twice gives
+/// the same picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     rects: [Option<Rect>; RECTS],

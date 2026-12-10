@@ -13,6 +13,8 @@
 //!   lists differ, so only that part is drawn again.
 //! - [`motion`]: what moves when a value changes: digits roll and the ring
 //!   glides.
+//! - [`transition`]: how one screen gives way to another: pages slide, the
+//!   other screens fade into each other.
 //! - [`fade`]: the panel's brightness fading in on waking and out before
 //!   dark.
 //! - [`words`]: the words on the glass, in Polish.
@@ -26,4 +28,5 @@ pub mod scene;
 pub mod screen;
 pub mod shape;
 mod text;
+pub mod transition;
 pub mod words;

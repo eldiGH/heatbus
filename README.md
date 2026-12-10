@@ -44,7 +44,8 @@ crates/
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       and its knob-and-screen state machine; the coordinator's poller for a room-unit port
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
-                      redrawn only where they change, rolling figures and a gliding ring, the fade
+                      redrawn only where they change, rolling figures and a gliding ring, sliding pages and
+                      fading screens, the fade
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools

@@ -158,7 +158,7 @@ impl Motion {
 
 /// How far a motion that started at `start_ms` and lasts `length_ms` has
 /// got at `now_ms`, of [`DONE`], easing out (a cubic).
-fn eased(now_ms: u64, start_ms: u64, length_ms: u64) -> u16 {
+pub(crate) fn eased(now_ms: u64, start_ms: u64, length_ms: u64) -> u16 {
     let done = u64::from(DONE);
     let t = (now_ms.saturating_sub(start_ms) * done / length_ms).min(done);
     let left = done - t;
@@ -335,12 +335,7 @@ mod tests {
             m.aim(v, start);
             for t in (start..start + 100).step_by(16) {
                 let next = scene(v, &m.pose(t));
-                for region in next.changes(&shown).rects() {
-                    let r = frame.clear_rect(region);
-                    frame.set_clip(r);
-                    next.render(&mut frame);
-                    frame.reset_clip();
-                }
+                next.redraw(&mut frame, &shown);
                 shown = next;
                 let mut whole = Frame::new();
                 next.render(&mut whole);

@@ -32,6 +32,20 @@ const WHITE_BASE: u8 = 8;
 const AMBER_LEVELS: u8 = 7;
 const WHITE_LEVELS: u8 = 8;
 
+/// The RGB565 bytes, big-endian as the panel takes them, of the two pixels
+/// a frame byte holds, left one first.
+pub(crate) const PAIRS: [[u8; 4]; 256] = {
+    let mut pairs = [[0u8; 4]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let [a0, a1] = PALETTE[i >> 4].to_be_bytes();
+        let [b0, b1] = PALETTE[i & 0x0f].to_be_bytes();
+        pairs[i] = [a0, a1, b0, b1];
+        i += 1;
+    }
+    pairs
+};
+
 /// The light of each value, 0–255, so a fainter edge never covers a
 /// brighter stroke where two shapes meet.
 const LIGHT: [u8; 16] = {
@@ -148,8 +162,9 @@ impl Rect {
 /// outside it costs next to nothing.
 pub struct Frame {
     pixels: [u8; BYTES],
-    /// Where drawing lands; the whole panel unless set.
-    clip: Rect,
+    /// Where drawing lands; `None`, the whole panel. All zeros, so a frame
+    /// in a static takes no flash and no copying at start-up.
+    clip: Option<Rect>,
 }
 
 impl Default for Frame {
@@ -161,7 +176,7 @@ impl Default for Frame {
 impl Frame {
     /// All black.
     pub const fn new() -> Frame {
-        Frame { pixels: [0; BYTES], clip: Rect::FULL }
+        Frame { pixels: [0; BYTES], clip: None }
     }
 
     /// All black again.
@@ -183,17 +198,20 @@ impl Frame {
 
     /// Confines drawing to `rect` until [`Frame::reset_clip`].
     pub fn set_clip(&mut self, rect: Rect) {
-        self.clip = rect;
+        self.clip = Some(rect);
     }
 
     /// Where drawing lands now.
     pub const fn clip(&self) -> Rect {
-        self.clip
+        match self.clip {
+            Some(r) => r,
+            None => Rect::FULL,
+        }
     }
 
     /// Drawing lands anywhere on the panel again.
     pub fn reset_clip(&mut self) {
-        self.clip = Rect::FULL;
+        self.clip = None;
     }
 
     /// Whether both frames hold the same picture.
@@ -213,7 +231,7 @@ impl Frame {
         let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
             return;
         };
-        let c = self.clip;
+        let c = self.clip();
         if !(c.x..c.x + c.width).contains(&x) || !(c.y..c.y + c.height).contains(&y) {
             return;
         }
@@ -239,11 +257,15 @@ impl Frame {
     /// Row `y` from column `x` as the panel takes it: RGB565, high byte
     /// first, `out.len() / 2` pixels. `x` must be even.
     pub fn row_rgb565(&self, y: u16, x: u16, out: &mut [u8]) {
-        let start = usize::from(y) * ROW_BYTES + usize::from(x / 2);
-        for (pair, two) in out.chunks_exact_mut(4).zip(&self.pixels[start..]) {
-            let [a, b] = [two >> 4, two & 0x0f].map(|v| PALETTE[usize::from(v)].to_be_bytes());
-            pair.copy_from_slice(&[a[0], a[1], b[0], b[1]]);
+        for (pair, &two) in out.chunks_exact_mut(4).zip(&self.row(y)[usize::from(x / 2)..]) {
+            pair.copy_from_slice(&PAIRS[usize::from(two)]);
         }
+    }
+
+    /// Row `y` as stored, two pixels to a byte.
+    pub(crate) fn row(&self, y: u16) -> &[u8] {
+        let start = usize::from(y) * ROW_BYTES;
+        &self.pixels[start..start + ROW_BYTES]
     }
 }
 
