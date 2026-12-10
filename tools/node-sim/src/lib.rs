@@ -3,8 +3,8 @@
 //! or any Modbus master (mbpoll, libmodbus) can be developed and tested
 //! without hardware.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -30,7 +30,7 @@ pub fn run(port: &mut Port, sim: &Mutex<Sim>, stop: &AtomicBool, log: &(dyn Fn(S
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now >= next_tick {
-            sim.lock().unwrap().tick().into_iter().for_each(log);
+            lock(sim).tick().into_iter().for_each(log);
             next_tick += Duration::from_secs(1);
             continue;
         }
@@ -41,17 +41,24 @@ pub fn run(port: &mut Port, sim: &Mutex<Sim>, stop: &AtomicBool, log: &(dyn Fn(S
             if rx.in_frame()
                 && let Some(result) = rx.idle()
             {
-                frame(result, &mut sim.lock().unwrap(), port, &mut out, log)?;
+                frame(result, &mut lock(sim), port, &mut out, log)?;
             }
             continue;
         }
         for &byte in &buf[..n] {
             if let Some(result) = rx.push(byte) {
-                frame(result, &mut sim.lock().unwrap(), port, &mut out, log)?;
+                frame(result, &mut lock(sim), port, &mut out, log)?;
             }
         }
     }
     Ok(())
+}
+
+/// The simulator, shared with the console. A thread that panicked holding
+/// it left a unit that is still whole (each change is one call), so it
+/// carries on.
+pub fn lock(sim: &Mutex<Sim>) -> std::sync::MutexGuard<'_, Sim> {
+    sim.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// One received frame, or the reason one was dropped.
@@ -77,7 +84,7 @@ fn frame(
             }
         }
         Err(e) => {
-            if let Some(line) = sim.bus_error(&format!("{e:?}")) {
+            if let Some(line) = sim.bus_error(e) {
                 log(line);
             }
         }

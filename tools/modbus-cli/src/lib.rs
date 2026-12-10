@@ -36,6 +36,7 @@ pub struct Master {
 }
 
 impl Master {
+    /// The master of `port`, at `baud`, asking unit id `unit`.
     pub fn new(port: Port, unit: u8, baud: u32) -> Master {
         Master {
             port,
@@ -47,7 +48,8 @@ impl Master {
         }
     }
 
-    pub fn unit(&self) -> u8 {
+    /// The unit id it asks.
+    pub const fn unit(&self) -> u8 {
         self.unit
     }
 
@@ -116,11 +118,14 @@ impl Master {
 /// `96`) when the map has nothing there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    /// A register of the map.
     Reg(&'static Reg),
+    /// An address where the map has no register: one word.
     Addr(u16),
 }
 
 impl Target {
+    /// The register named `text`, or at the address `text`.
     pub fn parse(text: &str) -> Result<Target> {
         if let Some(reg) = ru::BLOCK.by_name(text) {
             return Ok(Target::Reg(reg));
@@ -136,14 +141,16 @@ impl Target {
         })
     }
 
-    pub fn addr(self) -> u16 {
+    /// Its (first) address.
+    pub const fn addr(self) -> u16 {
         match self {
             Target::Reg(r) => r.addr,
             Target::Addr(a) => a,
         }
     }
 
-    pub fn words(self) -> u16 {
+    /// The words it occupies.
+    pub const fn words(self) -> u16 {
         match self {
             Target::Reg(r) => r.words(),
             Target::Addr(_) => 1,
@@ -224,16 +231,19 @@ pub fn shown_registers() -> impl Iterator<Item = &'static Reg> {
 
 /// A register's raw bits in a block image starting at `ru::BASE`.
 pub fn bits_in(block: &[u16], reg: &Reg) -> Option<u32> {
-    reg.bits_from_words(block.get((reg.addr - ru::BASE) as usize..)?)
+    reg.bits_from_words(block.get(usize::from(reg.addr.checked_sub(ru::BASE)?)..)?)
 }
 
 /// One request of a poll session, and what came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
+    /// When it was sent, in the session's milliseconds.
     pub at_ms: u64,
+    /// What it read.
     pub read: Read,
     /// `None` for a good reply, else what went wrong.
     pub problem: Option<Problem>,
+    /// What the reply changed in the device's state, if anything.
     pub event: Option<Event>,
     /// Registers that changed in the mirror with this reply, `uptime` left
     /// out (it changes with every full read).
@@ -242,17 +252,21 @@ pub struct Step {
 
 /// The coordinator's room-unit poller, run in real time over a [`Master`].
 pub struct Session {
+    /// The port's master.
     pub master: Master,
+    /// The poller it runs.
     pub poller: RoomUnitPoller,
     started: Instant,
 }
 
 impl Session {
+    /// A poll of `master`'s unit, its first request due at once.
     pub fn new(master: Master) -> Session {
         let unit = master.unit();
         Session { master, poller: RoomUnitPoller::new(unit), started: Instant::now() }
     }
 
+    /// Milliseconds since the session started: the poller's clock.
     pub fn now_ms(&self) -> u64 {
         ms_since(self.started)
     }
@@ -288,5 +302,5 @@ impl Session {
 
 /// Milliseconds since `start`: the poller's clock.
 fn ms_since(start: Instant) -> u64 {
-    start.elapsed().as_millis() as u64
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

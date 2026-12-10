@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 heatbus-registers.workspace = true
 heatbus-protocol.workspace = true
+heatbus-control.workspace = true
 heatbus-node.workspace = true
 heatbus-serial.workspace = true
 anyhow.workspace = true

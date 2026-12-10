@@ -75,7 +75,7 @@ fn main() -> Result<()> {
                     stop.store(true, Ordering::Relaxed);
                     break;
                 }
-                let answer = sim.lock().unwrap().console(&line);
+                let answer = heatbus_node_sim::lock(&sim).console(&line);
                 if !answer.is_empty() {
                     println!("{answer}");
                 }

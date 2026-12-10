@@ -17,6 +17,7 @@ use heatbus_display::screen::{self, View};
 use heatbus_node::room_unit::interaction::{Page, Screen, Span};
 use heatbus_node::room_unit::{Appearance, Persistent};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
+use heatbus_registers::bits::sensor_flags as sensors;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 
 /// Draws every screen of the room unit to a PNG file.
@@ -49,7 +50,15 @@ fn main() -> Result<()> {
         default_hold_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
-        sensors: 0x0F0F,
+        // The full variant's sensors (§7.5), all present and healthy.
+        sensors: sensors::SHT4X_PRESENT
+            | sensors::SCD4X_PRESENT
+            | sensors::SGP4X_PRESENT
+            | sensors::BMP390_PRESENT
+            | sensors::SHT4X_HEALTHY
+            | sensors::SCD4X_HEALTHY
+            | sensors::SGP4X_HEALTHY
+            | sensors::BMP390_HEALTHY,
         humidity: Some(4_520),
         co2: Some(840),
         voc: Some(102),

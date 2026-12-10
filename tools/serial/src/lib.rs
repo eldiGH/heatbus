@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::termios::{self, BaudRate, ControlFlags, SetArg, SpecialCharacterIndices};
 
+/// An open port: a pty this tool created, or a serial device.
 pub struct Port {
     file: File,
     /// The pty's slave end, held open so the master never reads EIO while
@@ -64,6 +65,7 @@ impl Port {
         Ok(Port { file, _slave: None, name: PathBuf::from(path) })
     }
 
+    /// The path clients open: the pty's slave, or the device itself.
     pub fn name(&self) -> &std::path::Path {
         &self.name
     }
@@ -88,9 +90,9 @@ impl Port {
         }
     }
 
+    /// Write all of `bytes`.
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        self.file.write_all(bytes)?;
-        Ok(())
+        self.file.write_all(bytes).with_context(|| format!("writing to {}", self.name.display()))
     }
 
     /// Drop whatever has arrived and not been read. Returns how many bytes.

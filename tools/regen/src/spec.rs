@@ -142,15 +142,6 @@ impl TypeSpec {
             TypeSpec::I32 => 0x8000_0000,
         }
     }
-
-    /// Interpret a raw bit pattern as a number.
-    pub fn value(self, bits: u64) -> i64 {
-        match self {
-            TypeSpec::U16 | TypeSpec::U32 => bits as i64,
-            TypeSpec::I16 => i64::from(bits as u16 as i16),
-            TypeSpec::I32 => i64::from(bits as u32 as i32),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

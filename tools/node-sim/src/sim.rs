@@ -4,9 +4,10 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use heatbus_control::setpoint::Limit;
 use heatbus_node::room_unit::{Condition, Config, Persistent, RoomUnit};
 use heatbus_protocol::pdu::Request;
-use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
+use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU, timing};
 use heatbus_protocol::slave::{Served, serve};
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
@@ -35,23 +36,34 @@ pub struct Faults {
 
 /// What to do with a received frame.
 pub struct Reply {
+    /// The reply's length in the output buffer; `None` sends nothing.
     pub len: Option<usize>,
+    /// How long to wait before sending it.
     pub delay: Duration,
+    /// A line for the log, if the transaction is logged.
     pub log: Option<String>,
 }
 
+/// A simulated room unit: the model, its room, NVM, and injected faults.
 pub struct Sim {
+    /// The unit id it answers to.
     pub unit_id: u8,
+    /// The firmware's model.
     pub ru: RoomUnit,
+    /// The simulated room.
     pub env: Environment,
+    /// Faults to inject into the next replies.
     pub faults: Faults,
     nvm: Persistent,
     persist_due: Option<Instant>,
     boot: Instant,
+    /// Whether every transaction is logged.
     pub verbose: bool,
 }
 
 impl Sim {
+    /// Freshly booted from the spec's defaults, answering to `unit_id`;
+    /// `seed` starts the room's noise.
     pub fn new(unit_id: u8, seed: u64) -> Sim {
         let mut sim = Sim {
             unit_id,
@@ -71,6 +83,7 @@ impl Sim {
         sim
     }
 
+    /// Time since the last boot.
     pub fn uptime(&self) -> Duration {
         self.boot.elapsed()
     }
@@ -79,7 +92,7 @@ impl Sim {
     pub fn tick(&mut self) -> Vec<String> {
         let mut log = Vec::new();
         let up = self.uptime();
-        self.ru.advance(up.as_secs() as u32);
+        self.ru.advance(u32::try_from(up.as_secs()).unwrap_or(u32::MAX));
         let readings = self.env.sample(up.as_secs_f64());
         self.ru.set_sensor_flags(self.env.sensor_flags());
         self.ru.update_readings(readings);
@@ -138,9 +151,9 @@ impl Sim {
     }
 
     /// A malformed frame arrived.
-    pub fn bus_error(&mut self, what: &str) -> Option<String> {
+    pub fn bus_error(&mut self, error: FrameError) -> Option<String> {
         self.ru.bus_error();
-        self.verbose.then(|| format!("bus error: {what}"))
+        self.verbose.then(|| format!("bus error: {error}"))
     }
 
     /// One console line; returns the answer.
@@ -154,7 +167,11 @@ impl Sim {
             ["knob", _] => match num(1) {
                 Some(c) => {
                     let a = self.ru.apply_local(DeciCelsius((c * 10.0).round() as i16));
-                    let limit = a.limit.map(|l| format!(" {l:?}").to_uppercase()).unwrap_or_default();
+                    let limit = match a.limit {
+                        Some(Limit::Min) => " MIN",
+                        Some(Limit::Max) => " MAX",
+                        None => "",
+                    };
                     let kind = if a.hold { "hold" } else { "baseline" };
                     format!("{kind} {}{limit}", a.value)
                 }
@@ -236,11 +253,6 @@ impl Sim {
     fn status(&self) -> String {
         let img = self.ru.image();
         let mut s = String::new();
-        let show = |s: &mut String, reg: &heatbus_registers::Reg| {
-            let bits =
-                reg.bits_from_words(&[img.word(reg.addr).unwrap(), img.word(reg.addr + 1).unwrap_or(0)]).unwrap();
-            let _ = writeln!(s, "  {:<20} {}", reg.name, reg.display(bits));
-        };
         for reg in [
             &ru::UPTIME,
             &ru::SETPOINT_EFFECTIVE,
@@ -260,7 +272,10 @@ impl Sim {
             &ru::ERROR_FLAGS,
             &ru::ERROR_COUNT,
         ] {
-            show(&mut s, reg);
+            let words = [reg.addr, reg.addr + 1].map(|addr| img.word(addr).unwrap_or(0));
+            if let Some(bits) = reg.bits_from_words(&words) {
+                let _ = writeln!(s, "  {:<20} {}", reg.name, reg.display(bits));
+            }
         }
         let _ = write!(
             s,
@@ -278,22 +293,8 @@ fn describe(served: &Served, adu: Adu<'_>) -> String {
         Ok(Request::ReadHolding { start, count }) => {
             let _ = write!(s, "read  {start:#06x}+{count}");
         }
-        Ok(req @ (Request::WriteSingle { .. } | Request::WriteMultiple { .. })) => {
-            let (start, _) = req.span();
-            let values: Vec<u16> = match req {
-                Request::WriteSingle { value, .. } => vec![value],
-                Request::WriteMultiple { values, .. } => values.iter().collect(),
-                Request::ReadHolding { .. } => unreachable!(),
-            };
-            s.push_str("write");
-            for (i, v) in values.iter().enumerate() {
-                let addr = start.wrapping_add(i as u16);
-                match ru::BLOCK.at(addr).filter(|r| r.words() == 1) {
-                    Some(r) => _ = write!(s, " {}={}", r.name, r.display(u32::from(*v))),
-                    None => _ = write!(s, " {addr:#06x}={v}"),
-                }
-            }
-        }
+        Ok(Request::WriteSingle { addr, value }) => describe_write(&mut s, addr, [value]),
+        Ok(Request::WriteMultiple { start, values }) => describe_write(&mut s, start, values.iter()),
         Err(_) => {
             let _ = write!(s, "function {:#04x}", served.function);
         }
@@ -302,10 +303,22 @@ fn describe(served: &Served, adu: Adu<'_>) -> String {
         s.push_str(" (broadcast)");
     }
     match served.exception {
-        Some(e) => _ = write!(s, " → exception {:02} {e:?}", e.code()),
+        Some(e) => _ = write!(s, " → {e}"),
         None => s.push_str(" → ok"),
     }
     s
+}
+
+/// `write` and each value written from `start`, by name where the map has
+/// a one-word register there.
+fn describe_write(s: &mut String, start: u16, values: impl IntoIterator<Item = u16>) {
+    s.push_str("write");
+    for (addr, v) in (start..=u16::MAX).zip(values) {
+        match ru::BLOCK.at(addr).filter(|r| r.words() == 1) {
+            Some(r) => _ = write!(s, " {}={}", r.name, r.display(u32::from(v))),
+            None => _ = write!(s, " {addr:#06x}={v}"),
+        }
+    }
 }
 
 const HELP: &str = "

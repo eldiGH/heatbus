@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{Master, Session, Target, bits_in, read, shown_registers, write};
-use heatbus_node::poll::Event;
 use heatbus_node::poll::changes::{Change, FullReadLog};
+use heatbus_node::poll::{Event, REMOVE_AFTER_MS, STALE_AFTER};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -20,6 +20,7 @@ struct Args {
     /// heatbus-node-sim prints.
     #[arg(long, short)]
     device: String,
+    /// Baud rate.
     #[arg(long, default_value_t = 9600)]
     baud: u32,
     /// Modbus unit id.
@@ -142,8 +143,8 @@ fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose:
 fn describe_event(event: Event) -> String {
     match event {
         Event::Online => "ONLINE".into(),
-        Event::Stale => "STALE: three polls in a row failed; the mirror is ageing".into(),
-        Event::Removed => "REMOVED: stale for 30 min; the mirror is dropped".into(),
+        Event::Stale => format!("STALE: {STALE_AFTER} polls in a row failed; the mirror is ageing"),
+        Event::Removed => format!("REMOVED: stale for {} min; the mirror is dropped", REMOVE_AFTER_MS / 60_000),
         Event::Incompatible { protocol_version, device_type, fw_version } => format!(
             "INCOMPATIBLE: protocol_version {}, device_type {}, fw_version {}; \
              this coordinator polls room units with protocol_version {}.x",

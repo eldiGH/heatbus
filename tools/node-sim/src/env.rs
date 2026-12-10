@@ -13,8 +13,10 @@ pub const SENSORS: [(&str, u16, u16); 5] = [
     ("apds9960", sensor_flags::APDS9960_PRESENT, sensor_flags::APDS9960_HEALTHY),
 ];
 
+/// What a simulated sensor does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SensorState {
+    /// Fitted and read.
     Ok,
     /// Fitted, but reads fail.
     Fail,
@@ -22,12 +24,16 @@ pub enum SensorState {
     Off,
 }
 
+/// The simulated room and the sensors in it.
 pub struct Environment {
     rng: u64,
-    /// Pinned values: °C, %RH, ppm.
+    /// The temperature pinned by the console, °C; `None` drifts.
     pub temp: Option<f64>,
+    /// The humidity pinned by the console, %RH; `None` drifts.
     pub rh: Option<f64>,
+    /// The CO₂ pinned by the console, ppm; `None` drifts.
     pub co2: Option<f64>,
+    /// Each of [`SENSORS`], in its order.
     pub sensors: [SensorState; 5],
 }
 
@@ -36,6 +42,7 @@ fn wave(t: f64, period_s: f64) -> f64 {
 }
 
 impl Environment {
+    /// Every sensor working, nothing pinned; `seed` starts the noise.
     pub fn new(seed: u64) -> Environment {
         Environment { rng: seed | 1, temp: None, rh: None, co2: None, sensors: [SensorState::Ok; 5] }
     }
@@ -48,10 +55,12 @@ impl Environment {
         (self.rng >> 11) as f64 / (1u64 << 52) as f64 - 1.0
     }
 
+    /// The index in [`SENSORS`] of the sensor called `name`.
     pub fn sensor(&self, name: &str) -> Option<usize> {
         SENSORS.iter().position(|(n, ..)| *n == name)
     }
 
+    /// `sensor_flags` as the sensors stand.
     pub fn sensor_flags(&self) -> u16 {
         SENSORS.iter().zip(self.sensors).fold(0, |acc, ((_, present, healthy), state)| match state {
             SensorState::Ok => acc | present | healthy,

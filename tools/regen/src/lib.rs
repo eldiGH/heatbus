@@ -1,22 +1,27 @@
 //! The heatbus register generator: `spec/registers.toml` → Rust definitions
 //! and the Markdown reference. See the comment at the top of the spec for its
-//! schema; [`spec::Spec::validate`] for the rules it must satisfy.
+//! schema, and `spec::Spec::validate` for the rules it must satisfy.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-pub mod markdown;
-pub mod rust;
-pub mod spec;
+mod markdown;
+mod rust;
+mod spec;
 
-/// Files the generator owns, relative to the repository root.
+/// The spec, relative to the repository root.
 pub const SPEC: &str = "spec/registers.toml";
+/// The generated Rust tables, relative to the repository root.
 pub const RUST_OUT: &str = "crates/registers/src/generated.rs";
+/// The generated reference, relative to the repository root.
 pub const MARKDOWN_OUT: &str = "docs/registers.md";
 
+/// What the generator makes from the spec.
 pub struct Outputs {
+    /// The contents of [`RUST_OUT`].
     pub rust: String,
+    /// The contents of [`MARKDOWN_OUT`].
     pub markdown: String,
 }
 
@@ -27,6 +32,8 @@ impl Outputs {
     }
 }
 
+/// The generated files for the spec `spec_src`, once it parses and passes
+/// validation.
 pub fn generate(spec_src: &str) -> Result<Outputs> {
     let spec = spec::Spec::parse(spec_src)?;
     Ok(Outputs { rust: rust::generate(&spec), markdown: markdown::generate(&spec) })
