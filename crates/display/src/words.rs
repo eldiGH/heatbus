@@ -25,6 +25,9 @@ pub struct Words {
     pub until: &'static str,
     /// Before what returns when a hold ends: "POTEM 20,0°" under "DO 05:47".
     pub then: &'static str,
+    /// Before the setpoint in effect, under ADJUST's candidate once the two
+    /// differ: "TERAZ 21,0°".
+    pub now: &'static str,
     /// The hold ends: TIMER turned below its shortest length, and above
     /// ADJUST's candidate where a press ends the running hold.
     pub end: &'static str,
@@ -74,6 +77,8 @@ pub const POLISH: Words = Words {
     // "Until 05:47", "then 20,0°": a hold's end and what returns.
     until: "DO",
     then: "POTEM",
+    // "Now 21,0°": the setpoint in effect, under ADJUST's candidate.
+    now: "TERAZ",
     // "End".
     end: "KONIEC",
     // "End [it]": TIMER's button.
@@ -108,6 +113,7 @@ pub const ENGLISH: Words = Words {
     for_: "FOR",
     until: "UNTIL",
     then: "THEN",
+    now: "NOW",
     end: "END",
     end_now: "END NOW",
     heats_to: "HEATS TO",
@@ -149,6 +155,7 @@ mod tests {
                 w.for_,
                 w.until,
                 w.then,
+                w.now,
                 w.end,
                 w.end_now,
                 w.heats_to,
@@ -181,7 +188,7 @@ mod tests {
             for alone in [w.humidity, w.air, w.pressure, w.end, w.end_now, w.condensation, w.link_lost] {
                 assert!(alone.len() <= crate::text::CAPACITY, "{alone}");
             }
-            for before in [w.for_, w.until, w.then, w.heats_to] {
+            for before in [w.for_, w.until, w.then, w.now, w.heats_to] {
                 assert!(before.len() + figure.len() <= crate::text::CAPACITY, "{before}");
             }
         }

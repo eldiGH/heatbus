@@ -288,8 +288,9 @@ mod tests {
     /// column and a sliver of the ring, each frame of the way.
     #[test]
     fn a_detent_redraws_little() {
-        // Off the baseline, where the hold button would turn amber too.
-        let adjusting = |tenths| View { baseline: DeciCelsius(200), ..adjusting(tenths) };
+        // Off the baseline, where the hold button would turn amber too, and
+        // off the setpoint, whose line under the figure stays.
+        let adjusting = |tenths| View { baseline: DeciCelsius(200), setpoint: DeciCelsius(200), ..adjusting(tenths) };
         let mut m = Motion::new();
         m.aim(&adjusting(210), 0);
         m.aim(&adjusting(215), 1_000);
@@ -300,6 +301,26 @@ mod tests {
                 assert!(r.width <= 100 && r.height <= 140, "{t} ms: {r:?}");
             }
             shown = next;
+        }
+    }
+
+    #[test]
+    fn a_line_that_comes_or_goes_redraws_little() {
+        // The line and dot of the setpoint in effect come with the second
+        // detent, and go as the candidate turns back to it; the ring's fill
+        // glides meanwhile, and is redrawn only where it moves.
+        let adjusting = |tenths| View { baseline: DeciCelsius(210), setpoint: DeciCelsius(210), ..adjusting(tenths) };
+        for (from, to) in [(210, 215), (215, 210)] {
+            let mut m = Motion::new();
+            m.aim(&adjusting(from), 0);
+            m.aim(&adjusting(to), 1_000);
+            let mut shown = scene(&adjusting(from), &Pose::STILL);
+            for t in (1_000..1_000 + GLIDE_MS + 16).step_by(16) {
+                let next = scene(&adjusting(to), &m.pose(t));
+                let area: u32 = next.changes(&shown).rects().map(|r| u32::from(r.width) * u32::from(r.height)).sum();
+                assert!(area < 40_000, "{from} to {to}, {t} ms: {area} px");
+                shown = next;
+            }
         }
     }
 

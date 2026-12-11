@@ -31,7 +31,12 @@
 //!   its end as on home (a press keeps it), or `KONIEC` where a press ends
 //!   it; and the hold button at the bottom, a clock, where a tap is the
 //!   button (`gesture`). At the baseline, which is never held, the button
-//!   is grey and "NA 2h" gone.
+//!   is grey and "NA 2h" gone. Once the candidate differs from the setpoint
+//!   in effect, that setpoint shows under the figure in grey, "TERAZ 21,0°"
+//!   (now), and as a grey dot just inside the ring where it lies (owner,
+//!   2026-12-11: ADJUST did not show what the setpoint was). Grey, as a
+//!   reference rather than something to set; inside the ring, as the fill
+//!   would hide a dot on it.
 //! - **The condensation guard** (§10.5; owner, 2026-12-10: the coordinator
 //!   decides, the glass says so): its floor, `condensation_floor`, is
 //!   marked across ADJUST's ring. A candidate below it turns ADJUST red
@@ -170,6 +175,14 @@ const END_BUTTON_STROKE_PX: i32 = 3;
 const END_BUTTON: Style = Style { height: 22, weight: 10, ink: Ink::ACCENT };
 /// Between a small picture and its line ([`Icon`]), in pixels.
 const ICON_GAP_PX: i32 = 11;
+/// ADJUST's setpoint in effect, once the candidate differs from it: its
+/// line under the figure, "TERAZ 21,0°" (now), and its centre line; and its
+/// dot just inside the ring, clear of the fill, which would hide it: its
+/// radius, and how far inside the ring's line it stands; in pixels.
+const NOW: Style = Style { height: 24, weight: 10, ink: Ink::white(5) };
+const NOW_Y: i32 = 326;
+const NOW_DOT_PX: i32 = 4;
+const NOW_DOT_IN_PX: i32 = 13;
 /// The condensation guard's floor on the ring: a line across it, from this
 /// far inside the ring's line to this far outside, and its width; pixels.
 const FLOOR_MARK_IN_PX: i32 = 16;
@@ -197,6 +210,15 @@ const _: () = assert!(
 const _: () = assert!(
     BUTTON_Y - END_BUTTON_HALF_HEIGHT_PX - END_BUTTON_STROKE_PX >= gesture::BUTTON_FROM_Y_PX as i32,
     "the end button is drawn where a tap is the button"
+);
+const _: () = assert!(
+    CANDIDATE_Y + CANDIDATE.height / 2 < NOW_Y - NOW.height / 2
+        && NOW_Y + NOW.height / 2 < BUTTON_Y - BUTTON_RADIUS_PX - BUTTON_STROKE_PX,
+    "ADJUST's setpoint in effect fits between the figure and the hold button"
+);
+const _: () = assert!(
+    NOW_DOT_IN_PX - NOW_DOT_PX > FILL_PX / 2,
+    "ADJUST's dot for the setpoint in effect stays clear of the fill"
 );
 
 /// Where DURATION and TIMER put the held value, the length (how tall, too)
@@ -725,8 +747,9 @@ impl Gauge {
 /// and the condensation guard's floor marked on it; above, a warning
 /// where the candidate lies below that floor, else the limit, else what a
 /// press does: during a hold, when it still ends (a press keeps its end),
-/// or KONIEC where the press ends it; else the default hold; the hold
-/// button below.
+/// or KONIEC where the press ends it; else the default hold; below, the
+/// setpoint in effect where the candidate differs from it, and the hold
+/// button.
 fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
@@ -754,6 +777,15 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
             s.text(text.as_str(), middle(ABOVE_Y), &HOLD);
         }
         (None, None) => {}
+    }
+    if candidate != view.setpoint {
+        let at = ring_angle(view.setpoint, view);
+        s.disc(CENTRE.at(RING_RADIUS - NOW_DOT_IN_PX * SUB, at), NOW_DOT_PX * SUB, NOW.ink);
+        let mut text = Text::new();
+        text.push(words.now);
+        text.push(" ");
+        text.degrees(i32::from(view.setpoint.0), words.decimal);
+        s.text(text.as_str(), middle(NOW_Y), &NOW);
     }
     hold_button(s, holds);
 }
@@ -1116,6 +1148,32 @@ mod tests {
     }
 
     #[test]
+    fn adjust_shows_the_setpoint_it_would_change() {
+        // The view's setpoint is 21,5°.
+        let adjust = |candidate| view(Screen::Adjust { candidate: DeciCelsius(candidate), limit: None });
+        let rows = u16::try_from(NOW_Y - 14).unwrap()..u16::try_from(NOW_Y + 14).unwrap();
+        let dot = |v: &View, setpoint: i16| {
+            let at = CENTRE.at(RING_RADIUS - NOW_DOT_IN_PX * SUB, ring_angle(DeciCelsius(setpoint), v));
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            f.get(u16::try_from(at.x / SUB).unwrap(), u16::try_from(at.y / SUB).unwrap())
+        };
+        let grey = NOW.ink.shade(crate::frame::COVERED);
+        assert_eq!(
+            (lit_in(&adjust(215), rows.clone()).0, dot(&adjust(215), 215)),
+            (0, 0),
+            "the first detent: as it is"
+        );
+        for candidate in [220, 200, 300] {
+            let v = adjust(candidate);
+            assert!(lit_in(&v, rows.clone()).0 > 200, "{candidate}: the line under the figure");
+            assert_eq!(dot(&v, 215), grey, "{candidate}: the dot inside the ring");
+        }
+        let held = View { hold_remaining_min: 90, hold_end_min: Some(23 * 60), ..adjust(230) };
+        assert!(lit_in(&held, rows).0 > 200, "during a hold too");
+    }
+
+    #[test]
     fn a_setpoint_below_the_condensation_floor_turns_home_and_adjust_red_and_shows_it() {
         let floor = Some(DeciCelsius(195));
         let home =
@@ -1169,7 +1227,9 @@ mod tests {
 
     #[test]
     fn adjust_warns_below_the_floor_in_place_of_the_rest() {
+        // The setpoint in effect low on the left, its dot clear of the lines.
         let adjust = |candidate, limit| View {
+            setpoint: DeciCelsius(100),
             hold_remaining_min: 170,
             hold_end_min: Some(37),
             floor: Some(DeciCelsius(195)),

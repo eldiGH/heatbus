@@ -178,44 +178,98 @@ impl Scene {
     /// [`Changes::whole`]): clears them in `frame` and draws what lies
     /// there. Elsewhere, `frame` keeps what it holds.
     pub fn draw_within(&self, frame: &mut Frame, regions: &Changes, rows: Rows) {
+        // An item lights nothing outside its bounds, so a rectangle draws
+        // only the items whose bounds meet it; the bounds are worked out
+        // once for all the rectangles (about 0.27 ms on the bench,
+        // 2026-12-11), and not where one rectangle is the whole panel.
+        let mut bounds = [Some(Rect::FULL); CAPACITY];
+        if regions.rects().any(|r| r != Rect::FULL) {
+            for (b, item) in bounds.iter_mut().zip(self.items()) {
+                *b = item.bounds();
+            }
+        }
         frame.set_rows(rows);
         for r in regions.rects() {
             frame.clear_rect(r);
             frame.set_clip(r);
-            self.render(frame);
+            for (item, b) in self.items().zip(bounds) {
+                if b.is_some_and(|b| b.intersect(r).is_some()) {
+                    item.render(frame);
+                }
+            }
             frame.reset_clip();
         }
         frame.set_rows(Rows::All);
     }
 
     /// Where the picture of `self` differs from that of `before`.
+    ///
+    /// The items pair up in order, and a pair that differs is redrawn where
+    /// it changed (`Item::changed_from`). Where items came or went, the
+    /// longer list has a run of them that pairs with nothing and is redrawn
+    /// whole, placed where the least is redrawn (`Scene::run_at`). Any
+    /// place would be exact; the best one pairs each item with itself as
+    /// it was, so that a line coming or going does not have the ring's
+    /// gliding fill, or the hold button beside it, redrawn whole.
     pub fn changes(&self, before: &Scene) -> Changes {
-        let mut changes = Changes::default();
         let (new, old) = (&self.items[..self.len], &before.items[..before.len]);
-        if new.len() == old.len() {
-            self.items()
-                .zip(before.items())
-                .filter(|(a, b)| a != b)
-                .filter_map(|(a, b)| a.changed_from(b))
-                .for_each(|r| changes.add(r));
-        } else {
-            // An item came or went: the items alike at either end stay, and
-            // everything between them is redrawn, where it was and is.
-            let front = new.iter().zip(old).take_while(|(a, b)| a == b).count();
-            let back = new[front..].iter().rev().zip(old[front..].iter().rev()).take_while(|(a, b)| a == b).count();
-            new[front..new.len() - back]
-                .iter()
-                .chain(&old[front..old.len() - back])
-                .flatten()
-                .filter_map(Item::bounds)
-                .for_each(|r| changes.add(r));
-        }
+        let (long, short) = if new.len() > old.len() { (new, old) } else { (old, new) };
+        let gap = long.len() - short.len();
+        let differ = |s: &Option<Item>, l: &Option<Item>| {
+            let (now, was) = if long.len() == new.len() { (l, s) } else { (s, l) };
+            match (now, was) {
+                (Some(now), Some(was)) if now != was => now.changed_from(was),
+                _ => None,
+            }
+        };
+        let at = if gap == 0 { 0 } else { Scene::run_at(short, long, &differ) };
+        let mut changes = Changes::default();
+        short[..at]
+            .iter()
+            .zip(&long[..at])
+            .chain(short[at..].iter().zip(&long[at + gap..]))
+            .filter_map(|(s, l)| differ(s, l))
+            .chain(long[at..at + gap].iter().flatten().filter_map(Item::bounds))
+            .for_each(|r| changes.add(r));
         changes
+    }
+
+    /// Where in `long` the run of items that `short` lacks starts, so that
+    /// what is redrawn, `differ` for each pair and the run whole, covers
+    /// the fewest pixels. Moving the run on by one changes only two pairs
+    /// and two items in it, so every place is weighed in one pass.
+    fn run_at(
+        short: &[Option<Item>],
+        long: &[Option<Item>],
+        differ: &impl Fn(&Option<Item>, &Option<Item>) -> Option<Rect>,
+    ) -> usize {
+        let gap = long.len() - short.len();
+        let area = |r: Option<Rect>| r.map_or(0, |r| u32::from(r.width) * u32::from(r.height));
+        let whole = |i: &Option<Item>| area(i.and_then(|i| i.bounds()));
+        // The run at the start: each item of `short` pairs `gap` further on.
+        let mut cost: u32 = short.iter().zip(&long[gap..]).map(|(s, l)| area(differ(s, l))).sum::<u32>()
+            + long[..gap].iter().map(whole).sum::<u32>();
+        let (mut best, mut least) = (0, cost);
+        for at in 0..short.len() {
+            // `short[at]` pairs with `long[at]`, which leaves the run, in
+            // place of `long[at + gap]`, which joins it.
+            cost = cost + area(differ(&short[at], &long[at])) + whole(&long[at + gap])
+                - area(differ(&short[at], &long[at + gap]))
+                - whole(&long[at]);
+            if cost < least {
+                (best, least) = (at + 1, cost);
+            }
+        }
+        best
     }
 }
 
-/// How many rectangles [`Changes`] keeps apart.
-const RECTS: usize = 4;
+/// How many rectangles [`Changes`] keeps apart: as many as ADJUST changes
+/// in one frame where its candidate comes back to the setpoint in a quick
+/// turn (the fill, the figure, the line and the dot of the setpoint, the
+/// hold button), and one more. With 4, the line joined the figure, and the
+/// frame took 18 ms to draw and send instead of 13 ms (bench, 2026-12-11).
+const RECTS: usize = 6;
 
 /// Where two scenes differ: a few rectangles, so that a figure changing in
 /// the middle and the ring's end moving at the edge are redrawn apart, not
@@ -484,10 +538,12 @@ mod tests {
         assert_eq!(c.rects().count(), 2);
         c.add(r(5, 5));
         assert_eq!(c.rects().collect::<Vec<_>>(), [Rect { x: 0, y: 0, width: 15, height: 15 }, r(100, 0)]);
-        for x in [200, 300, 400] {
+        // Two kept, then one each 100 to the right, one more than fit.
+        for x in (2..=RECTS).map(|i| u16::try_from(i * 100).unwrap()) {
             c.add(r(x, 0));
         }
-        assert_eq!(c.rects().count(), RECTS, "the fifth joins its nearest");
-        assert!(c.rects().any(|s| s == Rect { x: 300, y: 0, width: 110, height: 10 }));
+        assert_eq!(c.rects().count(), RECTS, "one more joins its nearest");
+        let joined = u16::try_from((RECTS - 1) * 100).unwrap();
+        assert!(c.rects().any(|s| s == Rect { x: joined, y: 0, width: 110, height: 10 }));
     }
 }

@@ -17,6 +17,11 @@
 //!   squared distance and cross product fits.
 //! - An arc visits only the rows' spans that cross its ring, and a whole
 //!   circle skips the test for lying between its ends.
+//! - A shape's box is worked out before the shape, which costs more (its
+//!   steps are 64-bit sums and products, slow on the MCU), so a shape
+//!   outside the frame's clip is never built, and its bounds need none.
+//!   A changed rectangle draws the whole scene clipped to it; building
+//!   every glyph's strokes for each cost about 0.8 ms (bench, 2026-12-11).
 
 use core::ops::Range;
 
@@ -205,6 +210,24 @@ trait Shape {
     fn coverage(&self, x: u16, y: u16) -> u8;
 }
 
+/// How far from its spine a stroke `width` subpixels wide may light a
+/// pixel's centre: half its width, and a subpixel for the edge's shading.
+const fn reach(width: i32) -> i32 {
+    width / 2 + SUB
+}
+
+/// The pixels whose centres lie within `reach` subpixels of the box from
+/// `lo` to `hi`, as columns and rows.
+fn box_of(lo: (i32, i32), hi: (i32, i32), reach: i32) -> (Range<u16>, Range<u16>) {
+    (span(lo.0 - reach, hi.0 + reach), span(lo.1 - reach, hi.1 + reach))
+}
+
+/// Whether the box `within` meets the frame's clip: a shape outside it is
+/// not built.
+fn shows(frame: &Frame, within: Option<(Range<u16>, Range<u16>)>) -> bool {
+    within.and_then(rect).is_some_and(|r| r.intersect(frame.clip()).is_some())
+}
+
 /// Draws `shape` in `ink`, within the frame's clip.
 fn fill(frame: &mut Frame, shape: &impl Shape, ink: Ink) {
     let shades = ink.shades();
@@ -230,25 +253,34 @@ fn rect((columns, rows): (Range<u16>, Range<u16>)) -> Option<Rect> {
 
 /// The pixels [`line()`] may light; `None` if it lights none.
 pub fn line_bounds(a: Point, b: Point, width: i32) -> Option<Rect> {
-    Segment::new(a, b, width).and_then(|s| rect(s.bounds()))
+    line_box(a, b, width).and_then(rect)
 }
 
 /// The pixels [`arc`] may light; `None` if it lights none.
 pub fn arc_bounds(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<Rect> {
-    Arc::new(centre, radius, from, to, width).and_then(|a| rect(a.bounds()))
+    arc_box(centre, radius, from, to, width).and_then(|a| rect((a.columns, a.rows)))
 }
 
 /// The pixels [`disc`] may light; `None` if it lights none.
 pub fn disc_bounds(centre: Point, radius: i32) -> Option<Rect> {
-    Disc::new(centre, radius).and_then(|d| rect(d.bounds()))
+    disc_box(centre, radius).and_then(rect)
 }
 
 /// A line from `a` to `b`, `width` subpixels wide, with round ends; nothing
 /// beyond [`MARGIN`].
 pub fn line(frame: &mut Frame, a: Point, b: Point, width: i32, ink: Ink) {
-    if let Some(segment) = Segment::new(a, b, width) {
+    if shows(frame, line_box(a, b, width))
+        && let Some(segment) = Segment::new(a, b, width)
+    {
         fill(frame, &segment, ink);
     }
+}
+
+/// The box of [`line()`]'s pixels, as [`Segment::bounds`] gives it; `None`
+/// beyond [`MARGIN`], where no segment is built.
+fn line_box(a: Point, b: Point, width: i32) -> Option<(Range<u16>, Range<u16>)> {
+    (near_panel(a) && near_panel(b) && modest(width))
+        .then(|| box_of((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)), reach(width)))
 }
 
 /// A segment with round ends.
@@ -280,7 +312,7 @@ impl Segment {
         let len_sq = d.0 * d.0 + d.1 * d.1;
         let len = sqrt(len_sq);
         let side = Ramp::new(half, |n| n * i64::from(len));
-        Some(Segment { a: (a.x, a.y), d, len_sq, len, reach: half + SUB, side, ends: Ramp::squared(half) })
+        Some(Segment { a: (a.x, a.y), d, len_sq, len, reach: reach(width), side, ends: Ramp::squared(half) })
     }
 
     /// Where row `py` subpixels below `a` crosses the band within `reach`
@@ -301,8 +333,8 @@ impl Segment {
 
 impl Shape for Segment {
     fn bounds(&self) -> (Range<u16>, Range<u16>) {
-        let ((ax, ay), (dx, dy), reach) = (self.a, self.d, self.reach);
-        (span(ax.min(ax + dx) - reach, ax.max(ax + dx) + reach), span(ay.min(ay + dy) - reach, ay.max(ay + dy) + reach))
+        let ((ax, ay), (dx, dy)) = (self.a, self.d);
+        box_of((ax.min(ax + dx), ay.min(ay + dy)), (ax.max(ax + dx), ay.max(ay + dy)), self.reach)
     }
 
     fn spans(&self, y: u16) -> [Range<u16>; 2] {
@@ -339,9 +371,46 @@ impl Shape for Segment {
 /// degrees (`to` > `from`; a sweep past a full turn is a full turn),
 /// `width` subpixels wide, with round ends; nothing beyond [`MARGIN`].
 pub fn arc(frame: &mut Frame, centre: Point, radius: i32, from: i32, to: i32, width: i32, ink: Ink) {
-    if let Some(arc) = Arc::new(centre, radius, from, to, width) {
+    let reach = reach(width);
+    // The whole circle's box first, cheaper than the arc's.
+    let circle = (near_panel(centre) && modest(radius) && modest(width))
+        .then(|| box_of((centre.x, centre.y), (centre.x, centre.y), radius + reach));
+    if shows(frame, circle)
+        && let Some(arc) = Arc::new(centre, radius, from, to, width)
+    {
         fill(frame, &arc, ink);
     }
+}
+
+/// Where an arc lies, worked out before the rest of it: `to` within a
+/// turn of `from`, the ends, and the box of its pixels.
+struct ArcBox {
+    to: i32,
+    a: Point,
+    b: Point,
+    columns: Range<u16>,
+    rows: Range<u16>,
+}
+
+/// `None` unless `to` > `from`, and beyond [`MARGIN`], where no arc is
+/// built.
+fn arc_box(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<ArcBox> {
+    if to <= from || !(near_panel(centre) && modest(radius) && modest(width)) {
+        return None;
+    }
+    let to = from + (to - from).min(360);
+    let (a, b) = (centre.at(radius, from), centre.at(radius, to));
+    if !(near_panel(a) && near_panel(b)) {
+        return None;
+    }
+    // The ends, and the circle's extremes the arc passes.
+    let (mut min, mut max) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
+    for k in (from.div_euclid(90) + 1)..=(to.div_euclid(90)) {
+        let p = centre.at(radius, k * 90);
+        (min, max) = ((min.0.min(p.x), min.1.min(p.y)), (max.0.max(p.x), max.1.max(p.y)));
+    }
+    let (columns, rows) = box_of(min, max, reach(width));
+    Some(ArcBox { to, a, b, columns, rows })
 }
 
 /// An arc with round ends.
@@ -380,24 +449,11 @@ struct Arc {
 impl Arc {
     /// `None` unless `to` > `from`, and beyond [`MARGIN`].
     fn new(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<Arc> {
-        if to <= from || !(near_panel(centre) && modest(radius) && modest(width)) {
-            return None;
-        }
-        let to = from + (to - from).min(360);
-        let (a, b) = (centre.at(radius, from), centre.at(radius, to));
-        if !(near_panel(a) && near_panel(b)) {
-            return None;
-        }
+        let ArcBox { to, a, b, columns, rows } = arc_box(centre, radius, from, to, width)?;
         let half = width / 2;
         let (_, inner) = edges(half);
-        let reach = half + SUB;
+        let reach = reach(width);
         let r = radius;
-        // The box: the ends, and the circle's extremes the arc passes.
-        let (mut min, mut max) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
-        for k in (from.div_euclid(90) + 1)..=(to.div_euclid(90)) {
-            let p = centre.at(radius, k * 90);
-            (min, max) = ((min.0.min(p.x), min.1.min(p.y)), (max.0.max(p.x), max.1.max(p.y)));
-        }
         Some(Arc {
             centre: (centre.x, centre.y),
             start: direction(from),
@@ -414,8 +470,8 @@ impl Arc {
             outside: Ramp::new(half, |n| (i64::from(r) + n).pow(2)),
             inside: Ramp::new(half, |n| 1 - (i64::from(r) - n + 1).max(0).pow(2)),
             ends: Ramp::squared(half),
-            columns: span(min.0 - reach, max.0 + reach),
-            rows: span(min.1 - reach, max.1 + reach),
+            columns,
+            rows,
         })
     }
 
@@ -477,9 +533,17 @@ impl Shape for Arc {
 
 /// A filled disc; nothing beyond [`MARGIN`].
 pub fn disc(frame: &mut Frame, centre: Point, radius: i32, ink: Ink) {
-    if let Some(disc) = Disc::new(centre, radius) {
+    if shows(frame, disc_box(centre, radius))
+        && let Some(disc) = Disc::new(centre, radius)
+    {
         fill(frame, &disc, ink);
     }
+}
+
+/// The box of [`disc`]'s pixels, as [`Disc::bounds`] gives it; `None`
+/// beyond [`MARGIN`], where no disc is built.
+fn disc_box(centre: Point, radius: i32) -> Option<(Range<u16>, Range<u16>)> {
+    (near_panel(centre) && modest(radius)).then(|| box_of((centre.x, centre.y), (centre.x, centre.y), radius + SUB))
 }
 
 /// A filled disc: a dot of a stroke as wide as itself.
@@ -503,8 +567,7 @@ impl Disc {
 
 impl Shape for Disc {
     fn bounds(&self) -> (Range<u16>, Range<u16>) {
-        let ((cx, cy), reach) = (self.centre, self.radius + SUB);
-        (span(cx - reach, cx + reach), span(cy - reach, cy + reach))
+        box_of(self.centre, self.centre, self.radius + SUB)
     }
 
     fn spans(&self, _: u16) -> [Range<u16>; 2] {
