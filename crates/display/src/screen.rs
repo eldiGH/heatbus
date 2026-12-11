@@ -1342,6 +1342,27 @@ mod tests {
         all
     }
 
+    /// A new picture drawn whole by two cores, each into a frame that
+    /// still holds another screen, is the picture drawn by one.
+    #[test]
+    fn a_screen_drawn_by_two_cores_is_whole() {
+        use crate::frame::{Rect, Rows};
+        use crate::scene::Changes;
+        let all = screens();
+        for (i, screen) in all.iter().copied().enumerate() {
+            let s = scene(&view(screen), &Pose::STILL);
+            let (mut even, mut odd) = (Frame::new(), Frame::new());
+            draw(&mut even, &view(all[(i + 1) % all.len()]));
+            draw(&mut odd, &view(all[(i + 2) % all.len()]));
+            s.draw_within(&mut even, &Changes::whole(), Rows::Even);
+            s.draw_within(&mut odd, &Changes::whole(), Rows::Odd);
+            even.copy_rect(&odd, Rect::FULL, Rows::Odd);
+            let mut whole = Frame::new();
+            s.render(&mut whole);
+            assert!(even.same_pixels(&whole), "{screen:?}");
+        }
+    }
+
     #[test]
     fn every_screen_fits_its_scene() {
         let mut v = view(Screen::Off);

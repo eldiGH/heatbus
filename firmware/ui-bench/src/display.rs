@@ -3,10 +3,11 @@
 //! colours.
 //!
 //! A change is drawn only where the new scene differs from the one on the
-//! panel, and only those rectangles are sent. Within a screen, a changed
-//! figure rolls and the ring glides (`heatbus_display::motion`). A new
-//! screen is drawn whole into the second frame, and frames composed of the
-//! old and the new are sent while pages slide and other screens fade
+//! panel, by both cores (`crate::painter`), and only those rectangles are
+//! sent. Within a screen, a changed figure rolls and the ring glides
+//! (`heatbus_display::motion`). A new screen is drawn whole, by both cores
+//! too, into the second frame, and frames composed of the old and the new
+//! are sent while pages slide and other screens fade
 //! (`heatbus_display::transition`). The panel fades in as the screen wakes
 //! and out before it goes dark (`heatbus_display::fade`). The log sums up
 //! each run of frames.
@@ -23,10 +24,12 @@ use heatbus_display::fade::{Aim, Fade};
 use heatbus_display::frame::{Frame, Rect};
 use heatbus_display::motion::Motion;
 use heatbus_display::palette::Palette;
-use heatbus_display::scene::Scene;
+use heatbus_display::scene::{Changes, Scene};
 use heatbus_display::screen::{self, View};
 use heatbus_display::transition::{Kind, Transition};
 use heatbus_node::room_unit::interaction::Screen;
+
+use crate::painter::Painter;
 
 /// Brightness at full light, out of 255 (Waveshare's default).
 const BRIGHTNESS: u8 = 0xa0;
@@ -37,6 +40,8 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The panel, and what is on it.
 pub struct Display {
     panel: Co5300<'static, PIO2, 0>,
+    /// Draws with the second core.
+    painter: Painter,
     /// The picture on the panel, or the one a transition is heading to.
     front: &'static mut Frame,
     /// The picture a transition leaves.
@@ -65,13 +70,19 @@ struct Changing {
 }
 
 impl Display {
-    /// The display on `panel`, dark and black, drawing into `frames`; the
-    /// first [`Display::show`] draws `view` and fades it in.
-    pub fn new(panel: Co5300<'static, PIO2, 0>, frames: &'static mut [Frame; 2], view: &View) -> Display {
+    /// The display on `panel`, dark and black, drawing into `frames` with
+    /// `painter`; the first [`Display::show`] draws `view` and fades it in.
+    pub fn new(
+        panel: Co5300<'static, PIO2, 0>,
+        frames: &'static mut [Frame; 2],
+        painter: Painter,
+        view: &View,
+    ) -> Display {
         let [front, back] = frames.each_mut();
         let palette = Palette::new(screen::tint(view));
         Display {
             panel,
+            painter,
             front,
             back,
             back_palette: palette.clone(),
@@ -144,8 +155,7 @@ impl Display {
         self.motion.aim(&view, at.as_millis());
         let scene = screen::scene(&view, &self.motion.pose(at.as_millis()));
         if let Some(kind) = kind {
-            self.front.clear();
-            scene.render(self.front);
+            self.painter.draw(self.front, &scene, &Changes::whole()).await;
             info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());
             // Everything either picture lit, and what a transition still
             // running had on the panel.
@@ -161,7 +171,8 @@ impl Display {
             self.on_panel = scene;
         } else if scene != self.on_panel {
             self.last_frame = at;
-            let drawn = scene.redraw(self.front, &self.on_panel);
+            let drawn = scene.regions(&self.on_panel);
+            self.painter.draw(self.front, &scene, &drawn).await;
             self.on_panel = scene;
             match &mut self.changing {
                 // The transition's next frame sends it.

@@ -27,6 +27,7 @@
 mod console;
 mod display;
 mod knob;
+mod painter;
 mod sensors;
 
 use defmt::{info, warn};
@@ -176,7 +177,7 @@ async fn main(spawner: Spawner) {
     panel.display_on().await;
 
     let mut bench = Bench::new();
-    let mut display = Display::new(panel, PICTURES.take(), &bench.view());
+    let mut display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &bench.view());
     info!(
         "ready: turn the ring, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"

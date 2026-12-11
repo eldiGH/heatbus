@@ -10,7 +10,7 @@
 //! - No pixel needs a division or a square root, which the MCU does in
 //!   software (a 64-bit division took 0.9 µs, a square root 0.45 µs, on the
 //!   bench). Each shape works out once where its edge's coverage steps down
-//!   ([`Ramp`]), and a pixel compares its distance, squared or scaled,
+//!   (`Ramp`), and a pixel compares its distance, squared or scaled,
 //!   against those steps.
 //! - A pixel's arithmetic is 32-bit, which the MCU multiplies in a cycle: a
 //!   shape is drawn only within [`MARGIN`] of the panel, where every
@@ -212,7 +212,7 @@ fn fill(frame: &mut Frame, shape: &impl Shape, ink: Ink) {
         return;
     };
     let (columns, rows) = (r.x..r.x + r.width, r.y..r.y + r.height);
-    for y in rows {
+    for y in frame.rows().within(rows) {
         for x in shape.spans(y).into_iter().flat_map(|s| clip(s, &columns)) {
             let c = shape.coverage(x, y);
             if c != 0 {
@@ -228,7 +228,7 @@ fn rect((columns, rows): (Range<u16>, Range<u16>)) -> Option<Rect> {
     (width > 0 && height > 0).then_some(Rect { x: columns.start, y: rows.start, width, height })
 }
 
-/// The pixels [`line`] may light; `None` if it lights none.
+/// The pixels [`line()`] may light; `None` if it lights none.
 pub fn line_bounds(a: Point, b: Point, width: i32) -> Option<Rect> {
     Segment::new(a, b, width).and_then(|s| rect(s.bounds()))
 }

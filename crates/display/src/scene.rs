@@ -4,12 +4,17 @@
 //! [`crate::screen`] builds a [`Scene`] for each view; [`Scene::changes`]
 //! compares it with the scene the panel shows, element by element, and
 //! returns the few rectangles where they differ. The platform clears each,
-//! draws the new scene clipped to it ([`Scene::render`]) and sends only
+//! draws the new scene clipped to it ([`Scene::redraw`]) and sends only
 //! those. That is exact: shapes keep the brighter of two pixels, so the
 //! order they are drawn in does not matter, and every element lights only
 //! pixels inside its bounds. A moving end of an arc changes only the
 //! stretch between its old and new angle, so a gliding ring redraws a
 //! sliver.
+//!
+//! Two cores can share the drawing ([`Scene::draw_within`]): each draws
+//! every other row ([`Rows`]) of the rectangles into a frame of its own,
+//! and one copies the other's rows into its frame ([`Frame::copy_rect`]).
+//! A new picture is drawn the same way, within [`Changes::whole`].
 //!
 //! An element can roll: one text giving way to another, the old one moving
 //! out of its line and the new one in, as on a counter's drum. Where the two
@@ -17,7 +22,7 @@
 //! others slide to their new places.
 
 use crate::font::{self, Style};
-use crate::frame::{Frame, Ink, Rect};
+use crate::frame::{Frame, Ink, Rect, Rows};
 use crate::shape::{self, Point, SUB};
 use crate::text::Text;
 
@@ -154,15 +159,33 @@ impl Scene {
     /// where the two differ; returns those rectangles, grown to even edges,
     /// for the panel.
     pub fn redraw(&self, frame: &mut Frame, before: &Scene) -> Changes {
-        let mut drawn = Changes::default();
-        for (slot, region) in drawn.rects.iter_mut().zip(self.changes(before).rects()) {
-            let r = frame.clear_rect(region);
+        let regions = self.regions(before);
+        self.draw_within(frame, &regions, Rows::All);
+        regions
+    }
+
+    /// Where the picture of `self` differs from that of `before`, grown to
+    /// even edges as the panel takes them: what [`Scene::redraw`] draws.
+    pub fn regions(&self, before: &Scene) -> Changes {
+        let mut even = Changes::default();
+        for (slot, r) in even.rects.iter_mut().zip(self.changes(before).rects()) {
+            *slot = r.to_even().intersect(Rect::FULL);
+        }
+        even
+    }
+
+    /// Draws `self` on `rows` of each of `regions` ([`Scene::regions`], or
+    /// [`Changes::whole`]): clears them in `frame` and draws what lies
+    /// there. Elsewhere, `frame` keeps what it holds.
+    pub fn draw_within(&self, frame: &mut Frame, regions: &Changes, rows: Rows) {
+        frame.set_rows(rows);
+        for r in regions.rects() {
+            frame.clear_rect(r);
             frame.set_clip(r);
             self.render(frame);
             frame.reset_clip();
-            *slot = Some(r);
         }
-        drawn
+        frame.set_rows(Rows::All);
     }
 
     /// Where the picture of `self` differs from that of `before`.
@@ -205,6 +228,13 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// The whole panel: a new picture, drawn whole.
+    pub const fn whole() -> Changes {
+        let mut rects = [None; RECTS];
+        rects[0] = Some(Rect::FULL);
+        Changes { rects }
+    }
+
     /// Adds `r`, joined with every rectangle it meets; where all are taken,
     /// with the one that grows least.
     fn add(&mut self, mut r: Rect) {

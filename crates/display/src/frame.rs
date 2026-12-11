@@ -8,7 +8,13 @@
 //! The frame does not track what changed: the screens' scenes do
 //! ([`crate::scene`]). To draw a change, clear the rectangles where the
 //! pictures differ ([`Frame::clear_rect`]), draw the new picture clipped to
-//! each ([`Frame::set_clip`]), and send them to the panel.
+//! each ([`Frame::set_clip`]), and send them to the panel. Two cores can
+//! share the drawing: each draws every other row ([`Rows`]) into a frame of
+//! its own, and one copies the other's rows into its frame
+//! ([`Frame::copy_rect`]).
+
+use core::iter::StepBy;
+use core::ops::Range;
 
 use crate::palette::Palette;
 
@@ -92,6 +98,43 @@ impl Ink {
     }
 }
 
+/// Which rows drawing lands on, where two cores share it: every other row
+/// each. Neighbouring rows hold nearly the same ink, so the cores' shares
+/// are even on any screen (halves were not: the ring is open at the bottom,
+/// and ADJUST's filled arc lies on the left), and each row's work (where a
+/// shape crosses it) is done by one core, not by both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Rows {
+    /// Every row.
+    All,
+    /// Rows 0, 2, 4, …
+    Even,
+    /// Rows 1, 3, 5, …
+    Odd,
+}
+
+impl Rows {
+    /// Whether row `y` is one of them.
+    pub const fn has(self, y: u16) -> bool {
+        match self {
+            Rows::All => true,
+            Rows::Even => y.is_multiple_of(2),
+            Rows::Odd => !y.is_multiple_of(2),
+        }
+    }
+
+    /// Those of `rows`.
+    pub fn within(self, rows: Range<u16>) -> StepBy<Range<u16>> {
+        let (start, step) = match self {
+            Rows::All => (rows.start, 1),
+            _ if self.has(rows.start) => (rows.start, 2),
+            _ => (rows.start.saturating_add(1), 2),
+        };
+        (start..rows.end.max(start)).step_by(step)
+    }
+}
+
 /// A rectangle of the panel, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -145,12 +188,20 @@ impl Rect {
 /// Drawing can be confined to a rectangle ([`Frame::set_clip`]): to redraw
 /// part of a picture, clear that part ([`Frame::clear_rect`]), clip to it
 /// and draw everything again; what lies outside is not touched, and a shape
-/// outside it costs next to nothing.
+/// outside it costs next to nothing. It can be confined to every other row
+/// too ([`Frame::set_rows`]), where two cores share the drawing.
+///
+/// The pixels start on a word, in every frame, so that copying between two
+/// frames ([`Frame::copy_rect`]) moves words: two frames 2 bytes apart
+/// copied a byte at a time, 1.5 ms for half the panel (bench, 2026-12-11).
+#[repr(C, align(4))]
 pub struct Frame {
     pixels: [u8; BYTES],
     /// Where drawing lands; `None`, the whole panel. All zeros, so a frame
     /// in a static takes no flash and no copying at start-up.
     clip: Option<Rect>,
+    /// On which rows; [`Rows::All`], the first variant, so zero too.
+    rows: Rows,
 }
 
 impl Default for Frame {
@@ -163,7 +214,7 @@ impl Frame {
     /// All black.
     #[expect(clippy::large_stack_arrays, reason = "the firmware builds its frames in statics, at compile time")]
     pub const fn new() -> Frame {
-        Frame { pixels: [0; BYTES], clip: None }
+        Frame { pixels: [0; BYTES], clip: None, rows: Rows::All }
     }
 
     /// All black again.
@@ -172,15 +223,31 @@ impl Frame {
     }
 
     /// `rect`, grown to even edges as the panel takes it ([`Rect::to_even`]),
-    /// black again; returns what was cleared. The rest of the picture stays.
+    /// black again on the rows drawing lands on ([`Frame::set_rows`]);
+    /// returns what was cleared. The rest of the picture stays.
     pub fn clear_rect(&mut self, rect: Rect) -> Rect {
         let r = rect.to_even().intersect(Rect::FULL).unwrap_or(Rect { x: 0, y: 0, width: 0, height: 0 });
         // Even edges: whole bytes.
-        for y in r.y..r.y + r.height {
+        for y in self.rows.within(r.y..r.y + r.height) {
             let row = usize::from(y) * ROW_BYTES;
             self.pixels[row + usize::from(r.x) / 2..row + usize::from(r.x + r.width) / 2].fill(0);
         }
         r
+    }
+
+    /// `rows` of `rect` in `other`'s picture, copied into this one; across,
+    /// grown to whole bytes (two pixels to a byte), which a rectangle with
+    /// even edges already is.
+    pub fn copy_rect(&mut self, other: &Frame, rect: Rect, rows: Rows) {
+        let Some(r) = rect.intersect(Rect::FULL) else {
+            return;
+        };
+        let columns = usize::from(r.x) / 2..usize::from(r.x + r.width).div_ceil(2);
+        for y in rows.within(r.y..r.y + r.height) {
+            let row = usize::from(y) * ROW_BYTES;
+            let bytes = row + columns.start..row + columns.end;
+            self.pixels[bytes.clone()].copy_from_slice(&other.pixels[bytes]);
+        }
     }
 
     /// Confines drawing to `rect` until [`Frame::reset_clip`].
@@ -201,6 +268,17 @@ impl Frame {
         self.clip = None;
     }
 
+    /// Confines drawing, and clearing, to `rows`, until set to
+    /// [`Rows::All`] again.
+    pub const fn set_rows(&mut self, rows: Rows) {
+        self.rows = rows;
+    }
+
+    /// The rows drawing lands on now.
+    pub const fn rows(&self) -> Rows {
+        self.rows
+    }
+
     /// Whether both frames hold the same picture.
     pub fn same_pixels(&self, other: &Frame) -> bool {
         self.pixels == other.pixels
@@ -219,7 +297,7 @@ impl Frame {
             return;
         };
         let c = self.clip();
-        if !(c.x..c.x + c.width).contains(&x) || !(c.y..c.y + c.height).contains(&y) {
+        if !(c.x..c.x + c.width).contains(&x) || !(c.y..c.y + c.height).contains(&y) || !self.rows.has(y) {
             return;
         }
         self.light(x, y, ink.shade(coverage));
@@ -227,7 +305,8 @@ impl Frame {
 
     /// Lights (`x`, `y`) with palette `value` ([`Ink::shade`]) unless it
     /// already shows a brighter one. Off the panel, nothing happens. Unlike
-    /// [`Frame::plot`] it ignores the clip: a shape clips its spans once.
+    /// [`Frame::plot`] it ignores the clip and the rows: a shape clips its
+    /// spans once, and visits only those rows.
     #[inline]
     pub(crate) fn light(&mut self, x: u16, y: u16, value: u8) {
         if x >= SIZE || y >= SIZE {
@@ -261,6 +340,35 @@ mod tests {
     use super::*;
     use crate::palette::Tint;
     use heatbus_registers::enums::Accent;
+
+    #[test]
+    fn even_and_odd_rows_take_turns() {
+        let all = |rows: Rows, r: Range<u16>| rows.within(r).collect::<Vec<_>>();
+        assert_eq!(all(Rows::All, 3..7), [3, 4, 5, 6]);
+        assert_eq!(all(Rows::Even, 3..7), [4, 6]);
+        assert_eq!(all(Rows::Odd, 3..7), [3, 5]);
+        assert_eq!(all(Rows::Even, 4..5), [4]);
+        assert_eq!(all(Rows::Odd, 4..5), [] as [u16; 0]);
+        assert_eq!(all(Rows::Odd, 4..4), [] as [u16; 0]);
+        assert!(Rows::Even.has(0) && !Rows::Even.has(1) && Rows::Odd.has(465) && Rows::All.has(7));
+    }
+
+    #[test]
+    fn drawing_clearing_and_copying_keep_to_their_rows() {
+        let mut f = Frame::new();
+        f.set_rows(Rows::Odd);
+        f.plot(12, 4, Ink::WHITE, COVERED);
+        f.plot(12, 5, Ink::WHITE, COVERED);
+        assert_eq!((f.get(12, 4), f.get(12, 5)), (0, 15), "drawn on odd rows only");
+        f.set_rows(Rows::All);
+        f.plot(12, 4, Ink::WHITE, COVERED);
+        f.set_rows(Rows::Even);
+        f.clear_rect(Rect { x: 10, y: 4, width: 4, height: 2 });
+        assert_eq!((f.get(12, 4), f.get(12, 5)), (0, 15), "cleared on even rows only");
+        let mut g = Frame::new();
+        g.copy_rect(&f, Rect { x: 10, y: 4, width: 4, height: 2 }, Rows::Odd);
+        assert_eq!((g.get(12, 4), g.get(12, 5), g.get(14, 5)), (0, 15, 0), "copied: its rows, within the rectangle");
+    }
 
     #[test]
     fn a_brighter_pixel_stays() {

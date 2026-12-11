@@ -170,7 +170,7 @@ pub(crate) fn eased(now_ms: u64, start_ms: u64, length_ms: u64) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::Frame;
+    use crate::frame::{Frame, Rows};
     use crate::scene::Scene;
     use crate::screen::scene;
     use heatbus_control::setpoint::Limit;
@@ -361,6 +361,9 @@ mod tests {
             view(Screen::Off),
         ];
         let mut frame = Frame::new();
+        // The same, drawn by two cores: the even rows into `shared`, the odd
+        // into `scratch`, which holds an older picture, and copied.
+        let (mut shared, mut scratch) = (Frame::new(), Frame::new());
         let mut shown = Scene::new();
         let mut m = Motion::new();
         for (i, v) in views.iter().enumerate() {
@@ -369,10 +372,17 @@ mod tests {
             for t in (start..start + 100).step_by(16) {
                 let next = scene(v, &m.pose(t));
                 next.redraw(&mut frame, &shown);
+                let regions = next.regions(&shown);
+                next.draw_within(&mut shared, &regions, Rows::Even);
+                next.draw_within(&mut scratch, &regions, Rows::Odd);
+                for r in regions.rects() {
+                    shared.copy_rect(&scratch, r, Rows::Odd);
+                }
                 shown = next;
                 let mut whole = Frame::new();
                 next.render(&mut whole);
                 assert!(frame.same_pixels(&whole), "view {i} at {t} ms");
+                assert!(shared.same_pixels(&whole), "view {i} at {t} ms, drawn by two cores");
             }
         }
         assert!(frame.same_pixels(&Frame::new()), "dark again");

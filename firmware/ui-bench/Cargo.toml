@@ -15,6 +15,7 @@ heatbus-node.workspace = true
 heatbus-protocol.workspace = true
 heatbus-registers.workspace = true
 heatbus-sensors.workspace = true
+cortex-m.workspace = true
 cortex-m-rt.workspace = true
 defmt.workspace = true
 embassy-executor.workspace = true

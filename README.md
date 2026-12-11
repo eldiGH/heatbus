@@ -46,8 +46,9 @@ crates/
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
-                      redrawn only where they change, rolling figures and a gliding ring, sliding pages and
-                      fading screens, the fade; Polish or English, the date and time formats, an accent colour
+                      redrawn only where they change and shared between two cores, rolling figures and a gliding ring,
+                      sliding pages and fading screens, the fade; Polish or English, the date and time formats, an
+                      accent colour
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools

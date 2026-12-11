@@ -154,7 +154,7 @@ pub struct Blend<'a> {
 }
 
 impl<'a> Blend<'a> {
-    /// `kind`, `progress` of [`DONE`] of the way, the old frame in `old`'s
+    /// `kind`, `progress` of `DONE` of the way, the old frame in `old`'s
     /// colours and the new in `new`'s.
     pub fn new(kind: Kind, progress: u16, old: &'a Palette, new: &'a Palette) -> Blend<'a> {
         let progress = progress.min(DONE);
