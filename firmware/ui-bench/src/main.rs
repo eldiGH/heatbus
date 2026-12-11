@@ -154,7 +154,7 @@ async fn main(spawner: Spawner) {
     // The decoder's A is the part's B, on GPIO0: the part leads with B
     // clockwise (`knob`).
     let (ring_a, ring_b) = (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up));
-    spawner.spawn(knob::task(ring_a, ring_b, TURNS.sender()).expect("the knob task is spawned once"));
+    knob::start(ring_a, ring_b, TURNS.sender());
 
     let mut power = Output::new(p.PIN_19, Level::Low);
     let mut reset = Output::new(p.PIN_16, Level::High);

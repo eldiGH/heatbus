@@ -6,10 +6,23 @@
 //! The bench's part closes B first when turned clockwise, the other way
 //! round from the decoder's A and B (bench, 2026-12-11), so the platform
 //! hands GPIO0 to the decoder as its A.
+//!
+//! The reader runs on its own executor, in a software interrupt above
+//! thread mode, so drawing a frame (up to about 36 ms, in thread mode)
+//! never delays it. Run with the rest, it missed the reading between two
+//! changes 180 times in 1,350 in a quick turn (bench, 2026-12-11), and
+//! dropped clicks. It waits for each contact to leave the level it last
+//! read, which returns at once if the contact already has, so no change
+//! between a reading and the next wait is lost.
+//!
+//! Contract: [`start`] is called once.
 
 use defmt::info;
+use embassy_executor::InterruptExecutor;
 use embassy_futures::select::select;
 use embassy_rp::gpio;
+use embassy_rp::interrupt;
+use embassy_rp::interrupt::{InterruptExt, Priority};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Sender};
 use heatbus_node::room_unit::interaction::Input;
@@ -24,20 +37,57 @@ pub const QUEUE: usize = 8;
 /// The ring's detents, for the main loop.
 pub type Turns = Channel<CriticalSectionRawMutex, Input, QUEUE>;
 
+/// The reader's executor, run from `SWI_IRQ_0`.
+static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
+
+#[interrupt]
+fn SWI_IRQ_0() {
+    // SAFETY: this is SWI_IRQ_0's handler, the only caller of
+    // `on_interrupt`, and the interrupt is enabled only by `EXECUTOR.start`.
+    #[expect(unsafe_code, reason = "an interrupt executor is polled from its interrupt's handler")]
+    unsafe {
+        EXECUTOR.on_interrupt();
+    }
+}
+
+/// Starts the reader on its executor, above thread mode but below the
+/// drivers' interrupts (priority 0), sending each completed turn to `out`.
+pub fn start(
+    a: gpio::Input<'static>,
+    b: gpio::Input<'static>,
+    out: Sender<'static, CriticalSectionRawMutex, Input, QUEUE>,
+) {
+    interrupt::SWI_IRQ_0.set_priority(Priority::P2);
+    let spawner = EXECUTOR.start(interrupt::SWI_IRQ_0);
+    spawner.spawn(task(a, b, out).expect("the knob task is spawned once"));
+}
+
 /// Reads the contacts whenever either changes and sends each completed
 /// turn to `out`.
 #[embassy_executor::task]
-pub async fn task(
+async fn task(
     mut a: gpio::Input<'static>,
     mut b: gpio::Input<'static>,
     out: Sender<'static, CriticalSectionRawMutex, Input, QUEUE>,
 ) -> ! {
-    let mut knob = Knob::new(DETENTS, a.is_high(), b.is_high());
-    info!("ring: A {=bool} B {=bool} at start (true = open), {}", a.is_high(), b.is_high(), DETENTS);
+    let (mut a_open, mut b_open) = (a.is_high(), b.is_high());
+    let mut knob = Knob::new(DETENTS, a_open, b_open);
+    info!("ring: A {=bool} B {=bool} at start (true = open), {}", a_open, b_open, DETENTS);
     loop {
-        select(a.wait_for_any_edge(), b.wait_for_any_edge()).await;
-        if let Some(turn) = knob.update(a.is_high(), b.is_high()) {
+        select(left(&mut a, a_open), left(&mut b, b_open)).await;
+        (a_open, b_open) = (a.is_high(), b.is_high());
+        if let Some(turn) = knob.update(a_open, b_open) {
             out.send(turn).await;
         }
+    }
+}
+
+/// Returns once `pin` is no longer at the level it was read at: at once if
+/// it already is not.
+async fn left(pin: &mut gpio::Input<'static>, was_high: bool) {
+    if was_high {
+        pin.wait_for_low().await;
+    } else {
+        pin.wait_for_high().await;
     }
 }
