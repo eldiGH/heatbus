@@ -72,8 +72,17 @@
 //!   press, cancels;
 //! - the hold lengths step by 30 minutes, from 30 min to 12 h ([`DURATIONS_S`];
 //!   §9.5 had 1 h steps above 3 h);
-//! - a hold of the baseline makes no sense (owner, 2026-12-10, who met
-//!   one); what to do instead is a proposal, below.
+//! - the baseline is never held at the wall (owner, 2026-12-10, who met a
+//!   hold of the setpoint's own value; confirmed 2026-12-11): a hold is a
+//!   departure from the normal temperature. While ADJUST's candidate is the
+//!   baseline, the hold button does nothing (the screen dims it), and
+//!   confirming the baseline, by press, DURATION or its timeout, ends any
+//!   running hold instead: turning back to the normal temperature means
+//!   going back to normal. A hold of the baseline set otherwise (by HA, or
+//!   a baseline that moved onto a hold's value) stays: it may still matter
+//!   once the baseline moves on. Once the coordinator runs a schedule, the
+//!   hold button at the baseline is to hold where a scheduled change falls
+//!   within the hold (design document §8.6).
 //!
 //! Where the design is silent, this module chooses, as proposals:
 //! - during a hold, a change at the wall is a change of the hold: it takes
@@ -82,12 +91,6 @@
 //!   turn end a hold: a press applied the zone's default, which on the
 //!   bench is for good). Its length changes only where it is chosen, in
 //!   DURATION or TIMER;
-//! - the baseline is never held at the wall: while ADJUST's candidate is
-//!   the baseline, the hold button does nothing (the screen dims it), and
-//!   confirming the baseline as a hold, by press, DURATION or its timeout,
-//!   ends any running hold instead. A hold of the baseline set otherwise
-//!   (by HA, or a baseline that moved onto a hold's value) stays: it may
-//!   still matter once the baseline moves on;
 //! - a long press in IDLE only wakes: leaning on the glass must not end a
 //!   hold;
 //! - a long press in ADJUST or DURATION drops the candidate as well;
