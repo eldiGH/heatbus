@@ -6,9 +6,17 @@
 //!
 //! Angles are whole degrees, clockwise from 3 o'clock, as `y` grows down.
 //!
-//! Cost matters, as a frame is drawn while the knob turns: a pixel that is
-//! fully lit or not lit at all is decided without a division or a square
-//! root, and an arc visits only the rows' spans that cross its ring.
+//! Cost matters, as a frame is drawn while the knob turns:
+//! - No pixel needs a division or a square root, which the MCU does in
+//!   software (a 64-bit division took 0.9 µs, a square root 0.45 µs, on the
+//!   bench). Each shape works out once where its edge's coverage steps down
+//!   ([`Ramp`]), and a pixel compares its distance, squared or scaled,
+//!   against those steps.
+//! - A pixel's arithmetic is 32-bit, which the MCU multiplies in a cycle: a
+//!   shape is drawn only within [`MARGIN`] of the panel, where every
+//!   squared distance and cross product fits.
+//! - An arc visits only the rows' spans that cross its ring, and a whole
+//!   circle skips the test for lying between its ends.
 
 use core::ops::Range;
 
@@ -26,7 +34,7 @@ const SIN_Q14: [i32; 91] = [
     15491, 15582, 15668, 15749, 15826, 15897, 15964, 16026, 16083, 16135, 16182, 16225, 16262, 16294, 16322, 16344,
     16362, 16374, 16382, 16384,
 ];
-const Q14: i64 = 1 << 14;
+const Q14: i32 = 1 << 14;
 
 /// A point, in subpixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,79 +51,135 @@ impl Point {
     #[expect(clippy::cast_possible_truncation, reason = "each step is at most `radius`")]
     pub fn at(self, radius: i32, degrees: i32) -> Point {
         let (cos, sin) = direction(degrees);
-        Point { x: self.x + (i64::from(radius) * cos / Q14) as i32, y: self.y + (i64::from(radius) * sin / Q14) as i32 }
+        let step = |unit: i32| (i64::from(radius) * i64::from(unit) / i64::from(Q14)) as i32;
+        Point { x: self.x + step(cos), y: self.y + step(sin) }
     }
 }
 
 /// (cos, sin) of `degrees`, scaled by 2¹⁴.
-fn direction(degrees: i32) -> (i64, i64) {
+fn direction(degrees: i32) -> (i32, i32) {
     let d = degrees.rem_euclid(360).unsigned_abs();
-    let sin = |d: u32| -> i64 {
-        let s = match d {
+    let sin = |d: u32| -> i32 {
+        match d {
             0..=90 => SIN_Q14[d as usize],
             91..=180 => SIN_Q14[(180 - d) as usize],
             181..=270 => -SIN_Q14[(d - 180) as usize],
             _ => -SIN_Q14[(360 - d) as usize],
-        };
-        i64::from(s)
+        }
     };
     (sin((d + 90) % 360), sin(d))
 }
 
-/// Coverage of a pixel whose centre lies `dist_sq` (subpixels squared)
-/// from a shape's spine, for a stroke `half` subpixels each side of it.
-fn coverage(dist_sq: i64, half: i64) -> u8 {
-    let (outer, inner) = edges(half);
-    if dist_sq >= outer * outer {
-        return 0;
-    }
-    if inner > 0 && dist_sq <= inner * inner {
-        return COVERED;
-    }
-    coverage_at(sqrt(dist_sq), half)
+/// How far beyond the panel's edges a shape's points may lie, in subpixels
+/// (500 px), and how large its radius and width may be. Within it every
+/// difference between two of a shape's coordinates, or between one and a
+/// pixel's centre, is below 2¹⁵, so a squared distance or a cross product
+/// of two (also with a direction, below 2¹⁴) fits 32 bits. A shape reaching
+/// further is not drawn; the screens' shapes lie on the panel
+/// (`shapes_at_the_margin_fit_32_bits`).
+pub const MARGIN: i32 = 500 * SUB;
+
+/// The panel's width and height, in subpixels.
+const PANEL: i32 = SIZE as i32 * SUB;
+
+/// Whether `p` lies within [`MARGIN`] of the panel.
+fn near_panel(p: Point) -> bool {
+    let window = -MARGIN..=PANEL + MARGIN;
+    window.contains(&p.x) && window.contains(&p.y)
+}
+
+/// Whether a radius or a width is within [`MARGIN`].
+fn modest(size: i32) -> bool {
+    (0..=MARGIN).contains(&size)
 }
 
 /// Coverage of a pixel whose centre lies `d` subpixels from a shape's
-/// spine: full within the stroke, falling by one level a subpixel across
-/// the edge.
-fn coverage_at(d: i64, half: i64) -> u8 {
+/// spine, for a stroke `half` subpixels each side of it: full within the
+/// stroke, falling by one level a subpixel across the edge. What a
+/// [`Ramp`] gives without computing `d`.
+#[cfg(test)]
+fn coverage_at(d: i32, half: i32) -> u8 {
     let (outer, _) = edges(half);
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=COVERED")]
-    let coverage = (outer - d).clamp(0, i64::from(COVERED)) as u8;
+    let coverage = (outer - d).clamp(0, i32::from(COVERED)) as u8;
     coverage
+}
+
+/// Where a stroke's edge steps down, as thresholds on a measure that grows
+/// with the distance from its spine (`d` = ⌊√m⌋, or ⌊m / length⌋): a pixel's
+/// coverage is how many thresholds its measure lies below, exactly
+/// `coverage_at(d)`, found in four comparisons instead of a square root or
+/// a division per pixel.
+struct Ramp([i32; COVERED as usize]);
+
+impl Ramp {
+    /// For a stroke `half` subpixels each side of its spine, and `bound` as
+    /// the least measure whose distance reaches `n`: the step to coverage
+    /// `k` (1 to [`COVERED`]) lies where ⌊distance⌋ passes `outer` − `k`, so
+    /// at `bound(outer − k + 1)`. Worked out in 64 bits; within [`MARGIN`]
+    /// each fits 32.
+    fn new(half: i32, bound: impl Fn(i64) -> i64) -> Ramp {
+        let (outer, _) = edges(half);
+        let mut steps = [0; COVERED as usize];
+        for (step, n) in steps.iter_mut().zip((0..=i64::from(outer)).rev().chain(core::iter::repeat(0))) {
+            *step = narrow(bound(n));
+        }
+        Ramp(steps)
+    }
+
+    /// For `m` = the squared distance: ⌊√m⌋ < n where m < n².
+    fn squared(half: i32) -> Ramp {
+        Ramp::new(half, |n| n * n)
+    }
+
+    /// The coverage of a pixel whose measure is `m`.
+    #[inline]
+    fn level(&self, m: i32) -> u8 {
+        let steps = &self.0;
+        if m >= steps[0] {
+            0
+        } else if m < steps[steps.len() - 1] {
+            COVERED
+        } else {
+            #[expect(clippy::cast_possible_truncation, reason = "at most COVERED")]
+            let level = steps.partition_point(|&t| m < t) as u8;
+            level
+        }
+    }
+}
+
+/// `v` in 32 bits, saturated: what a value beyond them is compared as.
+fn narrow(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
 }
 
 /// The distances from a spine, for a stroke `half` subpixels each side of
 /// it, beyond which a pixel is dark (the first) and within which it is
 /// fully lit (the second, if positive).
-const fn edges(half: i64) -> (i64, i64) {
-    let edge = SUB as i64 / 2;
+const fn edges(half: i32) -> (i32, i32) {
+    let edge = SUB / 2;
     (half + edge, half - edge)
 }
 
-/// ⌊√v⌋ for v ≥ 0, in 32 bits when it fits, as every squared distance on the
-/// panel does: the 64-bit root is several times slower on the MCU.
-fn sqrt(v: i64) -> i64 {
-    match u32::try_from(v) {
-        Ok(v) => i64::from(v.isqrt()),
-        Err(_) => v.max(0).isqrt(),
-    }
+/// ⌊√v⌋, 0 for v < 0.
+fn sqrt(v: i32) -> i32 {
+    u32::try_from(v).map_or(0, |v| v.isqrt().cast_signed())
 }
 
 /// The pixel rows or columns whose centres may lie between `from` and `to`
 /// subpixels, on the panel.
-fn span(from: i64, to: i64) -> Range<u16> {
-    let size = i64::from(SIZE);
-    let lo = from.div_euclid(i64::from(SUB)).clamp(0, size);
-    let hi = (to.div_euclid(i64::from(SUB)) + 1).clamp(lo, size);
+fn span(from: i32, to: i32) -> Range<u16> {
+    let size = i32::from(SIZE);
+    let lo = from.div_euclid(SUB).clamp(0, size);
+    let hi = (to.div_euclid(SUB) + 1).clamp(lo, size);
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "both clamped to 0..=SIZE")]
     let span = lo as u16..hi as u16;
     span
 }
 
 /// The centre of pixel `n`, in subpixels.
-fn centre_of(n: u16) -> i64 {
-    i64::from(n) * i64::from(SUB) + i64::from(SUB / 2)
+fn centre_of(n: u16) -> i32 {
+    i32::from(n) * SUB + SUB / 2
 }
 
 /// `r` within `within`.
@@ -125,8 +189,8 @@ fn clip(r: Range<u16>, within: &Range<u16>) -> Range<u16> {
 }
 
 /// The squared distance from (`x`, `y`) to `p`, in subpixels.
-fn dist_sq(x: i64, y: i64, p: Point) -> i64 {
-    (x - i64::from(p.x)).pow(2) + (y - i64::from(p.y)).pow(2)
+const fn dist_sq(x: i32, y: i32, p: Point) -> i32 {
+    (x - p.x).pow(2) + (y - p.y).pow(2)
 }
 
 /// What [`fill`] needs of a shape: the pixels to visit, and each one's
@@ -166,73 +230,71 @@ fn rect((columns, rows): (Range<u16>, Range<u16>)) -> Option<Rect> {
 
 /// The pixels [`line`] may light; `None` if it lights none.
 pub fn line_bounds(a: Point, b: Point, width: i32) -> Option<Rect> {
-    rect(Segment::new(a, b, width).bounds())
+    Segment::new(a, b, width).and_then(|s| rect(s.bounds()))
 }
 
 /// The pixels [`arc`] may light; `None` if it lights none.
 pub fn arc_bounds(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<Rect> {
-    if to > from { rect(Arc::new(centre, radius, from, to, width).bounds()) } else { None }
+    Arc::new(centre, radius, from, to, width).and_then(|a| rect(a.bounds()))
 }
 
 /// The pixels [`disc`] may light; `None` if it lights none.
 pub fn disc_bounds(centre: Point, radius: i32) -> Option<Rect> {
-    rect(Disc { centre: (i64::from(centre.x), i64::from(centre.y)), radius: i64::from(radius) }.bounds())
+    Disc::new(centre, radius).and_then(|d| rect(d.bounds()))
 }
 
-/// A line from `a` to `b`, `width` subpixels wide, with round ends.
+/// A line from `a` to `b`, `width` subpixels wide, with round ends; nothing
+/// beyond [`MARGIN`].
 pub fn line(frame: &mut Frame, a: Point, b: Point, width: i32, ink: Ink) {
-    fill(frame, &Segment::new(a, b, width), ink);
+    if let Some(segment) = Segment::new(a, b, width) {
+        fill(frame, &segment, ink);
+    }
 }
 
 /// A segment with round ends.
 struct Segment {
-    a: (i64, i64),
+    a: (i32, i32),
     /// From `a` to the other end.
-    d: (i64, i64),
-    len_sq: i64,
+    d: (i32, i32),
+    len_sq: i32,
     /// ⌊length⌋.
-    len: i64,
-    half: i64,
+    len: i32,
     /// How far from the spine a pixel's centre may be and still be lit,
     /// with a margin.
-    reach: i64,
-    /// Beside the segment the distance is |cross| / length: |cross| at and
-    /// beyond `dark_from` is dark, below `lit_below` fully lit, so most
-    /// pixels need no division.
-    dark_from: i64,
-    lit_below: i64,
+    reach: i32,
+    /// Beside the segment the distance is ⌊|cross| / ⌊length⌋⌋: its steps
+    /// as |cross|.
+    side: Ramp,
+    /// Past the ends, the squared distance to the nearer one.
+    ends: Ramp,
 }
 
 impl Segment {
-    fn new(a: Point, b: Point, width: i32) -> Segment {
-        let half = i64::from(width / 2);
-        let (outer, inner) = edges(half);
-        let a = (i64::from(a.x), i64::from(a.y));
-        let d = (i64::from(b.x) - a.0, i64::from(b.y) - a.1);
+    /// `None` beyond [`MARGIN`].
+    fn new(a: Point, b: Point, width: i32) -> Option<Segment> {
+        if !(near_panel(a) && near_panel(b) && modest(width)) {
+            return None;
+        }
+        let half = width / 2;
+        let d = (b.x - a.x, b.y - a.y);
         let len_sq = d.0 * d.0 + d.1 * d.1;
         let len = sqrt(len_sq);
-        let reach = i64::from(width / 2 + SUB);
-        Segment { a, d, len_sq, len, half, reach, dark_from: outer * len, lit_below: (inner + 1) * len }
+        let side = Ramp::new(half, |n| n * i64::from(len));
+        Some(Segment { a: (a.x, a.y), d, len_sq, len, reach: half + SUB, side, ends: Ramp::squared(half) })
     }
 
     /// Where row `py` subpixels below `a` crosses the band within `reach`
     /// of the line through the segment: x from `a`, widened a subpixel each
-    /// side. `None` if it misses; the whole row if the sums do not fit 32
-    /// bits.
-    fn crossing(&self, py: i64) -> Option<Range<i64>> {
-        const WHOLE_ROW: Range<i64> = i64::MIN / 4..i64::MAX / 4;
+    /// side. `None` if it misses.
+    fn crossing(&self, py: i32) -> Option<Range<i32>> {
+        const WHOLE_ROW: Range<i32> = i32::MIN / 4..i32::MAX / 4;
         let (dx, dy) = self.d;
         // |px·dy − py·dx| ≤ reach · length.
         let (centre, band) = (py * dx, self.reach * self.len);
         if dy == 0 {
             return (centre.abs() <= band).then_some(WHOLE_ROW);
         }
-        // In 32 bits the division is one instruction on the MCU.
-        let (Ok(lo), Ok(hi), Ok(dy)) = (i32::try_from(centre - band), i32::try_from(centre + band), i32::try_from(dy))
-        else {
-            return Some(WHOLE_ROW);
-        };
-        let (l, r) = (i64::from(lo / dy), i64::from(hi / dy));
+        let (l, r) = ((centre - band) / dy, (centre + band) / dy);
         Some(l.min(r) - 1..l.max(r) + 1)
     }
 }
@@ -250,7 +312,7 @@ impl Shape for Segment {
         // The round ends.
         for (ex, ey) in [(ax, ay), (ax + dx, ay + dy)] {
             if (cy - ey).abs() <= reach {
-                let (from, to) = hull.map_or((i64::MAX, i64::MIN), |h| h);
+                let (from, to) = hull.map_or((i32::MAX, i32::MIN), |h| h);
                 hull = Some((from.min(ex - reach), to.max(ex + reach)));
             }
         }
@@ -258,96 +320,113 @@ impl Shape for Segment {
         [hull.map_or(0..0, |(from, to)| clip(span(from, to), &columns)), 0..0]
     }
 
+    #[inline]
     fn coverage(&self, x: u16, y: u16) -> u8 {
         let ((ax, ay), (dx, dy)) = (self.a, self.d);
         let (px, py) = (centre_of(x) - ax, centre_of(y) - ay);
         let along = px * dx + py * dy;
         if self.len_sq == 0 || along <= 0 {
-            coverage(px * px + py * py, self.half)
+            self.ends.level(px * px + py * py)
         } else if along >= self.len_sq {
-            coverage((px - dx).pow(2) + (py - dy).pow(2), self.half)
+            self.ends.level((px - dx).pow(2) + (py - dy).pow(2))
         } else {
-            let cross = (px * dy - py * dx).abs();
-            if cross >= self.dark_from {
-                0
-            } else if cross < self.lit_below {
-                COVERED
-            } else {
-                coverage_at(cross / self.len, self.half)
-            }
+            self.side.level((px * dy - py * dx).abs())
         }
     }
 }
 
 /// An arc of the circle around `centre`, from `from` clockwise to `to`
 /// degrees (`to` > `from`; a sweep past a full turn is a full turn),
-/// `width` subpixels wide, with round ends.
+/// `width` subpixels wide, with round ends; nothing beyond [`MARGIN`].
 pub fn arc(frame: &mut Frame, centre: Point, radius: i32, from: i32, to: i32, width: i32, ink: Ink) {
-    if to > from {
-        fill(frame, &Arc::new(centre, radius, from, to, width), ink);
+    if let Some(arc) = Arc::new(centre, radius, from, to, width) {
+        fill(frame, &arc, ink);
     }
 }
 
 /// An arc with round ends.
 struct Arc {
-    centre: (i64, i64),
-    radius: i64,
-    half: i64,
+    centre: (i32, i32),
     /// The directions of the ends, from `direction`.
-    start: (i64, i64),
-    end: (i64, i64),
+    start: (i32, i32),
+    end: (i32, i32),
     /// The ends.
     a: Point,
     b: Point,
     /// More than half a turn.
     long: bool,
+    /// A whole turn: every direction lies between the ends.
+    whole: bool,
     /// The squared distances from the centre between which a pixel may be
     /// lit.
-    near_sq: i64,
-    far_sq: i64,
+    near_sq: i32,
+    far_sq: i32,
     /// Between the ends the distance is |⌊√v⌋ − r|, within the stroke's
-    /// full width exactly when v lies here: no square root for those pixels.
-    lit: Range<i64>,
+    /// full width exactly when v lies here.
+    lit: Range<i32>,
+    /// r², where ⌊√v⌋ reaches r.
+    radius_sq: i32,
+    /// Where ⌊√v⌋ ≥ r, its steps as v.
+    outside: Ramp,
+    /// Where ⌊√v⌋ < r, its steps as −v: ⌊√v⌋ ≥ r − outer + k, so
+    /// v ≥ (r − outer + k)², is −v < 1 − (r − outer + k)².
+    inside: Ramp,
+    /// Past the ends, the squared distance to the nearer one.
+    ends: Ramp,
     columns: Range<u16>,
     rows: Range<u16>,
 }
 
 impl Arc {
-    fn new(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Arc {
+    /// `None` unless `to` > `from`, and beyond [`MARGIN`].
+    fn new(centre: Point, radius: i32, from: i32, to: i32, width: i32) -> Option<Arc> {
+        if to <= from || !(near_panel(centre) && modest(radius) && modest(width)) {
+            return None;
+        }
         let to = from + (to - from).min(360);
-        let half = i64::from(width / 2);
-        let (_, inner) = edges(half);
-        let reach = i64::from(width / 2 + SUB);
-        let r = i64::from(radius);
         let (a, b) = (centre.at(radius, from), centre.at(radius, to));
+        if !(near_panel(a) && near_panel(b)) {
+            return None;
+        }
+        let half = width / 2;
+        let (_, inner) = edges(half);
+        let reach = half + SUB;
+        let r = radius;
         // The box: the ends, and the circle's extremes the arc passes.
         let (mut min, mut max) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
         for k in (from.div_euclid(90) + 1)..=(to.div_euclid(90)) {
             let p = centre.at(radius, k * 90);
             (min, max) = ((min.0.min(p.x), min.1.min(p.y)), (max.0.max(p.x), max.1.max(p.y)));
         }
-        Arc {
-            centre: (i64::from(centre.x), i64::from(centre.y)),
-            radius: r,
-            half,
+        Some(Arc {
+            centre: (centre.x, centre.y),
             start: direction(from),
             end: direction(to),
             a,
             b,
             long: to - from > 180,
+            whole: to - from >= 360,
             near_sq: (r - reach).max(0).pow(2),
             far_sq: (r + reach).pow(2),
             lit: if inner > 0 && r >= inner { (r - inner).pow(2)..(r + inner + 1).pow(2) } else { 0..0 },
-            columns: span(i64::from(min.0) - reach, i64::from(max.0) + reach),
-            rows: span(i64::from(min.1) - reach, i64::from(max.1) + reach),
-        }
+            // Steps at ⌊√v⌋ − r = n, and at r − ⌊√v⌋ = n (n = outer − k + 1).
+            radius_sq: r * r,
+            outside: Ramp::new(half, |n| (i64::from(r) + n).pow(2)),
+            inside: Ramp::new(half, |n| 1 - (i64::from(r) - n + 1).max(0).pow(2)),
+            ends: Ramp::squared(half),
+            columns: span(min.0 - reach, max.0 + reach),
+            rows: span(min.1 - reach, max.1 + reach),
+        })
     }
 
     /// Whether the direction (`vx`, `vy`) lies between the ends: two cross
     /// products for at most half a turn, else outside the gap, which is less.
-    fn between(&self, vx: i64, vy: i64) -> bool {
-        let cross = |u: (i64, i64)| u.0 * vy - u.1 * vx;
-        if self.long {
+    #[inline]
+    fn between(&self, vx: i32, vy: i32) -> bool {
+        let cross = |u: (i32, i32)| u.0 * vy - u.1 * vx;
+        if self.whole {
+            true
+        } else if self.long {
             !(cross(self.end) > 0 && cross(self.start) < 0)
         } else {
             cross(self.start) >= 0 && cross(self.end) <= 0
@@ -376,6 +455,7 @@ impl Shape for Arc {
         [left, right]
     }
 
+    #[inline]
     fn coverage(&self, x: u16, y: u16) -> u8 {
         let (cx, cy) = self.centre;
         let (vx, vy) = (centre_of(x) - cx, centre_of(y) - cy);
@@ -384,29 +464,46 @@ impl Shape for Arc {
             0
         } else if !self.between(vx, vy) {
             let (x, y) = (centre_of(x), centre_of(y));
-            coverage(dist_sq(x, y, self.a).min(dist_sq(x, y, self.b)), self.half)
+            self.ends.level(dist_sq(x, y, self.a).min(dist_sq(x, y, self.b)))
         } else if self.lit.contains(&v_sq) {
             COVERED
+        } else if v_sq >= self.radius_sq {
+            self.outside.level(v_sq)
         } else {
-            coverage_at((sqrt(v_sq) - self.radius).abs(), self.half)
+            self.inside.level(-v_sq)
         }
     }
 }
 
-/// A filled disc.
+/// A filled disc; nothing beyond [`MARGIN`].
 pub fn disc(frame: &mut Frame, centre: Point, radius: i32, ink: Ink) {
-    fill(frame, &Disc { centre: (i64::from(centre.x), i64::from(centre.y)), radius: i64::from(radius) }, ink);
+    if let Some(disc) = Disc::new(centre, radius) {
+        fill(frame, &disc, ink);
+    }
 }
 
 /// A filled disc: a dot of a stroke as wide as itself.
 struct Disc {
-    centre: (i64, i64),
-    radius: i64,
+    centre: (i32, i32),
+    radius: i32,
+    /// The squared distance from the centre.
+    edge: Ramp,
+}
+
+impl Disc {
+    /// `None` beyond [`MARGIN`].
+    fn new(centre: Point, radius: i32) -> Option<Disc> {
+        (near_panel(centre) && modest(radius)).then(|| Disc {
+            centre: (centre.x, centre.y),
+            radius,
+            edge: Ramp::squared(radius),
+        })
+    }
 }
 
 impl Shape for Disc {
     fn bounds(&self) -> (Range<u16>, Range<u16>) {
-        let ((cx, cy), reach) = (self.centre, self.radius + i64::from(SUB));
+        let ((cx, cy), reach) = (self.centre, self.radius + SUB);
         (span(cx - reach, cx + reach), span(cy - reach, cy + reach))
     }
 
@@ -414,9 +511,10 @@ impl Shape for Disc {
         [self.bounds().0, 0..0]
     }
 
+    #[inline]
     fn coverage(&self, x: u16, y: u16) -> u8 {
         let (cx, cy) = self.centre;
-        coverage((centre_of(x) - cx).pow(2) + (centre_of(y) - cy).pow(2), self.radius)
+        self.edge.level((centre_of(x) - cx).pow(2) + (centre_of(y) - cy).pow(2))
     }
 }
 
@@ -502,11 +600,14 @@ mod tests {
         for degrees in (0..360).step_by(23).chain([0, 45, 90, 180, 270]) {
             for (length, width) in [(0, 6), (1, 3), (12, 8), (150, 4), (300, 12)] {
                 let b = c.at(length * SUB, degrees);
-                visits_all_it_lights(&Segment::new(c, b, width * SUB), &format!("line {degrees}° {length} px"));
+                visits_all_it_lights(
+                    &Segment::new(c, b, width * SUB).unwrap(),
+                    &format!("line {degrees}° {length} px"),
+                );
             }
         }
         // Off the panel's edge.
-        visits_all_it_lights(&Segment::new(px(-50, 10), px(500, 470), 5 * SUB), "across the panel");
+        visits_all_it_lights(&Segment::new(px(-50, 10), px(500, 470), 5 * SUB).unwrap(), "across the panel");
     }
 
     #[test]
@@ -515,17 +616,95 @@ mod tests {
         for (from, to) in [(135, 405), (135, 136), (135, 300), (0, 90), (80, 100), (170, 190), (-30, 330), (10, 200)] {
             for (radius, width) in [(213, 4), (213, 8), (30, 7), (2, 3)] {
                 visits_all_it_lights(
-                    &Arc::new(c, radius * SUB, from, to, width * SUB),
+                    &Arc::new(c, radius * SUB, from, to, width * SUB).unwrap(),
                     &format!("arc {from}–{to}° r {radius}"),
                 );
             }
         }
-        visits_all_it_lights(&Arc::new(px(10, 20), 40 * SUB, 0, 360, 5 * SUB), "past the corner");
+        visits_all_it_lights(&Arc::new(px(10, 20), 40 * SUB, 0, 360, 5 * SUB).unwrap(), "past the corner");
     }
 
     #[test]
     fn discs_visit_every_pixel_they_light() {
-        visits_all_it_lights(&Disc { centre: (233 * 16 + 3, 100 * 16), radius: 9 * 16 }, "disc");
-        visits_all_it_lights(&Disc { centre: (0, 0), radius: 9 * 16 }, "disc in the corner");
+        visits_all_it_lights(&Disc::new(Point { x: 233 * 16 + 3, y: 100 * 16 }, 9 * 16).unwrap(), "disc");
+        visits_all_it_lights(&Disc::new(Point { x: 0, y: 0 }, 9 * 16).unwrap(), "disc in the corner");
+    }
+
+    /// The coverage before ramps: a square root or a division per pixel.
+    fn coverage_by_root(dist_sq: i32, half: i32) -> u8 {
+        coverage_at(sqrt(dist_sq), half)
+    }
+
+    #[test]
+    fn ramps_give_what_roots_and_divisions_give() {
+        for half in [0, 1, 7, 8, 9, 15, 24, 40, 100] {
+            let ramp = Ramp::squared(half);
+            for m in 0..(half + 40).pow(2) {
+                assert_eq!(ramp.level(m), coverage_by_root(m, half), "squared, half {half}, m {m}");
+            }
+            for len in [1, 2, 7, 16, 100, 3_000] {
+                let ramp = Ramp::new(half, |n| n * i64::from(len));
+                for cross in 0..(half + 40) * len {
+                    assert_eq!(ramp.level(cross), coverage_at(cross / len, half), "half {half}, len {len}, {cross}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn arcs_shade_as_their_distance_says() {
+        for (radius, width) in [(0, 3), (2, 3), (10, 1), (30, 7), (213, 4), (213, 8), (500, 9)] {
+            let a = Arc::new(Point { x: 0, y: 0 }, radius * SUB, 0, 360, width * SUB).unwrap();
+            let (r, half) = (radius * SUB, width * SUB / 2);
+            for v in a.near_sq..=a.far_sq {
+                let want = coverage_at((sqrt(v) - r).abs(), half);
+                let got = if a.lit.contains(&v) {
+                    COVERED
+                } else if v >= a.radius_sq {
+                    a.outside.level(v)
+                } else {
+                    a.inside.level(-v)
+                };
+                assert_eq!(got, want, "radius {radius}, width {width}, v {v}");
+            }
+        }
+    }
+
+    /// The largest shapes [`MARGIN`] lets through, drawn over the whole
+    /// panel with overflow checks on: nothing overflows 32 bits.
+    #[test]
+    fn shapes_at_the_margin_fit_32_bits() {
+        let (lo, hi) = (-MARGIN, PANEL + MARGIN);
+        let corners = [Point { x: lo, y: lo }, Point { x: hi, y: lo }, Point { x: hi, y: hi }, Point { x: lo, y: hi }];
+        let mut f = Frame::new();
+        for (i, &a) in corners.iter().enumerate() {
+            for &b in &corners[i + 1..] {
+                line(&mut f, a, b, MARGIN, Ink::WHITE);
+            }
+            disc(&mut f, a, MARGIN, Ink::WHITE);
+        }
+        let centre = Point { x: PANEL / 2, y: PANEL / 2 };
+        for (from, to) in [(0, 360), (10, 100), (100, 350)] {
+            arc(&mut f, centre, MARGIN, from, to, MARGIN, Ink::WHITE);
+        }
+        arc(&mut f, corners[0], MARGIN, 0, 90, MARGIN, Ink::WHITE);
+        assert_ne!(f.get(233, 233), 0);
+    }
+
+    #[test]
+    fn shapes_beyond_the_margin_are_not_drawn() {
+        let (on, far) = (px(233, 233), Point { x: i32::MAX, y: i32::MIN });
+        assert_eq!(line_bounds(on, far, 4 * SUB), None);
+        assert_eq!(line_bounds(on, px(240, 240), MARGIN + 1), None);
+        assert_eq!(arc_bounds(far, 10 * SUB, 0, 90, 4 * SUB), None);
+        assert_eq!(arc_bounds(on, i32::MAX, 0, 90, 4 * SUB), None);
+        assert_eq!(arc_bounds(on, 10 * SUB, 0, 90, -1), None);
+        assert_eq!(disc_bounds(far, 3 * SUB), None);
+        assert_eq!(disc_bounds(on, i32::MIN), None);
+        let mut f = Frame::new();
+        line(&mut f, on, far, 4 * SUB, Ink::WHITE);
+        arc(&mut f, on, i32::MAX, 0, 360, 4 * SUB, Ink::WHITE);
+        disc(&mut f, far, 3 * SUB, Ink::WHITE);
+        assert!(f.same_pixels(&Frame::new()));
     }
 }
