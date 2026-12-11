@@ -214,6 +214,8 @@ Every metric passes:
 - **Lost log lines.** The coordinator's log lacked the first full read's register list. With `disable-blocking-mode`, defmt-rtt writes over lines the host has not read yet; that list is about 2 KiB, and the ring was 1 KiB. The ring is now 8 KiB.
 - **No full read after a garbled one.** In test 3, the room unit answered the header after being stale, but both tries at the full read were garbled. The poller then read the hot block, so the device stayed stale until `change_counter` moved or 30 s passed. A stale device now gets a full read every cycle until one succeeds.
 
+**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It is built, but not yet run on the bench, because B2 was running on these boards. Repeat tests 1–5 and the two-sided capture before relying on them.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**

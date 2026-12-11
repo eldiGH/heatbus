@@ -62,8 +62,14 @@ const DOT: u16 = 12;
 /// Touch readings, from the touch task to the display.
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
 
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
+}
+
+/// Sets the bench up, spawns the other tasks and runs the checks.
+#[embassy_executor::task]
+async fn main_task(spawner: Spawner) {
     let after_panic = panic::restore();
     let p = embassy_rp::init(embassy_rp::config::Config::default());
 

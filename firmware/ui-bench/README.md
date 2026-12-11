@@ -4,6 +4,7 @@ The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touc
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
+- the executor every firmware runs (`heatbus_rp::executor`), under which core 0 sleeps while its tasks wait; every 10 s the log gives the die's temperature and how many times core 0 woke (`src/die.rs`), so that the heat the board adds can be compared with the room's air;
 - the ring: an EC11 on the board's UART connector, J10, decoded by `heatbus_node::room_unit::knob`, read on its own executor in a software interrupt so that drawing never delays it. Each click is a detent, 20 to the turn, clockwise warmer. A turn while the screen is dark wakes it straight into ADJUST, the first click showing the setpoint as it is; a tap wakes it to home (owner, 2026-12-11). With a real ring, a drag on the glass is a swipe or nothing (`gesture::Ring::Knob`); keys typed into the log's serial port also turn it (below);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
 - the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top and the date below it on home. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel. Both cores draw, every other row each (`src/painter.rs`): core 1 into a frame of its own, whose rows core 0 then copies into its frame;
@@ -136,6 +137,12 @@ INFO  screen Adjust { candidate: DeciCelsius(205), limit: None }
 INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 ```
 
+Every 10 s, beside the sensors' summary, the die's temperature and how often core 0 woke:
+
+```text
+INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
+```
+
 ## Checks
 
 | # | Do | Expect |
@@ -173,6 +180,7 @@ INFO  frames: 13, 141388 px sent, longest drawn in 6185 us, with sending 7691 us
 | 31 | In the dark, turn one click, then three clockwise, and tap | ADJUST at the setpoint, then 1,5 °C warmer, a step a click; the tap applies it. A tap in the dark wakes to home instead. |
 | 32 | Turn quickly, a full turn each way | 20 steps a turn, none lost or doubled; clockwise is warmer. |
 | 33 | From home, turn the ring one click, then two more; then back two; during a hold, the same | The first click: ADJUST at the setpoint, nothing more. Off it: "TERAZ 20,0°" (now) in grey under the figure, and a grey dot just inside the ring at 20,0; back at it, both gone. During a hold, the hold's value. |
+| 34 | Leave the board alone, dark, for 10 minutes | A die line every 10 s, core 0 waking about 150 times in each; the sensors' summary every 10 s as well. The die runs about 7 K above the air the SHT45 measures beside it. |
 
 ## Results
 
@@ -223,6 +231,22 @@ The ring in its own interrupt, 2026-12-11 (check 32): turned quickly, the first 
 
 Faster drawing, 2026-12-11 (owner: make it faster). A profile on the board (the program counter sampled at 10 kHz) put most of a frame in the shapes' coverage: a 64-bit division and a square root for every pixel. A shape now finds a pixel's coverage among 16 thresholds per edge, worked out once per shape, in 32-bit maths: a whole screen takes 13.3 ms to draw (home), 14.9 ms (humidity) and 17.2 ms (ADJUST), from 21.4, 23.9 and 27.2 ms. Then the second core, which did nothing: embassy runs one executor per core and never moves a task between them. Core 1 now draws the odd rows of every change while core 0 draws the even rows, into a frame of its own (106 KiB more RAM; 354 KiB of the 512 KiB are taken before the stack), and core 0 copies its rows in, 0.5 ms for the whole panel. The frames start on a word for that: copied a byte at a time, two frames 2 bytes apart took 1.5 ms. Halves, left and right, were tried first, but they are uneven: ADJUST's left took 12.1 ms and its right 9.4 ms. A whole screen now takes 8.6, 9.9 and 10.9 ms. Each core takes 11 % longer for its rows than it does alone, as both fetch the same shapes' code and data at once. Over the scripted turns and swipes (14 runs of detents and 11 transitions, 396 frames), the longest frame took 12.0 ms to draw, against 24.6 ms before. Every frame fit within the 16.7 ms of 60 fps with sending, at most 13.4 ms, except the first after waking: 22 ms, sent while the panel is still dark. A transition's new screen took 10.4 ms on average and 12.3 ms at most, against 26.7 and 36.6 ms. The screens are pixel for pixel those of the previous build (`heatbus-screens`). Two things that were tried were left out because they gained little: running the code from RAM rather than through the flash cache (8 % on a new screen, nothing on motion), and `opt-level = 3` (nothing).
 
-Core 1 runs no executor, because embassy's thread executor never sleeps on the RP2350. embassy-rp sets ACTLR.EXTEXCLALL, which routes exclusive accesses through the global monitor, as atomics between the cores need. Every pass of the executor's loop takes its run queue with an atomic swap, and that sets the core's own event, so the `wfe` after it returns at once. On the board, a loop with an atomic per pass woke 15 million times a second, and the spinning core slowed the other's drawing by 8 %. Core 1 waits in a loop of plain loads and `wfe`, which wakes only on core 0's events (`src/painter.rs`). Core 0's executor spins in the same way whenever it is idle: a cost in power, not yet measured, which the room unit will want fixed.
+Core 1 runs no executor, because embassy's thread executor never sleeps on the RP2350. embassy-rp sets ACTLR.EXTEXCLALL, which routes exclusive accesses through the global monitor, as atomics between the cores need. Every pass of the executor's loop takes its run queue with an atomic swap, and that sets the core's own event, so the `wfe` after it returns at once. On the board, a loop with an atomic per pass woke 15 million times a second, and the spinning core slowed the other's drawing by 8 %. Core 1 waits in a loop of plain loads and `wfe`, which wakes only on core 0's events (`src/painter.rs`). Core 0's executor spun in the same way whenever it was idle, until it was replaced (below).
 
 The setpoint in effect on ADJUST, 2026-12-11 (owner: ADJUST did not show what the setpoint was; check 33). Once the candidate differs from the setpoint, "TERAZ 20,0°" (now) shows in grey under the figure, and a grey dot just inside the ring where the setpoint lies: on the ring the fill would hide it, as the frame keeps the brighter of two values, and grey says it is a reference, not something to set (`heatbus-screens` views 10–13, 24, 25, 27). The line coming and going first cost frames. The scenes' diff redrew everything between the items alike at either end, so the ring's gliding fill and the hold button were redrawn whole; it now places the items that came or went where the least is redrawn, in one pass. `Changes` kept 4 rectangles apart, and returning to the setpoint in a quick turn changes 5 things, so the line was joined to the figure; it keeps 6 now. And every changed rectangle drew the whole scene clipped to it, building each glyph's strokes and their edges even outside the clip, about 0.8 ms a rectangle; a shape's box is now tested against the clip before it is built, and a rectangle draws only the items whose bounds meet it. Over the scripted turns and swipes, the longest frame took 10.0 ms to draw, and every frame fit within the 16.7 ms of 60 fps with sending, except the first after waking (20 ms), sent while the panel is still dark. The screens at rest are pixel for pixel those of the previous build, but for ADJUST's new line and dot.
+
+Core 0 sleeps, 2026-12-11 (owner: the spinning core is unnecessary power, and heat that may bias the air's reading; check 34). Every firmware now runs `heatbus_rp::executor`: embassy's raw executor polled in thread mode, sleeping with `wfi` until its pender's interrupt marks it woken. At rest, core 0 wakes about 15 times a second, against 15 million before. The sensors' summary still comes every 10.0 s, and the die line every 10 s. The die's temperature, against the air the SHT45 measured on the breadboard beside the board, averaged over the last 2 minutes of each run, in one sitting:
+
+| Build | Run | Die | Air | Die above air |
+|---|---|---|---|---|
+| sleeping | 5 min | 26.39 °C | 19.88 °C | 6.5 K |
+| spinning | 10 min | 27.30 °C | 20.04 °C | 7.3 K |
+| sleeping | 10 min | 27.05 °C | 20.22 °C | 6.8 K |
+
+So the spinning core cost about 0.5 K at the die. The rest is the board's other heat (the panel and its supply, the regulator, USB) and the sensor's own error, a few degrees from part to part. What the chip draws is for the INA226 to measure.
+
+The first tries failed. The executor's first interrupt was `SWI_IRQ_5`, which rp-pac puts on line 52, but the RP2350's lines run from 0 to 51. Its enable bit read back 0, so the executor was never polled. As an interrupt executor that held every task, it hung the board before USB came up, so the night's sensor log was lost. With `wfe`, it stopped after the first poll. With `wfi`, it ran only when some other interrupt came. On `SWI_IRQ_4`, all three work.
+
+Core 0 now waits for core 1's rows with `wfe` inside the drawing task (`src/painter.rs`), and core 1 sends an event once they are back: a waker run on core 1 would pend an interrupt in core 1's own NVIC, which core 0's executor never sees.
+
+The scripted turns and swipes then showed transitions 1.5 ms slower on average, and one 3.8 ms slower, while a build with timing added was as fast as before. The difference was where the frames lay, not the sleeping. The RP2350 stripes its SRAM a word to each of 8 banks, and in the slow build core 1's frame lay 8 bytes nearer core 0's frames than in the fast ones, so the two cores met in a bank more often. Frames now start on 32 bytes (`heatbus_display::frame::Frame`), one turn of the banks. Over the scripted turns and swipes, a transition's screen takes 10.9 ms on average and 13.0 ms at most (10.4–10.9 and 12.3–12.9 before), and the longest frame 9.8–11.3 ms to draw. Every frame fits 60 fps with sending, except the first after waking. The timing also showed core 1 starting its rows 0.2–0.5 ms after core 0 posts them, time core 0 then spends waiting at the end: a possible gain for later.

@@ -78,8 +78,14 @@ const WATCHDOG: Duration = Duration::from_secs(5);
 /// (no 64-bit atomics on the Cortex-M33).
 static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
+}
+
+/// Sets the coordinator up, spawns the port task and feeds the watchdog while it lives.
+#[embassy_executor::task]
+async fn main_task(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
         "heatbus coordinator {=str}, polling room unit {=u8} at {=u32} 8N1 on PIO0",

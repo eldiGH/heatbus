@@ -8,13 +8,13 @@
 //! presses, a still touch of 2 s is a long press, a swipe across turns the
 //! page), and keys typed into the log's serial port stand in for both
 //! (`console`). The sensors wired to the board's I²C (`sensors`)
-//! measure; the readings of any not wired are simulated, as if the full
-//! variant were fitted, and the room temperature and CO₂ then move from the
-//! console. There is no bus: the console writes the policy, the clock, the
-//! date and the glass's appearance through the model instead, and what the
-//! model would store is logged. A stand-in for the coordinator tells the
-//! model each second that it was polled, until the console silences it and
-//! the link is lost.
+//! measure, and the chip's own temperature is logged (`die`); the readings
+//! of any not wired are simulated, as if the full variant were fitted, and
+//! the room temperature and CO₂ then move from the console. There is no
+//! bus: the console writes the policy, the clock, the date and the glass's
+//! appearance through the model instead, and what the model would store is
+//! logged. A stand-in for the coordinator tells the model each second that
+//! it was polled, until the console silences it and the link is lost.
 //!
 //! The screens reach the panel through `display`: drawn into 4-bit frames
 //! only where they changed, sent in each screen's colours (red on a
@@ -25,6 +25,7 @@
 #![no_main]
 
 mod console;
+mod die;
 mod display;
 mod knob;
 mod painter;
@@ -37,7 +38,7 @@ use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::i2c as rp_i2c;
 use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, USB};
 use embassy_rp::pio::{self, Pio};
-use embassy_rp::{bind_interrupts, dma, usb as rp_usb};
+use embassy_rp::{adc, bind_interrupts, dma, usb as rp_usb};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer};
@@ -83,6 +84,7 @@ bind_interrupts!(struct Irqs {
     PIO2_IRQ_0 => pio::InterruptHandler<PIO2>;
     I2C1_IRQ => rp_i2c::InterruptHandler<I2C1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+    ADC_IRQ_FIFO => adc::InterruptHandler;
 });
 
 const CONFIG: Config = Config {
@@ -128,8 +130,14 @@ static PICTURES: ConstStaticCell<[Frame; 2]> = ConstStaticCell::new([Frame::new(
 
 const _: () = assert!(co5300::WIDTH == frame::SIZE && co5300::HEIGHT == frame::SIZE, "a frame covers the panel");
 
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
+}
+
+/// Sets the bench up, spawns the other tasks and runs the interface.
+#[embassy_executor::task]
+async fn main_task(spawner: Spawner) {
     let after_panic = panic::restore();
     let p = embassy_rp::init(embassy_rp::config::Config::default());
 
@@ -152,6 +160,9 @@ async fn main(spawner: Spawner) {
         warn!("no touch controller answered: the console is the only knob");
     }
     spawner.spawn(sensors::task(bus, &MEASURED).expect("the sensor task is spawned once"));
+    let adc = adc::Adc::new(p.ADC, Irqs, adc::Config::default());
+    let die_sensor = adc::Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
+    spawner.spawn(die::task(adc, die_sensor).expect("the die task is spawned once"));
     // The decoder's A is the part's B, on GPIO0: the part leads with B
     // clockwise (`knob`).
     let (ring_a, ring_b) = (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up));

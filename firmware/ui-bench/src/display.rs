@@ -155,7 +155,7 @@ impl Display {
         self.motion.aim(&view, at.as_millis());
         let scene = screen::scene(&view, &self.motion.pose(at.as_millis()));
         if let Some(kind) = kind {
-            self.painter.draw(self.front, &scene, &Changes::whole()).await;
+            self.painter.draw(self.front, &scene, &Changes::whole());
             info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());
             // Everything either picture lit, and what a transition still
             // running had on the panel.
@@ -172,7 +172,7 @@ impl Display {
         } else if scene != self.on_panel {
             self.last_frame = at;
             let drawn = scene.regions(&self.on_panel);
-            self.painter.draw(self.front, &scene, &drawn).await;
+            self.painter.draw(self.front, &scene, &drawn);
             self.on_panel = scene;
             match &mut self.changing {
                 // The transition's next frame sends it.

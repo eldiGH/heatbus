@@ -11,6 +11,7 @@ license.workspace = true
 heatbus-registers.workspace = true
 heatbus-protocol.workspace = true
 heatbus-node.workspace = true
+heatbus-rp.workspace = true
 
 cortex-m.workspace = true
 cortex-m-rt.workspace = true

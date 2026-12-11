@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 heatbus-amoled-board.workspace = true
+heatbus-rp.workspace = true
 cortex-m-rt.workspace = true
 defmt.workspace = true
 embassy-executor.workspace = true

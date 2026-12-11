@@ -776,6 +776,7 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-rp",
  "panic-probe",
  "pio",
 ]
@@ -802,6 +803,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "heatbus-amoled-board",
+ "heatbus-rp",
 ]
 
 [[package]]
@@ -845,7 +847,19 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-rp",
  "panic-probe",
+ "static_cell",
+]
+
+[[package]]
+name = "heatbus-rp"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "embassy-executor",
+ "embassy-rp",
+ "heatbus-protocol",
  "static_cell",
 ]
 
@@ -876,6 +890,7 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-rp",
  "heatbus-sensors",
  "static_cell",
 ]

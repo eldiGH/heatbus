@@ -152,6 +152,8 @@ The firmware with the defmt-rtt fix answered 122 transactions, every reply type,
 
 Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the firmware's t3.5 wait. The release time is the BUSY poll period, 1/8 character, so it ranges up to about 130 µs.
 
+**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It is built, but not yet run on the bench, because B2 was running on these boards. Repeat the timing capture before relying on them.
+
 ## When it does not answer
 
 - **Timeout and nothing in the log:**

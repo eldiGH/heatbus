@@ -46,6 +46,7 @@ use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
+use heatbus_rp::die;
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -93,9 +94,19 @@ const KNOB_STEP: i16 = 5;
 
 /// A press of the bench knob, for the main loop.
 static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The UART's transmit buffer, one frame long.
+static TX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
+/// The UART's receive buffer, one frame long.
+static RX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
+}
+
+/// Sets the unit up, spawns the bench knob and serves the bus.
+#[embassy_executor::task]
+async fn main_task(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
         "heatbus room unit {=str}, Modbus RTU unit {=u8} at {=u32} 8N1",
@@ -111,8 +122,6 @@ async fn main(spawner: Spawner) {
     // Receive mode before the UART is enabled: until RSE is driven low, the
     // transceiver's RO may float and the UART would read a stray byte.
     let rse = Output::new(p.PIN_10, Level::Low);
-    static TX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
-    static RX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
     let mut cfg = uart::Config::default();
     cfg.baudrate = BAUD;
     let uart =
@@ -183,7 +192,8 @@ async fn main(spawner: Spawner) {
                     next_tick += TICK;
                     watchdog.feed(WATCHDOG);
                     unit.advance(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
-                    let temp_mcu = adc.read(&mut temp_sensor).await.ok().map(mcu_centi_celsius);
+                    let temp_mcu =
+                        adc.read(&mut temp_sensor).await.ok().and_then(|raw| die::temperature(&[raw])).map(|t| t.0);
                     unit.update_readings(Readings { temp_mcu, ..Readings::default() });
                 }
             }
@@ -245,16 +255,4 @@ async fn after_reply(unit: &mut RoomUnit) {
         Some(other) => warn!("command {} not supported", other),
         None => {}
     }
-}
-
-/// The RP2350 temperature sensor: 0.706 V at 27 °C, −1.721 mV/°C, read with
-/// a 3.3 V reference. Accurate to a few degrees; it tracks the board, not the room.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a float cast saturates: a 12-bit reading spans 437 to −1480 °C, and one pinned low reads as not available"
-)]
-fn mcu_centi_celsius(raw: u16) -> i16 {
-    let volts = f32::from(raw) * 3.3 / 4096.0;
-    let centi = (27.0 - (volts - 0.706) / 0.001_721) * 100.0;
-    (if centi < 0.0 { centi - 0.5 } else { centi + 0.5 }) as i16
 }

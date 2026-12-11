@@ -59,6 +59,7 @@ tools/
 firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls one room unit)
+  rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)

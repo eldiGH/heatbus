@@ -194,7 +194,13 @@ impl Rect {
 /// The pixels start on a word, in every frame, so that copying between two
 /// frames ([`Frame::copy_rect`]) moves words: two frames 2 bytes apart
 /// copied a byte at a time, 1.5 ms for half the panel (bench, 2026-12-11).
-#[repr(C, align(4))]
+/// They start on 32 bytes, too: the RP2350 stripes its SRAM a word to each
+/// of 8 banks, and where two cores draw into two frames at once, how often
+/// they meet in a bank depends on how far apart the frames lie, modulo 32
+/// bytes. In a build whose frames had moved by 8 bytes, a transition's
+/// screen took 13.6 ms to draw rather than 9.8, and transitions 1.5 ms
+/// longer on average (bench, 2026-12-11); aligned, every build draws alike.
+#[repr(C, align(32))]
 pub struct Frame {
     pixels: [u8; BYTES],
     /// Where drawing lands; `None`, the whole panel. All zeros, so a frame

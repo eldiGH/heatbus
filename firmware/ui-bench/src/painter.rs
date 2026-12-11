@@ -14,18 +14,19 @@
 //! neighbouring rows at once, so they wait on each other's memory and
 //! instruction fetches: each took 11 % longer for its rows than alone.
 //!
-//! Core 1 runs no executor: it only waits for a job, in a loop that tries
-//! the channel and sleeps (`wfe`) until core 0 sends an event after posting
-//! one. embassy's thread executor would never sleep there: every pass takes
-//! its run queue with an atomic swap, and on the RP2350, where embassy-rp
-//! routes exclusive accesses through the global monitor (ACTLR.EXTEXCLALL,
-//! needed for atomics between the cores), that sets the core's own event,
-//! so its `wfe` returns at once. On the bench a loop with an atomic per
-//! pass woke 15 million times a second, and the spinning core slowed the
+//! Each core waits for the other in a loop that tries its channel and
+//! sleeps (`wfe`) until the other sends an event (`sev`) after posting.
+//! Core 1 runs no executor: an embassy executor would never sleep there,
+//! as each pass of its loop sets the core's own event
+//! (`heatbus_rp::executor`). On the bench a loop with an atomic per pass
+//! woke 15 million times a second, and the spinning core slowed the
 //! other's drawing by 8 %; with plain loads and stores it woke only on the
 //! other core's events. The channels' critical section takes the SIO
 //! spinlock with plain loads and stores, so it does not wake the loop.
-//! Core 0's executor spins the same way whenever it is idle.
+//! Core 0 waits for core 1's rows in such a loop too, inside the drawing
+//! task, rather than awaiting them: a waker called on core 1 would not
+//! reach core 0's executor (`heatbus_rp::executor`). The wait is short, as
+//! both halves take about as long, and the task was busy drawing anyway.
 //!
 //! Contract: [`start`] once. [`Painter::draw`] returns once both cores'
 //! rows are in the frame it was given.
@@ -60,7 +61,7 @@ static DONE: Channel<CriticalSectionRawMutex, &'static mut Frame, 1> = Channel::
 
 /// Core 0's side of the drawing.
 pub struct Painter {
-    /// Core 1's frame, while core 1 is not drawing into it.
+    /// Core 1's frame, between draws.
     frame: Option<&'static mut Frame>,
 }
 
@@ -74,12 +75,8 @@ impl Painter {
     /// Draws `scene` into `frame` within `regions` ([`Scene::regions`], or
     /// [`Changes::whole`] for a new picture): the even rows here, the odd
     /// rows on core 1 at the same time, then copied across.
-    pub async fn draw(&mut self, frame: &mut Frame, scene: &Scene, regions: &Changes) {
-        let theirs = match self.frame.take() {
-            Some(theirs) => theirs,
-            // A draw cancelled while core 1 drew: it sends its frame back.
-            None => DONE.receive().await,
-        };
+    pub fn draw(&mut self, frame: &mut Frame, scene: &Scene, regions: &Changes) {
+        let theirs = self.frame.take().expect("core 1's frame is back after every draw");
         if let Err(TrySendError::Full(job)) = JOBS.try_send(Job { scene: *scene, regions: *regions, frame: theirs }) {
             // Not while core 1 takes each job before the next is sent; if
             // it ever were, this core draws it all.
@@ -90,7 +87,13 @@ impl Painter {
         // Wakes core 1 (`paint`).
         cortex_m::asm::sev();
         scene.draw_within(frame, regions, Rows::Even);
-        let theirs = DONE.receive().await;
+        let theirs = loop {
+            if let Ok(theirs) = DONE.try_receive() {
+                break theirs;
+            }
+            // Core 1 sends an event once its frame is back.
+            cortex_m::asm::wfe();
+        };
         for r in regions.rects() {
             frame.copy_rect(theirs, r, Rows::Odd);
         }
@@ -98,8 +101,8 @@ impl Painter {
     }
 }
 
-/// Core 1: draws each job's odd rows and sends its frame back, which
-/// wakes core 0's waiting task; between jobs, asleep.
+/// Core 1: draws each job's odd rows and sends its frame back, with an
+/// event for core 0; between jobs, asleep.
 fn paint() -> ! {
     loop {
         let Job { scene, regions, mut frame } = loop {
@@ -115,5 +118,7 @@ fn paint() -> ! {
             frame = back;
             cortex_m::asm::wfe();
         }
+        // Wakes core 0 (`Painter::draw`).
+        cortex_m::asm::sev();
     }
 }

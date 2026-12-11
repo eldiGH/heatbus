@@ -14,6 +14,7 @@ heatbus-display.workspace = true
 heatbus-node.workspace = true
 heatbus-protocol.workspace = true
 heatbus-registers.workspace = true
+heatbus-rp.workspace = true
 heatbus-sensors.workspace = true
 cortex-m.workspace = true
 cortex-m-rt.workspace = true
