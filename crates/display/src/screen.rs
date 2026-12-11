@@ -32,8 +32,9 @@
 //!   it; and the hold button at the bottom, a clock, where a tap is the
 //!   button (`gesture`). At the baseline, which is never held, the button
 //!   is grey and "NA 2h" gone. Once the candidate differs from the setpoint
-//!   in effect, that setpoint shows under the figure in grey, "TERAZ 21,0°"
-//!   (now), and as a grey dot just inside the ring where it lies (owner,
+//!   in effect, that setpoint shows under the figure in grey and struck
+//!   through, as a price tag strikes out the old price (owner, 2026-12-11:
+//!   "TERAZ", now, read as the room's temperature), and as a grey dot just inside the ring where it lies (owner,
 //!   2026-12-11: ADJUST did not show what the setpoint was). Grey, as a
 //!   reference rather than something to set; inside the ring, as the fill
 //!   would hide a dot on it.
@@ -175,12 +176,14 @@ const END_BUTTON_STROKE_PX: i32 = 3;
 const END_BUTTON: Style = Style { height: 22, weight: 10, ink: Ink::ACCENT };
 /// Between a small picture and its line ([`Icon`]), in pixels.
 const ICON_GAP_PX: i32 = 11;
-/// ADJUST's setpoint in effect, once the candidate differs from it: its
-/// line under the figure, "TERAZ 21,0°" (now), and its centre line; and its
-/// dot just inside the ring, clear of the fill, which would hide it: its
-/// radius, and how far inside the ring's line it stands; in pixels.
+/// ADJUST's setpoint in effect, once the candidate differs from it: under
+/// the figure, struck through ([`struck`]), its centre line and the
+/// strike's width; and its dot just inside the ring, clear of the fill,
+/// which would hide it: its radius, and how far inside the ring's line it
+/// stands; in pixels.
 const NOW: Style = Style { height: 24, weight: 10, ink: Ink::white(5) };
 const NOW_Y: i32 = 326;
+const NOW_STRIKE_PX: i32 = 2;
 const NOW_DOT_PX: i32 = 4;
 const NOW_DOT_IN_PX: i32 = 13;
 /// The condensation guard's floor on the ring: a line across it, from this
@@ -603,10 +606,7 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
             let then = iconned_width(Icon::Drop, heats.as_str(), &TARGET);
             let gap = OVERRIDDEN_GAP_PX * SUB;
             let (left, y) = (CENTRE.x - (set + gap + then) / 2, TARGET_Y * SUB);
-            s.text(text.as_str(), Point { x: left + set / 2, y }, &OVERRIDDEN);
-            let reach = STRIKE_REACH_PX * SUB;
-            let (from, to) = (Point { x: left - reach, y }, Point { x: left + set + reach, y });
-            s.line(from, to, STRIKE_PX * SUB, OVERRIDDEN.ink);
+            struck(s, text.as_str(), Point { x: left + set / 2, y }, &OVERRIDDEN, STRIKE_PX);
             let at = Point { x: left + set + gap + then / 2, y };
             iconned(s, Icon::Drop, heats.as_str(), at, &TARGET, FLOOR_MAX_PX);
         }
@@ -614,6 +614,17 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     if view.hold_remaining_min > 0 {
         hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), HOME_HOLD_Y, words);
     }
+}
+
+/// `text` centred on `at` and struck through, `width_px` thick, reaching
+/// [`STRIKE_REACH_PX`] past it either side: a setpoint that will not hold.
+/// Home's below the condensation guard's floor, which the guard overrides;
+/// ADJUST's setpoint in effect, which the candidate replaces, as a price
+/// tag strikes out the old price.
+fn struck(s: &mut Scene, text: &str, at: Point, style: &Style, width_px: i32) {
+    let half = font::width(text, style) / 2 + STRIKE_REACH_PX * SUB;
+    s.text(text, at, style);
+    s.line(Point { x: at.x - half, ..at }, Point { x: at.x + half, ..at }, width_px * SUB, style.ink);
 }
 
 /// A hold's end, in two lines that read on from the held value above them
@@ -782,10 +793,8 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
         let at = ring_angle(view.setpoint, view);
         s.disc(CENTRE.at(RING_RADIUS - NOW_DOT_IN_PX * SUB, at), NOW_DOT_PX * SUB, NOW.ink);
         let mut text = Text::new();
-        text.push(words.now);
-        text.push(" ");
         text.degrees(i32::from(view.setpoint.0), words.decimal);
-        s.text(text.as_str(), middle(NOW_Y), &NOW);
+        struck(s, text.as_str(), middle(NOW_Y), &NOW, NOW_STRIKE_PX);
     }
     hold_button(s, holds);
 }
@@ -1164,9 +1173,22 @@ mod tests {
             (0, 0),
             "the first detent: as it is"
         );
+        // Struck through: one unbroken run across the line's middle.
+        let struck = |v: &View| {
+            let mut f = Frame::new();
+            draw(&mut f, v);
+            let row = u16::try_from(NOW_Y).unwrap();
+            (0..crate::frame::SIZE)
+                .fold((0, 0), |(run, longest), x| {
+                    let run = if f.get(x, row) != 0 { run + 1 } else { 0 };
+                    (run, longest.max(run))
+                })
+                .1
+        };
         for candidate in [220, 200, 300] {
             let v = adjust(candidate);
             assert!(lit_in(&v, rows.clone()).0 > 200, "{candidate}: the line under the figure");
+            assert!(struck(&v) > 60, "{candidate}: struck through, {}", struck(&v));
             assert_eq!(dot(&v, 215), grey, "{candidate}: the dot inside the ring");
         }
         let held = View { hold_remaining_min: 90, hold_end_min: Some(23 * 60), ..adjust(230) };
