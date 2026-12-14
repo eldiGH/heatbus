@@ -1117,4 +1117,20 @@ mod tests {
         b.run_until(31_500);
         assert_eq!(device_word(&b, &ru::CONDENSATION_FLOOR), na::I16.cast_unsigned());
     }
+
+    #[test]
+    fn pending_flags_follow_the_spec() {
+        use heatbus_registers::bits::pending_flags;
+        let bits = [
+            (Group::Policy, pending_flags::POLICY),
+            (Group::Appearance, pending_flags::APPEARANCE),
+            (Group::Floor, pending_flags::CONDENSATION_FLOOR),
+            (Group::Clock, pending_flags::CLOCK),
+            (Group::Setpoint, pending_flags::SETPOINT),
+        ];
+        assert_eq!(bits.map(|(g, _)| g), Group::ALL);
+        for (group, bit) in bits {
+            assert_eq!(Pending::NONE.with(group).bits(), bit, "{group}");
+        }
+    }
 }

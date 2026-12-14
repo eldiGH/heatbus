@@ -133,6 +133,14 @@ values = [
   { name = "violet", value = 4, doc = "Violet." },
 ]
 
+[[enum]]
+name = "SelectorStatus"
+doc = "Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502)."
+values = [
+  { name = "unknown_path", value = 0, doc = "No device at that path: the window reads as exception 0A." },
+  { name = "ready", value = 1, doc = "The window shows the device's block, as old as `data_age` says." },
+]
+
 # ---------------------------------------------------------------- bitfields
 
 [[bitfield]]
@@ -159,6 +167,17 @@ bits = [
   { name = "nvm_fault", bit = 1, doc = "NVM unusable; running on defaults." },
   { name = "supply_low", bit = 2, doc = "Supply voltage below threshold." },
   { name = "bus_errors", bit = 3, doc = "A malformed frame arrived in the last 60 s." },
+]
+
+[[bitfield]]
+name = "PendingFlags"
+doc = "What the coordinator has written to the selected device and not yet seen it hold (§4.6, §5.7 0x0506): one bit per group it keeps there, and one for a setpoint command on its way."
+bits = [
+  { name = "policy", bit = 0, doc = "The setpoint's limits and the hold rules." },
+  { name = "appearance", bit = 1, doc = "How the glass looks." },
+  { name = "condensation_floor", bit = 2, doc = "The condensation guard's floor." },
+  { name = "clock", bit = 3, doc = "The local date and time." },
+  { name = "setpoint", bit = 4, doc = "A setpoint command (§9.4), sent once rather than kept." },
 ]
 
 # ---------------------------------------------------------------- room unit
@@ -706,7 +725,38 @@ addr = 0x0500
 name = "selector"
 type = "u32"
 access = "rw"
-doc = "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble."
+doc = "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request."
+
+[[block.register]]
+addr = 0x0502
+name = "selector_status"
+type = "u16"
+access = "r"
+enum = "SelectorStatus"
+since_minor = 1
+provisional = true
+doc = "Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6)."
+
+[[block.register]]
+addr = 0x0503
+name = "data_age"
+type = "u16"
+access = "r"
+unit = "s"
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device."
+
+[[block.register]]
+addr = 0x0506
+name = "pending_flags"
+type = "u16"
+access = "r"
+bitfield = "PendingFlags"
+since_minor = 1
+provisional = true
+doc = "What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself."
 
 [[block.range]]
 first = 0x0000
@@ -730,13 +780,13 @@ doc = "Zone state: effective setpoint, current, duty, output, stale flag, last-c
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`)."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7)."
 
 [[block.range]]
 first = 0x0600
 last = 0x067C
 name = "window"
-doc = "Window onto the selected device's block, ≤125 registers."
+doc = "Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable)."
 
 [[block.range]]
 first = 0x0700

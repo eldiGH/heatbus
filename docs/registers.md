@@ -100,15 +100,18 @@ Base `0x0000`, 2048 registers.
 | `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version. Never moves. Read as major.minor: `major << 8 | minor`. |
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
-| `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble. |
+| `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request. |
+| `0x0502` | `selector_status` | u16 | R |  |  |  |  | Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6). Enum [`SelectorStatus`](#selectorstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0503` | `data_age` | u16 | R | s |  |  |  | How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0506` | `pending_flags` | u16 | R |  |  |  |  | What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself. Bitfield [`PendingFlags`](#pendingflags). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
 | `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3). |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise. |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
-| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`). |
-| `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers. |
+| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). |
+| `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise. |
 
 ## Enums
@@ -210,6 +213,15 @@ The room unit's primary colour: what can be set, or is not confirmed yet (§7.1)
 | 3 | `rose` | Rose. |
 | 4 | `violet` | Violet. |
 
+### `SelectorStatus`
+
+Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `unknown_path` | No device at that path: the window reads as exception 0A. |
+| 1 | `ready` | The window shows the device's block, as old as `data_age` says. |
+
 ## Bitfields
 
 ### `SensorFlags`
@@ -240,6 +252,18 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 | 2 | `0x0004` | `supply_low` | Supply voltage below threshold. |
 | 3 | `0x0008` | `bus_errors` | A malformed frame arrived in the last 60 s. |
 
+### `PendingFlags`
+
+What the coordinator has written to the selected device and not yet seen it hold (§4.6, §5.7 0x0506): one bit per group it keeps there, and one for a setpoint command on its way.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `policy` | The setpoint's limits and the hold rules. |
+| 1 | `0x0002` | `appearance` | How the glass looks. |
+| 2 | `0x0004` | `condensation_floor` | The condensation guard's floor. |
+| 3 | `0x0008` | `clock` | The local date and time. |
+| 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
+
 ## Provisional choices
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
@@ -252,6 +276,9 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `room_unit.date_format` (`0x0046`): How the date on home is written.
 - `room_unit.accent` (`0x0047`): The primary colour of the screens.
 - `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
+- `coordinator.selector_status` (`0x0502`): Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
+- `coordinator.data_age` (`0x0503`): How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.
+- `coordinator.pending_flags` (`0x0506`): What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.

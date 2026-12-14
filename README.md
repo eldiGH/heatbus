@@ -43,8 +43,8 @@ crates/
   control/            setpoint policy, schedule and local time, hysteresis, TPI, failsafe ladder,
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
-                      its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port
-                      and its configuration; what each board stores
+                      its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port,
+                      its register bank as its parent sees it (selector and window) and its configuration; what each board stores
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,

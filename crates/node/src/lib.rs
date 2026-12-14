@@ -14,13 +14,20 @@
 //!   what the coordinator keeps on the unit ([`poll::writes`]: its zone's
 //!   policy, the glass's appearance, the condensation floor, the clock),
 //!   and the setpoint commands it passes on ([`poll::commands`]).
+//! - [`coordinator::Coordinator`]: the coordinator's register block as its
+//!   parent sees it (§4.4, §5.7): the header, the selector and the window
+//!   onto a device's mirror.
 //! - [`config`]: the coordinator's configuration, for the house and each
 //!   zone, and [`stored`]: what the tags of a stored record mean on both
 //!   boards (§12.8), with the room unit's in [`room_unit::nvm`].
+//! - [`request`]: what a write request names, as every register bank
+//!   checks it.
 #![cfg_attr(not(test), no_std)]
 
 pub mod config;
+pub mod coordinator;
 pub mod poll;
+pub mod request;
 pub mod room_unit;
 pub mod stored;
 

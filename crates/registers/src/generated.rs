@@ -577,6 +577,60 @@ pub mod enums {
             Self::from_raw(raw).ok_or(raw)
         }
     }
+
+    /// Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum SelectorStatus {
+        /// No device at that path: the window reads as exception 0A.
+        UnknownPath = 0,
+        /// The window shows the device's block, as old as `data_age` says.
+        Ready = 1,
+    }
+
+    impl SelectorStatus {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "SelectorStatus",
+            doc: "Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502).",
+            provisional: false,
+            values: &[
+                crate::EnumValue { name: "unknown_path", value: 0, doc: "No device at that path: the window reads as exception 0A." },
+                crate::EnumValue { name: "ready", value: 1, doc: "The window shows the device's block, as old as `data_age` says." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::UnknownPath),
+                1 => Some(Self::Ready),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::UnknownPath => "unknown_path",
+                Self::Ready => "ready",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for SelectorStatus {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
 }
 
 /// One module of masks per `[[bitfield]]` of the spec.
@@ -646,6 +700,34 @@ pub mod bits {
                 crate::Bit { name: "nvm_fault", bit: 1, doc: "NVM unusable; running on defaults." },
                 crate::Bit { name: "supply_low", bit: 2, doc: "Supply voltage below threshold." },
                 crate::Bit { name: "bus_errors", bit: 3, doc: "A malformed frame arrived in the last 60 s." },
+            ],
+        };
+    }
+
+    /// `PendingFlags`: What the coordinator has written to the selected device and not yet seen it hold (§4.6, §5.7 0x0506): one bit per group it keeps there, and one for a setpoint command on its way.
+    pub mod pending_flags {
+        /// The setpoint's limits and the hold rules.
+        pub const POLICY: u16 = 0x0001; // bit 0
+        /// How the glass looks.
+        pub const APPEARANCE: u16 = 0x0002; // bit 1
+        /// The condensation guard's floor.
+        pub const CONDENSATION_FLOOR: u16 = 0x0004; // bit 2
+        /// The local date and time.
+        pub const CLOCK: u16 = 0x0008; // bit 3
+        /// A setpoint command (§9.4), sent once rather than kept.
+        pub const SETPOINT: u16 = 0x0010; // bit 4
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "PendingFlags",
+            doc: "What the coordinator has written to the selected device and not yet seen it hold (§4.6, §5.7 0x0506): one bit per group it keeps there, and one for a setpoint command on its way.",
+            provisional: false,
+            bits: &[
+                crate::Bit { name: "policy", bit: 0, doc: "The setpoint's limits and the hold rules." },
+                crate::Bit { name: "appearance", bit: 1, doc: "How the glass looks." },
+                crate::Bit { name: "condensation_floor", bit: 2, doc: "The condensation guard's floor." },
+                crate::Bit { name: "clock", bit: 3, doc: "The local date and time." },
+                crate::Bit { name: "setpoint", bit: 4, doc: "A setpoint command (§9.4), sent once rather than kept." },
             ],
         };
     }
@@ -2081,7 +2163,7 @@ pub mod coordinator {
 
     /// `0x0500` `selector`: u32, R/W.
     ///
-    /// Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble.
+    /// Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request.
     pub const SELECTOR: crate::Reg = crate::Reg {
         name: "selector",
         addr: 0x0500,
@@ -2097,7 +2179,70 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble.",
+        doc: "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request.",
+    };
+
+    /// `0x0502` `selector_status`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
+    pub const SELECTOR_STATUS: crate::Reg = crate::Reg {
+        name: "selector_status",
+        addr: 0x0502,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::SelectorStatus::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).",
+    };
+
+    /// `0x0503` `data_age`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.
+    pub const DATA_AGE: crate::Reg = crate::Reg {
+        name: "data_age",
+        addr: 0x0503,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.",
+    };
+
+    /// `0x0506` `pending_flags`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
+    pub const PENDING_FLAGS: crate::Reg = crate::Reg {
+        name: "pending_flags",
+        addr: 0x0506,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::pending_flags::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.",
     };
 
     /// Every register of the block, by address.
@@ -2108,6 +2253,9 @@ pub mod coordinator {
         UPTIME,
         CMD,
         SELECTOR,
+        SELECTOR_STATUS,
+        DATA_AGE,
+        PENDING_FLAGS,
     ];
 
     /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3).
@@ -2134,20 +2282,20 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7).
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7).",
     };
 
-    /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers.
+    /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).
     pub const RANGE_WINDOW: crate::RangeDef = crate::RangeDef {
         name: "window",
         first: 0x0600,
         last: 0x067c,
-        doc: "Window onto the selected device's block, ≤125 registers.",
+        doc: "Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).",
     };
 
     /// `0x0700–0x07ff`: Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise.

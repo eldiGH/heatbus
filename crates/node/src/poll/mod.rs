@@ -683,7 +683,7 @@ const fn bump(c: &mut u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::room_unit::{Config, Persistent, Readings, RoomUnit};
     use heatbus_protocol::Exception;
@@ -697,7 +697,7 @@ mod tests {
 
     /// What happens to the next request on the wire.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(super) enum Line {
+    pub(crate) enum Line {
         Good,
         Drop,
         /// Lose the replies to full reads only.
@@ -709,25 +709,25 @@ mod tests {
     }
 
     /// A poller and a device on a simulated line, in simulated time.
-    pub(super) struct Bench<B: RegisterBank> {
-        pub(super) poller: RoomUnitPoller,
-        pub(super) device: B,
+    pub(crate) struct Bench<B: RegisterBank> {
+        pub(crate) poller: RoomUnitPoller,
+        pub(crate) device: B,
         tick: fn(&mut B, u32),
-        pub(super) now: u64,
-        pub(super) line: Line,
+        pub(crate) now: u64,
+        pub(crate) line: Line,
         /// Every request sent, with the time it went out.
-        pub(super) log: std::vec::Vec<(u64, Request)>,
-        pub(super) events: std::vec::Vec<(u64, Event)>,
+        pub(crate) log: std::vec::Vec<(u64, Request)>,
+        pub(crate) events: std::vec::Vec<(u64, Event)>,
     }
 
-    pub(super) fn bench() -> Bench<RoomUnit> {
+    pub(crate) fn bench() -> Bench<RoomUnit> {
         let mut ru = RoomUnit::new(CFG, Persistent::DEFAULT);
         ru.update_readings(Readings { temp_air: Some(2137), humidity: Some(4550), ..Readings::default() });
         Bench::new(ru, RoomUnit::advance)
     }
 
     impl<B: RegisterBank> Bench<B> {
-        pub(super) fn new(device: B, tick: fn(&mut B, u32)) -> Bench<B> {
+        pub(crate) fn new(device: B, tick: fn(&mut B, u32)) -> Bench<B> {
             Bench {
                 poller: RoomUnitPoller::new(1),
                 device,
@@ -740,7 +740,7 @@ mod tests {
         }
 
         /// Move the clock, ticking the device on whole seconds.
-        pub(super) fn advance_to(&mut self, t: u64) {
+        pub(crate) fn advance_to(&mut self, t: u64) {
             if t / 1000 > self.now / 1000 {
                 (self.tick)(&mut self.device, u32::try_from(t / 1000).unwrap());
             }
@@ -748,7 +748,7 @@ mod tests {
         }
 
         /// Serve every due request until `until` (ms).
-        pub(super) fn run_until(&mut self, until: u64) {
+        pub(crate) fn run_until(&mut self, until: u64) {
             loop {
                 let due = self.poller.due_ms().max(self.now);
                 if due > until {
@@ -794,11 +794,11 @@ mod tests {
             }
         }
 
-        pub(super) fn reads(&self, from: u64) -> std::vec::Vec<Request> {
+        pub(crate) fn reads(&self, from: u64) -> std::vec::Vec<Request> {
             self.log.iter().filter(|(t, _)| *t >= from).map(|&(_, r)| r).collect()
         }
 
-        pub(super) fn events(&self) -> std::vec::Vec<Event> {
+        pub(crate) fn events(&self) -> std::vec::Vec<Event> {
             self.events.iter().map(|&(_, e)| e).collect()
         }
     }
@@ -806,7 +806,7 @@ mod tests {
     impl Bench<RoomUnit> {
         /// The mirror equals the device's block, except `uptime`, which only
         /// the full read carries.
-        pub(super) fn assert_mirror_current(&self) {
+        pub(crate) fn assert_mirror_current(&self) {
             let mut block = [0u16; LEN];
             self.device.read(ru::BASE, &mut block).unwrap();
             let mut mirror = *self.poller.mirror().expect("a mirror");

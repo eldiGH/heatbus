@@ -56,6 +56,7 @@ use heatbus_registers::enums::{
 };
 use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
 
+use crate::request;
 use crate::stored::Set;
 
 pub mod gesture;
@@ -705,24 +706,13 @@ impl RoomUnit {
     /// nothing changes yet.
     fn stage(&self, start: u16, values: &[u16]) -> Result<Staged, Exception> {
         let mut staged = Staged::default();
-        let mut offset: u16 = 0;
-        while let Some(&v) = values.get(usize::from(offset)) {
-            let addr = start.checked_add(offset).ok_or(Exception::IllegalDataAddress)?;
-            let reg = ru::BLOCK.at(addr).filter(|r| r.access.writable()).ok_or(Exception::IllegalDataAddress)?;
-            // A 32-bit register is written whole, high word first.
-            let bits = match (reg.words(), values.get(usize::from(offset) + 1)) {
-                (1, _) => u32::from(v),
-                (_, Some(&low)) if addr == reg.addr => (u32::from(v) << 16) | u32::from(low),
-                _ => return Err(Exception::IllegalDataAddress),
-            };
-            offset = offset.saturating_add(reg.words());
-            if !reg.accepts(bits) {
-                return Err(Exception::IllegalDataValue);
-            }
-            if let Some(i) = nvm::index(addr) {
+        for register in request::written(&ru::BLOCK, start, values) {
+            let (reg, bits) = register?;
+            let v = request::low(bits);
+            if let Some(i) = nvm::index(reg.addr) {
                 staged.written = staged.written.with(i);
             }
-            match addr {
+            match reg.addr {
                 a if a == ru::SETPOINT_MIN.addr => staged.min = Some(v.cast_signed()),
                 a if a == ru::SETPOINT_MAX.addr => staged.max = Some(v.cast_signed()),
                 a if a == ru::SETPOINT_BASELINE.addr => staged.baseline = Some(v.cast_signed()),
@@ -745,13 +735,7 @@ impl RoomUnit {
                 a if a == ru::CAL_RH_OFFSET.addr => staged.cal[1] = Some(v.cast_signed()),
                 a if a == ru::CAL_CO2_OFFSET.addr => staged.cal[2] = Some(v.cast_signed()),
                 a if a == ru::CAL_PRESSURE_OFFSET.addr => staged.cal[3] = Some(v.cast_signed()),
-                a if a == ru::CMD.addr => {
-                    let cmd = Command::from_raw(v).ok_or(Exception::IllegalDataValue)?;
-                    if !self.cfg.commands.contains(&cmd) {
-                        return Err(Exception::IllegalDataValue);
-                    }
-                    staged.cmd = Some(cmd);
-                }
+                a if a == ru::CMD.addr => staged.cmd = Some(request::command(v, self.cfg.commands)?),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
