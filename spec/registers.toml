@@ -461,26 +461,13 @@ doc = "Policy: 1 lets the room unit keep a local change for good where `override
 [[block.register]]
 addr = 0x0041
 name = "local_time"
-type = "u16"
+type = "u32"
 access = "rw"
-unit = "min"
-range = [0, 1439]
-na = 0xFFFF
+unit = "s"
+na = 0xFFFFFFFF
 since_minor = 1
 provisional = true
-doc = "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first."
-
-[[block.register]]
-addr = 0x0042
-name = "local_date"
-type = "u16"
-access = "rw"
-unit = "d"
-range = [0, 65534]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`."
+doc = "Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first."
 
 [[block.register]]
 addr = 0x0043

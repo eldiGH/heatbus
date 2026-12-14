@@ -28,11 +28,11 @@
 //!   uptime, the hold countdown, error ageing, the clock, or the cold
 //!   measurements (VOC, NOx, light, MCU temperature, supply voltage) that
 //!   the 30 s full read collects anyway;
-//! - `local_time` sets the unit's clock, which then counts on with the
-//!   uptime; writing its "not available" value clears it, as one of the two
-//!   writable registers that have one. `local_date`, the other, gives the
-//!   clock's date, which counts on past midnight; written alone it needs a
-//!   running clock;
+//! - `local_time` sets the unit's clock, its date and time to the second,
+//!   which then counts on with the uptime; writing its "not available"
+//!   value clears it, as one of the two writable registers that have one. A
+//!   32-bit register is written whole, both words in one request, or the
+//!   request gets exception 02;
 //! - the appearance (`language`, `clock_show`, `time_format`,
 //!   `date_format`, `accent`) is kept in NVM and moves `change_counter`.
 //!
@@ -87,14 +87,12 @@ const DAY_S: u32 = 24 * 3600;
 /// A proposal (§9.6 is silent).
 pub const LINK_LOST_S: u32 = 10;
 
-/// The wall clock as the coordinator last set it: `day_s` seconds since
-/// local midnight, at uptime `at_s`, on `date` (days since 2000-01-01), if
-/// the coordinator gave one.
+/// The wall clock as the coordinator last set it: `local_s`, seconds since
+/// 2000-01-01 00:00 local time, at uptime `at_s`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Clock {
-    day_s: u32,
+    local_s: u32,
     at_s: u32,
-    date: Option<u16>,
 }
 
 /// How the screens look: what the coordinator sets centrally and the unit
@@ -346,19 +344,22 @@ impl RoomUnit {
         self.change_counter
     }
 
-    /// Local time in seconds since midnight, counted on from the last
-    /// `local_time` written; `None` before one, or after 0xFFFF.
-    pub fn local_time_s(&self) -> Option<u32> {
-        self.clock.map(|c| (c.day_s + self.uptime_s.saturating_sub(c.at_s) % DAY_S) % DAY_S)
+    /// Local date and time in seconds since 2000-01-01 00:00 (`local_time`),
+    /// counted on from the last written; `None` before one, after
+    /// 0xFFFFFFFF, or once it would reach that, in 2136.
+    pub fn local_s(&self) -> Option<u32> {
+        let c = self.clock?;
+        c.local_s.checked_add(self.uptime_s.saturating_sub(c.at_s)).filter(|&s| s != na::U32)
     }
 
-    /// The local date in days since 2000-01-01, counted on past midnight
-    /// from the last `local_date` written; `None` without one or without a
-    /// clock.
+    /// Local time in seconds since midnight; `None` without a clock.
+    pub fn local_time_s(&self) -> Option<u32> {
+        self.local_s().map(|s| s % DAY_S)
+    }
+
+    /// The local date in days since 2000-01-01; `None` without a clock.
     pub fn local_date(&self) -> Option<u16> {
-        let c = self.clock?;
-        let days = (u64::from(c.day_s) + u64::from(self.uptime_s.saturating_sub(c.at_s))) / u64::from(DAY_S);
-        u16::try_from(u64::from(c.date?) + days).ok().filter(|&d| d != na::U16)
+        self.local_s().and_then(|s| u16::try_from(s / DAY_S).ok())
     }
 
     /// How the screens look.
@@ -592,8 +593,7 @@ impl RoomUnit {
             override_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
             override_permanent: u16::from(p.override_permanent),
-            local_time: self.local_time_s().and_then(|s| u16::try_from(s / 60).ok()).unwrap_or(na::U16),
-            local_date: self.local_date().unwrap_or(na::U16),
+            local_time: self.local_s().unwrap_or(na::U32),
             language: self.appearance.language.raw(),
             clock_show: self.appearance.clock_show.raw(),
             time_format: self.appearance.time_format.raw(),
@@ -642,9 +642,7 @@ struct Staged {
     permanent: Option<bool>,
     mode: Option<Mode>,
     /// `local_time`: `Some(None)` clears the clock.
-    clock: Option<Option<u16>>,
-    /// `local_date`: `Some(None)` clears the date.
-    date: Option<Option<u16>>,
+    clock: Option<Option<u32>>,
     language: Option<Language>,
     clock_show: Option<ClockShow>,
     time_format: Option<TimeFormat>,
@@ -676,13 +674,18 @@ impl RoomUnit {
     /// nothing changes yet.
     fn stage(&self, start: u16, values: &[u16]) -> Result<Staged, Exception> {
         let mut staged = Staged::default();
-        for (i, &v) in (0..).zip(values) {
-            let addr = start.checked_add(i).ok_or(Exception::IllegalDataAddress)?;
+        let mut offset: u16 = 0;
+        while let Some(&v) = values.get(usize::from(offset)) {
+            let addr = start.checked_add(offset).ok_or(Exception::IllegalDataAddress)?;
             let reg = ru::BLOCK.at(addr).filter(|r| r.access.writable()).ok_or(Exception::IllegalDataAddress)?;
-            if reg.words() != 1 {
-                return Err(Exception::IllegalDataAddress);
-            }
-            if !reg.in_range(reg.ty.value(u32::from(v))) && reg.na != Some(u32::from(v)) {
+            // A 32-bit register is written whole, high word first.
+            let bits = match (reg.words(), values.get(usize::from(offset) + 1)) {
+                (1, _) => u32::from(v),
+                (_, Some(&low)) if addr == reg.addr => (u32::from(v) << 16) | u32::from(low),
+                _ => return Err(Exception::IllegalDataAddress),
+            };
+            offset = offset.saturating_add(reg.words());
+            if !reg.in_range(reg.ty.value(bits)) && reg.na != Some(bits) {
                 return Err(Exception::IllegalDataValue);
             }
             if let Kind::Enum(def) = reg.kind
@@ -699,8 +702,7 @@ impl RoomUnit {
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
                 a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
-                a if a == ru::LOCAL_TIME.addr => staged.clock = Some((v != na::U16).then_some(v)),
-                a if a == ru::LOCAL_DATE.addr => staged.date = Some((v != na::U16).then_some(v)),
+                a if a == ru::LOCAL_TIME.addr => staged.clock = Some((bits != na::U32).then_some(bits)),
                 a if a == ru::LANGUAGE.addr => staged.language = Language::from_raw(v),
                 a if a == ru::CLOCK_SHOW.addr => staged.clock_show = ClockShow::from_raw(v),
                 a if a == ru::TIME_FORMAT.addr => staged.time_format = TimeFormat::from_raw(v),
@@ -724,12 +726,6 @@ impl RoomUnit {
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
-        }
-
-        // A date alone moves the running clock's: without one, there is no
-        // day to count on from.
-        if let (None, Some(Some(_)), None) = (staged.clock, staged.date, self.clock) {
-            return Err(Exception::IllegalDataValue);
         }
         Ok(staged)
     }
@@ -810,15 +806,9 @@ impl RoomUnit {
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
         }
-        // The clock is anchored anew at the time written, or at the time it
-        // shows now, on the date written or the date it shows now.
-        let day_s = match staged.clock {
-            Some(minutes) => minutes.map(|m| u32::from(m) * 60),
-            None => self.local_time_s(),
-        };
-        if staged.clock.is_some() || staged.date.is_some() {
-            let date = staged.date.unwrap_or_else(|| self.local_date());
-            self.clock = day_s.map(|day_s| Clock { day_s, at_s: self.uptime_s, date });
+        // The clock is anchored anew at the time written.
+        if let Some(local_s) = staged.clock {
+            self.clock = local_s.map(|local_s| Clock { local_s, at_s: self.uptime_s });
         }
         if staged.cmd.is_some() {
             self.command = staged.cmd;
@@ -1066,22 +1056,30 @@ mod tests {
         assert!(ru.take_persist_request(), "a kept value is a new baseline");
     }
 
+    /// `local_time`'s two words for `days` since 2000-01-01 and
+    /// `seconds` into the day.
+    fn clock(days: u32, seconds: u32) -> [u16; 2] {
+        heatbus_registers::words_of(days * 86_400 + seconds)
+    }
+
     #[test]
     fn the_clock_counts_on_from_the_coordinators_time() {
         let mut ru = unit();
-        assert_eq!((ru.local_time_s(), ru.image().local_time), (None, na::U16), "no time after boot");
+        assert_eq!((ru.local_s(), ru.image().local_time), (None, na::U32), "no time after boot");
         ru.advance(100);
         let cc = ru.change_counter();
-        write(&mut ru, ru::LOCAL_TIME.addr, &[23 * 60 + 59]).unwrap();
-        assert_eq!(ru.local_time_s(), Some((23 * 60 + 59) * 60));
-        ru.advance(159);
-        assert_eq!(ru.image().local_time, 23 * 60 + 59);
-        ru.advance(160);
-        assert_eq!((ru.local_time_s(), ru.image().local_time), (Some(0), 0), "round midnight");
+        // 2026-12-10 is day 9840 since 2000-01-01.
+        write(&mut ru, ru::LOCAL_TIME.addr, &clock(9_840, 86_400 - 30)).unwrap();
+        assert_eq!((ru.local_date(), ru.local_time_s()), (Some(9_840), Some(86_400 - 30)), "to the second");
+        ru.advance(129);
+        assert_eq!(ru.image().local_time, 9_840 * 86_400 + 86_400 - 1);
+        ru.advance(130);
+        assert_eq!((ru.local_date(), ru.local_time_s()), (Some(9_841), Some(0)), "past midnight");
+        ru.advance(130 + 2 * 86_400);
+        assert_eq!(ru.local_date(), Some(9_843));
         assert_eq!(ru.change_counter(), cc, "the clock is not a change");
-        assert_eq!(exception(write(&mut ru, ru::LOCAL_TIME.addr, &[1_440])), Exception::IllegalDataValue);
-        write(&mut ru, ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
-        assert_eq!(ru.local_time_s(), None, "0xFFFF clears it");
+        write(&mut ru, ru::LOCAL_TIME.addr, &[0xFFFF, 0xFFFF]).unwrap();
+        assert_eq!((ru.local_s(), ru.local_date()), (None, None), "0xFFFFFFFF clears it");
         assert_eq!(
             exception(write(&mut ru, ru::SETPOINT_BASELINE.addr, &[0xFFFF])),
             Exception::IllegalDataValue,
@@ -1090,33 +1088,23 @@ mod tests {
     }
 
     #[test]
-    fn the_date_counts_on_past_midnight() {
+    fn a_32_bit_register_is_written_whole() {
         let mut ru = unit();
-        ru.advance(100);
-        assert_eq!(exception(write(&mut ru, ru::LOCAL_DATE.addr, &[9_840])), Exception::IllegalDataValue, "no clock");
-        let cc = ru.change_counter();
-        // 2026-12-10 is day 9840 since 2000-01-01.
-        write(&mut ru, ru::LOCAL_TIME.addr, &[23 * 60 + 59, 9_840]).unwrap();
-        assert_eq!(ru.local_date(), Some(9_840));
-        ru.advance(160);
-        assert_eq!((ru.image().local_time, ru.image().local_date), (0, 9_841), "past midnight");
-        ru.advance(160 + 2 * 86_400);
-        assert_eq!(ru.local_date(), Some(9_843));
-        write(&mut ru, ru::LOCAL_TIME.addr, &[12 * 60]).unwrap();
-        assert_eq!(ru.local_date(), Some(9_843), "a time alone keeps the date");
-        ru.advance(160 + 2 * 86_400 + 30);
-        write(&mut ru, ru::LOCAL_DATE.addr, &[9_900]).unwrap();
+        let [hi, lo] = clock(9_840, 600);
+        assert_eq!(exception(write(&mut ru, ru::LOCAL_TIME.addr, &[hi])), Exception::IllegalDataAddress, "high word");
         assert_eq!(
-            (ru.local_date(), ru.local_time_s()),
-            (Some(9_900), Some(12 * 3600 + 30)),
-            "a date alone keeps the time"
+            exception(write(&mut ru, ru::LOCAL_TIME.addr + 1, &[lo])),
+            Exception::IllegalDataAddress,
+            "low word"
         );
-        write(&mut ru, ru::LOCAL_DATE.addr, &[na::U16]).unwrap();
-        assert_eq!((ru.local_date(), ru.image().local_date), (None, na::U16));
-        write(&mut ru, ru::LOCAL_TIME.addr, &[600, 9_000]).unwrap();
-        write(&mut ru, ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
-        assert_eq!(ru.local_date(), None, "clearing the time clears the date");
-        assert_eq!(ru.change_counter(), cc, "the date is not a change");
+        assert_eq!(
+            exception(write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[0, hi])),
+            Exception::IllegalDataAddress,
+            "cut off by the end of a request"
+        );
+        assert_eq!(ru.local_s(), None, "nothing written");
+        write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[0, hi, lo, Language::English.raw()]).unwrap();
+        assert_eq!((ru.local_s(), ru.appearance().language), (Some(9_840 * 86_400 + 600), Language::English));
     }
 
     #[test]

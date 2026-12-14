@@ -235,7 +235,7 @@ pub fn wanted(assignments: &[String]) -> Result<Wanted> {
 }
 
 /// The local date and time of `now` as the poller takes it (§8.1); `None`
-/// before 2000 or after 2179.
+/// before 2000 or after early 2136.
 pub fn wall(now: &jiff::ZonedDateTime) -> Option<Wall> {
     let days = now.date().since(jiff::civil::date(2000, 1, 1)).ok()?.get_days();
     let t = now.time();
@@ -346,10 +346,9 @@ mod tests {
     #[test]
     fn the_wall_clock_is_the_local_time_of_day() {
         let winter: jiff::ZonedDateTime = "2026-12-14T12:01:30.250+01:00[+01:00]".parse().unwrap();
-        let w = wall(&winter).unwrap();
-        assert_eq!((w.date(), w.minute_of_day()), (9_844, 12 * 60 + 1));
+        assert_eq!(wall(&winter).map(Wall::seconds), Some(9_844 * 86_400 + 12 * 3_600 + 60 + 30));
         let summer: jiff::ZonedDateTime = "2026-07-01T23:59:00+02:00[+02:00]".parse().unwrap();
-        assert_eq!(wall(&summer).unwrap().minute_of_day(), 23 * 60 + 59);
+        assert_eq!(wall(&summer).map(|w| w.seconds() % 86_400), Some(86_400 - 60), "local, not UTC");
         let before: jiff::ZonedDateTime = "1999-12-31T23:59:00+00:00[+00:00]".parse().unwrap();
         assert_eq!(wall(&before), None);
     }

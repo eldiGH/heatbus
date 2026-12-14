@@ -102,7 +102,7 @@ impl Text {
 }
 
 /// Days from 1970-01-01, where `heatbus_control::time` counts from, to
-/// 2000-01-01, where `local_date` does.
+/// 2000-01-01, where `local_time` does.
 const DAYS_1970_TO_2000: i32 = time::days_from_civil(2000, 1, 1);
 
 /// `format`, or the language's where it is by language.

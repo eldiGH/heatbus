@@ -992,7 +992,8 @@ mod tests {
         let ui = Interaction::new();
         unit.apply_local_hold(DeciCelsius(180), 8 * 3600);
         assert_eq!((View::of(&ui, &unit).clock_min, View::of(&ui, &unit).hold_end_min), (None, None), "no clock");
-        unit.write(ru::LOCAL_TIME.addr, &[21 * 60 + 47]).unwrap();
+        // 21:47 on 2000-01-01.
+        unit.write(ru::LOCAL_TIME.addr, &heatbus_registers::words_of((21 * 60 + 47) * 60)).unwrap();
         unit.advance(40);
         let v = View::of(&ui, &unit);
         assert_eq!((v.clock_min, v.hold_end_min), (Some(21 * 60 + 47), Some(5 * 60 + 47)), "round midnight");

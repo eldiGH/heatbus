@@ -245,6 +245,7 @@ On the bench, with both boards on the build of the day:
 - **The default build:** the room unit already held the defaults, and its bench Pico has no sensors, so it has no floor. Nothing was written in 60 s.
 - **A temporary build keeping English and a blue accent:** one write of `language` to `accent`, 40 ms after the first full read (`fn 0x10 0x0043+5 ok` in the room unit's log). The full read after it showed `language polish -> english` and `accent blue`, 0.64 s after start.
 - **The default build again:** one write back to Polish and amber, read back in the same cycle. Then 61 polls in 60 s: none failed, one write, nothing pending.
+- **The clock, as one 32-bit register in seconds:** a temporary build whose clock started at a fixed time wrote `local_time` 0.35 s after start, in the first cycle (`fn 0x10 0x0041+2 ok`), and nothing more in 40 s. The full read at 30 s found the unit's clock within 2 s. The default build then polled 61 times in 60 s, none failed, nothing written.
 
 The room unit of step 1 has no NVM, so it forgets what was written when it restarts. The coordinator writes it again once a full read shows the difference.
 

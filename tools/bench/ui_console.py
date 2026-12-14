@@ -13,12 +13,12 @@ seconds after the start, and the run ends after --seconds:
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
 The keys are listed in firmware/ui-bench/src/console.rs:
-+ - p t l > < [ ] { } h k g d f y a w c @HHMM #YYYYMMDD.
++ - p t l > < [ ] { } h k g d f y a w c @YYYYMMDDHHMMSS.
 
 The script sets the board's clock as a coordinator would: it sends the PC's
-local time and date as @HHMM#YYYYMMDD when it starts, again as the next
-minute starts (so the board's clock turns over with the PC's), and then
-every hour. --no-clock leaves the clock unset.
+local date and time, to the second, as @YYYYMMDDHHMMSS when it starts, and
+again as every hour starts, which brings summer time to the board.
+--no-clock leaves the clock unset.
 """
 
 import argparse
@@ -41,15 +41,9 @@ def parse_step(text):
 
 
 def clock_keys(now):
-    """The console's keys that set the clock and the date to the local time
-    `now`: the time first, as the board refuses a date without a clock."""
-    t = time.localtime(now)
-    return f"@{t.tm_hour:02}{t.tm_min:02}#{t.tm_year:04}{t.tm_mon:02}{t.tm_mday:02}".encode()
-
-
-def next_minute(now):
-    """When the next local minute starts, as a time.time() value."""
-    return (int(now) // 60 + 1) * 60
+    """The console's key that sets the board's clock to the local date and
+    time `now`."""
+    return time.strftime("@%Y%m%d%H%M%S", time.localtime(now)).encode()
 
 
 def next_hour(now):
@@ -79,10 +73,8 @@ def main():
         tty.setcbreak(keyboard)
     out = sys.stdout.buffer
     start = time.monotonic()
-    # The next time to send the clock, and whether one was sent as a
-    # minute started; the first goes now, a few seconds behind at most.
+    # The next time to send the clock: now, then as each hour starts.
     clock_at = None if args.no_clock else time.time()
-    on_the_minute = False
     try:
         while args.seconds is None or time.monotonic() - start < args.seconds:
             now = time.monotonic() - start
@@ -90,8 +82,7 @@ def main():
                 os.write(port, plan.pop(0)[1])
             if clock_at is not None and time.time() >= clock_at:
                 os.write(port, clock_keys(time.time()))
-                clock_at = next_hour(time.time()) if on_the_minute else next_minute(time.time())
-                on_the_minute = True
+                clock_at = next_hour(time.time())
             watched = [port] + ([keyboard] if keyboard is not None else [])
             ready, _, _ = select.select(watched, [], [], 0.05)
             if port in ready:

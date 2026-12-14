@@ -21,8 +21,7 @@
 //! | `}`, `{`     | CO₂ 100 ppm higher, lower |
 //! | `h`          | the zone's default, a 2 h hold or for good: writes `override_duration` |
 //! | `k`          | ∞ offered where the default is a hold, or not: writes `override_permanent` |
-//! | `@HHMM`      | the clock set to HH:MM: writes `local_time` |
-//! | `#YYYYMMDD`  | the date: writes `local_date` (refused until the clock is set) |
+//! | `@YYYYMMDDHHMMSS` | the date and time: writes `local_time` |
 //! | `g`          | the next language: writes `language` |
 //! | `d`          | date and time, time only, neither: writes `clock_show` |
 //! | `f`          | the next date format: writes `date_format` |
@@ -31,8 +30,8 @@
 //! | `w`          | the condensation guard's floor: none, 18.5 °C, 21.5 °C: writes `condensation_floor` |
 //! | `c`          | the stand-in coordinator stops polling, or starts again |
 //!
-//! Other bytes are ignored, and so is an `@` or `#` not followed by a valid
-//! time or date.
+//! Other bytes are ignored, and so is an `@` not followed by a valid date
+//! and time.
 //! Contract: [`task`] owns the port's receiving side; the log keeps the
 //! sending side.
 
@@ -41,6 +40,7 @@ use embassy_sync::channel::Sender;
 use heatbus_amoled_board::usb::Console;
 use heatbus_control::time;
 use heatbus_node::room_unit::interaction::{Input, Swipe};
+use heatbus_registers::na;
 
 /// What a key stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
@@ -56,10 +56,9 @@ pub enum Key {
     Holds,
     /// Toggle whether the hold lengths end in ∞ where the default is a hold.
     Permanent,
-    /// The clock set to this many minutes since midnight.
-    Clock(u16),
-    /// The date set to this many days since 2000-01-01.
-    Date(u16),
+    /// The clock set to this many seconds since 2000-01-01 00:00, local
+    /// time.
+    Clock(u32),
     /// The next value of an appearance register.
     Language,
     ClockShow,
@@ -101,70 +100,56 @@ impl Key {
     }
 }
 
-/// A key spelt as a mark and digits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
-    /// `@HHMM`.
-    Clock,
-    /// `#YYYYMMDD`.
-    Date,
-}
+/// How many digits follow `@`: `YYYYMMDDHHMMSS`.
+const CLOCK_DIGITS: u8 = 14;
 
-impl Field {
-    const fn digits(self) -> u8 {
-        match self {
-            Field::Clock => 4,
-            Field::Date => 8,
-        }
+/// The key `@YYYYMMDDHHMMSS`'s digits spell, if they are a date and time
+/// that exists, from 2000 on, within `local_time`'s range.
+fn clock(value: u64) -> Option<Key> {
+    let (date, of_day) = (value / 1_000_000, value % 1_000_000);
+    let (hours, minutes, seconds) = (of_day / 10_000, of_day / 100 % 100, of_day % 100);
+    if hours >= 24 || minutes >= 60 || seconds >= 60 {
+        return None;
     }
-
-    /// The key its digits spell, if they are a time or a date.
-    fn key(self, value: u32) -> Option<Key> {
-        match self {
-            Field::Clock => {
-                let (hours, minutes) = (value / 100, value % 100);
-                let minute = (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)?;
-                u16::try_from(minute).ok().map(Key::Clock)
-            }
-            Field::Date => {
-                let (year, month, day) = (i32::try_from(value / 10_000).ok()?, value / 100 % 100, value % 100);
-                let days = time::days_from_civil(year, month, day);
-                // Not a date that exists (31.02), or outside `local_date`.
-                let real = time::civil_from_days(days) == (year, month, day);
-                let since_2000 = u16::try_from(days - time::days_from_civil(2000, 1, 1)).ok();
-                since_2000.filter(|&d| real && d != u16::MAX).map(Key::Date)
-            }
-        }
+    let year = i32::try_from(date / 10_000).ok()?;
+    let (month, day) = (u32::try_from(date / 100 % 100).ok()?, u32::try_from(date % 100).ok()?);
+    let days = time::days_from_civil(year, month, day);
+    // Not a date that exists, such as 31.02.
+    if time::civil_from_days(days) != (year, month, day) {
+        return None;
     }
+    let days = u64::try_from(days - time::days_from_civil(2000, 1, 1)).ok()?;
+    let local_s = u32::try_from(days * 86_400 + (hours * 60 + minutes) * 60 + seconds).ok()?;
+    (local_s != na::U32).then_some(Key::Clock(local_s))
 }
 
 /// Reads the bytes typed as keys, one at a time: most stand alone, and
-/// `@HHMM` spans five, `#YYYYMMDD` nine.
+/// `@YYYYMMDDHHMMSS` spans fifteen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Decoder {
-    /// Inside a field: which, how many digits are read, and their value.
-    field: Option<(Field, u8, u32)>,
+    /// Inside `@YYYYMMDDHHMMSS`: how many digits are read, and their value.
+    clock: Option<(u8, u64)>,
 }
 
 impl Decoder {
     fn feed(&mut self, byte: u8) -> Option<Key> {
-        if let Some((field, digits, value)) = self.field.take()
+        if let Some((digits, value)) = self.clock.take()
             && byte.is_ascii_digit()
         {
-            let value = value * 10 + u32::from(byte - b'0');
-            if digits + 1 < field.digits() {
-                self.field = Some((field, digits + 1, value));
+            let value = value * 10 + u64::from(byte - b'0');
+            if digits + 1 < CLOCK_DIGITS {
+                self.clock = Some((digits + 1, value));
                 return None;
             }
-            return field.key(value);
+            return clock(value);
         }
-        // Outside a field, or a byte that ends one early and stands alone.
-        match byte {
-            b'@' => self.field = Some((Field::Clock, 0, 0)),
-            b'#' => self.field = Some((Field::Date, 0, 0)),
-            _ => return Key::of(byte),
+        // Outside the clock's digits, or a byte that ends them early and
+        // stands alone.
+        if byte == b'@' {
+            self.clock = Some((0, 0));
+            return None;
         }
-        None
+        Key::of(byte)
     }
 }
 

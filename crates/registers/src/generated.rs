@@ -1309,46 +1309,25 @@ pub mod room_unit {
         doc: "Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.",
     };
 
-    /// `0x0041` `local_time`: u16, R/W, min, since protocol 1.1, provisional.
+    /// `0x0041` `local_time`: u32, R/W, s, since protocol 1.1, provisional.
     ///
-    /// Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
+    /// Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
     pub const LOCAL_TIME: crate::Reg = crate::Reg {
         name: "local_time",
         addr: 0x0041,
-        ty: crate::Type::U16,
+        ty: crate::Type::U32,
         access: crate::Access::ReadWrite,
-        unit: "min",
+        unit: "s",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 1439)),
-        na: Some(0xffff),
+        range: None,
+        na: Some(0xffff_ffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Local wall-clock time in minutes since midnight, for the room unit's clock and the end time of a hold (§9.5). The coordinator writes it at the start of a minute, when it first sees the unit and hourly; the unit counts on by itself. Writing 0xFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.",
-    };
-
-    /// `0x0042` `local_date`: u16, R/W, d, since protocol 1.1, provisional.
-    ///
-    /// The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`.
-    pub const LOCAL_DATE: crate::Reg = crate::Reg {
-        name: "local_date",
-        addr: 0x0042,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "d",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 65534)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        doc: "The local date in days since 2000-01-01, for the date on home. Written with `local_time` in one request; the unit counts on past midnight. Written alone it moves the date of the running clock, and without one (`local_time` unset) gets exception 03. Writing 0xFFFF hides the date; so does a reboot, or clearing `local_time`. Not counted by `change_counter`.",
+        doc: "Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.",
     };
 
     /// `0x0043` `language`: u16, R/W, NVM, since protocol 1.1, provisional.
@@ -1742,7 +1721,6 @@ pub mod room_unit {
         CAL_PRESSURE_OFFSET,
         OVERRIDE_PERMANENT,
         LOCAL_TIME,
-        LOCAL_DATE,
         LANGUAGE,
         CLOCK_SHOW,
         TIME_FORMAT,
@@ -1854,9 +1832,7 @@ pub mod room_unit {
         /// The raw value of [`OVERRIDE_PERMANENT`].
         pub override_permanent: u16,
         /// The raw value of [`LOCAL_TIME`].
-        pub local_time: u16,
-        /// The raw value of [`LOCAL_DATE`].
-        pub local_date: u16,
+        pub local_time: u32,
         /// The raw value of [`LANGUAGE`].
         pub language: u16,
         /// The raw value of [`CLOCK_SHOW`].
@@ -1886,8 +1862,8 @@ pub mod room_unit {
                 0x0000 => Some(self.protocol_version),
                 0x0001 => Some(self.device_type),
                 0x0002 => Some(self.fw_version),
-                0x0003 => Some(crate::words_of(self.uptime.to_be_bytes())[0]),
-                0x0004 => Some(crate::words_of(self.uptime.to_be_bytes())[1]),
+                0x0003 => Some(crate::words_of(self.uptime)[0]),
+                0x0004 => Some(crate::words_of(self.uptime)[1]),
                 0x0005 | 0x0071 => Some(self.setpoint_effective.cast_unsigned()),
                 0x0006 => Some(self.setpoint_version),
                 0x0007 => Some(self.setpoint_min.cast_unsigned()),
@@ -1901,8 +1877,8 @@ pub mod room_unit {
                 0x000f => Some(self.policy_version),
                 0x0010 | 0x0072 => Some(self.temp_air.cast_unsigned()),
                 0x0011 | 0x0073 => Some(self.humidity),
-                0x0012 => Some(crate::words_of(self.pressure.to_be_bytes())[0]),
-                0x0013 => Some(crate::words_of(self.pressure.to_be_bytes())[1]),
+                0x0012 => Some(crate::words_of(self.pressure)[0]),
+                0x0013 => Some(crate::words_of(self.pressure)[1]),
                 0x0014 => Some(self.co2),
                 0x0015 => Some(self.voc_index),
                 0x0016 => Some(self.nox_index),
@@ -1916,8 +1892,8 @@ pub mod room_unit {
                 0x0032 => Some(self.cal_co2_offset.cast_unsigned()),
                 0x0033 => Some(self.cal_pressure_offset.cast_unsigned()),
                 0x0040 => Some(self.override_permanent),
-                0x0041 => Some(self.local_time),
-                0x0042 => Some(self.local_date),
+                0x0041 => Some(crate::words_of(self.local_time)[0]),
+                0x0042 => Some(crate::words_of(self.local_time)[1]),
                 0x0043 => Some(self.language),
                 0x0044 => Some(self.clock_show),
                 0x0045 => Some(self.time_format),
@@ -1971,8 +1947,8 @@ pub mod room_unit {
                 0x0032 => self.cal_co2_offset = word.cast_signed(),
                 0x0033 => self.cal_pressure_offset = word.cast_signed(),
                 0x0040 => self.override_permanent = word,
-                0x0041 => self.local_time = word,
-                0x0042 => self.local_date = word,
+                0x0041 => self.local_time = (self.local_time & 0x0000_ffff) | (u32::from(word) << 16),
+                0x0042 => self.local_time = (self.local_time & 0xffff_0000) | u32::from(word),
                 0x0043 => self.language = word,
                 0x0044 => self.clock_show = word,
                 0x0045 => self.time_format = word,

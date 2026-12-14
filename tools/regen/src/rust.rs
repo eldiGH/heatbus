@@ -276,7 +276,8 @@ fn emit_image(o: &mut String, block: &BlockSpec) {
             (_, TypeSpec::U16) => words.push((r.addr, format!("Some(self.{field})"))),
             (_, TypeSpec::I16) => words.push((r.addr, format!("Some(self.{field}.cast_unsigned())"))),
             (_, TypeSpec::U32 | TypeSpec::I32) => {
-                let both = format!("crate::words_of(self.{field}.to_be_bytes())");
+                let bits = if r.ty == TypeSpec::I32 { ".cast_unsigned()" } else { "" };
+                let both = format!("crate::words_of(self.{field}{bits})");
                 words.push((r.addr, format!("Some({both}[0])")));
                 words.push((r.addr + 1, format!("Some({both}[1])")));
             }

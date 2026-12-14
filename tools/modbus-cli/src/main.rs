@@ -54,9 +54,9 @@ enum Command {
         /// takes the spec's defaults.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// Keep the unit's clock: this PC's local date and time, written at
-        /// the start of a minute when the unit is first seen, at the start
-        /// of every hour, and when the unit's clock is off.
+        /// Keep the unit's clock: this PC's local date and time, to the
+        /// second, written when a full read shows the unit's clock unset or
+        /// more than 2 s off (first sight, a reboot, summer time).
         #[arg(long)]
         clock: bool,
         /// Stop after this many seconds; without it, run until interrupted.

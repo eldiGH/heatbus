@@ -25,13 +25,12 @@
 //! - Nothing is written to a device that is not identified, has no mirror
 //!   yet, or is stale: its values are unknown.
 //!
-//! The clock (§8.1; a proposal, 14.12.2026): the unit counts on from the
-//! moment it is set, to the minute it was given, so the clock is written in
-//! the first cycle of a minute, and the unit runs a second or two behind at
-//! most. It is written when the unit is first seen, at the start of every
-//! hour, and when a full read shows the unit's clock more than a minute off
-//! the coordinator's: the unit rebooted and lost it, summer time began, or
-//! the coordinator's own time was corrected.
+//! The clock (§8.1; a proposal, 14.12.2026) is kept like the rest, to
+//! within [`CLOCK_SLACK_S`]: it is written, to the second, after the first
+//! full read that shows the unit's clock unset or further off the
+//! coordinator's: the unit was just seen or rebooted, summer time began, or
+//! the coordinator's own time was corrected. A unit that has just started
+//! shows the time within a cycle of its first full read.
 
 use core::fmt;
 
@@ -44,11 +43,16 @@ use heatbus_registers::{Reg, na, room_unit as ru};
 
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 
-use super::{CYCLE_MS, Event, FULL_EVERY_MS, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
+use super::{Event, FULL_EVERY_MS, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
 use crate::room_unit::{Appearance, Persistent};
 
-const MINUTE_MS: u64 = 60_000;
-const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
+const DAY_MS: u64 = 24 * 3_600_000;
+
+/// How far the unit's clock may be off the coordinator's before it is
+/// written again, in seconds. The unit counts whole seconds from when it
+/// was set, and a full read's reply takes 0.3 s on the wire, so a clock
+/// just set reads up to 2 s off.
+pub const CLOCK_SLACK_S: u32 = 2;
 
 /// The groups of registers the coordinator keeps on a room unit. Each is
 /// one bit of [`Pending`].
@@ -64,7 +68,7 @@ pub enum Group {
     Appearance,
     /// `condensation_floor` (§10.5).
     Floor,
-    /// `local_time` and `local_date` (§8.1).
+    /// `local_time` (§8.1).
     Clock,
 }
 
@@ -109,31 +113,31 @@ pub struct Write {
 }
 
 impl Write {
-    /// `first` to `last`, every one a single writable word of the same minor.
+    /// `first` to `last`, every one writable and of the same minor.
     const fn new(group: Group, first: &'static Reg, last: &'static Reg) -> Write {
         assert!(first.addr <= last.addr, "a write runs up the map");
         let mut addr = first.addr;
         while addr <= last.addr {
             let mut i = 0;
-            let mut found = false;
+            let mut next = None;
             while i < ru::REGISTERS.len() {
                 let reg = &ru::REGISTERS[i];
                 if reg.addr == addr {
-                    assert!(reg.access.writable() && reg.words() == 1, "a write is of writable single words");
+                    assert!(reg.access.writable(), "a write is of writable registers");
                     assert!(reg.since_minor == first.since_minor, "a write is of registers one minor added");
-                    found = true;
+                    next = Some(reg.last() + 1);
                 }
                 i += 1;
             }
-            assert!(found, "a write has no gaps");
-            addr += 1;
+            let Some(next) = next else { panic!("a write has no gaps") };
+            addr = next;
         }
         Write { group, first, last, index: 0 }
     }
 
-    /// How many registers it writes.
+    /// How many words it writes.
     pub const fn count(self) -> u16 {
-        self.last.addr - self.first.addr + 1
+        self.last.last() - self.first.addr + 1
     }
 
     /// Whether a unit of `protocol_version` has these registers.
@@ -144,7 +148,7 @@ impl Write {
 
 impl fmt::Display for Write {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.count() == 1 {
+        if self.first.addr == self.last.addr {
             write!(f, "{} ({})", self.group, self.first.name)
         } else {
             write!(f, "{} ({}…{})", self.group, self.first.name, self.last.name)
@@ -155,7 +159,11 @@ impl fmt::Display for Write {
 #[cfg(feature = "defmt")]
 impl defmt::Format for Write {
     fn format(&self, f: defmt::Formatter<'_>) {
-        defmt::write!(f, "{=str} ({=str}…{=str})", self.group.name(), self.first.name, self.last.name);
+        if self.first.addr == self.last.addr {
+            defmt::write!(f, "{=str} ({=str})", self.group.name(), self.first.name);
+        } else {
+            defmt::write!(f, "{=str} ({=str}…{=str})", self.group.name(), self.first.name, self.last.name);
+        }
     }
 }
 
@@ -167,7 +175,7 @@ pub const WRITES: [Write; 6] = numbered([
     Write::new(Group::Policy, &ru::OVERRIDE_PERMANENT, &ru::OVERRIDE_PERMANENT),
     Write::new(Group::Appearance, &ru::LANGUAGE, &ru::ACCENT),
     Write::new(Group::Floor, &ru::CONDENSATION_FLOOR, &ru::CONDENSATION_FLOOR),
-    Write::new(Group::Clock, &ru::LOCAL_TIME, &ru::LOCAL_DATE),
+    Write::new(Group::Clock, &ru::LOCAL_TIME, &ru::LOCAL_TIME),
 ]);
 
 const fn numbered(mut writes: [Write; 6]) -> [Write; 6] {
@@ -181,10 +189,8 @@ const fn numbered(mut writes: [Write; 6]) -> [Write; 6] {
     writes
 }
 
-/// The most registers one write sets.
+/// The most words one write sets.
 const MAX_WORDS: usize = max_words();
-/// Where the clock is in [`WRITES`].
-const CLOCK: usize = clock_index();
 
 const fn max_words() -> usize {
     let mut max = 0;
@@ -196,17 +202,6 @@ const fn max_words() -> usize {
         i += 1;
     }
     max as usize
-}
-
-const fn clock_index() -> usize {
-    let mut i = 0;
-    while i < WRITES.len() {
-        if matches!(WRITES[i].group, Group::Clock) {
-            return i;
-        }
-        i += 1;
-    }
-    panic!("the clock is one of the writes")
 }
 
 /// `condensation_floor`'s range, from the spec.
@@ -342,38 +337,24 @@ pub struct Wall {
 }
 
 impl Wall {
-    /// The local `date`, in days since 2000-01-01 (`local_date`), and
-    /// `ms_of_day` since local midnight. `None` past `local_date`'s range or
-    /// past the end of a day.
+    /// The local `date`, in days since 2000-01-01, and `ms_of_day` since
+    /// local midnight. `None` past the end of a day, or past `local_time`'s
+    /// range, in 2136.
     pub const fn new(date: u16, ms_of_day: u32) -> Option<Wall> {
-        // u32 → u64 widens; `From` is not const.
-        let ms_of_day = ms_of_day as u64;
-        if date == na::U16 || ms_of_day >= DAY_MS {
+        // Both widen; `From` is not const.
+        let (date, ms_of_day) = (date as u64, ms_of_day as u64);
+        let ms = date * DAY_MS + ms_of_day;
+        if ms_of_day >= DAY_MS || ms / 1000 >= na::U32 as u64 {
             return None;
         }
-        Some(Wall { ms: date as u64 * DAY_MS + ms_of_day })
+        Some(Wall { ms })
     }
 
-    /// Days since 2000-01-01 (`local_date`); saturated in 2179.
-    #[expect(clippy::cast_possible_truncation, reason = "below u16::MAX once checked")]
-    pub const fn date(self) -> u16 {
-        let days = self.ms / DAY_MS;
-        if days >= na::U16 as u64 { na::U16 - 1 } else { days as u16 }
-    }
-
-    /// Minutes since local midnight (`local_time`).
-    pub const fn minute_of_day(self) -> u16 {
-        (self.ms % DAY_MS / MINUTE_MS) as u16
-    }
-
-    /// Minutes since 2000-01-01 00:00, to compare two clocks.
-    const fn minutes(self) -> u64 {
-        self.ms / MINUTE_MS
-    }
-
-    /// Milliseconds into the minute.
-    const fn ms_of_minute(self) -> u64 {
-        self.ms % MINUTE_MS
+    /// Seconds since 2000-01-01 00:00 (`local_time`); saturated in 2136.
+    #[expect(clippy::cast_possible_truncation, reason = "below u32::MAX once checked")]
+    pub const fn seconds(self) -> u32 {
+        let s = self.ms / 1000;
+        if s >= na::U32 as u64 { na::U32 - 1 } else { s as u32 }
     }
 
     /// This wall clock `ms` later.
@@ -441,8 +422,7 @@ pub(super) struct Writes {
     /// The wall clock, and the platform's milliseconds when it was given.
     wall: Option<(u64, Wall)>,
     /// When each of [`WRITES`] was last accepted. Cleared once a full read
-    /// shows the device holding it, except the clock's, which says when
-    /// the clock is next due.
+    /// shows the device holding it.
     written_ms: [Option<u64>; WRITES.len()],
     /// Each of [`WRITES`] the device refused, until what is wanted changes.
     refused: [bool; WRITES.len()],
@@ -487,8 +467,10 @@ impl Writes {
             a if a == ru::DATE_FORMAT.addr => appearance?.date_format.raw(),
             a if a == ru::ACCENT.addr => appearance?.accent.raw(),
             a if a == ru::CONDENSATION_FLOOR.addr => floor?.raw(),
-            a if a == ru::LOCAL_TIME.addr => wall?.minute_of_day(),
-            a if a == ru::LOCAL_DATE.addr => wall?.date(),
+            a if ru::LOCAL_TIME.contains(a) => {
+                let [high, low] = heatbus_registers::words_of(wall?.seconds());
+                if a == ru::LOCAL_TIME.addr { high } else { low }
+            }
             _ => return None,
         })
     }
@@ -496,7 +478,7 @@ impl Writes {
     /// The words `write` would write, if every one is wanted.
     fn words(&self, write: Write, wall: Option<Wall>) -> Option<[u16; MAX_WORDS]> {
         let mut out = [0; MAX_WORDS];
-        for (slot, addr) in out.iter_mut().zip(write.first.addr..=write.last.addr) {
+        for (slot, addr) in out.iter_mut().zip(write.first.addr..=write.last.last()) {
             *slot = self.word(addr, wall)?;
         }
         Some(out)
@@ -584,10 +566,8 @@ impl RoomUnitPoller {
         WRITES.iter().fold(Pending::NONE, |pending, &write| {
             let i = usize::from(write.index);
             let mirrored = !self.have_image || write.present_on(self.image[index(ru::PROTOCOL_VERSION.addr)]);
-            let waiting = match write.group {
-                Group::Clock => self.clock_needed(now_ms),
-                _ => self.writes.words(write, wall).is_some_and(|words| !self.have_image || !self.holds(write, &words)),
-            };
+            let wanted = self.writes.words(write, wall).is_some();
+            let waiting = wanted && (!self.have_image || self.differs(write) == Some(true));
             if waiting && mirrored && !self.writes.refused[i] { pending.with(write.group) } else { pending }
         })
     }
@@ -605,16 +585,8 @@ impl RoomUnitPoller {
                 return None;
             }
             let words = self.writes.words(write, wall)?;
-            let due = match write.group {
-                Group::Clock => {
-                    self.clock_needed(now_ms)
-                        && wall.is_some_and(|w| w.ms_of_minute() < CYCLE_MS)
-                        && !self.clock_written_this_minute(now_ms)
-                }
-                _ => {
-                    !self.holds(write, &words) && self.writes.written_ms[i].is_none_or(|t| now_ms - t >= FULL_EVERY_MS)
-                }
-            };
+            let due = self.differs(write) == Some(true)
+                && self.writes.written_ms[i].is_none_or(|t| now_ms.saturating_sub(t) >= FULL_EVERY_MS);
             due.then_some((write, words))
         })
     }
@@ -665,61 +637,28 @@ impl RoomUnitPoller {
         for write in WRITES {
             let i = usize::from(write.index);
             let Some(at) = self.writes.written_ms[i] else { continue };
-            let this_cycle = at >= self.cycle_start_ms;
-            if write.group == Group::Clock {
-                if this_cycle && self.unit_clock_off() {
-                    event = event.or(Some(Event::NotHeld(write)));
-                }
-                continue;
-            }
-            match self.writes.words(write, None) {
-                Some(words) if !self.holds(write, &words) => {
-                    if this_cycle {
-                        event = event.or(Some(Event::NotHeld(write)));
-                    }
-                }
-                _ => self.writes.written_ms[i] = None,
+            if self.differs(write) != Some(true) {
+                self.writes.written_ms[i] = None;
+            } else if at >= self.cycle_start_ms {
+                event = event.or(Some(Event::NotHeld(write)));
             }
         }
         event
     }
 
-    /// Whether the mirror shows `words` in `write`'s registers.
-    fn holds(&self, write: Write, words: &[u16; MAX_WORDS]) -> bool {
-        let at = index(write.first.addr);
-        let n = usize::from(write.count());
-        self.image[at..at + n] == words[..n]
-    }
-
-    /// Whether the clock is due, at the next start of a minute: the unit was
-    /// never given it, an hour begins, or the last full read showed it off.
-    fn clock_needed(&self, now_ms: u64) -> bool {
-        let Some(wall) = self.writes.wall_at(now_ms) else { return false };
-        let Some(at) = self.writes.written_ms[CLOCK] else { return true };
-        (wall.minute_of_day() % 60 == 0 && !self.clock_written_this_minute(now_ms))
-            || (self.full_ms > at && self.unit_clock_off())
-    }
-
-    /// Whether the clock was written in the coordinator's current minute.
-    fn clock_written_this_minute(&self, now_ms: u64) -> bool {
-        let w = &self.writes;
-        match (w.written_ms[CLOCK].and_then(|at| w.wall_at(at)), w.wall_at(now_ms)) {
-            (Some(then), Some(now)) => then.minutes() == now.minutes(),
-            _ => false,
+    /// Whether the last full read showed the device without what the
+    /// coordinator wants in `write`; `None` where it wants nothing there.
+    /// The clock differs where it was unset, or more than
+    /// [`CLOCK_SLACK_S`] off the coordinator's then.
+    fn differs(&self, write: Write) -> Option<bool> {
+        if write.group == Group::Clock {
+            let wall = self.writes.wall_at(self.full_ms)?;
+            let unit = ru::LOCAL_TIME.bits_from_words(&self.image[index(ru::LOCAL_TIME.addr)..])?;
+            return Some(unit == na::U32 || wall.seconds().abs_diff(unit) > CLOCK_SLACK_S);
         }
-    }
-
-    /// Whether the last full read showed the unit's clock unset, or more
-    /// than a minute off the coordinator's then.
-    fn unit_clock_off(&self) -> bool {
-        let Some(wall) = self.writes.wall_at(self.full_ms) else { return false };
-        let time = self.image[index(ru::LOCAL_TIME.addr)];
-        let date = self.image[index(ru::LOCAL_DATE.addr)];
-        if time == na::U16 || date == na::U16 {
-            return true;
-        }
-        let unit = u64::from(date) * 24 * 60 + u64::from(time);
-        wall.minutes().abs_diff(unit) > 1
+        let words = self.writes.words(write, None)?;
+        let (at, n) = (index(write.first.addr), usize::from(write.count()));
+        Some(self.image[at..at + n] != words[..n])
     }
 }
 
@@ -738,7 +677,7 @@ mod tests {
     const DURATION: Write = WRITES[1];
     const APPEARANCE: Write = WRITES[3];
     const FLOOR: Write = WRITES[4];
-    const CLOCK_WRITE: Write = WRITES[CLOCK];
+    const CLOCK: Write = WRITES[5];
     const ENGLISH: Appearance =
         Appearance { language: Language::English, accent: Accent::Blue, ..Persistent::DEFAULT.appearance };
     const ENGLISH_WANTED: Wanted = Wanted { policy: None, appearance: Some(ENGLISH), floor: None };
@@ -773,7 +712,11 @@ mod tests {
         assert_eq!(DURATION.first.name, "override_duration");
         assert_eq!((APPEARANCE.first.name, APPEARANCE.last.name), ("language", "accent"));
         assert_eq!(FLOOR.first.name, "condensation_floor");
-        assert_eq!((CLOCK_WRITE.first.name, CLOCK_WRITE.last.name), ("local_time", "local_date"));
+        assert_eq!(
+            (CLOCK.group, CLOCK.first.name, CLOCK.last.name, CLOCK.count()),
+            (Group::Clock, "local_time", "local_time", 2)
+        );
+        assert_eq!(std::format!("{CLOCK}"), "clock (local_time)");
         assert_eq!(WRITES.map(|w| w.index), [0, 1, 2, 3, 4, 5]);
     }
 
@@ -837,13 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn the_wall_clock_rolls_over_midnight() {
-        let w = Wall::new(DAY, 23 * 3_600_000 + 59 * 60_000 + 30_000).unwrap();
-        assert_eq!((w.date(), w.minute_of_day()), (DAY, 1_439));
-        let w = w.plus(30_000);
-        assert_eq!((w.date(), w.minute_of_day()), (DAY + 1, 0));
+    fn the_wall_clock_counts_seconds_since_2000() {
+        let w = Wall::new(DAY, 23 * 3_600_000 + 59 * 60_000 + 59_999).unwrap();
+        assert_eq!(w.seconds(), u32::from(DAY) * 86_400 + 86_399);
+        assert_eq!(w.plus(1).seconds(), u32::from(DAY + 1) * 86_400, "past midnight");
         assert_eq!(Wall::new(DAY, 86_400_000), None);
-        assert_eq!(Wall::new(na::U16, 0), None);
+        // 2136-02-07 06:28:15, the last second `local_time` holds.
+        assert_eq!(Wall::new(49_710, 23_295_000), None);
+        assert_eq!(Wall::new(49_710, 23_294_999).map(Wall::seconds), Some(na::U32 - 1));
     }
 
     #[test]
@@ -1053,59 +997,71 @@ mod tests {
         assert_eq!(b.reads(6_600), [Request::Header, Request::Full, Request::Write(APPEARANCE), Request::Full]);
     }
 
+    /// The coordinator's wall clock at the bench's time, in seconds.
+    fn wall_s<B: RegisterBank>(b: &Bench<B>) -> u32 {
+        b.poller.writes.wall_at(b.now).map(Wall::seconds).unwrap()
+    }
+
     #[test]
-    fn the_clock_is_written_at_the_start_of_a_minute() {
+    fn the_clock_is_written_to_the_second_in_the_first_cycle() {
         let mut b = bench();
-        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
-        b.run_until(29_500);
-        assert_eq!(writes(&b, 0), [], "not before the minute starts");
+        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_500));
         assert!(b.poller.pending(b.now).contains(Group::Clock));
-        b.run_until(30_500);
-        assert_eq!(b.reads(29_600), [Request::Full, Request::Write(CLOCK_WRITE), Request::Full]);
-        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 1);
-        assert_eq!(device_word(&b, &ru::LOCAL_DATE), DAY);
+        b.run_until(900);
+        assert_eq!(b.reads(0), [Request::Header, Request::Full, Request::Write(CLOCK), Request::Full]);
+        assert_eq!(b.device.local_s(), Some(u32::from(DAY) * 86_400 + 12 * 3_600 + 30));
         assert!(b.poller.pending(b.now).is_empty());
-        // The unit counts on by itself.
+        // The unit counts on by itself, and five full reads find it right.
         b.run_until(150_500);
-        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 3);
-        assert_eq!(writes(&b, 30_600), []);
+        assert!(wall_s(&b).abs_diff(b.device.local_s().unwrap()) <= 1);
+        assert_eq!(writes(&b, 1_600), []);
     }
 
     #[test]
-    fn the_clock_is_written_again_at_the_start_of_each_hour() {
+    fn a_clock_further_off_than_the_slack_is_set_again_after_a_full_read() {
         let mut b = bench();
-        b.poller.set_wall(0, Wall::new(DAY, NOON - 90_000));
-        b.run_until(200_000);
-        // 11:59:00, when the unit is first seen, then 12:00:00.
-        let at = times(&b, CLOCK_WRITE);
-        assert!(at.len() == 2 && (30_000..31_000).contains(&at[0]) && (90_000..91_000).contains(&at[1]), "{at:?}");
+        b.poller.set_wall(0, Wall::new(DAY, NOON));
+        b.run_until(1_500);
+        let set = |b: &mut Bench<RoomUnit>, s: u32| {
+            b.device.write(ru::LOCAL_TIME.addr, &heatbus_registers::words_of(s)).unwrap();
+        };
+        let s = wall_s(&b) - 1;
+        set(&mut b, s);
+        b.run_until(31_500);
+        assert_eq!(times(&b, CLOCK).len(), 1, "a second off is near enough");
+        let s = wall_s(&b) - 5;
+        set(&mut b, s);
+        b.run_until(61_500);
+        let at = times(&b, CLOCK);
+        assert!(at.len() == 2 && (60_000..61_000).contains(&at[1]), "{at:?}");
+        assert!(wall_s(&b).abs_diff(b.device.local_s().unwrap()) <= 1);
     }
 
     #[test]
-    fn a_unit_that_lost_its_clock_gets_it_at_the_next_minute_after_a_full_read() {
+    fn a_unit_that_lost_its_clock_gets_it_after_the_next_full_read() {
         let mut b = bench();
-        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
-        b.run_until(30_500);
+        b.poller.set_wall(0, Wall::new(DAY, NOON));
+        b.run_until(1_500);
         // The unit restarts and forgets the clock, which moves no counter.
-        b.device.write(ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
-        // The full read at 60 s sees it; it goes out at 12:02:00.
-        b.run_until(95_500);
-        let at = times(&b, CLOCK_WRITE);
-        assert!(at.len() == 2 && (90_000..91_000).contains(&at[1]), "{at:?}");
-        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 2);
+        b.device.write(ru::LOCAL_TIME.addr, &[0xFFFF, 0xFFFF]).unwrap();
+        assert!(b.poller.pending(b.now).is_empty(), "not known until a full read shows it");
+        b.run_until(31_500);
+        let at = times(&b, CLOCK);
+        assert!(at.len() == 2 && (30_000..31_000).contains(&at[1]), "{at:?}");
+        assert!(wall_s(&b).abs_diff(b.device.local_s().unwrap()) <= 1);
     }
 
     #[test]
-    fn summer_time_reaches_the_unit_at_the_next_minute_after_a_full_read() {
+    fn summer_time_reaches_the_unit_after_the_next_full_read() {
         let mut b = bench();
-        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
-        b.run_until(30_500);
-        // An hour forward: at 35 s the coordinator's clock reads 13:01:05.
-        b.poller.set_wall(35_000, Wall::new(DAY, NOON + 3_600_000 + 65_000));
-        b.run_until(95_500);
-        let at = times(&b, CLOCK_WRITE);
-        assert!(at.len() == 2 && (90_000..91_000).contains(&at[1]), "{at:?}");
-        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 13 * 60 + 2);
+        b.poller.set_wall(0, Wall::new(DAY, NOON));
+        b.run_until(1_500);
+        // An hour forward: at 35 s the coordinator's clock reads 13:00:35.
+        b.poller.set_wall(35_000, Wall::new(DAY, NOON + 3_600_000 + 35_000));
+        assert!(b.poller.pending(b.now).contains(Group::Clock), "the last full read is an hour off now");
+        b.run_until(36_500);
+        assert_eq!(times(&b, CLOCK).len(), 2, "written at once: the mirror already shows it off");
+        assert_eq!(b.device.local_time_s(), Some(13 * 3_600 + 36));
     }
 
     #[test]

@@ -28,7 +28,7 @@ What stands in for what the board lacks:
 |---|---|
 | The sensors not wired | Each sensor wired to the board's I²C measures (see the wiring below). The others are simulated as the full variant's (§7.5): the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂ while their sensors are not wired. |
 | NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
-| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@HHMM`, `#YYYYMMDD` and the appearance keys write `local_time`, `local_date` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's time and date when it starts, as the next minute starts, and hourly. |
+| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
 | The coordinator | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
 The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
@@ -117,8 +117,7 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_be
 | `}`, `{` | the simulated CO₂ 100 ppm higher, lower |
 | `h` | the zone's default, a 2 h hold or for good: writes `override_duration` |
 | `k` | ∞ offered where the default is a hold, or not: writes `override_permanent` |
-| `@HHMM` | the clock set to HH:MM: writes `local_time` (the script sends it; `--no-clock` does not) |
-| `#YYYYMMDD` | the date: writes `local_date`, refused until the clock is set (the script sends it after the time) |
+| `@YYYYMMDDHHMMSS` | the date and time, to the second: writes `local_time` (the script sends it at start and every hour; `--no-clock` does not) |
 | `g` | the next language (Polish, English): writes `language` |
 | `d` | date and time, time only, neither: writes `clock_show` |
 | `f` | the next date format: writes `date_format` |

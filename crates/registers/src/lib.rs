@@ -42,10 +42,10 @@ pub const fn minor(version: u16) -> u8 {
     version.to_be_bytes()[1]
 }
 
-/// The two words of a 32-bit value given as its bytes, high word first,
-/// as the wire carries them.
-const fn words_of(bytes: [u8; 4]) -> [u16; 2] {
-    let [a, b, c, d] = bytes;
+/// The two words of a 32-bit register's `bits`, high word first, as the
+/// wire carries them. [`Reg::bits_from_words`] joins them again.
+pub const fn words_of(bits: u32) -> [u16; 2] {
+    let [a, b, c, d] = bits.to_be_bytes();
     [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
 }
 

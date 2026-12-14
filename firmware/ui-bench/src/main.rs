@@ -354,31 +354,41 @@ impl Bench {
             }
             Key::Holds => {
                 let seconds = if self.unit.persistent().policy.override_duration_s == 0 { HOLD_S } else { 0 };
-                self.bus_write(ru::OVERRIDE_DURATION, seconds);
+                self.bus_write(ru::OVERRIDE_DURATION, u32::from(seconds));
             }
             Key::Permanent => {
                 let allowed = !self.unit.persistent().policy.override_permanent;
-                self.bus_write(ru::OVERRIDE_PERMANENT, u16::from(allowed));
+                self.bus_write(ru::OVERRIDE_PERMANENT, u32::from(allowed));
             }
-            Key::Clock(minutes) => self.bus_write(ru::LOCAL_TIME, minutes),
-            Key::Date(days) => self.bus_write(ru::LOCAL_DATE, days),
+            Key::Clock(local_s) => self.bus_write(ru::LOCAL_TIME, local_s),
             Key::Language => {
-                self.bus_write(ru::LANGUAGE, next(self.unit.appearance().language.raw(), Language::from_raw));
+                self.bus_write(ru::LANGUAGE, next(self.unit.appearance().language.raw(), Language::from_raw).into());
             }
             Key::ClockShow => {
-                self.bus_write(ru::CLOCK_SHOW, next(self.unit.appearance().clock_show.raw(), ClockShow::from_raw));
+                self.bus_write(
+                    ru::CLOCK_SHOW,
+                    next(self.unit.appearance().clock_show.raw(), ClockShow::from_raw).into(),
+                );
             }
             Key::DateFormat => {
-                self.bus_write(ru::DATE_FORMAT, next(self.unit.appearance().date_format.raw(), DateFormat::from_raw));
+                self.bus_write(
+                    ru::DATE_FORMAT,
+                    next(self.unit.appearance().date_format.raw(), DateFormat::from_raw).into(),
+                );
             }
             Key::TimeFormat => {
-                self.bus_write(ru::TIME_FORMAT, next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw));
+                self.bus_write(
+                    ru::TIME_FORMAT,
+                    next(self.unit.appearance().time_format.raw(), TimeFormat::from_raw).into(),
+                );
             }
-            Key::Accent => self.bus_write(ru::ACCENT, next(self.unit.appearance().accent.raw(), Accent::from_raw)),
+            Key::Accent => {
+                self.bus_write(ru::ACCENT, next(self.unit.appearance().accent.raw(), Accent::from_raw).into());
+            }
             Key::Floor => {
                 let now = self.unit.condensation_floor();
                 let at = FLOORS.iter().position(|&f| f == now).map_or(0, |i| (i + 1) % FLOORS.len());
-                self.bus_write(ru::CONDENSATION_FLOOR, FLOORS[at].map_or(na::I16, |f| f.0).cast_unsigned());
+                self.bus_write(ru::CONDENSATION_FLOOR, FLOORS[at].map_or(na::I16, |f| f.0).cast_unsigned().into());
             }
             Key::Coordinator => {
                 self.coordinator = !self.coordinator;
@@ -387,11 +397,14 @@ impl Bench {
         }
     }
 
-    /// Writes `value` to `reg` through the model, as Home Assistant or the
-    /// coordinator would over the bus.
-    fn bus_write(&mut self, reg: Reg, value: u16) {
-        match self.unit.write(reg.addr, &[value]) {
-            Ok(()) => info!("{=str} = {=u16}", reg.name, value),
+    /// Writes `bits` to `reg` through the model, as Home Assistant or the
+    /// coordinator would over the bus: a 32-bit register's two words in one
+    /// request, high first.
+    fn bus_write(&mut self, reg: Reg, bits: u32) {
+        let words = heatbus_registers::words_of(bits);
+        let words = if reg.words() == 2 { &words[..] } else { &words[1..] };
+        match self.unit.write(reg.addr, words) {
+            Ok(()) => info!("{=str} = {=u32}", reg.name, bits),
             Err(e) => warn!("{=str} write refused: {}", reg.name, e),
         }
     }
