@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use heatbus_modbus_cli::{Master, Session, Target, bits_in, read, shown_registers, write};
+use heatbus_modbus_cli::{Master, Session, Target, bits_in, read, shown_registers, wall, wanted, write};
 use heatbus_node::poll::changes::{Change, FullReadLog};
-use heatbus_node::poll::{Event, REMOVE_AFTER_MS, STALE_AFTER};
+use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -44,9 +44,21 @@ enum Command {
     },
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
-    /// change counter moves, or every 30 s. Prints events, failures, and
+    /// change counter moves, or every 30 s; then write what it keeps on the
+    /// unit where the unit differs. Prints events, failures, writes, and
     /// what changed by each full read; uptime and countdowns only with -v.
     Poll {
+        /// Keep NAME at VALUE on the unit, as a coordinator keeps its zone's
+        /// policy, the glass's appearance and the condensation floor. A
+        /// group named by any of its registers is kept whole: the rest of it
+        /// takes the spec's defaults.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Keep the unit's clock: this PC's local date and time, written at
+        /// the start of a minute when the unit is first seen, at the start
+        /// of every hour, and when the unit's clock is off.
+        #[arg(long)]
+        clock: bool,
         /// Stop after this many seconds; without it, run until interrupted.
         #[arg(long)]
         seconds: Option<u64>,
@@ -86,7 +98,9 @@ fn main() -> Result<()> {
             write(&mut master, &assignments)?;
             println!("ok");
         }
-        Command::Poll { seconds, stats, verbose } => poll(master, &args.device, seconds, stats, verbose)?,
+        Command::Poll { set, clock, seconds, stats, verbose } => {
+            poll(master, &args.device, &Keep { set, clock }, seconds, stats, verbose)?;
+        }
     }
     Ok(())
 }
@@ -99,35 +113,57 @@ fn print_reg(reg: &Reg, bits: u32) {
     }
 }
 
-fn poll(master: Master, device: &str, seconds: Option<u64>, stats: u64, verbose: bool) -> Result<()> {
+/// What a poll keeps on the unit.
+struct Keep {
+    /// `NAME=VALUE` assignments.
+    set: Vec<String>,
+    /// The PC's local time as the unit's clock.
+    clock: bool,
+}
+
+fn poll(master: Master, device: &str, keep: &Keep, seconds: Option<u64>, stats: u64, verbose: bool) -> Result<()> {
     let unit = master.unit();
     let mut session = Session::new(master);
+    session.poller.want(wanted(&keep.set)?)?;
     let until_ms = seconds.map(|s| s * 1000);
     let stats_ms = stats.max(1) * 1000;
     let mut next_stats = stats_ms;
     let mut full_reads = FullReadLog::new();
     println!("polling unit {unit} on {device}");
+    if !keep.set.is_empty() {
+        println!("keeping {}", keep.set.join(", "));
+    }
+    if keep.clock {
+        println!("keeping its clock: this PC's local time");
+    }
     loop {
         let now = session.now_ms();
         if until_ms.is_some_and(|u| now >= u) {
             break;
         }
+        if keep.clock {
+            session.poller.set_wall(now, wall(&jiff::ZonedDateTime::now()));
+        }
         if now >= next_stats {
             println!("[{}] {}", stamp(now), session.poller.counters());
+            let pending = session.poller.pending(now);
+            if !pending.is_empty() {
+                println!("[{}] pending: {pending}", stamp(now));
+            }
             next_stats += stats_ms;
         }
         let Some(step) = session.step(Duration::from_millis(100))? else { continue };
-        let (t, read) = (stamp(step.at_ms), step.read);
+        let (t, request) = (stamp(step.at_ms), step.request);
         match step.problem {
-            Some(problem) => println!("[{t}] {read}: {problem}"),
-            None if verbose => println!("[{t}] {read}"),
+            Some(problem) => println!("[{t}] {request}: {problem}"),
+            None if verbose || matches!(request, Request::Write(_)) => println!("[{t}] {request}"),
             None => {}
         }
         if let Some(event) = step.event {
             println!("[{t}] {}", describe_event(event));
         }
         // Without -v: what each full read brought, ticking registers left out.
-        let full_read: Vec<Change> = full_reads.update(&session.poller, read).collect();
+        let full_read: Vec<Change> = full_reads.update(&session.poller, request).collect();
         let shown = if verbose { step.changes } else { full_read };
         for Change { reg, old, new } in shown {
             match old {
@@ -152,6 +188,14 @@ fn describe_event(event: Event) -> String {
             ru::DEVICE_TYPE.display(u32::from(device_type)),
             ru::FW_VERSION.display(u32::from(fw_version)),
             heatbus_registers::PROTOCOL_MAJOR
+        ),
+        Event::Refused { write, code } => format!(
+            "REFUSED: write {write}: {}; not tried again until what is kept changes",
+            heatbus_protocol::master::MasterError::Exception(code)
+        ),
+        Event::NotHeld(write) => format!(
+            "NOT HELD: write {write} was accepted, but the unit shows another value; tried again in {} s",
+            FULL_EVERY_MS / 1_000
         ),
     }
 }

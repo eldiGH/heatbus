@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use heatbus_modbus_cli::{Master, Session, Step, read, write};
-use heatbus_node::poll::{Event, Problem, Read};
+use heatbus_modbus_cli::{Master, Session, Step, read, wanted, write};
+use heatbus_node::poll::writes::Group;
+use heatbus_node::poll::{Event, Problem, Request};
 use heatbus_node_sim::sim::Sim;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::room_unit as ru;
@@ -103,8 +104,8 @@ fn run_until(s: &mut Session, until_ms: u64, steps: &mut Vec<Step>) {
     }
 }
 
-fn reads(steps: &[Step]) -> Vec<(Read, Option<Problem>)> {
-    steps.iter().map(|s| (s.read, s.problem)).collect()
+fn reads(steps: &[Step]) -> Vec<(Request, Option<Problem>)> {
+    steps.iter().map(|s| (s.request, s.problem)).collect()
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn the_poll_loop_follows_the_simulated_room_unit() {
 
     // First contact: the header and the full block in the first cycle.
     run_until(&mut s, 1_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Header, None), (Read::Full, None), (Read::Hot, None)]);
+    assert_eq!(reads(&steps), [(Request::Header, None), (Request::Full, None), (Request::Hot, None)]);
     assert_eq!(steps[1].event, Some(Event::Online));
     assert!(steps[1].changes.iter().any(|c| c.reg.name == "protocol_version" && c.old.is_none()));
 
@@ -123,7 +124,7 @@ fn the_poll_loop_follows_the_simulated_room_unit() {
     rig.sim.lock().unwrap().ru.apply_local(DeciCelsius(230));
     steps.clear();
     run_until(&mut s, 2_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Hot, None), (Read::Full, None)]);
+    assert_eq!(reads(&steps), [(Request::Hot, None), (Request::Full, None)]);
     assert!(steps[1].at_ms - steps[0].at_ms < 100, "in the same cycle");
     assert!(steps[0].changes.iter().any(|c| c.reg.name == "setpoint_effective" && c.new == 230));
     assert_eq!(s.poller.word(ru::SETPOINT_EFFECTIVE.addr), Some(230));
@@ -132,13 +133,37 @@ fn the_poll_loop_follows_the_simulated_room_unit() {
     rig.sim.lock().unwrap().faults.drop = 1;
     steps.clear();
     run_until(&mut s, 3_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Hot, Some(Problem::Timeout)), (Read::Hot, None)]);
+    assert_eq!(reads(&steps), [(Request::Hot, Some(Problem::Timeout)), (Request::Hot, None)]);
     rig.sim.lock().unwrap().faults.corrupt = 1;
     steps.clear();
     run_until(&mut s, 4_500, &mut steps);
-    assert_eq!(reads(&steps), [(Read::Hot, Some(Problem::Crc)), (Read::Hot, None)]);
+    assert_eq!(reads(&steps), [(Request::Hot, Some(Problem::Crc)), (Request::Hot, None)]);
 
     let c = s.poller.counters();
     assert_eq!((c.polls, c.failed_polls, c.retries, c.timeouts, c.crc_errors), (5, 0, 2, 1, 1));
     assert!(!s.poller.is_stale());
+}
+
+#[test]
+fn the_poll_loop_writes_what_it_keeps() {
+    let rig = Rig::start();
+    let mut s = Session::new(rig.master());
+    s.poller.want(wanted(&["language=english".into(), "setpoint_max=24".into()]).unwrap()).unwrap();
+    let mut steps = Vec::new();
+
+    // First contact, the writes, and the full read that shows them, in one cycle.
+    run_until(&mut s, 900, &mut steps);
+    let groups: Vec<_> = steps
+        .iter()
+        .map(|s| match s.request {
+            Request::Write(w) => Some(w.group),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, [None, None, Some(Group::Policy), Some(Group::Appearance), None]);
+    assert!(steps.iter().all(|s| s.problem.is_none() && s.event.is_none_or(|e| e == Event::Online)));
+    assert_eq!(s.poller.word(ru::LANGUAGE.addr), Some(1));
+    assert_eq!(s.poller.word(ru::SETPOINT_MAX.addr), Some(240));
+    assert!(s.poller.pending(s.now_ms()).is_empty());
+    assert_eq!(rig.sim.lock().unwrap().ru.appearance().language.raw(), 1);
 }

@@ -4,7 +4,7 @@
 
 use heatbus_registers::{Access, Reg, room_unit as ru};
 
-use super::{LEN, Read, RoomUnitPoller, index};
+use super::{LEN, Request, RoomUnitPoller, index};
 
 /// A register whose value differs between two mirrors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,15 +61,15 @@ impl FullReadLog {
         FullReadLog { last: None }
     }
 
-    /// Call after every reply: the changes `read` brought, if it was a good
-    /// full read; nothing otherwise.
-    pub fn update<'a>(&mut self, poller: &'a RoomUnitPoller, read: Read) -> impl Iterator<Item = Change> + 'a {
+    /// Call after every reply: the changes `request` brought, if it was a
+    /// good full read; nothing otherwise.
+    pub fn update<'a>(&mut self, poller: &'a RoomUnitPoller, request: Request) -> impl Iterator<Item = Change> + 'a {
         let fresh = match poller.mirror() {
             None => {
                 self.last = None;
                 None
             }
-            Some(mirror) if read == Read::Full && poller.last_problem().is_none() => {
+            Some(mirror) if request == Request::Full && poller.last_problem().is_none() => {
                 Some((self.last.replace(*mirror), mirror))
             }
             Some(_) => None,

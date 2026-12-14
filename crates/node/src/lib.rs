@@ -10,7 +10,10 @@
 //!   do (§9.5), and [`room_unit::gesture::Gestures`], touch on the round
 //!   glass as the knob's inputs.
 //! - [`poll::RoomUnitPoller`]: the coordinator's side of a room-unit port:
-//!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters.
+//!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters,
+//!   and what the coordinator keeps on the unit ([`poll::writes`]: its
+//!   zone's policy, the glass's appearance, the condensation floor, the
+//!   clock).
 #![cfg_attr(not(test), no_std)]
 
 pub mod poll;

@@ -237,6 +237,17 @@ Both retries are malformed hot replies at the moment a debugger attached: the lo
 
 Afterwards (2026-12-14) both boards were flashed with the current build (below).
 
+## The write path, 2026-12-14
+
+The coordinator keeps the zone's configuration on the room unit (`heatbus_node::poll::writes`). This covers the setpoint limits and hold rules, the glass's appearance, and the condensation floor, computed from the room's temperature and humidity (guard on, 5.0 K). After each cycle's reads it writes whatever differs, then reads the full block once more in the same cycle. Until the coordinator stores a configuration of its own, it keeps the spec's defaults. It has no clock yet, so it writes none.
+
+On the bench, with both boards on the build of the day:
+- **The default build:** the room unit already held the defaults, and its bench Pico has no sensors, so it has no floor. Nothing was written in 60 s.
+- **A temporary build keeping English and a blue accent:** one write of `language` to `accent`, 40 ms after the first full read (`fn 0x10 0x0043+5 ok` in the room unit's log). The full read after it showed `language polish -> english` and `accent blue`, 0.64 s after start.
+- **The default build again:** one write back to Polish and amber, read back in the same cycle. Then 61 polls in 60 s: none failed, one write, nothing pending.
+
+The room unit of step 1 has no NVM, so it forgets what was written when it restarts. The coordinator writes it again once a full read shows the difference.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**

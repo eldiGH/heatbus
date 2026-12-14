@@ -38,6 +38,29 @@ pub fn floor(t_min: DeciCelsius, dew: Option<CentiCelsius>, margin: DeciCelsius)
     }
 }
 
+/// The step of the floor the room unit shows (§10.5; a proposal,
+/// 10.12.2026): 0.5 °C, in 0.01 °C.
+const GLASS_STEP: i32 = 50;
+/// How far below its step the dew point plus the margin must fall before
+/// the floor on the glass steps down, in 0.01 °C: a reading that sits on a
+/// step does not make the floor, and the mark on the ring, flicker.
+pub const GLASS_HYSTERESIS: CentiCelsius = CentiCelsius(10);
+
+/// The floor the room unit shows and the zone heats to (§10.5; a proposal,
+/// 10.12.2026): the dew point plus `margin`, rounded up to 0.5 °C. It moves
+/// up at once, and down only once the dew point plus the margin lies
+/// [`GLASS_HYSTERESIS`] below the step under `shown`, the floor shown now.
+pub fn glass_floor(dew: CentiCelsius, margin: DeciCelsius, shown: Option<DeciCelsius>) -> DeciCelsius {
+    let raw = i32::from(dew.0) + i32::from(margin.0) * 10;
+    let stepped =
+        raw.div_euclid(GLASS_STEP) * GLASS_STEP + if raw.rem_euclid(GLASS_STEP) == 0 { 0 } else { GLASS_STEP };
+    let centi = match shown.map(|s| i32::from(s.0) * 10) {
+        Some(shown) if stepped < shown && raw > shown - GLASS_STEP - i32::from(GLASS_HYSTERESIS.0) => shown,
+        _ => stepped,
+    };
+    DeciCelsius(i16::try_from(centi / 10).unwrap_or(if centi < 0 { i16::MIN } else { i16::MAX }))
+}
+
 /// Whether the guard, not `T_min`, sets the floor: published as
 /// `condensation_guard_active` so HA can ask for ventilation.
 pub fn guard_active(t_min: DeciCelsius, floor: DeciCelsius) -> bool {
@@ -71,6 +94,25 @@ mod tests {
         let f = floor(t_min, wet, margin);
         assert!(f > DeciCelsius(160) && f <= DeciCelsius(163), "{f}");
         assert!(guard_active(t_min, f));
+    }
+
+    #[test]
+    fn the_glass_floor_steps_by_half_a_degree_and_holds_its_step() {
+        let margin = DeciCelsius(50);
+        // 14.01 + 5.0 = 19.01 → 19.5; 14.50 + 5.0 = 19.50 stays.
+        assert_eq!(glass_floor(CentiCelsius(1401), margin, None), DeciCelsius(195));
+        assert_eq!(glass_floor(CentiCelsius(1450), margin, None), DeciCelsius(195));
+        assert_eq!(glass_floor(CentiCelsius(1451), margin, None), DeciCelsius(200));
+        assert_eq!(glass_floor(CentiCelsius(-130), DeciCelsius(0), None), DeciCelsius(-10));
+        // Up at once.
+        assert_eq!(glass_floor(CentiCelsius(1451), margin, Some(DeciCelsius(195))), DeciCelsius(200));
+        // Down only 0.1 K past the step: 19.5 shown, 18.95 and 18.91 keep it, 18.90 lets it go.
+        let shown = Some(DeciCelsius(195));
+        assert_eq!(glass_floor(CentiCelsius(1395), margin, shown), DeciCelsius(195));
+        assert_eq!(glass_floor(CentiCelsius(1391), margin, shown), DeciCelsius(195));
+        assert_eq!(glass_floor(CentiCelsius(1390), margin, shown), DeciCelsius(190));
+        // Far below: straight to its own step.
+        assert_eq!(glass_floor(CentiCelsius(900), margin, shown), DeciCelsius(140));
     }
 
     #[test]

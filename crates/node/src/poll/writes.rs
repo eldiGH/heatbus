@@ -1,0 +1,1150 @@
+//! What the coordinator writes to a room unit (§4.5, §4.6, §9.1, §8.1,
+//! §10.5): the zone's setpoint limits and hold rules, the glass's
+//! appearance and the condensation floor, kept equal to what the
+//! coordinator wants, and the clock, set when the unit needs it.
+//!
+//! The coordinator says what it wants ([`RoomUnitPoller::want`],
+//! [`RoomUnitPoller::set_wall`]). After each cycle's reads the poller
+//! compares that with the mirror and writes what differs, one [`Write`] at
+//! a time, then reads the full block once more, so that the mirror shows
+//! what the device now holds. Until a read shows it, a write is
+//! [`Pending`], and the mirror keeps the device's value (§4.6: a pending
+//! write is not shown as fact).
+//!
+//! - The unit holds the authority over its setpoint (§9.1). What the
+//!   coordinator keeps on it is policy, configured centrally and enforced
+//!   at the edge, never the setpoint itself.
+//! - A group left out of [`Wanted`] is not the coordinator's to keep, and is
+//!   never written.
+//! - A write the device refuses with an exception is not tried again until
+//!   what is wanted changes ([`Event::Refused`]). A write it accepts but
+//!   does not hold, by the full read after it, is tried again after
+//!   [`FULL_EVERY_MS`] at the soonest ([`Event::NotHeld`]).
+//! - A unit of an older minor lacks some registers (§5.2: there the address
+//!   is a gap); they are not written.
+//! - Nothing is written to a device that is not identified, has no mirror
+//!   yet, or is stale: its values are unknown.
+//!
+//! The clock (§8.1; a proposal, 14.12.2026): the unit counts on from the
+//! moment it is set, to the minute it was given, so the clock is written in
+//! the first cycle of a minute, and the unit runs a second or two behind at
+//! most. It is written when the unit is first seen, at the start of every
+//! hour, and when a full read shows the unit's clock more than a minute off
+//! the coordinator's: the unit rebooted and lost it, summer time began, or
+//! the coordinator's own time was corrected.
+
+use core::fmt;
+
+use heatbus_control::condensation;
+use heatbus_control::setpoint::{Policy, PolicyError};
+use heatbus_protocol::master;
+use heatbus_protocol::rtu::{Adu, MAX_ADU};
+use heatbus_protocol::units::{CentiCelsius, CentiPercent, DeciCelsius};
+use heatbus_registers::{Reg, na, room_unit as ru};
+
+use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
+
+use super::{CYCLE_MS, Event, FULL_EVERY_MS, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
+use crate::room_unit::{Appearance, Persistent};
+
+const MINUTE_MS: u64 = 60_000;
+const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
+
+/// The groups of registers the coordinator keeps on a room unit. Each is
+/// one bit of [`Pending`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Group {
+    /// The setpoint limits and the hold rules (§9.3, §9.4):
+    /// `setpoint_min`, `setpoint_max`, `override_duration`,
+    /// `override_permanent`.
+    Policy,
+    /// How the glass looks: `language`, `clock_show`, `time_format`,
+    /// `date_format`, `accent`.
+    Appearance,
+    /// `condensation_floor` (§10.5).
+    Floor,
+    /// `local_time` and `local_date` (§8.1).
+    Clock,
+}
+
+impl Group {
+    /// Every group, in the order of their bits.
+    pub const ALL: [Group; 4] = [Group::Policy, Group::Appearance, Group::Floor, Group::Clock];
+
+    /// For logs: `policy`, `appearance`, `condensation floor`, `clock`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Group::Policy => "policy",
+            Group::Appearance => "appearance",
+            Group::Floor => "condensation floor",
+            Group::Clock => "clock",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl fmt::Display for Group {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// One write request: adjacent registers of one group, `first` to `last`,
+/// written together (function 0x10), so that registers that are checked
+/// against each other, as the limits are, change at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Write {
+    /// What it sets.
+    pub group: Group,
+    /// Its first register.
+    pub first: &'static Reg,
+    /// Its last register.
+    pub last: &'static Reg,
+    /// Its place in [`WRITES`].
+    index: u8,
+}
+
+impl Write {
+    /// `first` to `last`, every one a single writable word of the same minor.
+    const fn new(group: Group, first: &'static Reg, last: &'static Reg) -> Write {
+        assert!(first.addr <= last.addr, "a write runs up the map");
+        let mut addr = first.addr;
+        while addr <= last.addr {
+            let mut i = 0;
+            let mut found = false;
+            while i < ru::REGISTERS.len() {
+                let reg = &ru::REGISTERS[i];
+                if reg.addr == addr {
+                    assert!(reg.access.writable() && reg.words() == 1, "a write is of writable single words");
+                    assert!(reg.since_minor == first.since_minor, "a write is of registers one minor added");
+                    found = true;
+                }
+                i += 1;
+            }
+            assert!(found, "a write has no gaps");
+            addr += 1;
+        }
+        Write { group, first, last, index: 0 }
+    }
+
+    /// How many registers it writes.
+    pub const fn count(self) -> u16 {
+        self.last.addr - self.first.addr + 1
+    }
+
+    /// Whether a unit of `protocol_version` has these registers.
+    pub const fn present_on(self, protocol_version: u16) -> bool {
+        self.first.present_on(protocol_version)
+    }
+}
+
+impl fmt::Display for Write {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.count() == 1 {
+            write!(f, "{} ({})", self.group, self.first.name)
+        } else {
+            write!(f, "{} ({}…{})", self.group, self.first.name, self.last.name)
+        }
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for Write {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(f, "{=str} ({=str}…{=str})", self.group.name(), self.first.name, self.last.name);
+    }
+}
+
+/// Every write the poller makes, in the order it makes them in a cycle: the
+/// limits before what depends on them.
+pub const WRITES: [Write; 6] = numbered([
+    Write::new(Group::Policy, &ru::SETPOINT_MIN, &ru::SETPOINT_MAX),
+    Write::new(Group::Policy, &ru::OVERRIDE_DURATION, &ru::OVERRIDE_DURATION),
+    Write::new(Group::Policy, &ru::OVERRIDE_PERMANENT, &ru::OVERRIDE_PERMANENT),
+    Write::new(Group::Appearance, &ru::LANGUAGE, &ru::ACCENT),
+    Write::new(Group::Floor, &ru::CONDENSATION_FLOOR, &ru::CONDENSATION_FLOOR),
+    Write::new(Group::Clock, &ru::LOCAL_TIME, &ru::LOCAL_DATE),
+]);
+
+const fn numbered(mut writes: [Write; 6]) -> [Write; 6] {
+    let mut i = 0;
+    while i < writes.len() {
+        #[expect(clippy::cast_possible_truncation, reason = "six writes")]
+        let index = i as u8;
+        writes[i].index = index;
+        i += 1;
+    }
+    writes
+}
+
+/// The most registers one write sets.
+const MAX_WORDS: usize = max_words();
+/// Where the clock is in [`WRITES`].
+const CLOCK: usize = clock_index();
+
+const fn max_words() -> usize {
+    let mut max = 0;
+    let mut i = 0;
+    while i < WRITES.len() {
+        if WRITES[i].count() > max {
+            max = WRITES[i].count();
+        }
+        i += 1;
+    }
+    max as usize
+}
+
+const fn clock_index() -> usize {
+    let mut i = 0;
+    while i < WRITES.len() {
+        if matches!(WRITES[i].group, Group::Clock) {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("the clock is one of the writes")
+}
+
+/// `condensation_floor`'s range, from the spec.
+const FLOOR_RANGE: (i16, i16) = match ru::CONDENSATION_FLOOR.range {
+    #[expect(clippy::cast_possible_truncation, reason = "the floor's range lies inside i16, asserted below")]
+    Some((lo, hi)) => (lo as i16, hi as i16),
+    None => panic!("condensation_floor has a range"),
+};
+const _: () = assert!(
+    matches!(ru::CONDENSATION_FLOOR.range, Some((lo, hi)) if lo > i16::MIN as i32 && hi <= i16::MAX as i32),
+    "the floor's range fits i16, above its \"not available\" value"
+);
+
+/// What the condensation guard heats a zone to (§10.5), as its room unit
+/// shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Floor {
+    /// The guard is off for the zone, or has no dew point: the unit shows
+    /// none.
+    Off,
+    /// At least this. Outside `condensation_floor`'s range it is saturated.
+    At(DeciCelsius),
+}
+
+impl Floor {
+    /// The register's raw value.
+    pub const fn raw(self) -> u16 {
+        match self {
+            Floor::Off => na::I16.cast_unsigned(),
+            Floor::At(DeciCelsius(v)) => {
+                let v = if v < FLOOR_RANGE.0 {
+                    FLOOR_RANGE.0
+                } else if v > FLOOR_RANGE.1 {
+                    FLOOR_RANGE.1
+                } else {
+                    v
+                };
+                v.cast_unsigned()
+            }
+        }
+    }
+}
+
+/// What the coordinator keeps on a room unit. A group left `None` is not
+/// the coordinator's to keep: the poller never writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Wanted {
+    /// The zone's setpoint limits and hold rules (§9.3, §9.4).
+    pub policy: Option<Policy>,
+    /// How the glass looks (§9.5).
+    pub appearance: Option<Appearance>,
+    /// What the condensation guard heats the zone to (§10.5).
+    pub floor: Option<Floor>,
+}
+
+/// Why [`Wanted::set`] did not take a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SetError {
+    /// Not a register the coordinator keeps on the unit. The clock is set
+    /// by [`RoomUnitPoller::set_wall`].
+    NotKept,
+    /// Not a value the register takes.
+    Invalid,
+}
+
+impl fmt::Display for SetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SetError::NotKept => "not a register the coordinator keeps on a room unit",
+            SetError::Invalid => "not a value the register takes",
+        })
+    }
+}
+
+impl core::error::Error for SetError {}
+
+impl Wanted {
+    /// Keep `reg` at `raw`, its value on the wire. A group not kept yet
+    /// starts from the spec's defaults, as a new zone's would. The policy as
+    /// a whole, its limits in order, is checked by
+    /// [`RoomUnitPoller::want`].
+    pub fn set(&mut self, reg: &Reg, raw: u16) -> Result<(), SetError> {
+        if !reg.in_range(reg.ty.value(u32::from(raw))) && reg.na != Some(u32::from(raw)) {
+            return Err(SetError::Invalid);
+        }
+        let deci = DeciCelsius(raw.cast_signed());
+        // The value is evaluated before the place: a group starts only once
+        // its value is good.
+        match reg.addr {
+            a if a == ru::SETPOINT_MIN.addr => self.policy_mut().min = deci,
+            a if a == ru::SETPOINT_MAX.addr => self.policy_mut().max = deci,
+            a if a == ru::OVERRIDE_DURATION.addr => self.policy_mut().override_duration_s = raw,
+            a if a == ru::OVERRIDE_PERMANENT.addr => self.policy_mut().override_permanent = raw != 0,
+            a if a == ru::LANGUAGE.addr => {
+                self.look_mut().language = Language::from_raw(raw).ok_or(SetError::Invalid)?;
+            }
+            a if a == ru::CLOCK_SHOW.addr => {
+                self.look_mut().clock_show = ClockShow::from_raw(raw).ok_or(SetError::Invalid)?;
+            }
+            a if a == ru::TIME_FORMAT.addr => {
+                self.look_mut().time_format = TimeFormat::from_raw(raw).ok_or(SetError::Invalid)?;
+            }
+            a if a == ru::DATE_FORMAT.addr => {
+                self.look_mut().date_format = DateFormat::from_raw(raw).ok_or(SetError::Invalid)?;
+            }
+            a if a == ru::ACCENT.addr => self.look_mut().accent = Accent::from_raw(raw).ok_or(SetError::Invalid)?,
+            a if a == ru::CONDENSATION_FLOOR.addr => {
+                self.floor = Some(if raw == na::I16.cast_unsigned() { Floor::Off } else { Floor::At(deci) });
+            }
+            _ => return Err(SetError::NotKept),
+        }
+        Ok(())
+    }
+
+    fn policy_mut(&mut self) -> &mut Policy {
+        self.policy.get_or_insert(Policy::DEFAULT)
+    }
+
+    fn look_mut(&mut self) -> &mut Appearance {
+        self.appearance.get_or_insert(Persistent::DEFAULT.appearance)
+    }
+}
+
+/// The coordinator's local date and time (§8.1), to the millisecond.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Wall {
+    /// Milliseconds since 2000-01-01 00:00, local time.
+    ms: u64,
+}
+
+impl Wall {
+    /// The local `date`, in days since 2000-01-01 (`local_date`), and
+    /// `ms_of_day` since local midnight. `None` past `local_date`'s range or
+    /// past the end of a day.
+    pub const fn new(date: u16, ms_of_day: u32) -> Option<Wall> {
+        // u32 → u64 widens; `From` is not const.
+        let ms_of_day = ms_of_day as u64;
+        if date == na::U16 || ms_of_day >= DAY_MS {
+            return None;
+        }
+        Some(Wall { ms: date as u64 * DAY_MS + ms_of_day })
+    }
+
+    /// Days since 2000-01-01 (`local_date`); saturated in 2179.
+    #[expect(clippy::cast_possible_truncation, reason = "below u16::MAX once checked")]
+    pub const fn date(self) -> u16 {
+        let days = self.ms / DAY_MS;
+        if days >= na::U16 as u64 { na::U16 - 1 } else { days as u16 }
+    }
+
+    /// Minutes since local midnight (`local_time`).
+    pub const fn minute_of_day(self) -> u16 {
+        (self.ms % DAY_MS / MINUTE_MS) as u16
+    }
+
+    /// Minutes since 2000-01-01 00:00, to compare two clocks.
+    const fn minutes(self) -> u64 {
+        self.ms / MINUTE_MS
+    }
+
+    /// Milliseconds into the minute.
+    const fn ms_of_minute(self) -> u64 {
+        self.ms % MINUTE_MS
+    }
+
+    /// This wall clock `ms` later.
+    const fn plus(self, ms: u64) -> Wall {
+        Wall { ms: self.ms.saturating_add(ms) }
+    }
+
+    /// This wall clock `ms` earlier.
+    const fn minus(self, ms: u64) -> Wall {
+        Wall { ms: self.ms.saturating_sub(ms) }
+    }
+}
+
+/// The groups with a write the device does not show yet (§4.6), what HA
+/// shows as "setting…". Not pending: what is not wanted, what the device
+/// refused, and what its minor lacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Pending(u8);
+
+impl Pending {
+    /// Nothing pending.
+    pub const NONE: Pending = Pending(0);
+
+    /// Whether `group` is pending.
+    pub const fn contains(self, group: Group) -> bool {
+        self.0 & group.bit() != 0
+    }
+
+    /// Whether nothing is.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// As the coordinator's `pending_flags` would carry it for the selected
+    /// device (§5.7; a proposal, 14.12.2026): bit n set while [`Group`] n,
+    /// in the order of [`Group::ALL`], is pending.
+    pub const fn bits(self) -> u16 {
+        // u8 → u16 widens; `From` is not const.
+        self.0 as u16
+    }
+
+    const fn with(self, group: Group) -> Pending {
+        Pending(self.0 | group.bit())
+    }
+}
+
+impl fmt::Display for Pending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("nothing");
+        }
+        let mut groups = Group::ALL.iter().filter(|g| self.contains(**g));
+        if let Some(first) = groups.next() {
+            f.write_str(first.name())?;
+        }
+        groups.try_for_each(|g| write!(f, ", {g}"))
+    }
+}
+
+/// What the poller keeps of its writes to one device.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Writes {
+    wanted: Wanted,
+    /// The wall clock, and the platform's milliseconds when it was given.
+    wall: Option<(u64, Wall)>,
+    /// When each of [`WRITES`] was last accepted. Cleared once a full read
+    /// shows the device holding it, except the clock's, which says when
+    /// the clock is next due.
+    written_ms: [Option<u64>; WRITES.len()],
+    /// Each of [`WRITES`] the device refused, until what is wanted changes.
+    refused: [bool; WRITES.len()],
+    /// A write was accepted this cycle: read the full block once more.
+    pub(super) confirm: bool,
+}
+
+impl Writes {
+    /// Nothing wanted, no clock.
+    pub(super) const NONE: Writes = Writes {
+        wanted: Wanted { policy: None, appearance: None, floor: None },
+        wall: None,
+        written_ms: [None; WRITES.len()],
+        refused: [false; WRITES.len()],
+        confirm: false,
+    };
+
+    /// A device just identified: whatever it is, it has had none of these
+    /// writes.
+    pub(super) const fn forget(&mut self) {
+        self.written_ms = [None; WRITES.len()];
+        self.refused = [false; WRITES.len()];
+        self.confirm = false;
+    }
+
+    /// The wall clock at `t`, the platform's milliseconds.
+    fn wall_at(&self, t: u64) -> Option<Wall> {
+        self.wall.map(|(at, wall)| if t >= at { wall.plus(t - at) } else { wall.minus(at - t) })
+    }
+
+    /// The value the coordinator wants in register `addr`, if it keeps it.
+    fn word(&self, addr: u16, wall: Option<Wall>) -> Option<u16> {
+        let Wanted { policy, appearance, floor } = self.wanted;
+        Some(match addr {
+            a if a == ru::SETPOINT_MIN.addr => policy?.min.0.cast_unsigned(),
+            a if a == ru::SETPOINT_MAX.addr => policy?.max.0.cast_unsigned(),
+            a if a == ru::OVERRIDE_DURATION.addr => policy?.override_duration_s,
+            a if a == ru::OVERRIDE_PERMANENT.addr => u16::from(policy?.override_permanent),
+            a if a == ru::LANGUAGE.addr => appearance?.language.raw(),
+            a if a == ru::CLOCK_SHOW.addr => appearance?.clock_show.raw(),
+            a if a == ru::TIME_FORMAT.addr => appearance?.time_format.raw(),
+            a if a == ru::DATE_FORMAT.addr => appearance?.date_format.raw(),
+            a if a == ru::ACCENT.addr => appearance?.accent.raw(),
+            a if a == ru::CONDENSATION_FLOOR.addr => floor?.raw(),
+            a if a == ru::LOCAL_TIME.addr => wall?.minute_of_day(),
+            a if a == ru::LOCAL_DATE.addr => wall?.date(),
+            _ => return None,
+        })
+    }
+
+    /// The words `write` would write, if every one is wanted.
+    fn words(&self, write: Write, wall: Option<Wall>) -> Option<[u16; MAX_WORDS]> {
+        let mut out = [0; MAX_WORDS];
+        for (slot, addr) in out.iter_mut().zip(write.first.addr..=write.last.addr) {
+            *slot = self.word(addr, wall)?;
+        }
+        Some(out)
+    }
+}
+
+impl RoomUnitPoller {
+    /// What the coordinator keeps on the unit from now on. Written after
+    /// the next cycle's reads where the device differs. A policy that is not
+    /// valid is not taken, and nothing changes.
+    pub fn want(&mut self, wanted: Wanted) -> Result<(), PolicyError> {
+        if let Some(policy) = wanted.policy {
+            policy.validate()?;
+        }
+        self.keep(wanted);
+        Ok(())
+    }
+
+    /// Keep `floor` on the unit, and the rest as it is kept now.
+    pub fn want_floor(&mut self, floor: Option<Floor>) {
+        self.keep(Wanted { floor, ..self.writes.wanted });
+    }
+
+    /// What the condensation guard heats the zone to, by the room's
+    /// temperature and humidity in the mirror (§10.5): the dew point plus
+    /// `margin`, as [`condensation::glass_floor`] steps it from the floor
+    /// kept now. [`Floor::Off`] where `margin` is `None`, the zone's guard
+    /// off, or without both readings.
+    pub fn condensation_floor(&self, margin: Option<DeciCelsius>) -> Floor {
+        let temp = self.word(ru::TEMP_AIR.addr).filter(|&t| t != na::I16.cast_unsigned());
+        let rh = self.word(ru::HUMIDITY.addr).filter(|&h| h != na::U16);
+        let (Some(margin), Some(temp), Some(rh)) = (margin, temp, rh) else { return Floor::Off };
+        let Some(dew) = condensation::dew_point(CentiCelsius(temp.cast_signed()), CentiPercent(rh)) else {
+            return Floor::Off;
+        };
+        let shown = match self.writes.wanted.floor {
+            Some(Floor::At(floor)) => Some(floor),
+            Some(Floor::Off) | None => None,
+        };
+        Floor::At(condensation::glass_floor(dew, margin, shown))
+    }
+
+    /// Take `wanted`, its policy checked; a group that changed is written
+    /// afresh, even where the device refused it before.
+    fn keep(&mut self, wanted: Wanted) {
+        let w = &mut self.writes;
+        let old = w.wanted;
+        w.wanted = wanted;
+        for write in WRITES {
+            let changed = match write.group {
+                Group::Policy => old.policy != wanted.policy,
+                Group::Appearance => old.appearance != wanted.appearance,
+                Group::Floor => old.floor != wanted.floor,
+                Group::Clock => false,
+            };
+            if changed {
+                let i = usize::from(write.index);
+                w.written_ms[i] = None;
+                w.refused[i] = false;
+            }
+        }
+    }
+
+    /// What the coordinator keeps on the unit.
+    pub const fn wanted(&self) -> &Wanted {
+        &self.writes.wanted
+    }
+
+    /// The local date and time at `now_ms` (§8.1); `None` while the
+    /// coordinator does not know it, and the clock is not written. The
+    /// poller counts on from the last call by the platform's milliseconds,
+    /// so a jump (summer time, a correction) shows only once this is called
+    /// again: calling it every cycle is simplest.
+    pub const fn set_wall(&mut self, now_ms: u64, wall: Option<Wall>) {
+        self.writes.wall = match wall {
+            Some(wall) => Some((now_ms, wall)),
+            None => None,
+        };
+    }
+
+    /// The groups whose writes the device does not show yet. Without a
+    /// mirror, everything wanted is pending.
+    pub fn pending(&self, now_ms: u64) -> Pending {
+        let wall = self.writes.wall_at(now_ms);
+        WRITES.iter().fold(Pending::NONE, |pending, &write| {
+            let i = usize::from(write.index);
+            let mirrored = !self.have_image || write.present_on(self.image[index(ru::PROTOCOL_VERSION.addr)]);
+            let waiting = match write.group {
+                Group::Clock => self.clock_needed(now_ms),
+                _ => self.writes.words(write, wall).is_some_and(|words| !self.have_image || !self.holds(write, &words)),
+            };
+            if waiting && mirrored && !self.writes.refused[i] { pending.with(write.group) } else { pending }
+        })
+    }
+
+    /// The next write due this cycle, with its words.
+    pub(super) fn next_write(&self, now_ms: u64) -> Option<(Write, [u16; MAX_WORDS])> {
+        if !self.identified || !self.have_image || self.stale_since_ms.is_some() {
+            return None;
+        }
+        let protocol_version = self.image[index(ru::PROTOCOL_VERSION.addr)];
+        let wall = self.writes.wall_at(now_ms);
+        WRITES.iter().find_map(|&write| {
+            let i = usize::from(write.index);
+            if self.writes.refused[i] || !write.present_on(protocol_version) {
+                return None;
+            }
+            let words = self.writes.words(write, wall)?;
+            let due = match write.group {
+                Group::Clock => {
+                    self.clock_needed(now_ms)
+                        && wall.is_some_and(|w| w.ms_of_minute() < CYCLE_MS)
+                        && !self.clock_written_this_minute(now_ms)
+                }
+                _ => {
+                    !self.holds(write, &words) && self.writes.written_ms[i].is_none_or(|t| now_ms - t >= FULL_EVERY_MS)
+                }
+            };
+            due.then_some((write, words))
+        })
+    }
+
+    /// The request for `write` of `words`, encoded into `out`; its length.
+    pub(super) fn encode(&self, write: Write, words: &[u16; MAX_WORDS], out: &mut [u8; MAX_ADU]) -> usize {
+        let words = &words[..usize::from(write.count())];
+        master::write_multiple(self.unit, write.first.addr, words, out)
+            .expect("a write is 1 to MAX_WORDS registers, far below the 123 of one request")
+    }
+
+    /// The reply to `write`.
+    pub(super) fn written(&mut self, write: Write, now_ms: u64, adu: Result<Adu<'_>, Problem>) -> Option<Event> {
+        let i = usize::from(write.index);
+        let outcome = adu.and_then(|adu| {
+            master::write_multiple_response(adu, self.unit, write.first.addr, write.count()).map_err(problem)
+        });
+        self.last_problem = outcome.err();
+        match outcome {
+            Ok(()) => {
+                bump(&mut self.counters.writes);
+                self.writes.written_ms[i] = Some(now_ms);
+                self.writes.confirm = true;
+                self.attempt = 0;
+                self.step = Step::Writes;
+                None
+            }
+            // A definite answer from a device that is there: not a failed
+            // poll, and not worth asking again.
+            Err(p @ Problem::Exception(code)) => {
+                self.count(p);
+                self.writes.refused[i] = true;
+                self.attempt = 0;
+                self.step = Step::Writes;
+                Some(Event::Refused { write, code })
+            }
+            Err(p) => {
+                self.count(p);
+                self.failed(Request::Write(write), now_ms)
+            }
+        }
+    }
+
+    /// After a good full read: forget the writes the device now holds, and
+    /// report one accepted this cycle that it does not.
+    pub(super) fn check_writes(&mut self) -> Option<Event> {
+        let mut event = None;
+        for write in WRITES {
+            let i = usize::from(write.index);
+            let Some(at) = self.writes.written_ms[i] else { continue };
+            let this_cycle = at >= self.cycle_start_ms;
+            if write.group == Group::Clock {
+                if this_cycle && self.unit_clock_off() {
+                    event = event.or(Some(Event::NotHeld(write)));
+                }
+                continue;
+            }
+            match self.writes.words(write, None) {
+                Some(words) if !self.holds(write, &words) => {
+                    if this_cycle {
+                        event = event.or(Some(Event::NotHeld(write)));
+                    }
+                }
+                _ => self.writes.written_ms[i] = None,
+            }
+        }
+        event
+    }
+
+    /// Whether the mirror shows `words` in `write`'s registers.
+    fn holds(&self, write: Write, words: &[u16; MAX_WORDS]) -> bool {
+        let at = index(write.first.addr);
+        let n = usize::from(write.count());
+        self.image[at..at + n] == words[..n]
+    }
+
+    /// Whether the clock is due, at the next start of a minute: the unit was
+    /// never given it, an hour begins, or the last full read showed it off.
+    fn clock_needed(&self, now_ms: u64) -> bool {
+        let Some(wall) = self.writes.wall_at(now_ms) else { return false };
+        let Some(at) = self.writes.written_ms[CLOCK] else { return true };
+        (wall.minute_of_day() % 60 == 0 && !self.clock_written_this_minute(now_ms))
+            || (self.full_ms > at && self.unit_clock_off())
+    }
+
+    /// Whether the clock was written in the coordinator's current minute.
+    fn clock_written_this_minute(&self, now_ms: u64) -> bool {
+        let w = &self.writes;
+        match (w.written_ms[CLOCK].and_then(|at| w.wall_at(at)), w.wall_at(now_ms)) {
+            (Some(then), Some(now)) => then.minutes() == now.minutes(),
+            _ => false,
+        }
+    }
+
+    /// Whether the last full read showed the unit's clock unset, or more
+    /// than a minute off the coordinator's then.
+    fn unit_clock_off(&self) -> bool {
+        let Some(wall) = self.writes.wall_at(self.full_ms) else { return false };
+        let time = self.image[index(ru::LOCAL_TIME.addr)];
+        let date = self.image[index(ru::LOCAL_DATE.addr)];
+        if time == na::U16 || date == na::U16 {
+            return true;
+        }
+        let unit = u64::from(date) * 24 * 60 + u64::from(time);
+        wall.minutes().abs_diff(unit) > 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::poll::tests::{Bench, Line, bench};
+    use crate::room_unit::{Config, Persistent, RoomUnit};
+    use heatbus_protocol::Exception;
+    use heatbus_protocol::slave::RegisterBank;
+    use heatbus_registers::PROTOCOL_VERSION;
+    use heatbus_registers::enums::{Accent, Language};
+    use std::vec::Vec;
+
+    const LIMITS: Write = WRITES[0];
+    const DURATION: Write = WRITES[1];
+    const APPEARANCE: Write = WRITES[3];
+    const FLOOR: Write = WRITES[4];
+    const CLOCK_WRITE: Write = WRITES[CLOCK];
+    const ENGLISH: Appearance =
+        Appearance { language: Language::English, accent: Accent::Blue, ..Persistent::DEFAULT.appearance };
+    const ENGLISH_WANTED: Wanted = Wanted { policy: None, appearance: Some(ENGLISH), floor: None };
+    /// Noon, on some day.
+    const NOON: u32 = 12 * 3_600_000;
+    const DAY: u16 = 9_840;
+
+    fn unit() -> RoomUnit {
+        RoomUnit::new(Config { fw_version: 0x0001, commands: &[] }, Persistent::DEFAULT)
+    }
+
+    /// One register of the device.
+    fn device_word<B: RegisterBank>(b: &Bench<B>, reg: &Reg) -> u16 {
+        let mut w = [0];
+        b.device.read(reg.addr, &mut w).unwrap();
+        w[0]
+    }
+
+    /// What was written since `from`.
+    fn writes<B: RegisterBank>(b: &Bench<B>, from: u64) -> Vec<Write> {
+        b.reads(from).into_iter().filter_map(|r| if let Request::Write(w) = r { Some(w) } else { None }).collect()
+    }
+
+    /// When `write` went out.
+    fn times<B: RegisterBank>(b: &Bench<B>, write: Write) -> Vec<u64> {
+        b.log.iter().filter(|(_, r)| *r == Request::Write(write)).map(|&(t, _)| t).collect()
+    }
+
+    #[test]
+    fn the_writes_cover_what_they_say() {
+        assert_eq!((LIMITS.first.name, LIMITS.last.name), ("setpoint_min", "setpoint_max"));
+        assert_eq!(DURATION.first.name, "override_duration");
+        assert_eq!((APPEARANCE.first.name, APPEARANCE.last.name), ("language", "accent"));
+        assert_eq!(FLOOR.first.name, "condensation_floor");
+        assert_eq!((CLOCK_WRITE.first.name, CLOCK_WRITE.last.name), ("local_time", "local_date"));
+        assert_eq!(WRITES.map(|w| w.index), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn every_register_written_has_a_wanted_value() {
+        let mut w = Writes::NONE;
+        w.wanted = Wanted {
+            policy: Some(Policy::DEFAULT),
+            appearance: Some(Persistent::DEFAULT.appearance),
+            floor: Some(Floor::Off),
+        };
+        for write in WRITES {
+            assert!(w.words(write, Wall::new(DAY, 0)).is_some(), "{write}");
+        }
+    }
+
+    #[test]
+    fn a_register_set_by_name_is_written_as_it_was_given() {
+        // Values that differ from the defaults, where the register allows.
+        let sample = |reg: &Reg| match reg.addr {
+            a if a == ru::OVERRIDE_PERMANENT.addr => 1,
+            a if a == ru::OVERRIDE_DURATION.addr => 7_200,
+            a if a == ru::CONDENSATION_FLOOR.addr => 195,
+            _ if reg.since_minor > 0 => 1,
+            _ => 180,
+        };
+        for write in WRITES.into_iter().filter(|w| w.group != Group::Clock) {
+            for addr in write.first.addr..=write.last.addr {
+                let reg = ru::BLOCK.at(addr).unwrap();
+                let mut w = Writes::NONE;
+                w.wanted.set(reg, sample(reg)).unwrap();
+                assert_eq!(w.word(addr, None), Some(sample(reg)), "{}", reg.name);
+            }
+        }
+    }
+
+    #[test]
+    fn set_starts_a_group_from_the_defaults_and_refuses_what_is_not_kept() {
+        let mut w = Wanted::default();
+        assert_eq!(w.set(&ru::ACCENT, 9), Err(SetError::Invalid));
+        assert_eq!(w, Wanted::default(), "nothing starts on a bad value");
+        w.set(&ru::SETPOINT_MAX, 240).unwrap();
+        assert_eq!(w.policy, Some(Policy { max: DeciCelsius(240), ..Policy::DEFAULT }));
+        assert_eq!(w.appearance, None, "only the group named");
+        w.set(&ru::ACCENT, Accent::Violet.raw()).unwrap();
+        assert_eq!(w.appearance, Some(Appearance { accent: Accent::Violet, ..Persistent::DEFAULT.appearance }));
+        w.set(&ru::CONDENSATION_FLOOR, na::I16.cast_unsigned()).unwrap();
+        assert_eq!(w.floor, Some(Floor::Off));
+        assert_eq!(w.set(&ru::LOCAL_TIME, 600), Err(SetError::NotKept));
+        assert_eq!(w.set(&ru::SETPOINT_BASELINE, 210), Err(SetError::NotKept), "the unit's own");
+        assert_eq!(w.set(&ru::ACCENT, 9), Err(SetError::Invalid));
+        assert_eq!(w.set(&ru::SETPOINT_MIN, 20), Err(SetError::Invalid), "below 5.0 °C");
+    }
+
+    #[test]
+    fn a_floor_outside_the_register_is_saturated() {
+        assert_eq!(Floor::At(DeciCelsius(195)).raw(), 195);
+        assert_eq!(Floor::At(DeciCelsius(700)).raw(), 600);
+        assert_eq!(Floor::At(DeciCelsius(-500)).raw(), (-400i16).cast_unsigned());
+        assert_eq!(Floor::Off.raw(), 0x8000);
+    }
+
+    #[test]
+    fn the_wall_clock_rolls_over_midnight() {
+        let w = Wall::new(DAY, 23 * 3_600_000 + 59 * 60_000 + 30_000).unwrap();
+        assert_eq!((w.date(), w.minute_of_day()), (DAY, 1_439));
+        let w = w.plus(30_000);
+        assert_eq!((w.date(), w.minute_of_day()), (DAY + 1, 0));
+        assert_eq!(Wall::new(DAY, 86_400_000), None);
+        assert_eq!(Wall::new(na::U16, 0), None);
+    }
+
+    #[test]
+    fn pending_lists_its_groups() {
+        let p = Pending::NONE.with(Group::Appearance).with(Group::Clock);
+        assert_eq!(p.bits(), 0b1010);
+        assert_eq!(std::format!("{p}"), "appearance, clock");
+        assert_eq!(std::format!("{}", Pending::NONE), "nothing");
+    }
+
+    #[test]
+    fn what_is_wanted_is_written_after_the_reads_and_read_back_in_the_same_cycle() {
+        let mut b = bench();
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        assert_eq!(b.poller.pending(0), Pending::NONE.with(Group::Appearance), "nothing mirrored yet");
+        b.run_until(500);
+        assert_eq!(b.reads(0), [Request::Header, Request::Full, Request::Write(APPEARANCE), Request::Full]);
+        assert_eq!(device_word(&b, &ru::LANGUAGE), Language::English.raw());
+        assert_eq!(b.poller.word(ru::ACCENT.addr), Some(Accent::Blue.raw()));
+        assert!(b.poller.pending(b.now).is_empty());
+        assert_eq!(b.poller.counters().writes, 1);
+        // Held: nothing more to write.
+        b.run_until(3_500);
+        assert_eq!(b.reads(600), [Request::Hot; 3]);
+        b.assert_mirror_current();
+    }
+
+    #[test]
+    fn the_mirror_shows_the_devices_value_until_a_read_shows_the_write() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        // The write gets through; the full read after it, and its retry, do not.
+        b.line = Line::DropFull;
+        b.run_until(2_500);
+        assert_eq!(b.reads(1_600), [Request::Hot, Request::Write(APPEARANCE), Request::Full, Request::Full]);
+        assert_eq!(device_word(&b, &ru::LANGUAGE), Language::English.raw());
+        assert_eq!(b.poller.word(ru::LANGUAGE.addr), Some(Language::Polish.raw()), "not shown as fact (§4.6)");
+        assert!(b.poller.pending(b.now).contains(Group::Appearance));
+        // The language moved change_counter: the next hot read brings the
+        // full block, and nothing is written again.
+        b.line = Line::Good;
+        b.run_until(3_500);
+        assert_eq!(b.reads(2_600), [Request::Hot, Request::Full]);
+        assert!(b.poller.pending(b.now).is_empty());
+        assert_eq!(b.poller.counters().writes, 1);
+    }
+
+    #[test]
+    fn the_limits_are_written_together_and_the_unit_clamps_its_setpoint() {
+        let mut b = bench();
+        b.device.apply_local(DeciCelsius(260));
+        let policy = Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap();
+        b.poller.want(Wanted { policy: Some(policy), ..Wanted::default() }).unwrap();
+        b.run_until(500);
+        assert_eq!(writes(&b, 0), [LIMITS, DURATION], "override_permanent is already false");
+        assert_eq!(b.poller.word(ru::SETPOINT_EFFECTIVE.addr), Some(230));
+        assert_eq!(b.poller.word(ru::OVERRIDE_DURATION.addr), Some(7_200));
+        assert!(b.poller.pending(b.now).is_empty());
+    }
+
+    #[test]
+    fn a_policy_that_is_not_valid_is_not_taken() {
+        let mut b = bench();
+        let inverted = Policy { min: DeciCelsius(250), max: DeciCelsius(200), ..Policy::DEFAULT };
+        let wanted = Wanted { policy: Some(inverted), ..Wanted::default() };
+        assert_eq!(b.poller.want(wanted), Err(PolicyError::Inverted));
+        assert_eq!(b.poller.wanted(), &Wanted::default());
+    }
+
+    /// Whether protocol 1.0 lacks `addr`.
+    fn added_later(addr: u16) -> bool {
+        ru::BLOCK.at(addr).is_some_and(|r| r.since_minor > 0)
+    }
+
+    /// A room unit of protocol 1.0: the registers 1.1 added are gaps.
+    struct Minor0(RoomUnit);
+
+    impl RegisterBank for Minor0 {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            self.0.read(start, out)?;
+            for (addr, w) in (start..).zip(out.iter_mut()) {
+                if addr == ru::PROTOCOL_VERSION.addr {
+                    *w = PROTOCOL_VERSION & 0xFF00;
+                } else if added_later(addr) {
+                    *w = 0;
+                }
+            }
+            Ok(())
+        }
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            if (start..).take(values.len()).any(added_later) {
+                return Err(Exception::IllegalDataAddress);
+            }
+            self.0.write(start, values)
+        }
+    }
+
+    #[test]
+    fn a_unit_of_an_older_minor_gets_only_the_registers_it_has() {
+        let mut b = Bench::new(Minor0(unit()), |d, s| d.0.advance(s));
+        let policy =
+            Policy { override_permanent: true, ..Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap() };
+        let floor = Some(Floor::At(DeciCelsius(195)));
+        b.poller.want(Wanted { policy: Some(policy), appearance: Some(ENGLISH), floor }).unwrap();
+        b.poller.set_wall(0, Wall::new(DAY, 0));
+        b.run_until(2_500);
+        assert_eq!(writes(&b, 0), [LIMITS, DURATION]);
+        assert_eq!(b.poller.counters().exceptions, 0);
+        assert!(b.poller.pending(b.now).is_empty());
+        assert_eq!(b.events(), [Event::Online]);
+    }
+
+    /// A room unit that refuses `language` with exception 03.
+    struct Refuses(RoomUnit);
+
+    impl RegisterBank for Refuses {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            self.0.read(start, out)
+        }
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            if (start..).take(values.len()).any(|a| a == ru::LANGUAGE.addr) {
+                return Err(Exception::IllegalDataValue);
+            }
+            self.0.write(start, values)
+        }
+    }
+
+    #[test]
+    fn a_refused_write_is_reported_and_not_tried_again_until_what_is_wanted_changes() {
+        let mut b = Bench::new(Refuses(unit()), |d, s| d.0.advance(s));
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.run_until(5_500);
+        assert_eq!(writes(&b, 0), [APPEARANCE]);
+        let code = Exception::IllegalDataValue.code();
+        assert_eq!(b.events(), [Event::Online, Event::Refused { write: APPEARANCE, code }]);
+        let c = b.poller.counters();
+        assert_eq!((c.exceptions, c.failed_polls, c.retries), (1, 0, 0), "a refusal is an answer");
+        assert!(b.poller.pending(b.now).is_empty(), "refused, not pending");
+
+        let green = Appearance { accent: Accent::Green, ..ENGLISH };
+        b.poller.want(Wanted { appearance: Some(green), ..Wanted::default() }).unwrap();
+        b.run_until(6_500);
+        assert_eq!(writes(&b, 5_600), [APPEARANCE], "asked again for something else");
+    }
+
+    /// A room unit that accepts writes of `language` but keeps its own.
+    struct Ignores(RoomUnit);
+
+    impl RegisterBank for Ignores {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            self.0.read(start, out)
+        }
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            if (start..).take(values.len()).any(|a| a == ru::LANGUAGE.addr) {
+                return Ok(());
+            }
+            self.0.write(start, values)
+        }
+    }
+
+    #[test]
+    fn a_write_the_device_does_not_hold_is_reported_and_tried_again_after_30_s() {
+        let mut b = Bench::new(Ignores(unit()), |d, s| d.0.advance(s));
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.run_until(65_500);
+        let at = times(&b, APPEARANCE);
+        assert_eq!(at.len(), 3, "{at:?}");
+        assert!(at[1] - at[0] >= FULL_EVERY_MS && at[2] - at[1] >= FULL_EVERY_MS, "{at:?}");
+        let not_held = Event::NotHeld(APPEARANCE);
+        assert_eq!(b.events(), [Event::Online, not_held, not_held, not_held]);
+        assert!(b.poller.pending(b.now).contains(Group::Appearance));
+    }
+
+    #[test]
+    fn a_write_whose_replies_are_lost_is_found_held_by_the_next_full_read() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.line = Line::DropWrite;
+        b.run_until(2_500);
+        // Sent twice, both replies lost: a failed poll. The device did write.
+        assert_eq!(b.reads(1_600), [Request::Hot, Request::Write(APPEARANCE), Request::Write(APPEARANCE)]);
+        let c = b.poller.counters();
+        assert_eq!((c.retries, c.failed_polls, c.writes), (1, 1, 0));
+        // change_counter moved: the next cycle reads the block, which shows
+        // the write held, and writes nothing.
+        b.line = Line::Good;
+        b.run_until(3_500);
+        assert_eq!(b.reads(2_600), [Request::Hot, Request::Full]);
+        assert!(b.poller.pending(b.now).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_written_while_the_device_is_stale_and_everything_once_it_is_back() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.line = Line::Drop;
+        b.run_until(4_500);
+        assert!(b.poller.is_stale());
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.run_until(6_500);
+        assert_eq!(writes(&b, 0), []);
+        assert!(b.poller.pending(b.now).contains(Group::Appearance));
+        b.line = Line::Good;
+        b.run_until(7_500);
+        assert_eq!(b.reads(6_600), [Request::Header, Request::Full, Request::Write(APPEARANCE), Request::Full]);
+    }
+
+    #[test]
+    fn the_clock_is_written_at_the_start_of_a_minute() {
+        let mut b = bench();
+        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
+        b.run_until(29_500);
+        assert_eq!(writes(&b, 0), [], "not before the minute starts");
+        assert!(b.poller.pending(b.now).contains(Group::Clock));
+        b.run_until(30_500);
+        assert_eq!(b.reads(29_600), [Request::Full, Request::Write(CLOCK_WRITE), Request::Full]);
+        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 1);
+        assert_eq!(device_word(&b, &ru::LOCAL_DATE), DAY);
+        assert!(b.poller.pending(b.now).is_empty());
+        // The unit counts on by itself.
+        b.run_until(150_500);
+        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 3);
+        assert_eq!(writes(&b, 30_600), []);
+    }
+
+    #[test]
+    fn the_clock_is_written_again_at_the_start_of_each_hour() {
+        let mut b = bench();
+        b.poller.set_wall(0, Wall::new(DAY, NOON - 90_000));
+        b.run_until(200_000);
+        // 11:59:00, when the unit is first seen, then 12:00:00.
+        let at = times(&b, CLOCK_WRITE);
+        assert!(at.len() == 2 && (30_000..31_000).contains(&at[0]) && (90_000..91_000).contains(&at[1]), "{at:?}");
+    }
+
+    #[test]
+    fn a_unit_that_lost_its_clock_gets_it_at_the_next_minute_after_a_full_read() {
+        let mut b = bench();
+        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
+        b.run_until(30_500);
+        // The unit restarts and forgets the clock, which moves no counter.
+        b.device.write(ru::LOCAL_TIME.addr, &[na::U16]).unwrap();
+        // The full read at 60 s sees it; it goes out at 12:02:00.
+        b.run_until(95_500);
+        let at = times(&b, CLOCK_WRITE);
+        assert!(at.len() == 2 && (90_000..91_000).contains(&at[1]), "{at:?}");
+        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 12 * 60 + 2);
+    }
+
+    #[test]
+    fn summer_time_reaches_the_unit_at_the_next_minute_after_a_full_read() {
+        let mut b = bench();
+        b.poller.set_wall(0, Wall::new(DAY, NOON + 30_000));
+        b.run_until(30_500);
+        // An hour forward: at 35 s the coordinator's clock reads 13:01:05.
+        b.poller.set_wall(35_000, Wall::new(DAY, NOON + 3_600_000 + 65_000));
+        b.run_until(95_500);
+        let at = times(&b, CLOCK_WRITE);
+        assert!(at.len() == 2 && (90_000..91_000).contains(&at[1]), "{at:?}");
+        assert_eq!(device_word(&b, &ru::LOCAL_TIME), 13 * 60 + 2);
+    }
+
+    #[test]
+    fn the_floor_follows_the_rooms_dew_point() {
+        // The bench's room: 21.37 °C at 45.5 %RH, dew point ≈ 9.1 °C, and 5 K above it rounds up to 14.5 °C.
+        let mut b = bench();
+        assert_eq!(b.poller.condensation_floor(Some(DeciCelsius(50))), Floor::Off, "nothing mirrored yet");
+        b.run_until(500);
+        let floor = b.poller.condensation_floor(Some(DeciCelsius(50)));
+        assert_eq!(floor, Floor::At(DeciCelsius(145)));
+        assert_eq!(b.poller.condensation_floor(None), Floor::Off, "the guard off");
+        b.poller.want_floor(Some(floor));
+        b.run_until(1_500);
+        assert_eq!(device_word(&b, &ru::CONDENSATION_FLOOR), 145);
+
+        // Without a humidity reading, there is no dew point.
+        let dry = crate::room_unit::Readings { temp_air: Some(2137), ..crate::room_unit::Readings::default() };
+        b.device.update_readings(dry);
+        b.run_until(2_500);
+        assert_eq!(b.poller.condensation_floor(Some(DeciCelsius(50))), Floor::Off);
+    }
+
+    #[test]
+    fn the_floor_is_written_again_after_the_unit_restarts() {
+        let mut b = bench();
+        let at_195 = Wanted { floor: Some(Floor::At(DeciCelsius(195))), ..Wanted::default() };
+        b.poller.want(at_195).unwrap();
+        b.run_until(500);
+        assert_eq!(writes(&b, 0), [FLOOR]);
+        assert_eq!(b.poller.word(ru::CONDENSATION_FLOOR.addr), Some(195));
+        // A restart clears it, and moves no counter: the 30 s full read
+        // finds it, and it is written again in that cycle.
+        b.device.write(ru::CONDENSATION_FLOOR.addr, &[na::I16.cast_unsigned()]).unwrap();
+        b.run_until(30_500);
+        assert_eq!(b.reads(29_600), [Request::Full, Request::Write(FLOOR), Request::Full]);
+        assert_eq!(device_word(&b, &ru::CONDENSATION_FLOOR), 195);
+        // The guard is switched off: the unit shows no floor.
+        b.poller.want(Wanted { floor: Some(Floor::Off), ..Wanted::default() }).unwrap();
+        b.run_until(31_500);
+        assert_eq!(device_word(&b, &ru::CONDENSATION_FLOOR), na::I16.cast_unsigned());
+    }
+}

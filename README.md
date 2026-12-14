@@ -112,7 +112,10 @@ To stand in for a room unit on a real RS-485 bus, use `--device /dev/ttyUSB0`.
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N read                        # the whole block, by name
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N write setpoint_baseline=21.5
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll                        # events, changes, failures, link counters
+cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --clock --set accent=blue   # and keep the PC's clock and a blue accent on the unit
 ```
+
+A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.
 
 ### Firmware
 

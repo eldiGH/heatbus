@@ -6,13 +6,15 @@
 //! - [`Session`]: the coordinator's room-unit poller (`heatbus_node::poll`)
 //!   running in real time, so the poll loop can be tried against
 //!   `heatbus-node-sim` or a real room unit before the coordinator firmware
-//!   exists.
+//!   exists; [`wanted`] and [`wall`] give it what a coordinator keeps on the
+//!   unit, and the PC's local time for the unit's clock.
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_node::poll::changes::{self, Change};
-use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Read, RoomUnitPoller};
+use heatbus_node::poll::writes::{Wall, Wanted};
+use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
 use heatbus_protocol::master;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
 use heatbus_registers::{Reg, room_unit as ru};
@@ -216,6 +218,32 @@ pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
     }
 }
 
+/// What a coordinator keeps on the unit, from `NAME=VALUE` assignments of
+/// the registers it keeps (`heatbus_node::poll::writes`), values as `read`
+/// shows them. A group named by any of its registers is kept whole: the
+/// rest of it takes the spec's defaults, as a new zone's would.
+pub fn wanted(assignments: &[String]) -> Result<Wanted> {
+    let mut wanted = Wanted::default();
+    for a in assignments {
+        let (name, value) = a.split_once('=').with_context(|| format!("{a:?}: expected NAME=VALUE"))?;
+        let reg = ru::BLOCK.by_name(name.trim()).with_context(|| format!("{name:?}: no such register"))?;
+        let bits = reg.parse(value).map_err(|e| anyhow!("{}: {value:?}: {e}", reg.name))?;
+        let raw = u16::try_from(bits).with_context(|| format!("{}: not a one-word register", reg.name))?;
+        wanted.set(reg, raw).with_context(|| format!("{}={value}", reg.name))?;
+    }
+    Ok(wanted)
+}
+
+/// The local date and time of `now` as the poller takes it (§8.1); `None`
+/// before 2000 or after 2179.
+pub fn wall(now: &jiff::ZonedDateTime) -> Option<Wall> {
+    let days = now.date().since(jiff::civil::date(2000, 1, 1)).ok()?.get_days();
+    let t = now.time();
+    let ms = ((i64::from(t.hour()) * 60 + i64::from(t.minute())) * 60 + i64::from(t.second())) * 1_000
+        + i64::from(t.millisecond());
+    Wall::new(u16::try_from(days).ok()?, u32::try_from(ms).ok()?)
+}
+
 /// A value for an address the map does not name: `0x…`, 0 to 65535, or
 /// −32768 to −1 (two's complement).
 fn parse_word(text: &str) -> Option<u32> {
@@ -243,8 +271,8 @@ pub fn bits_in(block: &[u16], reg: &Reg) -> Option<u32> {
 pub struct Step {
     /// When it was sent, in the session's milliseconds.
     pub at_ms: u64,
-    /// What it read.
-    pub read: Read,
+    /// What it read or wrote.
+    pub request: Request,
     /// `None` for a good reply, else what went wrong.
     pub problem: Option<Problem>,
     /// What the reply changed in the device's state, if anything.
@@ -290,7 +318,7 @@ impl Session {
 
         let at_ms = self.now_ms();
         let mut req = [0u8; MAX_ADU];
-        let Some((read, n)) = self.poller.request(at_ms, &mut req) else { return Ok(None) };
+        let Some((request, n)) = self.poller.request(at_ms, &mut req) else { return Ok(None) };
         // `outcome` borrows the master, so the clock is read field by field.
         let outcome = self.master.transact(&req[..n])?;
         let event = self.poller.reply(ms_since(self.started), outcome);
@@ -300,11 +328,40 @@ impl Session {
             Some(after) => changes::between(before.as_ref(), after).filter(|c| c.reg.addr != ru::UPTIME.addr).collect(),
         };
         let problem = self.poller.last_problem();
-        Ok(Some(Step { at_ms, read, problem, event, changes: changed }))
+        Ok(Some(Step { at_ms, request, problem, event, changes: changed }))
     }
 }
 
 /// Milliseconds since `start`: the poller's clock.
 fn ms_since(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heatbus_node::poll::writes::Floor;
+    use heatbus_protocol::units::DeciCelsius;
+
+    #[test]
+    fn the_wall_clock_is_the_local_time_of_day() {
+        let winter: jiff::ZonedDateTime = "2026-12-14T12:01:30.250+01:00[+01:00]".parse().unwrap();
+        let w = wall(&winter).unwrap();
+        assert_eq!((w.date(), w.minute_of_day()), (9_844, 12 * 60 + 1));
+        let summer: jiff::ZonedDateTime = "2026-07-01T23:59:00+02:00[+02:00]".parse().unwrap();
+        assert_eq!(wall(&summer).unwrap().minute_of_day(), 23 * 60 + 59);
+        let before: jiff::ZonedDateTime = "1999-12-31T23:59:00+00:00[+00:00]".parse().unwrap();
+        assert_eq!(wall(&before), None);
+    }
+
+    #[test]
+    fn what_is_kept_is_named_as_read_shows_it() {
+        let w = wanted(&["accent=blue".into(), "setpoint_max=24".into(), "condensation_floor=19.5".into()]).unwrap();
+        assert_eq!(w.policy.map(|p| p.max), Some(DeciCelsius(240)));
+        assert_eq!(w.floor, Some(Floor::At(DeciCelsius(195))));
+        assert!(w.appearance.is_some());
+        let err = wanted(&["setpoint_baseline=21".into()]).unwrap_err();
+        assert!(format!("{err:#}").contains("not a register the coordinator keeps"), "{err:#}");
+        assert!(wanted(&["accent=teal".into()]).is_err());
+    }
 }

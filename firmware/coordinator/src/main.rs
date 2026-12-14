@@ -4,8 +4,11 @@
 //! The polling logic lives in `heatbus-node` (`poll::RoomUnitPoller`, the
 //! same code `heatbus-modbus-cli poll` runs on a PC), the framing in
 //! `heatbus-protocol`. This is the I/O shell around them: an RS-485 line on
-//! PIO, and a log of what the poller sees. No control loop, outputs, slave
-//! side or uplink yet.
+//! PIO, and a log of what the poller sees. It keeps the zone's configuration
+//! and the condensation floor on the unit (`heatbus_node::poll::writes`):
+//! the spec's defaults until the coordinator stores a configuration of its
+//! own. No clock yet (§8.1: the DS3231 and SNTP come later), so the unit
+//! shows none. No control loop, outputs, slave side or uplink yet.
 //!
 //! Bench wiring (Pico 2 + Waveshare 4777), the same pins as the room unit's.
 //! These are bench defaults; the coordinator's board will decide the real
@@ -35,8 +38,11 @@ use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::watchdog::Watchdog;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::poll::changes::FullReadLog;
-use heatbus_node::poll::{Event, RoomUnitPoller};
+use heatbus_node::poll::writes::Wanted;
+use heatbus_node::poll::{Event, Request, RoomUnitPoller};
+use heatbus_node::room_unit::Persistent;
 use heatbus_protocol::rtu::MAX_ADU;
+use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::DEFAULT_UNIT_ID;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -67,6 +73,15 @@ const BAUD: u32 = 9600;
 const RX_GPIO: usize = 9;
 /// The room unit's unit id (§5.2: on a point-to-point link it hardly matters).
 const UNIT: u8 = DEFAULT_UNIT_ID;
+/// The zone's configuration, kept on its room unit (§9.1: configured
+/// centrally, enforced at the edge): the spec's defaults until the
+/// coordinator stores one of its own. The condensation floor is added each
+/// cycle, from the room's readings.
+const ZONE: Wanted =
+    Wanted { policy: Some(Persistent::DEFAULT.policy), appearance: Some(Persistent::DEFAULT.appearance), floor: None };
+/// The zone's condensation guard: on, 5.0 K above the dew point (§10.5;
+/// the switch and the default margin are proposals).
+const CONDENSATION_MARGIN: Option<DeciCelsius> = Some(DeciCelsius(50));
 /// Log the link counters this often.
 const STATS: Duration = Duration::from_secs(60);
 /// Reset if a port task has not come round its loop for this long. Its
@@ -127,10 +142,12 @@ const fn low_ms(t: Instant) -> u32 {
     t.as_millis() as u32
 }
 
-/// One room-unit port: poll it, keep its mirror, and log what happens.
+/// One room-unit port: poll it, keep its mirror and the zone's
+/// configuration on it, and log what happens.
 #[embassy_executor::task]
 async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
     let mut poller = RoomUnitPoller::new(UNIT);
+    poller.want(ZONE).expect("the spec's default policy is valid");
     let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
@@ -140,29 +157,40 @@ async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
         if now >= next_stats {
             next_stats += STATS;
             info!("{} framing_errors: {=u32}", poller.counters(), port.framing_errors());
+            let pending = poller.pending(now.as_millis());
+            if !pending.is_empty() {
+                info!("pending: {}", Display2Format(&pending));
+            }
         }
         let due = poller.due_ms();
         if due > now.as_millis() {
             Timer::at(Instant::from_millis(due).min(next_stats)).await;
             continue;
         }
-        let Some((read, n)) = poller.request(now.as_millis(), &mut req) else { continue };
+        let Some((request, n)) = poller.request(now.as_millis(), &mut req) else { continue };
         let outcome = port.transact(&req[..n]).await;
         let event = poller.reply(Instant::now().as_millis(), outcome);
+        poller.want_floor(Some(poller.condensation_floor(CONDENSATION_MARGIN)));
 
         match poller.last_problem() {
+            None if matches!(request, Request::Write(_)) => {
+                led.toggle();
+                info!("{}", Display2Format(&request));
+            }
             None => {
                 led.toggle();
-                debug!("{=str} ok", read.name());
+                debug!("{=str} ok", request.name());
             }
-            Some(problem) => warn!("{=str}: {}", read.name(), problem),
+            Some(problem) => warn!("{=str}: {}", request.name(), problem),
         }
         match event {
-            Some(e @ (Event::Removed | Event::Incompatible { .. })) => warn!("{}", e),
+            Some(e @ (Event::Removed | Event::Incompatible { .. } | Event::Refused { .. } | Event::NotHeld(_))) => {
+                warn!("{}", e);
+            }
             Some(e) => info!("{}", e),
             None => {}
         }
-        for c in full_reads.update(&poller, read) {
+        for c in full_reads.update(&poller, request) {
             match c.old {
                 None => info!("  {=str} {}", c.reg.name, Display2Format(&c.reg.display(c.new))),
                 Some(old) => info!(
