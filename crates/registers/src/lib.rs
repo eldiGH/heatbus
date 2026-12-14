@@ -321,6 +321,18 @@ impl Reg {
         }
     }
 
+    /// Whether the register takes the raw bit pattern `bits`: inside its
+    /// write range or its "not available" sentinel, and one of its enum's
+    /// values. What a write must pass, and a stored value read back.
+    pub fn accepts(&self, bits: u32) -> bool {
+        let in_range = self.in_range(self.ty.value(bits)) || self.na == Some(bits);
+        let named = match self.kind {
+            Kind::Enum(def) => u16::try_from(bits).is_ok_and(|v| def.name_of(v).is_some()),
+            _ => true,
+        };
+        in_range && named
+    }
+
     /// Displayable physical value of a raw bit pattern: `21.37 °C`, `heat`, `n/a`.
     pub const fn display(&self, bits: u32) -> RegValue<'_> {
         RegValue { reg: self, bits }
@@ -548,6 +560,17 @@ mod tests {
         assert_eq!(room_unit::SETPOINT_BASELINE.display(215).to_string(), "21.5 °C");
         assert_eq!(room_unit::MODE.display(1).to_string(), "heat");
         assert_eq!(room_unit::PRESSURE.display(98_300).to_string(), "98300 Pa");
+    }
+
+    #[test]
+    fn a_register_accepts_its_range_its_sentinel_and_its_enums_values() {
+        let baseline = room_unit::SETPOINT_BASELINE;
+        assert!(baseline.accepts(215) && !baseline.accepts(400) && !baseline.accepts(u32::from(0x8000u16)));
+        assert!(!baseline.accepts(u32::from((-10i16).cast_unsigned())), "below 5.0 °C, as a signed value");
+        let floor = room_unit::CONDENSATION_FLOOR;
+        assert!(floor.accepts(u32::from(0x8000u16)), "its sentinel");
+        let accent = room_unit::ACCENT;
+        assert!(accent.accepts(1) && !accent.accepts(99));
     }
 
     #[test]

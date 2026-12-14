@@ -7,6 +7,7 @@
 //! | Module | What |
 //! |---|---|
 //! | [`journal`]: records in two sectors; the newest whole one counts | power cuts, wear |
+//! | [`entries`]: what a record holds, tagged values in a format | firmware updates, rollbacks |
 //! | [`debounce`]: when to save, a while after the last change | wear |
 //! | [`crc32`]: the records' checksum | |
 //!
@@ -17,4 +18,5 @@
 
 pub mod crc32;
 pub mod debounce;
+pub mod entries;
 pub mod journal;

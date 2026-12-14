@@ -14,10 +14,15 @@
 //!   what the coordinator keeps on the unit ([`poll::writes`]: its zone's
 //!   policy, the glass's appearance, the condensation floor, the clock),
 //!   and the setpoint commands it passes on ([`poll::commands`]).
+//! - [`config`]: the coordinator's configuration, for the house and each
+//!   zone, and [`stored`]: what the tags of a stored record mean on both
+//!   boards (§12.8), with the room unit's in [`room_unit::nvm`].
 #![cfg_attr(not(test), no_std)]
 
+pub mod config;
 pub mod poll;
 pub mod room_unit;
+pub mod stored;
 
 /// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
 /// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.

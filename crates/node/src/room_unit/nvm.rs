@@ -1,15 +1,11 @@
-//! What the room unit keeps in NVM, as the bytes it stores: [`Persistent`]
-//! as the words of its registers (§5.6, those marked NVM), each as it
-//! reads on the wire.
+//! What the room unit keeps in NVM, as the entries it stores (§12.8):
+//! [`Persistent`] as the registers marked NVM in §5.6, each under its own
+//! address ([`stored::OWN`]), its value as on the wire.
 //!
-//! The payload is [`FORMAT`], then the words of [`REGISTERS`] in that
-//! order, each big-endian. The list only grows at its end: a record from an
-//! older firmware is shorter, and the registers it lacks take the spec's
-//! defaults. Any other change to the list changes [`FORMAT`], and a record
-//! of another format is not read at all.
-//!
-//! A stored word is checked as a write is: one out of its register's range,
-//! or no value of its enum, takes the default instead.
+//! A record without one of them, an older firmware's, or with a value no
+//! write would take gives that register the spec's default. Entries this
+//! firmware does not know are left to the platform's save, which carries
+//! them over (`heatbus_store::entries::Writer::carry`).
 //! [`super::RoomUnit::new`] then checks the policy as a whole and clamps
 //! the baseline to it.
 //!
@@ -19,14 +15,12 @@ use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 use heatbus_registers::{Reg, room_unit as ru};
+use heatbus_store::entries::{EntryError, Writer, read};
 
-use super::{Appearance, Calibration, Persistent, valid};
+use super::{Appearance, Calibration, Persistent};
+use crate::stored::{self, OWN};
 
-/// The layout of the payload; changes when [`REGISTERS`] changes other than
-/// by growing at its end.
-pub const FORMAT: u16 = 1;
-
-/// The registers stored, in their order in the payload. Append only.
+/// The registers stored, in the order of [`Persistent`]'s words.
 pub const REGISTERS: [&Reg; 14] = [
     &ru::SETPOINT_MIN,
     &ru::SETPOINT_MAX,
@@ -44,8 +38,9 @@ pub const REGISTERS: [&Reg; 14] = [
     &ru::ACCENT,
 ];
 
-/// The payload's length in bytes: the format and a word a register.
-pub const BYTES: usize = 2 * (1 + REGISTERS.len());
+/// The payload's length in bytes: the format byte, and an entry (tag,
+/// length, one word) a register.
+pub const BYTES: usize = 1 + REGISTERS.len() * (4 + 2);
 
 const _: () = {
     let mut i = 0;
@@ -77,30 +72,9 @@ impl Persistent {
         ]
     }
 
-    /// The payload to store.
-    pub fn to_bytes(&self) -> [u8; BYTES] {
-        let mut bytes = [0; BYTES];
-        let words = core::iter::once(FORMAT).chain(self.words());
-        for (pair, word) in bytes.chunks_exact_mut(2).zip(words) {
-            pair.copy_from_slice(&word.to_be_bytes());
-        }
-        bytes
-    }
-
-    /// What a stored payload holds: [`Persistent::DEFAULT`] where it holds
-    /// nothing valid.
-    pub fn from_bytes(bytes: &[u8]) -> Persistent {
-        let mut words = bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
-        if words.next() != Some(FORMAT) {
-            return Persistent::DEFAULT;
-        }
-        let mut stored = Persistent::DEFAULT.words();
-        for ((slot, word), reg) in stored.iter_mut().zip(words).zip(REGISTERS) {
-            if valid(reg, u32::from(word)) {
-                *slot = word;
-            }
-        }
-        let [min, max, duration, permanent, baseline, temp, rh, co2, pressure, lang, show, time, date, accent] = stored;
+    /// The settings of [`REGISTERS`]' words, which a write would take.
+    fn from_words(words: [u16; REGISTERS.len()]) -> Persistent {
+        let [min, max, duration, permanent, baseline, temp, rh, co2, pressure, lang, show, time, date, accent] = words;
         let d = Persistent::DEFAULT.appearance;
         Persistent {
             policy: Policy {
@@ -125,12 +99,30 @@ impl Persistent {
             },
         }
     }
+
+    /// Write the settings as entries.
+    pub fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        REGISTERS.iter().zip(self.words()).try_for_each(|(reg, word)| stored::put_register(w, OWN, reg, word.into()))
+    }
+
+    /// The settings a stored payload holds: [`Persistent::DEFAULT`] where it
+    /// holds none of them.
+    pub fn from_payload(payload: &[u8]) -> Persistent {
+        let Some(entries) = read(payload).entries() else { return Persistent::DEFAULT };
+        let mut words = Persistent::DEFAULT.words();
+        for (word, reg) in words.iter_mut().zip(REGISTERS) {
+            if let Some(bits) = stored::register(entries, OWN, reg).and_then(|b| u16::try_from(b).ok()) {
+                *word = bits;
+            }
+        }
+        Persistent::from_words(words)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heatbus_registers::Reg;
+    use heatbus_store::entries::FORMAT;
 
     /// Everything but the defaults.
     fn changed() -> Persistent {
@@ -153,6 +145,12 @@ mod tests {
         }
     }
 
+    fn payload(p: &Persistent, buf: &mut [u8]) -> usize {
+        let mut w = Writer::new(buf).unwrap();
+        p.encode(&mut w).unwrap();
+        w.finish().len()
+    }
+
     #[test]
     fn every_nvm_register_is_stored_once() {
         let nvm: Vec<&Reg> = ru::REGISTERS.iter().filter(|r| r.nvm).collect();
@@ -165,39 +163,59 @@ mod tests {
     #[test]
     fn what_is_stored_is_read_back() {
         assert_ne!(changed(), Persistent::DEFAULT);
+        let mut buf = [0; BYTES];
         for p in [Persistent::DEFAULT, changed()] {
-            assert_eq!(Persistent::from_bytes(&p.to_bytes()), p);
+            assert_eq!(payload(&p, &mut buf), BYTES);
+            assert_eq!(Persistent::from_payload(&buf), p);
         }
     }
 
     #[test]
-    fn a_shorter_record_leaves_the_rest_at_their_defaults() {
-        let bytes = changed().to_bytes();
-        // An older firmware's record, without the appearance.
-        let p = Persistent::from_bytes(&bytes[..BYTES - 2 * 5]);
-        assert_eq!((p.policy, p.baseline, p.cal), (changed().policy, changed().baseline, changed().cal));
-        assert_eq!(p.appearance, Persistent::DEFAULT.appearance);
+    fn a_register_missing_or_with_a_value_no_write_would_take_has_its_default() {
+        // An older firmware's record: the policy and the baseline only, and
+        // a baseline of 40.0 °C.
+        let mut buf = [0; BYTES];
+        let mut w = Writer::new(&mut buf).unwrap();
+        for reg in &REGISTERS[..4] {
+            let word = changed().words()[REGISTERS.iter().position(|r| r.addr == reg.addr).unwrap()];
+            stored::put_register(&mut w, OWN, reg, word.into()).unwrap();
+        }
+        w.put(ru::SETPOINT_BASELINE.addr, &400u16.to_be_bytes()).unwrap();
+        let len = w.finish().len();
+        let p = Persistent::from_payload(&buf[..len]);
+        assert_eq!(p.policy, changed().policy);
+        assert_eq!(
+            (p.baseline, p.cal, p.appearance),
+            (Persistent::DEFAULT.baseline, Persistent::DEFAULT.cal, Persistent::DEFAULT.appearance)
+        );
     }
 
     #[test]
-    fn a_word_no_write_could_set_takes_its_default() {
-        let mut bytes = changed().to_bytes();
-        let at = |reg: &Reg| 2 + 2 * REGISTERS.iter().position(|r| r.addr == reg.addr).unwrap();
-        let accent = at(&ru::ACCENT);
-        bytes[accent..accent + 2].copy_from_slice(&999u16.to_be_bytes());
-        let baseline = at(&ru::SETPOINT_BASELINE);
-        bytes[baseline..baseline + 2].copy_from_slice(&400i16.to_be_bytes());
-        let p = Persistent::from_bytes(&bytes);
-        assert_eq!(p.appearance.accent, Persistent::DEFAULT.appearance.accent);
-        assert_eq!(p.baseline, Persistent::DEFAULT.baseline);
-        assert_eq!(p.appearance.language, Language::English, "the rest stands");
+    fn a_newer_firmwares_settings_are_kept_across_a_save() {
+        // A newer firmware stored a register this one does not know.
+        let mut newer = [0; 2 * BYTES];
+        let mut w = Writer::new(&mut newer).unwrap();
+        changed().encode(&mut w).unwrap();
+        w.put(0x0050, &[0, 7]).unwrap();
+        let newer = w.finish().to_vec();
+        assert_eq!(Persistent::from_payload(&newer), changed());
+        // This one saves a change, and carries the rest.
+        let mut buf = [0; 2 * BYTES];
+        let mut w = Writer::new(&mut buf).unwrap();
+        Persistent { baseline: DeciCelsius(190), ..changed() }.encode(&mut w).unwrap();
+        assert_eq!(w.carry(&newer), 0);
+        let saved = w.finish();
+        let e = read(saved).entries().unwrap();
+        assert_eq!(e.get(0x0050), Some(&[0, 7][..]));
+        assert_eq!(Persistent::from_payload(saved).baseline, DeciCelsius(190));
     }
 
     #[test]
-    fn a_record_of_another_format_or_none_is_the_default() {
-        let mut bytes = changed().to_bytes();
-        bytes[..2].copy_from_slice(&(FORMAT + 1).to_be_bytes());
-        assert_eq!(Persistent::from_bytes(&bytes), Persistent::DEFAULT);
-        assert_eq!(Persistent::from_bytes(&[]), Persistent::DEFAULT);
+    fn a_newer_format_or_no_entries_is_the_default() {
+        let mut buf = [0; BYTES];
+        payload(&changed(), &mut buf);
+        buf[0] = FORMAT + 1;
+        assert_eq!(Persistent::from_payload(&buf), Persistent::DEFAULT);
+        assert_eq!(Persistent::from_payload(&[]), Persistent::DEFAULT);
     }
 }

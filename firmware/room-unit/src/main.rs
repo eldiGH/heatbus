@@ -5,8 +5,8 @@
 //! in `heatbus-protocol`; this is the I/O shell around them. No sensors yet:
 //! measurements read "not available" except the MCU temperature.
 //!
-//! The settings marked NVM in §5.6 survive a power cut in the flash's last
-//! two sectors (`heatbus_rp::store`, `heatbus_node::room_unit::nvm`). A
+//! The settings marked NVM in §5.6 survive a power cut in region 0 of the
+//! NVM area (`heatbus_rp::store`, `heatbus_node::room_unit::nvm`, §12.8). A
 //! change is saved [`SAVE_AFTER`] after the last one, once the bus has been
 //! quiet for [`QUIET`]: between the coordinator's cycles, so that the stall
 //! of an erase falls where no request is due.
@@ -36,11 +36,10 @@ mod rs485;
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either3, select3};
-use embassy_rp::Peri;
 use embassy_rp::adc::{self, Adc, Channel};
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::peripherals::{FLASH, UART1};
+use embassy_rp::peripherals::UART1;
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -53,7 +52,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
-use heatbus_rp::store::Store;
+use heatbus_rp::store::{Region, Store};
 use heatbus_store::debounce::Debounce;
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
@@ -101,9 +100,13 @@ const WATCHDOG: Duration = Duration::from_secs(3);
 const KNOB_STEP: i16 = 5;
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// A record's slot in flash: the settings and the journal's 10 bytes fit,
-/// and 64 slots fill a sector, so a sector is erased once in 64 saves.
-const SLOT: usize = 64;
+/// A record's slot in the settings' region: 256 bytes hold the settings
+/// almost three times over, and 16 slots fill a sector, so a sector is
+/// erased once in 16 saves. Fixed for good, as the region is (§12.8).
+const SLOT: usize = 256;
+/// The settings' region of the NVM area.
+const SETTINGS: Region<SLOT> = Region::new(0);
+const _: () = assert!(nvm::BYTES <= Region::<SLOT>::MAX_PAYLOAD, "the settings fit a slot");
 /// The settings are saved this long after the last change, so that a run
 /// of changes (the knob pressed again, a coordinator writing several
 /// groups) costs one record.
@@ -113,9 +116,8 @@ const SAVE_AFTER: Duration = Duration::from_secs(2);
 /// after a cycle's last reply.
 const QUIET: Duration = Duration::from_millis(200);
 
-/// The settings' store in flash.
-type Settings = Store<'static, FLASH_SIZE, SLOT>;
-const _: () = assert!(nvm::BYTES <= Settings::MAX_PAYLOAD, "the settings fit a slot");
+/// The flash's NVM area.
+type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
 
 /// A press of the bench knob, for the main loop.
 static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -158,7 +160,8 @@ async fn main_task(spawner: Spawner) {
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
 
-    let (mut settings, stored) = load(p.FLASH);
+    let mut nvm = Nvm::new(p.FLASH);
+    let (mut settings, stored) = load(&mut nvm);
     let mut unit = RoomUnit::new(CONFIG, stored);
     let mut save = Debounce::new(SAVE_AFTER.as_millis());
     let mut rx = Receiver::new(Direction::Request);
@@ -217,7 +220,7 @@ async fn main_task(spawner: Spawner) {
                     after_reply(&mut unit).await;
                 }
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
-                    persist(&mut settings, &mut unit);
+                    persist(&mut nvm, &mut settings, &mut unit);
                 }
                 if now >= next_tick {
                     next_tick += TICK;
@@ -277,9 +280,9 @@ fn handle(frame: Result<Adu<'_>, FrameError>, unit: &mut RoomUnit, out: &mut [u8
 
 /// The settings' store, and the settings it holds: the spec's defaults
 /// where it holds none.
-fn load(flash: Peri<'static, FLASH>) -> (Settings, Persistent) {
-    let (settings, found) = Settings::open(flash);
-    let stored = found.payload.map_or(Persistent::DEFAULT, |payload| Persistent::from_bytes(payload.as_slice()));
+fn load(nvm: &mut Nvm) -> (Store<SLOT>, Persistent) {
+    let (settings, found) = nvm.open(SETTINGS);
+    let stored = found.payload.map_or(Persistent::DEFAULT, |payload| Persistent::from_payload(payload.as_slice()));
     if found.payload.is_some() {
         info!("settings: record {=u32} ({=u32} slots torn)", found.seq, found.torn);
     } else {
@@ -290,14 +293,17 @@ fn load(flash: Peri<'static, FLASH>) -> (Settings, Persistent) {
 
 /// Save the settings as they are now. A save that fails raises
 /// `nvm_fault` until one succeeds.
-fn persist(settings: &mut Settings, unit: &mut RoomUnit) {
+fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
     let started = Instant::now();
-    let result = settings.save(&unit.persistent().to_bytes());
+    let result = nvm.save(settings, |w| unit.persistent().encode(w));
     let took = started.elapsed().as_micros();
     match result {
         Ok(saved) => {
             let erased = if saved.erased { ", a sector erased first" } else { "" };
             info!("settings saved: record {=u32}{=str}, {=u64} us", saved.seq, erased, took);
+            if saved.dropped > 0 {
+                warn!("{=u32} entries of a newer firmware did not fit, and were dropped", saved.dropped);
+            }
         }
         Err(e) => warn!("settings not saved: {}", e),
     }

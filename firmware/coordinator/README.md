@@ -13,9 +13,10 @@ What the firmware does now:
 - polls one room unit at unit id 1, on PIO0, at 9600 8N1;
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
+- keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
 - a watchdog, fed only while the port task runs.
 
-What it does not do yet: no control loop, no outputs, no slave side, no uplink, no NVM.
+What it does not do yet: no control loop, no outputs, no slave side, no uplink, and nothing that changes its configuration.
 
 ## What you need
 
@@ -239,7 +240,7 @@ Afterwards (2026-12-14) both boards were flashed with the current build (below).
 
 ## The write path, 2026-12-14
 
-The coordinator keeps the zone's configuration on the room unit (`heatbus_node::poll::writes`). This covers the setpoint limits and hold rules, the glass's appearance, and the condensation floor, computed from the room's temperature and humidity (guard on, 5.0 K). After each cycle's reads it writes whatever differs, then reads the full block once more in the same cycle. Until the coordinator stores a configuration of its own, it keeps the spec's defaults. It has no clock yet, so it writes none.
+The coordinator keeps the zone's configuration on the room unit (`heatbus_node::poll::writes`). This covers the setpoint limits and hold rules, the glass's appearance, and the condensation floor, computed from the room's temperature and humidity (guard on, 5.0 K). After each cycle's reads it writes whatever differs, then reads the full block once more in the same cycle. Since the evening of 2026-12-14 the configuration comes from its flash (see Configuration in flash). It has no clock yet, so it writes none.
 
 On the bench, with both boards on the build of the day:
 - **The default build:** the room unit already held the defaults, and its bench Pico has no sensors, so it has no floor. Nothing was written in 60 s.
@@ -247,7 +248,18 @@ On the bench, with both boards on the build of the day:
 - **The default build again:** one write back to Polish and amber, read back in the same cycle. Then 61 polls in 60 s: none failed, one write, nothing pending.
 - **The clock, as one 32-bit register in seconds:** a temporary build whose clock started at a fixed time wrote `local_time` 0.35 s after start, in the first cycle (`fn 0x10 0x0041+2 ok`), and nothing more in 40 s. The full read at 30 s found the unit's clock within 2 s. The default build then polled 61 times in 60 s, none failed, nothing written.
 
-The room unit of step 1 has no NVM, so it forgets what was written when it restarts. The coordinator writes it again once a full read shows the difference.
+The room unit of step 1 had no NVM then, so it forgot what was written when it restarted, and the coordinator wrote it again once a full read showed the difference. It keeps its settings in flash since (`firmware/room-unit/README.md`).
+
+## Configuration in flash, 2026-12-14
+
+The coordinator reads its configuration from the NVM area, the flash's last 256 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 0 (the glass's appearance), zone 0's from region 1 (its policy and condensation guard). A region that holds none gets the defaults stored at once, so that a later firmware with other defaults does not change a running house. Nothing changes the configuration yet. The log at start:
+
+```text
+INFO  house: none stored; the defaults stored as record 1: House { appearance: Appearance { language: Polish, ... } }
+INFO  zone 0: record 1 (0 slots torn): Zone { policy: Policy { min: DeciCelsius(50), ... }, condensation_margin: Some(DeciCelsius(50)) }
+```
+
+On the bench: at its first start the coordinator stored both defaults as record 1, and after a restart it read them back. A temporary build that kept blue on the unit, without storing it, made the room unit save blue. The unit came back blue from a restart, and the coordinator wrote nothing.
 
 ## When it does not work
 

@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-store"
-description = "heatbus settings in NOR flash across power cuts: a record log over two sectors, sans-I/O. no_std."
+description = "heatbus settings in NOR flash across power cuts and firmware updates: a record journal over two sectors, holding tagged entries. no_std, sans-I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -86,6 +86,8 @@ pub struct Recovered<const SLOT: usize> {
     /// Slots written that hold no good record: a save cut short, which a
     /// power cut leaves, or damage.
     pub torn: u32,
+    /// Where the newest record's slot starts, from the region's start.
+    pub offset: Option<u32>,
 }
 
 /// Why the journal could not do what was asked.
@@ -128,9 +130,9 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
         if region.len() != Self::REGION {
             return Err(StoreError::Region);
         }
-        // The newest record (its sequence number, sector and payload), and
-        // the last slot written in each sector.
-        let mut newest: Option<(u32, usize, &[u8])> = None;
+        // The newest record (its sequence number, sector, slot and payload),
+        // and the last slot written in each sector.
+        let mut newest: Option<(u32, usize, usize, &[u8])> = None;
         let mut last_used = [None; 2];
         let mut torn = 0;
         for (sector, bytes) in region.chunks_exact(SECTOR).enumerate() {
@@ -141,7 +143,7 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
                 last_used[sector] = Some(slot);
                 match record(bytes) {
                     Some((seq, payload)) if newest.is_none_or(|(n, ..)| seq > n) => {
-                        newest = Some((seq, sector, payload));
+                        newest = Some((seq, sector, slot, payload));
                     }
                     Some(_) => {}
                     None => torn += 1,
@@ -149,18 +151,19 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
             }
         }
         let journal = match newest {
-            Some((seq, active, _)) => Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq },
+            Some((seq, active, ..)) => Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq },
             // Nothing holds: the first record goes into the first sector,
             // erased first unless it is.
             None if last_used[0].is_none() => Journal { active: 0, next: 0, seq: 0 },
             None => Journal { active: 1, next: Self::SLOTS, seq: 0 },
         };
-        let payload = newest.map(|(_, _, payload)| {
+        let payload = newest.map(|(.., payload)| {
             let mut bytes = [ERASED; SLOT];
             bytes[..payload.len()].copy_from_slice(payload);
             Payload { bytes, len: payload.len() }
         });
-        Ok((journal, Recovered { payload, seq: journal.seq, torn }))
+        let offset = newest.map(|(_, sector, slot, _)| offset(sector * SECTOR + slot * SLOT));
+        Ok((journal, Recovered { payload, seq: journal.seq, torn, offset }))
     }
 
     /// Append `payload`: what to erase and program. The journal moves on at
@@ -204,8 +207,8 @@ fn offset(at: usize) -> u32 {
 }
 
 /// The record in `slot`, its sequence number and payload, if its checksum
-/// holds.
-fn record(slot: &[u8]) -> Option<(u32, &[u8])> {
+/// holds: what a platform reads back of a slot it has written.
+pub fn record(slot: &[u8]) -> Option<(u32, &[u8])> {
     let seq = u32::from_le_bytes(slot.get(..4)?.try_into().ok()?);
     let len = usize::from(u16::from_le_bytes(slot.get(4..6)?.try_into().ok()?));
     let body = slot.get(..6 + len)?;
@@ -290,7 +293,7 @@ mod tests {
     fn a_blank_region_has_nothing_and_its_first_record_needs_no_erase() {
         let mut flash = Flash::new();
         let (mut j, r) = flash.recover();
-        assert_eq!(r, Recovered { payload: None, seq: 0, torn: 0 });
+        assert_eq!(r, Recovered { payload: None, seq: 0, torn: 0, offset: None });
         let a = j.append(b"hello").unwrap();
         assert_eq!((a.erase, a.offset), (None, 0));
         assert!(flash.apply(&a));
@@ -307,6 +310,8 @@ mod tests {
             let (again, r) = flash.recover();
             assert_eq!(newest(&r), Some(payload(n)), "save {n}");
             assert_eq!((r.seq, r.torn), (n, 0));
+            let at = r.offset.unwrap() as usize;
+            assert_eq!(record(&flash.bytes[at..at + SLOT]).map(|(_, p)| p.to_vec()), Some(payload(n)), "where it is");
             assert_eq!(again, j, "a restart carries on where it was");
         }
         // The first sector filled without one; each fill after it, one.

@@ -53,7 +53,7 @@ use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{
     Accent, ClockShow, Command, DateFormat, DeviceType, ErrorCode, Language, Mode, TimeFormat,
 };
-use heatbus_registers::{Kind, PROTOCOL_VERSION, Reg, na, room_unit as ru};
+use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
 
 pub mod gesture;
 pub mod interaction;
@@ -628,18 +628,6 @@ impl RoomUnit {
     }
 }
 
-/// Whether `bits` is a value `reg` takes: in its range or its "not
-/// available" sentinel, and one of its enum's values. What a write must
-/// pass, and a word read back from NVM.
-fn valid(reg: &Reg, bits: u32) -> bool {
-    let in_range = reg.in_range(reg.ty.value(bits)) || reg.na == Some(bits);
-    let named = match reg.kind {
-        Kind::Enum(def) => u16::try_from(bits).is_ok_and(|v| def.name_of(v).is_some()),
-        _ => true,
-    };
-    in_range && named
-}
-
 /// The values of one write request, by register, before they are applied.
 #[derive(Default)]
 #[expect(
@@ -699,7 +687,7 @@ impl RoomUnit {
                 _ => return Err(Exception::IllegalDataAddress),
             };
             offset = offset.saturating_add(reg.words());
-            if !valid(reg, bits) {
+            if !reg.accepts(bits) {
                 return Err(Exception::IllegalDataValue);
             }
             match addr {

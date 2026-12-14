@@ -248,6 +248,7 @@ dependencies = [
  "heatbus-control",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-store",
 ]
 
 [[package]]

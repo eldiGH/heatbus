@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-node"
-description = "heatbus device models shared by firmware and simulators: the room unit's register bank, the coordinator's room-unit poller. no_std, no I/O."
+description = "heatbus device models shared by firmware and simulators: the room unit's register bank, the coordinator's room-unit poller and configuration, and what each stores. no_std, no I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-defmt = ["dep:defmt", "heatbus-registers/defmt", "heatbus-protocol/defmt", "heatbus-control/defmt"]
+defmt = ["dep:defmt", "heatbus-registers/defmt", "heatbus-protocol/defmt", "heatbus-control/defmt", "heatbus-store/defmt"]
 
 [dependencies]
 heatbus-registers.workspace = true
 heatbus-protocol.workspace = true
 heatbus-control.workspace = true
+heatbus-store.workspace = true
 defmt = { workspace = true, optional = true }
 
 [lints]

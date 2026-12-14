@@ -1,9 +1,9 @@
 /* RP2350 memory map for the bench board, a Pico 2 (4 MiB of QSPI flash).
  * The final room unit board chooses its own flash part; adjust FLASH then,
- * and FLASH_SIZE in src/main.rs. The flash's last 8 KiB are the settings'
- * store (heatbus_rp::store), never the image. */
+ * and FLASH_SIZE in src/main.rs. The flash's last 256 KiB are the NVM area
+ * (heatbus_rp::store::AREA, §12.8), never the image. */
 MEMORY {
-    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K - 8K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K - 256K
     /* SRAM0-7, striped. */
     RAM : ORIGIN = 0x20000000, LENGTH = 512K
     /* SRAM8-9, directly mapped. */

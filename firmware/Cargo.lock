@@ -777,6 +777,7 @@ dependencies = [
  "heatbus-protocol",
  "heatbus-registers",
  "heatbus-rp",
+ "heatbus-store",
  "panic-probe",
  "pio",
 ]
@@ -814,6 +815,7 @@ dependencies = [
  "heatbus-control",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-store",
 ]
 
 [[package]]

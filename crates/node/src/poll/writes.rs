@@ -326,6 +326,25 @@ impl Wanted {
         Ok(())
     }
 
+    /// The value wanted in the room-unit register at `addr`, as the wire
+    /// has it, where a group is kept: the inverse of [`Wanted::set`].
+    pub fn word(&self, addr: u16) -> Option<u16> {
+        let Wanted { policy, appearance, floor } = *self;
+        Some(match addr {
+            a if a == ru::SETPOINT_MIN.addr => policy?.min.0.cast_unsigned(),
+            a if a == ru::SETPOINT_MAX.addr => policy?.max.0.cast_unsigned(),
+            a if a == ru::OVERRIDE_DURATION.addr => policy?.override_duration_s,
+            a if a == ru::OVERRIDE_PERMANENT.addr => u16::from(policy?.override_permanent),
+            a if a == ru::LANGUAGE.addr => appearance?.language.raw(),
+            a if a == ru::CLOCK_SHOW.addr => appearance?.clock_show.raw(),
+            a if a == ru::TIME_FORMAT.addr => appearance?.time_format.raw(),
+            a if a == ru::DATE_FORMAT.addr => appearance?.date_format.raw(),
+            a if a == ru::ACCENT.addr => appearance?.accent.raw(),
+            a if a == ru::CONDENSATION_FLOOR.addr => floor?.raw(),
+            _ => return None,
+        })
+    }
+
     fn policy_mut(&mut self) -> &mut Policy {
         self.policy.get_or_insert(Policy::DEFAULT)
     }
@@ -462,24 +481,11 @@ impl Writes {
 
     /// The value the coordinator wants in register `addr`, if it keeps it.
     fn word(&self, addr: u16, wall: Option<Wall>) -> Option<u16> {
-        let Wanted { policy, appearance, floor } = self.wanted;
-        Some(match addr {
-            a if a == ru::SETPOINT_MIN.addr => policy?.min.0.cast_unsigned(),
-            a if a == ru::SETPOINT_MAX.addr => policy?.max.0.cast_unsigned(),
-            a if a == ru::OVERRIDE_DURATION.addr => policy?.override_duration_s,
-            a if a == ru::OVERRIDE_PERMANENT.addr => u16::from(policy?.override_permanent),
-            a if a == ru::LANGUAGE.addr => appearance?.language.raw(),
-            a if a == ru::CLOCK_SHOW.addr => appearance?.clock_show.raw(),
-            a if a == ru::TIME_FORMAT.addr => appearance?.time_format.raw(),
-            a if a == ru::DATE_FORMAT.addr => appearance?.date_format.raw(),
-            a if a == ru::ACCENT.addr => appearance?.accent.raw(),
-            a if a == ru::CONDENSATION_FLOOR.addr => floor?.raw(),
-            a if ru::LOCAL_TIME.contains(a) => {
-                let [high, low] = heatbus_registers::words_of(wall?.seconds());
-                if a == ru::LOCAL_TIME.addr { high } else { low }
-            }
-            _ => return None,
-        })
+        if ru::LOCAL_TIME.contains(addr) {
+            let [high, low] = heatbus_registers::words_of(wall?.seconds());
+            return Some(if addr == ru::LOCAL_TIME.addr { high } else { low });
+        }
+        self.wanted.word(addr)
     }
 
     /// The words `write` would write, if every one is wanted.
