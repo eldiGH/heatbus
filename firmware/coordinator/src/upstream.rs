@@ -16,8 +16,10 @@ use heatbus_protocol::rtu::{Adu, Direction, FrameError, Receiver, timing};
 use crate::low_ms;
 use crate::rs485::Rs485;
 
-/// The line of the upstream port: PIO1, state machine 0 sends, 1 receives.
-pub type Line = Rs485<'static, PIO1, 0, 1>;
+/// The line of the upstream port: PIO1, state machine 2 sends, 3 receives;
+/// not 0 and 1, which the room-unit port's line takes on PIO0 (`rs485`:
+/// embassy-rp shares its FIFO wakers between PIOs).
+pub type Line = Rs485<'static, PIO1, 2, 3>;
 
 /// Silence after which a partial request is dropped, or one of unknown
 /// length closed. Requests end by their length; this only resynchronises.

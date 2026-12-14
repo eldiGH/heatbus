@@ -280,17 +280,27 @@ On the bench, with the NVM area blanked first (`probe-rs download --binary-forma
 - A temporary build that kept blue on the unit, without storing it, made the room unit save blue. The unit came back blue from a restart, and the coordinator wrote nothing.
 - The default build set amber back, and the unit's record lost the accent's entry.
 
-## The slave side, to try
+## The slave side
 
-Built 2026-12-14, **not yet run on the bench**: it needs 4777 #3 (see Wiring). The PC is the coordinator's parent: `heatbus-modbus-cli` reads the header first, so it names the coordinator's registers (`docs/registers.md`, Coordinator). Flash today's coordinator; the room unit stays as it is. In `firmware/`, as in step 3, with the coordinator's log open. On the PC, `D=/dev/ttyUSB0` and `cargo run -q -p heatbus-modbus-cli -- -d $D` stands for `cli` below.
+Built 2026-12-14 and run on the bench the same evening: steps 1–6 pass; step 7, the timing, waits for the analyser's clips on GP11–13 (results below the steps). It needs 4777 #3 (see Wiring). The PC is the coordinator's parent: `heatbus-modbus-cli` reads the header first, so it names the coordinator's registers (`docs/registers.md`, Coordinator). Flash today's coordinator; the room unit stays as it is. In `firmware/`, as in step 3, with the coordinator's log open. On the PC, `D=/dev/ttyUSB0` and `cargo run -q -p heatbus-modbus-cli -- -d $D` stands for `cli` below.
 
 1. `cli read`: the coordinator's registers. Expect `device_type coordinator`, `uptime` counting, `config_version 0`, the house's settings at the defaults with `house_set` 0, zone 0 at 5.0–30.0 °C with the guard on at 5.0 K and `zone_set` 0, and `selector_status ready` (0 selects the coordinator itself).
 2. `cli --path 1 read`: the room unit, read from the coordinator's mirror through the window. It must match the coordinator's last full read, `uptime` a little behind the unit's own. `cli read data_age` afterwards: the seconds since that read, 0 to 1 at 1 Hz polling.
-3. `cli write language=english accent=blue`: the coordinator's log shows `house: …` with the new values; in the same cycle it writes `language` to `accent` to the unit (`fn 0x10 0x0043+5 ok` in the room unit's log), and the glass would turn English and blue. `cli read config_version house_set`: 1, and `language | accent`. About 2 s later: `House saved: record 1, … bytes`.
+3. `cli write language=english`, then `cli write accent=blue` (the CLI writes only adjacent registers in one request): the coordinator's log shows `house: …` with the new values after each; in its next cycle it writes `language` to `accent` to the unit (`fn 0x10 0x0043+5 ok` in the room unit's log), and the glass would turn English and blue. `cli read config_version house_set`: 2, and `0x0011` (`language | accent`). About 2 s later: `House saved: record 1, … bytes`.
 4. `cli write zone=0 setpoint_min=16 setpoint_max=24`: one request; the unit's limits follow in the next cycle. `cli write setpoint_min=25`: refused with exception 03 (the limits would cross), and `config_version` does not move.
 5. `cli write cmd=reboot`: the reply comes first, then the coordinator restarts. Its log at start shows `house: record 1` and `zone 0: record …`, and it writes nothing to the unit, which already holds it.
 6. Reset: `cli write language=n/a` and `cli write zone=0 setpoint_min=n/a setpoint_max=n/a`. The values return to the defaults and their bits clear; the unit follows; the saved records lose those entries.
 7. The analyser on the upstream line, as in section 5: the gap before each reply at least t3.5 (4.0 ms at 9600), the driver released after the last stop bit, no echo. `tools/bench/b1_timing.py` measures it from a capture of the coordinator's TX, RX and RSE on GP11–13.
+
+**On the bench (2026-12-14):**
+
+- **The first run got no reply.** GP12 followed the PC's bytes (read through the probe while the PC sent zeros), and PIO1's receiving state machine held the request's 8 bytes in its FIFO, stalled full; the upstream task had run once, 44 ms after start, and never woke. embassy-rp 0.10.0 keeps its FIFO wakers in one static for all its PIOs, by state machine number, so the room-unit port's receiver (PIO0 SM1) took the upstream receiver's (PIO1 SM1) wake-ups. The upstream line now uses SM2 and SM3, and the firmware asserts the two lines' numbers differ (`src/rs485.rs`).
+- **1:** the header, `config_version 0`, every setting at its default, both `*_set` 0, `selector_status ready`.
+- **2:** the room unit's 43 registers through the window, `uptime` from the coordinator's full read at its start; `data_age` 0 s.
+- **3:** the two writes 112 ms apart; the unit got all five appearance registers in one request in the next cycle (`fn 0x10 0x0043+5`); `config_version 2`, `house_set 0x0011`; `House saved: record 1, 13 bytes` 2.0 s after the second write. The unit saved its own copy (31 bytes).
+- **4:** zone 0's limits in one request; the unit took 16.0–24.0 °C in the next cycle (`fn 0x10 0x0007+2`, `policy_version 1`); `setpoint_min=25` got exception 03 and `config_version` stayed 3; `Zone(0) saved: record 1, 13 bytes`.
+- **5:** the CLI got its reply, then the coordinator restarted, read `house: record 1` and `zone 0: record 1` (every zone read within 47 ms), and wrote nothing to the unit.
+- **6:** after the resets, `house_set 0x0010` (only `accent` set) and `zone_set 0`, the values back at their defaults, the unit following in one cycle; the saved records shrank to 7 bytes (the house: the format byte and `accent`'s entry) and 1 byte (zone 0: the format byte alone).
 
 A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is erased first. The coordinator saves between its port's transactions, and only once the upstream line has been quiet for 200 ms, so a request that comes during an erase is rare; one that does may be lost, and the parent retries.
 

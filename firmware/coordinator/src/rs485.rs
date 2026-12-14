@@ -7,6 +7,18 @@
 //! needs their state machines: the transmitter's stall flag tells when the
 //! last bit has left, and the receiver is stopped while the transceiver
 //! transmits, then restarted clean.
+//!
+//! **Two lines must not use the same state machine numbers, even on
+//! different PIOs.** embassy-rp 0.10.0 keeps the wakers of its FIFO futures
+//! in one static for all its PIOs (a `static` in a trait's default method is
+//! a single item), indexed by state machine number. Two receivers on SM1 of
+//! PIO0 and PIO1 share one waker: whichever task waited last takes the
+//! other's wake-ups, and the other sleeps on with bytes in its FIFO (bench,
+//! 2026-12-14: the upstream port never woke). Two transmitters alike could
+//! hang one with its driver on. Each line therefore says which numbers it
+//! takes ([`Rs485::TX_SM`], [`Rs485::RX_SM`]), and the firmware asserts they
+//! differ. embassy's main branch keeps a static per PIO; drop the rule once a
+//! release has it.
 
 use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
@@ -34,6 +46,13 @@ pub struct Rs485<'d, PIO: Instance, const TX: usize, const RX: usize> {
 }
 
 impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX> {
+    /// The transmitting state machine's number, which no other line may
+    /// use for transmitting, on any PIO (see the module docs).
+    pub const TX_SM: usize = TX;
+    /// The receiving state machine's number, which no other line may use
+    /// for receiving, on any PIO (see the module docs).
+    pub const RX_SM: usize = RX;
+
     /// Set up the line at `baud`, 8N1. `rx_gpio` is the GPIO number of
     /// `rx_pin`, for its pull-up. `de` must already be low (receive), so the
     /// transceiver does not drive the bus while the PIO starts.

@@ -30,8 +30,8 @@
 //! | GP8  | PIO0 SM0, room-unit port TX    | DI          |
 //! | GP9  | PIO0 SM1, room-unit port RX    | RO          |
 //! | GP10 | room-unit port direction       | RSE (DE and /RE; high = transmit) |
-//! | GP11 | PIO1 SM0, upstream TX          | DI (the second 4777) |
-//! | GP12 | PIO1 SM1, upstream RX          | RO          |
+//! | GP11 | PIO1 SM2, upstream TX          | DI (the second 4777) |
+//! | GP12 | PIO1 SM3, upstream RX          | RO          |
 //! | GP13 | upstream direction             | RSE         |
 //! | GP25 | LED                            | toggles on every good reply from the room unit |
 
@@ -98,6 +98,12 @@ const BAUD: u32 = 9600;
 const PORT_RX_GPIO: usize = 9;
 /// The GPIO of the upstream port's RX, for its pad pull-up.
 const UPSTREAM_RX_GPIO: usize = 12;
+// embassy-rp 0.10.0 shares its FIFO wakers between PIOs, by state machine
+// number (`rs485`): the two lines must not wait on the same ones.
+const _: () = assert!(
+    port::Line::TX_SM != upstream::Line::TX_SM && port::Line::RX_SM != upstream::Line::RX_SM,
+    "the lines use different state machine numbers"
+);
 /// The room unit's unit id, and this coordinator's on its parent's link
 /// (§5.2: on a point-to-point link it hardly matters).
 const UNIT: u8 = DEFAULT_UNIT_ID;
@@ -195,7 +201,7 @@ async fn main_task(spawner: Spawner) {
     let Pio { mut common, irq_flags, sm0, sm1, .. } = Pio::new(p.PIO0, Irqs);
     let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, BAUD);
     let up_de = Output::new(p.PIN_13, Level::Low);
-    let Pio { common: mut up_common, irq_flags: up_irq, sm0: up_tx, sm1: up_rx, .. } = Pio::new(p.PIO1, Irqs);
+    let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
     let up_line = Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, BAUD);
     let led = Output::new(p.PIN_25, Level::Low);
 
