@@ -11,9 +11,9 @@
 //!   glass as the knob's inputs.
 //! - [`poll::RoomUnitPoller`]: the coordinator's side of a room-unit port:
 //!   hot/cold polling (§5.4), the mirror, staleness (§4.6), link counters,
-//!   and what the coordinator keeps on the unit ([`poll::writes`]: its
-//!   zone's policy, the glass's appearance, the condensation floor, the
-//!   clock).
+//!   what the coordinator keeps on the unit ([`poll::writes`]: its zone's
+//!   policy, the glass's appearance, the condensation floor, the clock),
+//!   and the setpoint commands it passes on ([`poll::commands`]).
 #![cfg_attr(not(test), no_std)]
 
 pub mod poll;

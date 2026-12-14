@@ -107,7 +107,7 @@ Base `0x0000`, 2048 registers.
 | `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3). |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise. |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
-| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator keeps on the selected device: policy, appearance, condensation floor, clock (`heatbus_node::poll::writes::Pending`). |
+| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`). |
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers. |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise. |
 

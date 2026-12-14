@@ -184,7 +184,13 @@ async fn room_unit_port(mut port: Port, mut led: Output<'static>) {
             Some(problem) => warn!("{=str}: {}", request.name(), problem),
         }
         match event {
-            Some(e @ (Event::Removed | Event::Incompatible { .. } | Event::Refused { .. } | Event::NotHeld(_))) => {
+            Some(
+                e @ (Event::Removed
+                | Event::Incompatible { .. }
+                | Event::Refused { .. }
+                | Event::NotHeld(_)
+                | Event::Superseded(_)),
+            ) => {
                 warn!("{}", e);
             }
             Some(e) => info!("{}", e),

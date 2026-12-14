@@ -3,10 +3,13 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use heatbus_modbus_cli::{Master, Session, Target, bits_in, read, shown_registers, wall, wanted, write};
+use heatbus_modbus_cli::{
+    Master, Session, Target, baseline, bits_in, hold, read, shown_registers, wall, wanted, write,
+};
 use heatbus_node::poll::changes::{Change, FullReadLog};
+use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
@@ -45,8 +48,9 @@ enum Command {
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
     /// change counter moves, or every 30 s; then write what it keeps on the
-    /// unit where the unit differs. Prints events, failures, writes, and
-    /// what changed by each full read; uptime and countdowns only with -v.
+    /// unit where the unit differs, and pass setpoint commands on once.
+    /// Prints events, failures, writes, and what changed by each full read;
+    /// uptime and countdowns only with -v.
     Poll {
         /// Keep NAME at VALUE on the unit, as a coordinator keeps its zone's
         /// policy, the glass's appearance and the condensation floor. A
@@ -59,6 +63,17 @@ enum Command {
         /// more than 2 s off (first sight, a reboot, summer time).
         #[arg(long)]
         clock: bool,
+        /// Pass a new baseline on to the unit once, as HA does: 21.5. The
+        /// unit clamps it to its limits, and a change at the wall later wins.
+        #[arg(long, value_name = "TEMP")]
+        setpoint: Option<String>,
+        /// Pass a hold on to the unit once: TEMP:LENGTH, as 22.5:2h,
+        /// 22.5:90m or 22.5:600 (seconds).
+        #[arg(long, value_name = "TEMP:LENGTH", conflicts_with = "end_hold")]
+        hold: Option<String>,
+        /// End the unit's hold, once.
+        #[arg(long)]
+        end_hold: bool,
         /// Stop after this many seconds; without it, run until interrupted.
         #[arg(long)]
         seconds: Option<u64>,
@@ -98,8 +113,12 @@ fn main() -> Result<()> {
             write(&mut master, &assignments)?;
             println!("ok");
         }
-        Command::Poll { set, clock, seconds, stats, verbose } => {
-            poll(master, &args.device, &Keep { set, clock }, seconds, stats, verbose)?;
+        Command::Poll { set, clock, setpoint, hold: held, end_hold, seconds, stats, verbose } => {
+            let mut commands = Vec::new();
+            commands.extend(setpoint.as_deref().map(baseline).transpose()?);
+            commands.extend(held.as_deref().map(hold).transpose()?);
+            commands.extend(end_hold.then_some(commands::Command::EndHold));
+            poll(master, &args.device, &Keep { set, clock }, &commands, seconds, stats, verbose)?;
         }
     }
     Ok(())
@@ -121,10 +140,21 @@ struct Keep {
     clock: bool,
 }
 
-fn poll(master: Master, device: &str, keep: &Keep, seconds: Option<u64>, stats: u64, verbose: bool) -> Result<()> {
+fn poll(
+    master: Master,
+    device: &str,
+    keep: &Keep,
+    commands: &[commands::Command],
+    seconds: Option<u64>,
+    stats: u64,
+    verbose: bool,
+) -> Result<()> {
     let unit = master.unit();
     let mut session = Session::new(master);
     session.poller.want(wanted(&keep.set)?)?;
+    for &command in commands {
+        session.poller.command(command).with_context(|| format!("{command}"))?;
+    }
     let until_ms = seconds.map(|s| s * 1000);
     let stats_ms = stats.max(1) * 1000;
     let mut next_stats = stats_ms;
@@ -135,6 +165,9 @@ fn poll(master: Master, device: &str, keep: &Keep, seconds: Option<u64>, stats: 
     }
     if keep.clock {
         println!("keeping its clock: this PC's local time");
+    }
+    for command in commands {
+        println!("passing on once: {command}");
     }
     loop {
         let now = session.now_ms();
@@ -156,7 +189,9 @@ fn poll(master: Master, device: &str, keep: &Keep, seconds: Option<u64>, stats: 
         let (t, request) = (stamp(step.at_ms), step.request);
         match step.problem {
             Some(problem) => println!("[{t}] {request}: {problem}"),
-            None if verbose || matches!(request, Request::Write(_)) => println!("[{t}] {request}"),
+            None if verbose || matches!(request, Request::Write(_) | Request::Command(_)) => {
+                println!("[{t}] {request}");
+            }
             None => {}
         }
         if let Some(event) = step.event {
@@ -189,14 +224,21 @@ fn describe_event(event: Event) -> String {
             ru::FW_VERSION.display(u32::from(fw_version)),
             heatbus_registers::PROTOCOL_MAJOR
         ),
-        Event::Refused { write, code } => format!(
-            "REFUSED: write {write}: {}; not tried again until what is kept changes",
-            heatbus_protocol::master::MasterError::Exception(code)
+        Event::Refused { request, code } => format!(
+            "REFUSED: {request}: {}; {}",
+            heatbus_protocol::master::MasterError::Exception(code),
+            match request {
+                Request::Command(_) => "dropped",
+                _ => "not tried again until what is kept changes",
+            }
         ),
         Event::NotHeld(write) => format!(
             "NOT HELD: write {write} was accepted, but the unit shows another value; tried again in {} s",
             FULL_EVERY_MS / 1_000
         ),
+        Event::Superseded(command) => {
+            format!("SUPERSEDED: {command} waited, and the unit's setpoint changed meanwhile; dropped")
+        }
     }
 }
 

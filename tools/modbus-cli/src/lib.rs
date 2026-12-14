@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_node::poll::changes::{self, Change};
+use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
 use heatbus_protocol::master;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
+use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::{Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -234,6 +236,35 @@ pub fn wanted(assignments: &[String]) -> Result<Wanted> {
     Ok(wanted)
 }
 
+/// A new baseline to pass on to the unit, from a temperature as `read`
+/// shows it: `21.5`.
+pub fn baseline(text: &str) -> Result<Command> {
+    Ok(Command::Baseline(temperature(&ru::SETPOINT_BASELINE, text)?))
+}
+
+/// A hold to pass on to the unit, from `TEMP:LENGTH`: `22.5:2h`,
+/// `22.5:90m`, `22.5:600` (seconds).
+pub fn hold(text: &str) -> Result<Command> {
+    let (value, length) = text.split_once(':').with_context(|| format!("{text:?}: expected TEMP:LENGTH"))?;
+    let length = length.trim();
+    let (digits, scale) = match (length.strip_suffix('h'), length.strip_suffix('m')) {
+        (Some(hours), _) => (hours, 3_600),
+        (_, Some(minutes)) => (minutes, 60),
+        _ => (length.strip_suffix('s').unwrap_or(length), 1),
+    };
+    let seconds = digits.trim().parse::<u32>().ok().and_then(|n| n.checked_mul(scale));
+    let seconds = seconds.with_context(|| format!("{length:?}: expected a length such as 2h, 90m or 600"))?;
+    let seconds = u16::try_from(seconds).map_err(|_| anyhow!("{length:?}: at most 65535 s, 18 h 12 min"))?;
+    Ok(Command::Hold { value: temperature(&ru::SETPOINT_OVERRIDE, value)?, seconds })
+}
+
+/// A setpoint for `reg`, as `read` shows it.
+fn temperature(reg: &Reg, text: &str) -> Result<DeciCelsius> {
+    let bits = reg.parse(text).map_err(|e| anyhow!("{}: {text:?}: {e}", reg.name))?;
+    let raw = u16::try_from(bits).with_context(|| format!("{}: not a one-word register", reg.name))?;
+    Ok(DeciCelsius(raw.cast_signed()))
+}
+
 /// The local date and time of `now` as the poller takes it (§8.1); `None`
 /// before 2000 or after early 2136.
 pub fn wall(now: &jiff::ZonedDateTime) -> Option<Wall> {
@@ -341,7 +372,20 @@ fn ms_since(start: Instant) -> u64 {
 mod tests {
     use super::*;
     use heatbus_node::poll::writes::Floor;
-    use heatbus_protocol::units::DeciCelsius;
+
+    #[test]
+    fn setpoint_commands_read_as_read_shows_them() {
+        assert_eq!(baseline("21.5").unwrap(), Command::Baseline(DeciCelsius(215)));
+        assert!(baseline("warm").is_err());
+        let hold_of = |s| hold(s).unwrap();
+        assert_eq!(hold_of("22.5:2h"), Command::Hold { value: DeciCelsius(225), seconds: 7_200 });
+        assert_eq!(hold_of("22.5:90m"), Command::Hold { value: DeciCelsius(225), seconds: 5_400 });
+        assert_eq!(hold_of("19:600"), Command::Hold { value: DeciCelsius(190), seconds: 600 });
+        assert_eq!(hold_of("19:600s"), Command::Hold { value: DeciCelsius(190), seconds: 600 });
+        for bad in ["22.5", "22.5:19h", "22.5:2d", "warm:2h"] {
+            assert!(hold(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_wall_clock_is_the_local_time_of_day() {

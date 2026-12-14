@@ -113,9 +113,12 @@ cargo run -p heatbus-modbus-cli -- -d /dev/pts/N read                        # t
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N write setpoint_baseline=21.5
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll                        # events, changes, failures, link counters
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --clock --set accent=blue   # and keep the PC's clock and a blue accent on the unit
+cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --setpoint 21.5 --hold 23:2h  # and pass a new baseline and a 2 h hold on once
 ```
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.
+
+The setpoint is not kept: the room unit holds it, and a change at the wall stands until the next. HA's and the schedule's changes go down once, as commands: `poll --setpoint TEMP` (a new baseline), `--hold TEMP:LENGTH` (`23:2h`, `23:90m`), `--end-hold`. The unit clamps a value to its limits. A command that waited while the unit could not be reached is dropped if the unit's setpoint changed meanwhile.
 
 ### Firmware
 

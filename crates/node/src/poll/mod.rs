@@ -13,8 +13,9 @@
 //!   while the device is stale (its full read after the header failed), and
 //!   when the last full read is 30 s old;
 //! - then write what the coordinator keeps on the unit where the mirror
-//!   differs, and read the full block once more if anything was written
-//!   ([`writes`]).
+//!   differs ([`writes`]), then the setpoint commands waiting
+//!   ([`commands`]), and read the full block once more if anything was
+//!   written.
 //!
 //! A failed request is sent once more at once ([`RETRIES`]). A cycle whose
 //! read still fails is a failed poll. Three failed polls in a row make the
@@ -44,6 +45,7 @@
 //!   does to resynchronise.
 
 pub mod changes;
+pub mod commands;
 pub mod writes;
 
 use core::fmt;
@@ -53,6 +55,7 @@ use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::enums::DeviceType;
 use heatbus_registers::room_unit as ru;
 
+use commands::{Command, Commands};
 use writes::{Write, Writes};
 
 /// One poll cycle.
@@ -123,6 +126,8 @@ pub enum Request {
     Full,
     /// Write registers the coordinator keeps on the unit ([`writes`]).
     Write(Write),
+    /// Pass a setpoint command on to the unit ([`commands`]).
+    Command(Command),
 }
 
 impl Request {
@@ -133,6 +138,7 @@ impl Request {
             Request::Hot => (ru::RANGE_HOT.first, ru::RANGE_HOT.len()),
             Request::Full => (ru::BASE, ru::LEN),
             Request::Write(w) => (w.first.addr, w.count()),
+            Request::Command(c) => c.span(),
         }
     }
 
@@ -147,7 +153,9 @@ impl Request {
                 writes::Group::Appearance => "appearance write",
                 writes::Group::Floor => "condensation floor write",
                 writes::Group::Clock => "clock write",
+                writes::Group::Setpoint => "setpoint write",
             },
+            Request::Command(c) => c.name(),
         }
     }
 }
@@ -156,6 +164,7 @@ impl fmt::Display for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Request::Write(w) => write!(f, "write {w}"),
+            Request::Command(c) => write!(f, "setpoint: {c}"),
             r => f.write_str(r.name()),
         }
     }
@@ -236,17 +245,21 @@ pub enum Event {
         /// The header's `fw_version`.
         fw_version: u16,
     },
-    /// The device refused a write with an exception, its `code`. Not tried
-    /// again until what is wanted changes.
+    /// The device refused a write with an exception, its `code`. A kept
+    /// group is not tried again until what is wanted changes; a command is
+    /// dropped.
     Refused {
-        /// What was written.
-        write: Write,
+        /// What was written: a [`Request::Write`] or a [`Request::Command`].
+        request: Request,
         /// The exception code.
         code: u8,
     },
     /// The device accepted a write, but the full read after it shows another
     /// value. Tried again after [`FULL_EVERY_MS`] at the soonest.
     NotHeld(Write),
+    /// A setpoint command that waited for the unit was dropped: a full read
+    /// showed the unit's setpoint changed meanwhile ([`commands`]).
+    Superseded(Command),
 }
 
 /// Link health (§13.8: the error rate and its trend are the diagnostic).
@@ -326,11 +339,11 @@ impl fmt::Display for Counters {
 enum Step {
     /// Until the next cycle.
     Wait,
-    /// A read is due now: the follow-up full read, or a retry. A write is
-    /// sent as [`Step::Writes`] chooses it.
+    /// A read is due now: the follow-up full read, or a retry. A write or
+    /// a command is sent as [`Step::Writes`] chooses it.
     Send(Request),
-    /// The cycle's reads are done: a write is due now, if one differs, or
-    /// the full read that confirms this cycle's writes.
+    /// The cycle's reads are done: a write is due now, if one differs, then
+    /// a command, if one waits, then the full read that confirms them.
     Writes,
     /// Waiting for the reply to this request.
     Sent(Request),
@@ -366,6 +379,9 @@ pub struct RoomUnitPoller {
     counters: Counters,
     last_problem: Option<Problem>,
     writes: Writes,
+    commands: Commands,
+    /// An event that came with another, given with the next reply.
+    deferred: Option<Event>,
 }
 
 impl RoomUnitPoller {
@@ -392,6 +408,8 @@ impl RoomUnitPoller {
             counters: Counters::ZERO,
             last_problem: None,
             writes: Writes::NONE,
+            commands: Commands::NONE,
+            deferred: None,
         }
     }
 
@@ -414,8 +432,14 @@ impl RoomUnitPoller {
                     self.step = Step::Sent(Request::Write(write));
                     return Some((Request::Write(write), self.encode(write, &words, out)));
                 }
-                None if core::mem::take(&mut self.writes.confirm) => Step::Send(Request::Full),
-                None => Step::Wait,
+                None => match self.next_command() {
+                    Some(command) => {
+                        self.step = Step::Sent(Request::Command(command));
+                        return Some((Request::Command(command), self.encode_command(command, out)));
+                    }
+                    None if core::mem::take(&mut self.writes.confirm) => Step::Send(Request::Full),
+                    None => Step::Wait,
+                },
             };
         }
         let request = match self.step {
@@ -449,6 +473,12 @@ impl RoomUnitPoller {
 
     /// The outcome of the request just sent.
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
+        let event = self.handle(now_ms, outcome);
+        event.or_else(|| self.deferred.take())
+    }
+
+    /// [`Self::reply`], but for an event that came with another.
+    fn handle(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(request) = self.step else { return None };
         let adu = outcome.map_err(|failure| match failure {
             Failure::Timeout => Problem::Timeout,
@@ -458,6 +488,7 @@ impl RoomUnitPoller {
         let (start, count) = request.span();
         let words = match request {
             Request::Write(write) => return self.written(write, now_ms, adu),
+            Request::Command(command) => return self.commanded(command, now_ms, adu),
             Request::Header | Request::Hot | Request::Full => {
                 adu.and_then(|adu| master::read_response(adu, self.unit, count).map_err(problem))
             }
@@ -521,10 +552,15 @@ impl RoomUnitPoller {
                 self.online = true;
                 self.stale_since_ms = None;
                 let not_held = self.check_writes();
-                event.or(not_held)
+                let superseded = self.check_commands();
+                // Online and a command that waited for it come together.
+                let mut events = [event, not_held, superseded].into_iter().flatten();
+                let first = events.next();
+                self.deferred = self.deferred.or_else(|| events.next());
+                first
             }
             // Answered above.
-            Request::Write(_) => None,
+            Request::Write(_) | Request::Command(_) => None,
         }
     }
 
@@ -596,14 +632,14 @@ impl RoomUnitPoller {
     }
 
     /// `request` got no good reply: send it again, or give up on the cycle.
-    /// A write is chosen again, which picks the same one unless what is
-    /// wanted changed meanwhile.
+    /// A write or a command is chosen again, which picks the same one unless
+    /// what is wanted changed meanwhile.
     const fn failed(&mut self, request: Request, now_ms: u64) -> Option<Event> {
         if self.attempt < RETRIES {
             self.attempt += 1;
             bump(&mut self.counters.retries);
             self.step = match request {
-                Request::Write(_) => Step::Writes,
+                Request::Write(_) | Request::Command(_) => Step::Writes,
                 read => Step::Send(read),
             };
             return None;
@@ -666,7 +702,8 @@ mod tests {
         Drop,
         /// Lose the replies to full reads only.
         DropFull,
-        /// Lose the replies to writes only: the device has written.
+        /// Lose the replies to writes and commands only: the device has
+        /// written.
         DropWrite,
         Corrupt,
     }
@@ -734,7 +771,7 @@ mod tests {
                 let lost = match self.line {
                     Line::Drop => true,
                     Line::DropFull => read == Request::Full,
-                    Line::DropWrite => matches!(read, Request::Write(_)),
+                    Line::DropWrite => matches!(read, Request::Write(_) | Request::Command(_)),
                     Line::Good | Line::Corrupt => false,
                 };
                 let event = match self.line {

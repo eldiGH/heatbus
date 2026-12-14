@@ -13,7 +13,9 @@
 //!
 //! - The unit holds the authority over its setpoint (§9.1). What the
 //!   coordinator keeps on it is policy, configured centrally and enforced
-//!   at the edge, never the setpoint itself.
+//!   at the edge. A setpoint is not kept, which would undo every change at
+//!   the wall: HA's and the schedule's go down once, as commands
+//!   ([`super::commands`]).
 //! - A group left out of [`Wanted`] is not the coordinator's to keep, and is
 //!   never written.
 //! - A write the device refuses with an exception is not tried again until
@@ -54,8 +56,9 @@ const DAY_MS: u64 = 24 * 3_600_000;
 /// just set reads up to 2 s off.
 pub const CLOCK_SLACK_S: u32 = 2;
 
-/// The groups of registers the coordinator keeps on a room unit. Each is
-/// one bit of [`Pending`].
+/// What the coordinator writes to a room unit: four groups of registers it
+/// keeps there, and the setpoint commands it passes on
+/// ([`super::commands`]). Each is one bit of [`Pending`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Group {
@@ -70,19 +73,23 @@ pub enum Group {
     Floor,
     /// `local_time` (§8.1).
     Clock,
+    /// A setpoint command (§9.4), sent once rather than kept.
+    Setpoint,
 }
 
 impl Group {
     /// Every group, in the order of their bits.
-    pub const ALL: [Group; 4] = [Group::Policy, Group::Appearance, Group::Floor, Group::Clock];
+    pub const ALL: [Group; 5] = [Group::Policy, Group::Appearance, Group::Floor, Group::Clock, Group::Setpoint];
 
-    /// For logs: `policy`, `appearance`, `condensation floor`, `clock`.
+    /// For logs: `policy`, `appearance`, `condensation floor`, `clock`,
+    /// `setpoint`.
     pub const fn name(self) -> &'static str {
         match self {
             Group::Policy => "policy",
             Group::Appearance => "appearance",
             Group::Floor => "condensation floor",
             Group::Clock => "clock",
+            Group::Setpoint => "setpoint",
         }
     }
 
@@ -532,7 +539,7 @@ impl RoomUnitPoller {
                 Group::Policy => old.policy != wanted.policy,
                 Group::Appearance => old.appearance != wanted.appearance,
                 Group::Floor => old.floor != wanted.floor,
-                Group::Clock => false,
+                Group::Clock | Group::Setpoint => false,
             };
             if changed {
                 let i = usize::from(write.index);
@@ -563,7 +570,8 @@ impl RoomUnitPoller {
     /// mirror, everything wanted is pending.
     pub fn pending(&self, now_ms: u64) -> Pending {
         let wall = self.writes.wall_at(now_ms);
-        WRITES.iter().fold(Pending::NONE, |pending, &write| {
+        let commands = if self.commands.pending() { Pending::NONE.with(Group::Setpoint) } else { Pending::NONE };
+        WRITES.iter().fold(commands, |pending, &write| {
             let i = usize::from(write.index);
             let mirrored = !self.have_image || write.present_on(self.image[index(ru::PROTOCOL_VERSION.addr)]);
             let wanted = self.writes.words(write, wall).is_some();
@@ -621,7 +629,7 @@ impl RoomUnitPoller {
                 self.writes.refused[i] = true;
                 self.attempt = 0;
                 self.step = Step::Writes;
-                Some(Event::Refused { write, code })
+                Some(Event::Refused { request: Request::Write(write), code })
             }
             Err(p) => {
                 self.count(p);
@@ -923,7 +931,7 @@ mod tests {
         b.run_until(5_500);
         assert_eq!(writes(&b, 0), [APPEARANCE]);
         let code = Exception::IllegalDataValue.code();
-        assert_eq!(b.events(), [Event::Online, Event::Refused { write: APPEARANCE, code }]);
+        assert_eq!(b.events(), [Event::Online, Event::Refused { request: Request::Write(APPEARANCE), code }]);
         let c = b.poller.counters();
         assert_eq!((c.exceptions, c.failed_polls, c.retries), (1, 0, 0), "a refusal is an answer");
         assert!(b.poller.pending(b.now).is_empty(), "refused, not pending");

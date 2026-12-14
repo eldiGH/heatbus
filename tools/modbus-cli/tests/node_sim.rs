@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use heatbus_modbus_cli::{Master, Session, Step, read, wanted, write};
+use heatbus_modbus_cli::{Master, Session, Step, baseline, read, wanted, write};
+use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::Group;
 use heatbus_node::poll::{Event, Problem, Request};
 use heatbus_node_sim::sim::Sim;
@@ -166,4 +167,28 @@ fn the_poll_loop_writes_what_it_keeps() {
     assert_eq!(s.poller.word(ru::SETPOINT_MAX.addr), Some(240));
     assert!(s.poller.pending(s.now_ms()).is_empty());
     assert_eq!(rig.sim.lock().unwrap().ru.appearance().language.raw(), 1);
+}
+
+#[test]
+fn the_poll_loop_passes_a_setpoint_on_once() {
+    let rig = Rig::start();
+    let mut s = Session::new(rig.master());
+    s.poller.command(baseline("23.5").unwrap()).unwrap();
+    let mut steps = Vec::new();
+
+    // First contact, the command, and the full read that shows it, in one cycle.
+    run_until(&mut s, 900, &mut steps);
+    let requests: Vec<_> = steps.iter().map(|s| s.request).collect();
+    assert_eq!(
+        requests,
+        [Request::Header, Request::Full, Request::Command(Command::Baseline(DeciCelsius(235))), Request::Full]
+    );
+    assert_eq!(s.poller.word(ru::SETPOINT_BASELINE.addr), Some(235));
+    assert!(s.poller.pending(s.now_ms()).is_empty());
+
+    // The wall changes it: the unit's now, and not written back.
+    rig.sim.lock().unwrap().ru.apply_local(DeciCelsius(200));
+    run_until(&mut s, 2_900, &mut steps);
+    assert!(steps.iter().filter(|s| matches!(s.request, Request::Command(_))).count() == 1);
+    assert_eq!(s.poller.word(ru::SETPOINT_BASELINE.addr), Some(200));
 }

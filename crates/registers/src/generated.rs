@@ -2134,12 +2134,12 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator keeps on the selected device: policy, appearance, condensation floor, clock (`heatbus_node::poll::writes::Pending`).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`).
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator keeps on the selected device: policy, appearance, condensation floor, clock (`heatbus_node::poll::writes::Pending`).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). Itemised with the coordinator's slave side. A `pending_flags` bit is proposed per group of what the coordinator writes to the selected device: policy, appearance, condensation floor, clock, setpoint command (`heatbus_node::poll::writes::Pending`).",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers.
