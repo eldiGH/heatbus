@@ -156,14 +156,14 @@ Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the f
 
 ## Settings in flash
 
-The registers marked NVM in §5.6 survive resets and power cuts: the policy, the baseline, the calibration offsets and the glass's appearance. They live in region 0 of the NVM area, the flash's last 256 KiB, which `memory.x` keeps out of the image, so flashing a new image leaves them alone (§12.8). Each save appends a record in a 256-byte slot, and the newest whole record counts (`heatbus-store`). Every 16th save erases a 4 KiB sector first. A record holds each register under its address, and a save carries over any entry it does not know, so that a newer firmware's settings survive a rollback. A save comes 2 s after the last change, once the bus has been quiet for 200 ms, which falls between the coordinator's cycles. The flash holds interrupts off while it works, and a request that arrives meanwhile waits in the UART's FIFO.
+The registers marked NVM in §5.6 survive resets and power cuts: the policy, the baseline, the calibration offsets and the glass's appearance. They live in region 0 of the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image, so flashing a new image leaves them alone (§12.8). Each save appends a record in a 512-byte slot, and the newest whole record counts (`heatbus-store`). Every 8th save erases a 4 KiB sector first. A record holds each register that differs from its default, under its address; one at its default has no entry, and takes the default of whichever firmware runs. A save carries over any entry it does not know, so that a newer firmware's settings survive a rollback. A save comes 2 s after the last change, once the bus has been quiet for 200 ms, which falls between the coordinator's cycles. The flash holds interrupts off while it works, and a request that arrives meanwhile waits in the UART's FIFO.
 
 The log at start, and at each save:
 
 ```text
-INFO  settings: record 154 (0 slots torn)
-INFO  settings saved: record 155, 746 us
-INFO  settings saved: record 129, a sector erased first, 34342 us
+INFO  settings: record 1 (0 slots torn)
+INFO  settings saved: record 2, 7 bytes, 815 us
+INFO  settings saved: record 17, 7 bytes, a sector erased first, 34342 us
 ```
 
 "none stored" means the first start, so the spec's defaults apply; a record of an earlier layout, or of a newer format, also gives the defaults. Torn slots are saves cut short by a power cut, or damage. A save that fails is logged and raises `nvm_fault` in `error_flags` until one succeeds; so does a stored record of a newer format, which is never written over.
@@ -174,7 +174,7 @@ INFO  settings saved: record 129, a sector erased first, 34342 us
 - **No cost to the bus:** in the first 6 minutes the coordinator made 361 polls and 119 writes, with no failed poll, retry or timeout. The saves fell 200 ms after the cycle's last request, as designed.
 - **Restarts** (the same image flashed again): the unit came back with its last record and no torn slots. With the accent blue, the coordinator's first full read after the restart found it blue and wrote nothing.
 - **A change in the last 2 s before a restart is lost.** It happened once: the restart came 2 s after a change, and the unit came back with the value before it.
-- **The layout of §12.8** (tagged entries, 256-byte slots; the figures above are from 64-byte slots): the unit read its records of the earlier layout as holding nothing and started from its defaults. A save now takes 716–746 µs, reading the previous record back included. Kept blue by a coordinator, saved, and restarted, it came back blue, and the coordinator wrote nothing.
+- **The layout of §12.8** (tagged entries, 512-byte slots, the area blanked first; the figures above are from 64-byte slots): the unit started from its defaults and stored nothing. Kept blue by a coordinator, it saved 7 bytes (the format byte and the accent's entry) in 815 µs, reading the previous record back included, and came back blue from a restart; the coordinator wrote nothing. Set back to amber, its next record was the format byte alone (830 µs).
 
 Not tested on the bench: a power cut during a save. `heatbus-store`'s host tests cut the power at every byte through three rounds of both sectors. On the board it needs the supply pulled by hand, many times, while a build saves continuously.
 

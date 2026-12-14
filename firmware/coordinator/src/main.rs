@@ -8,10 +8,11 @@
 //! configuration and the condensation floor on the unit
 //! (`heatbus_node::poll::writes`). The configuration, the house's and zone
 //! 0's (`heatbus_node::config`), is read from the NVM area at start-up
-//! (`heatbus_rp::store`, §12.8); a region that holds none gets the defaults
-//! stored. Nothing changes it yet: that waits for a console, the slave side
-//! or the uplink. No clock yet (§8.1: the DS3231 and SNTP come later), so
-//! the unit shows none. No control loop, outputs, slave side or uplink yet.
+//! (`heatbus_rp::store`, §12.8): what a region does not hold is at its
+//! default. Nothing changes it yet: that waits for a console, the slave
+//! side or the uplink. No clock yet (§8.1: the DS3231 and SNTP come
+//! later), so the unit shows none. No control loop, outputs, slave side or
+//! uplink yet.
 //!
 //! Bench wiring (Pico 2 + Waveshare 4777), the same pins as the room unit's.
 //! These are bench defaults; the coordinator's board will decide the real
@@ -46,7 +47,7 @@ use heatbus_node::poll::{Event, Request, RoomUnitPoller};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_rp::store::Region;
-use heatbus_store::entries::{EntryError, Writer};
+use heatbus_store::entries::Settings;
 use {defmt_rtt as _, panic_probe as _};
 
 use port::Port;
@@ -78,14 +79,16 @@ const RX_GPIO: usize = 9;
 const UNIT: u8 = DEFAULT_UNIT_ID;
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// A record's slot in the coordinator's regions: room for a zone's weekly
-/// grid (§8.2) beside its settings. Fixed for good, as the regions are
-/// (§12.8).
-const SLOT: usize = 1024;
-/// The house's configuration, region 0 of the NVM area.
-const HOUSE: Region<SLOT> = Region::new(0);
-/// Zone 0's configuration; zone k's is region 1 + k.
-const ZONE_0: Region<SLOT> = Region::new(1);
+/// The house's configuration, which the root replicates down (§8.4):
+/// region 1 of the NVM area, in 1 KiB slots. Region 0 is the
+/// coordinator's own (its ports and actuator channels), region 2 the
+/// root's network settings; none of them stored yet. Each region keeps its
+/// place and slot size for good (§12.8).
+const HOUSE: Region<1024> = Region::new(1);
+/// Zone 0's configuration: zone k's is region 16 + k, k being its number
+/// in the house, in 2 KiB slots, room for its weekly grid (§8.2) beside
+/// its settings.
+const ZONE_0: Region<2048> = Region::new(16);
 /// Log the link counters this often.
 const STATS: Duration = Duration::from_secs(60);
 /// Reset if a port task has not come round its loop for this long. Its
@@ -124,8 +127,8 @@ async fn main_task(spawner: Spawner) {
     let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, RX_GPIO, de, BAUD);
     let led = Output::new(p.PIN_25, Level::Low);
     let mut nvm = Nvm::new(p.FLASH);
-    let house = load(&mut nvm, HOUSE, "house", House::from_payload, House::encode, House::DEFAULT);
-    let zone = load(&mut nvm, ZONE_0, "zone 0", Zone::from_payload, Zone::encode, Zone::DEFAULT);
+    let house: House = load(&mut nvm, HOUSE, "house");
+    let zone: Zone = load(&mut nvm, ZONE_0, "zone 0");
     spawner.spawn(room_unit_port(Port::new(line, BAUD), led, house, zone).expect("the port task is spawned once"));
 
     // Feed the watchdog only while the port task is alive (§12.4: only
@@ -145,27 +148,18 @@ async fn main_task(spawner: Spawner) {
 /// The flash's NVM area.
 type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
 
-/// What `region` holds, read by `decode`; where it holds no record, the
-/// default, which is stored at once (§12.8, a proposal).
-fn load<T: Format>(
-    nvm: &mut Nvm,
-    region: Region<SLOT>,
-    name: &str,
-    decode: fn(&[u8]) -> T,
-    encode: fn(&T, &mut Writer<'_>) -> Result<(), EntryError>,
-    default: T,
-) -> T {
-    let (mut store, found) = nvm.open(region);
-    if let Some(payload) = found.payload {
-        let value = decode(payload.as_slice());
+/// The settings `region` holds: the defaults where it holds no record,
+/// and for each value its record does not hold (§12.8).
+fn load<const SLOT: usize, T: Settings + Format>(nvm: &mut Nvm, region: Region<SLOT>, name: &str) -> T {
+    let (_, found) = nvm.open(region);
+    if let Some(payload) = &found.payload {
+        let value = T::from_payload(payload.as_slice());
         info!("{=str}: record {=u32} ({=u32} slots torn): {}", name, found.seq, found.torn, value);
         return value;
     }
-    match nvm.save(&mut store, |w| encode(&default, w)) {
-        Ok(saved) => info!("{=str}: none stored; the defaults stored as record {=u32}: {}", name, saved.seq, default),
-        Err(e) => warn!("{=str}: none stored, and the defaults not saved: {}", name, e),
-    }
-    default
+    let value = T::from_payload(&[]);
+    info!("{=str}: none stored ({=u32} slots torn); the defaults: {}", name, found.torn, value);
+    value
 }
 
 /// The low 32 bits of `t` in milliseconds, for [`PORT_ALIVE_MS`]: it wraps

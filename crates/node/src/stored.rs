@@ -9,6 +9,7 @@
 //! - [`ITEMS`] and up: values with no register, each listed here, never
 //!   reused.
 //!
+//! A value at its default has no entry (`heatbus_store::entries::Settings`).
 //! A register's value is read back only at its width and only if a write
 //! would take it ([`Reg::accepts`]); otherwise its default applies. A
 //! register keeps its address for good (a move is a new major protocol
@@ -29,7 +30,7 @@ pub const ITEMS: u16 = 0x2000;
 pub const CONDENSATION_MARGIN: u16 = ITEMS;
 
 /// The tag of `reg` in `space`.
-const fn tag(space: u16, reg: &Reg) -> u16 {
+pub const fn tag(space: u16, reg: &Reg) -> u16 {
     assert!(reg.addr < ROOM_UNIT, "register addresses lie below the first tag space's end");
     space + reg.addr
 }

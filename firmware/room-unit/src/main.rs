@@ -54,6 +54,7 @@ use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
 use heatbus_rp::store::{Region, Store};
 use heatbus_store::debounce::Debounce;
+use heatbus_store::entries::Settings;
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -100,10 +101,11 @@ const WATCHDOG: Duration = Duration::from_secs(3);
 const KNOB_STEP: i16 = 5;
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// A record's slot in the settings' region: 256 bytes hold the settings
-/// almost three times over, and 16 slots fill a sector, so a sector is
-/// erased once in 16 saves. Fixed for good, as the region is (§12.8).
-const SLOT: usize = 256;
+/// A record's slot in the settings' region: 512 bytes hold every setting
+/// of today away from its default almost six times over, and 8 slots fill
+/// a sector, so a sector is erased once in 8 saves. Fixed for good, as the
+/// region is (§12.8).
+const SLOT: usize = 512;
 /// The settings' region of the NVM area.
 const SETTINGS: Region<SLOT> = Region::new(0);
 const _: () = assert!(nvm::BYTES <= Region::<SLOT>::MAX_PAYLOAD, "the settings fit a slot");
@@ -286,7 +288,7 @@ fn load(nvm: &mut Nvm) -> (Store<SLOT>, Persistent) {
     if found.payload.is_some() {
         info!("settings: record {=u32} ({=u32} slots torn)", found.seq, found.torn);
     } else {
-        info!("settings: none stored ({=u32} slots torn); the spec's defaults", found.torn);
+        info!("settings: none stored ({=u32} slots torn); the defaults", found.torn);
     }
     (settings, stored)
 }
@@ -295,12 +297,12 @@ fn load(nvm: &mut Nvm) -> (Store<SLOT>, Persistent) {
 /// `nvm_fault` until one succeeds.
 fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
     let started = Instant::now();
-    let result = nvm.save(settings, |w| unit.persistent().encode(w));
+    let result = nvm.save(settings, &unit.persistent());
     let took = started.elapsed().as_micros();
     match result {
         Ok(saved) => {
             let erased = if saved.erased { ", a sector erased first" } else { "" };
-            info!("settings saved: record {=u32}{=str}, {=u64} us", saved.seq, erased, took);
+            info!("settings saved: record {=u32}, {=usize} bytes{=str}, {=u64} us", saved.seq, saved.len, erased, took);
             if saved.dropped > 0 {
                 warn!("{=u32} entries of a newer firmware did not fit, and were dropped", saved.dropped);
             }

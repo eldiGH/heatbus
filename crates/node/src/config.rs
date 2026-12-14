@@ -10,15 +10,15 @@
 //! as a whole falls back to the default. The guard's margin has a tag of
 //! its own ([`stored::CONDENSATION_MARGIN`]).
 //!
-//! Proposals: the guard's margin is 0.0–10.0 K, 5.0 K by default; a
-//! coordinator that finds a region empty stores the defaults at once, so
-//! that a firmware update which changes a default does not change a
-//! running house.
+//! Only what differs from the defaults is stored, so a house that nobody
+//! configured takes the defaults of whichever firmware it runs (owner,
+//! 14.12.2026). A value set to the default it has today is not stored
+//! either. Proposal: the guard's margin is 0.0–10.0 K, 5.0 K by default.
 
 use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::{na, room_unit as ru};
-use heatbus_store::entries::{Entries, EntryError, Writer, read};
+use heatbus_store::entries::{Entries, EntryError, Settings, Writer, read};
 
 use crate::poll::writes::Wanted;
 use crate::room_unit::{Appearance, Persistent};
@@ -50,16 +50,24 @@ impl House {
     /// The spec's defaults.
     pub const DEFAULT: House = House { appearance: Persistent::DEFAULT.appearance };
 
-    /// Write the house's configuration as entries.
-    pub fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        put_wanted(w, Wanted { appearance: Some(self.appearance), ..Wanted::default() })
+    /// What the house keeps on every unit.
+    const fn kept(&self) -> Wanted {
+        Wanted { appearance: Some(self.appearance), policy: None, floor: None }
+    }
+}
+
+impl Settings for House {
+    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        put_wanted(w, self.kept(), House::DEFAULT.kept())
     }
 
-    /// The configuration a stored payload holds, each value it lacks at its
-    /// default.
-    pub fn from_payload(payload: &[u8]) -> House {
+    fn from_payload(payload: &[u8]) -> House {
         let appearance = read(payload).entries().and_then(|e| wanted(e).appearance);
         House { appearance: appearance.unwrap_or(House::DEFAULT.appearance) }
+    }
+
+    fn knows(tag: u16) -> bool {
+        keeps(House::DEFAULT.kept(), tag)
     }
 }
 
@@ -67,16 +75,29 @@ impl Zone {
     /// The spec's policy, and the guard on at 5.0 K.
     pub const DEFAULT: Zone = Zone { policy: Persistent::DEFAULT.policy, condensation_margin: Some(DeciCelsius(50)) };
 
-    /// Write the zone's configuration as entries.
-    pub fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        put_wanted(w, Wanted { policy: Some(self.policy), ..Wanted::default() })?;
+    /// What the zone keeps on its unit, of its own.
+    const fn kept(&self) -> Wanted {
+        Wanted { policy: Some(self.policy), appearance: None, floor: None }
+    }
+
+    /// What the coordinator keeps on the zone's unit: the zone's policy and
+    /// the house's appearance.
+    pub const fn wanted(&self, house: &House) -> Wanted {
+        Wanted { policy: Some(self.policy), appearance: Some(house.appearance), floor: None }
+    }
+}
+
+impl Settings for Zone {
+    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        put_wanted(w, self.kept(), Zone::DEFAULT.kept())?;
+        if self.condensation_margin == Zone::DEFAULT.condensation_margin {
+            return Ok(());
+        }
         let margin = self.condensation_margin.map_or(na::I16, |m| m.0);
         w.put(CONDENSATION_MARGIN, &margin.to_be_bytes())
     }
 
-    /// The configuration a stored payload holds, each value it lacks or
-    /// cannot hold at its default.
-    pub fn from_payload(payload: &[u8]) -> Zone {
+    fn from_payload(payload: &[u8]) -> Zone {
         let Some(entries) = read(payload).entries() else { return Zone::DEFAULT };
         let policy = wanted(entries).policy.filter(|p| p.validate().is_ok());
         let margin = entries
@@ -94,21 +115,25 @@ impl Zone {
         }
     }
 
-    /// What the coordinator keeps on the zone's unit: the zone's policy and
-    /// the house's appearance.
-    pub const fn wanted(&self, house: &House) -> Wanted {
-        Wanted { policy: Some(self.policy), appearance: Some(house.appearance), floor: None }
+    fn knows(tag: u16) -> bool {
+        keeps(Zone::DEFAULT.kept(), tag) || tag == CONDENSATION_MARGIN
     }
 }
 
-/// Store each room-unit register `wanted` keeps.
-fn put_wanted(w: &mut Writer<'_>, wanted: Wanted) -> Result<(), EntryError> {
+/// Store each room-unit register `wanted` keeps at a value other than
+/// `default`'s.
+fn put_wanted(w: &mut Writer<'_>, wanted: Wanted, default: Wanted) -> Result<(), EntryError> {
     for reg in ru::REGISTERS {
-        if let Some(word) = wanted.word(reg.addr) {
+        if let Some(word) = wanted.word(reg.addr).filter(|&word| default.word(reg.addr) != Some(word)) {
             stored::put_register(w, ROOM_UNIT, reg, word.into())?;
         }
     }
     Ok(())
+}
+
+/// Whether `tag` is a room-unit register `wanted` keeps.
+fn keeps(wanted: Wanted, tag: u16) -> bool {
+    ru::REGISTERS.iter().any(|reg| wanted.word(reg.addr).is_some() && stored::tag(ROOM_UNIT, reg) == tag)
 }
 
 /// What the stored room-unit registers ask the coordinator to keep.
@@ -127,6 +152,7 @@ fn wanted(entries: Entries<'_>) -> Wanted {
 mod tests {
     use super::*;
     use heatbus_registers::enums::{Accent, Language};
+    use heatbus_store::entries::FORMAT;
 
     fn payload(encode: impl FnOnce(&mut Writer<'_>) -> Result<(), EntryError>) -> Vec<u8> {
         let mut buf = [0; 256];
@@ -159,10 +185,26 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_on_the_units_is_stored_as_their_registers() {
-        assert_eq!(tags(&payload(|w| ENGLISH.encode(w))), [0x1043, 0x1044, 0x1045, 0x1046, 0x1047]);
-        assert_eq!(tags(&payload(|w| NARROW.encode(w))), [0x1007, 0x1008, 0x100C, 0x1040, CONDENSATION_MARGIN]);
+    fn what_is_kept_on_the_units_is_stored_as_their_registers_where_it_is_not_the_default() {
+        assert_eq!(tags(&payload(|w| ENGLISH.encode(w))), [0x1043, 0x1047]);
+        assert_eq!(tags(&payload(|w| NARROW.encode(w))), [0x1040, CONDENSATION_MARGIN]);
+        let narrow = Zone { policy: Policy::new(DeciCelsius(160), DeciCelsius(240), 7_200).unwrap(), ..NARROW };
+        assert_eq!(tags(&payload(|w| narrow.encode(w))), [0x1007, 0x1008, 0x100C, CONDENSATION_MARGIN]);
+        assert_eq!(
+            (payload(|w| House::DEFAULT.encode(w)), payload(|w| Zone::DEFAULT.encode(w))),
+            (vec![FORMAT], vec![FORMAT])
+        );
         assert_eq!(NARROW.wanted(&ENGLISH).appearance, Some(ENGLISH.appearance));
+    }
+
+    #[test]
+    fn a_save_knows_its_own_tags_and_no_others() {
+        let appearance = [0x1043, 0x1044, 0x1045, 0x1046, 0x1047];
+        let policy = [0x1007, 0x1008, 0x100C, 0x1040];
+        for tag in 0..=0x3000 {
+            assert_eq!(House::knows(tag), appearance.contains(&tag), "0x{tag:04X}");
+            assert_eq!(Zone::knows(tag), policy.contains(&tag) || tag == CONDENSATION_MARGIN, "0x{tag:04X}");
+        }
     }
 
     #[test]

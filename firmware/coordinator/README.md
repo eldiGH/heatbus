@@ -252,14 +252,17 @@ The room unit of step 1 had no NVM then, so it forgot what was written when it r
 
 ## Configuration in flash, 2026-12-14
 
-The coordinator reads its configuration from the NVM area, the flash's last 256 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 0 (the glass's appearance), zone 0's from region 1 (its policy and condensation guard). A region that holds none gets the defaults stored at once, so that a later firmware with other defaults does not change a running house. Nothing changes the configuration yet. The log at start:
+The coordinator reads its configuration from the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 1 (the glass's appearance), zone 0's from region 16 (its policy and condensation guard). A value at its default is not stored, so a coordinator that nobody configured holds no record and runs on its firmware's defaults. Nothing changes the configuration yet. The log at start:
 
 ```text
-INFO  house: none stored; the defaults stored as record 1: House { appearance: Appearance { language: Polish, ... } }
-INFO  zone 0: record 1 (0 slots torn): Zone { policy: Policy { min: DeciCelsius(50), ... }, condensation_margin: Some(DeciCelsius(50)) }
+INFO  house: none stored (0 slots torn); the defaults: House { appearance: Appearance { language: Polish, ... } }
+INFO  zone 0: none stored (0 slots torn); the defaults: Zone { policy: Policy { min: DeciCelsius(50), ... }, condensation_margin: Some(DeciCelsius(50)) }
 ```
 
-On the bench: at its first start the coordinator stored both defaults as record 1, and after a restart it read them back. A temporary build that kept blue on the unit, without storing it, made the room unit save blue. The unit came back blue from a restart, and the coordinator wrote nothing.
+On the bench, with the NVM area blanked first (`probe-rs download --binary-format bin --base-address 0x10380000` of 512 KiB of 0xFF):
+- Both boards started from their defaults; the coordinator wrote nothing.
+- A temporary build that kept blue on the unit, without storing it, made the room unit save blue. The unit came back blue from a restart, and the coordinator wrote nothing.
+- The default build set amber back, and the unit's record lost the accent's entry.
 
 ## When it does not work
 

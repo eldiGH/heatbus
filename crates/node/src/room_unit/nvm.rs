@@ -2,10 +2,13 @@
 //! [`Persistent`] as the registers marked NVM in §5.6, each under its own
 //! address ([`stored::OWN`]), its value as on the wire.
 //!
-//! A record without one of them, an older firmware's, or with a value no
-//! write would take gives that register the spec's default. Entries this
-//! firmware does not know are left to the platform's save, which carries
-//! them over (`heatbus_store::entries::Writer::carry`).
+//! A register at its default has no entry, so a unit that nobody set takes
+//! the defaults of whichever firmware it runs. The unit cannot tell a value
+//! written to it from one it held: its coordinator, which keeps what it
+//! wants on the unit, knows which values were set (§4.6). A record without
+//! one of the registers, or with a value no write would take, gives that
+//! register its default. Entries this firmware does not know are carried
+//! over by the platform's save (`heatbus_store::entries::Writer::carry`).
 //! [`super::RoomUnit::new`] then checks the policy as a whole and clamps
 //! the baseline to it.
 //!
@@ -15,7 +18,7 @@ use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 use heatbus_registers::{Reg, room_unit as ru};
-use heatbus_store::entries::{EntryError, Writer, read};
+use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use super::{Appearance, Calibration, Persistent};
 use crate::stored::{self, OWN};
@@ -38,8 +41,9 @@ pub const REGISTERS: [&Reg; 14] = [
     &ru::ACCENT,
 ];
 
-/// The payload's length in bytes: the format byte, and an entry (tag,
-/// length, one word) a register.
+/// The longest payload in bytes, with every register away from its
+/// default: the format byte, and an entry (tag, length, one word) a
+/// register.
 pub const BYTES: usize = 1 + REGISTERS.len() * (4 + 2);
 
 const _: () = {
@@ -99,15 +103,15 @@ impl Persistent {
             },
         }
     }
+}
 
-    /// Write the settings as entries.
-    pub fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        REGISTERS.iter().zip(self.words()).try_for_each(|(reg, word)| stored::put_register(w, OWN, reg, word.into()))
+impl Settings for Persistent {
+    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        let changed = REGISTERS.iter().zip(self.words()).zip(Persistent::DEFAULT.words()).filter(|((_, v), d)| v != d);
+        changed.map(|(set, _)| set).try_for_each(|(reg, word)| stored::put_register(w, OWN, reg, word.into()))
     }
 
-    /// The settings a stored payload holds: [`Persistent::DEFAULT`] where it
-    /// holds none of them.
-    pub fn from_payload(payload: &[u8]) -> Persistent {
+    fn from_payload(payload: &[u8]) -> Persistent {
         let Some(entries) = read(payload).entries() else { return Persistent::DEFAULT };
         let mut words = Persistent::DEFAULT.words();
         for (word, reg) in words.iter_mut().zip(REGISTERS) {
@@ -116,6 +120,10 @@ impl Persistent {
             }
         }
         Persistent::from_words(words)
+    }
+
+    fn knows(tag: u16) -> bool {
+        REGISTERS.iter().any(|reg| stored::tag(OWN, reg) == tag)
     }
 }
 
@@ -164,10 +172,28 @@ mod tests {
     fn what_is_stored_is_read_back() {
         assert_ne!(changed(), Persistent::DEFAULT);
         let mut buf = [0; BYTES];
-        for p in [Persistent::DEFAULT, changed()] {
-            assert_eq!(payload(&p, &mut buf), BYTES);
-            assert_eq!(Persistent::from_payload(&buf), p);
+        for (p, len) in [(Persistent::DEFAULT, 1), (changed(), BYTES)] {
+            assert_eq!(payload(&p, &mut buf), len);
+            assert_eq!(Persistent::from_payload(&buf[..len]), p);
         }
+    }
+
+    #[test]
+    fn only_what_differs_from_the_defaults_is_stored() {
+        let blue = Persistent {
+            appearance: Appearance { accent: Accent::Blue, ..Persistent::DEFAULT.appearance },
+            ..Persistent::DEFAULT
+        };
+        let mut previous = [0; BYTES];
+        let len = payload(&blue, &mut previous);
+        let e = read(&previous[..len]).entries().unwrap();
+        assert_eq!(e.into_iter().map(|e| e.tag).collect::<Vec<_>>(), [ru::ACCENT.addr]);
+        // Set back to amber: the accent's entry leaves the record.
+        let mut buf = [0; BYTES];
+        let mut w = Writer::new(&mut buf).unwrap();
+        Persistent::DEFAULT.encode(&mut w).unwrap();
+        assert_eq!(w.carry(&previous[..len], Persistent::knows), 0);
+        assert_eq!(w.finish(), [FORMAT]);
     }
 
     #[test]
@@ -203,7 +229,7 @@ mod tests {
         let mut buf = [0; 2 * BYTES];
         let mut w = Writer::new(&mut buf).unwrap();
         Persistent { baseline: DeciCelsius(190), ..changed() }.encode(&mut w).unwrap();
-        assert_eq!(w.carry(&newer), 0);
+        assert_eq!(w.carry(&newer, Persistent::knows), 0);
         let saved = w.finish();
         let e = read(saved).entries().unwrap();
         assert_eq!(e.get(0x0050), Some(&[0, 7][..]));

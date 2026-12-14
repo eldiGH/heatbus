@@ -7,15 +7,16 @@
 //! place and its slot size for good, and one no firmware uses any more is
 //! never given to anything else.
 //!
-//! A save writes the firmware's entries and carries over every entry of
-//! the previous record it did not write ([`Writer::carry`]), so settings
+//! A save writes an entry for each value away from its default
+//! ([`Settings`]) and carries over every entry of the previous record
+//! whose tag the firmware does not know ([`Writer::carry`]), so settings
 //! that only a newer firmware knows survive a rollback. It refuses to
 //! write over a record of a newer format.
 //!
 //! Erasing and programming run from RAM, with interrupts held off and the
 //! other core paused (embassy-rp's `Flash`), so the chip stalls while they
-//! last: about 0.55 ms for a slot, about 34 ms for a sector's erase (bench,
-//! 14.12.2026). The caller saves when its bus is quiet. A save after a
+//! last: under 1 ms for a slot of up to 512 bytes, about 34 ms for a
+//! sector's erase (bench, 14.12.2026). The caller saves when its bus is quiet. A save after a
 //! power cut, or after a failed one, goes to the next slot; nothing is
 //! retried.
 
@@ -24,7 +25,7 @@ use core::fmt;
 use embassy_rp::Peri;
 use embassy_rp::flash::{self, Blocking, ERASE_SIZE, Flash};
 use embassy_rp::peripherals::FLASH;
-use heatbus_store::entries::{self, EntryError, Writer};
+use heatbus_store::entries::{self, EntryError, Settings, Writer};
 use heatbus_store::journal::{self, Journal, Recovered, StoreError};
 
 /// The journal's sector: the flash's erase size.
@@ -32,7 +33,7 @@ const SECTOR: usize = ERASE_SIZE;
 /// A region: two sectors.
 const REGION: usize = 2 * SECTOR;
 /// The NVM area at the flash's end, on every board.
-pub const AREA: usize = 256 * 1024;
+pub const AREA: usize = 512 * 1024;
 /// The regions the area holds.
 pub const REGIONS: usize = AREA / REGION;
 
@@ -74,6 +75,8 @@ pub struct Saved {
     pub seq: u32,
     /// Whether a sector was erased first.
     pub erased: bool,
+    /// The payload's length in bytes.
+    pub len: usize,
     /// Entries of the previous record that did not fit this one.
     pub dropped: u32,
 }
@@ -134,13 +137,13 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         (Store { region, journal, newest: found.offset }, found)
     }
 
-    /// Save a record in `store`'s region: the entries `encode` writes, then
-    /// those of the previous record it did not write. Erases a sector
+    /// Save `settings` as a record in `store`'s region, with the entries of
+    /// the previous record this firmware does not know. Erases a sector
     /// first when the journal says so, and reads the record back.
-    pub fn save<const SLOT: usize>(
+    pub fn save<const SLOT: usize, S: Settings>(
         &mut self,
         store: &mut Store<SLOT>,
-        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), EntryError>,
+        settings: &S,
     ) -> Result<Saved, SaveError> {
         let base = Self::base(store.region);
         let mut previous = [0; SLOT];
@@ -156,9 +159,11 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         }
         let mut buf = [0; SLOT];
         let mut w = Writer::new(&mut buf[..Region::<SLOT>::MAX_PAYLOAD]).map_err(SaveError::Entries)?;
-        encode(&mut w).map_err(SaveError::Entries)?;
-        let dropped = previous.map_or(0, |p| w.carry(p));
-        let append = store.journal.append(w.finish()).map_err(SaveError::Store)?;
+        settings.encode(&mut w).map_err(SaveError::Entries)?;
+        let dropped = previous.map_or(0, |p| w.carry(p, S::knows));
+        let payload = w.finish();
+        let len = payload.len();
+        let append = store.journal.append(payload).map_err(SaveError::Store)?;
         if let Some(at) = append.erase {
             let from = base + at;
             #[expect(clippy::cast_possible_truncation, reason = "4096")]
@@ -172,7 +177,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
             return Err(SaveError::Verify);
         }
         store.newest = Some(append.offset);
-        Ok(Saved { seq: store.journal.seq(), erased: append.erase.is_some(), dropped })
+        Ok(Saved { seq: store.journal.seq(), erased: append.erase.is_some(), len, dropped })
     }
 
     /// Where `region` starts, from the flash's start.
