@@ -7,11 +7,11 @@
 //! place and its slot size for good, and one no firmware uses any more is
 //! never given to anything else.
 //!
-//! A save writes an entry for each value away from its default
-//! ([`Settings`]) and carries over every entry of the previous record
-//! whose tag the firmware does not know ([`Writer::carry`]), so settings
-//! that only a newer firmware knows survive a rollback. It refuses to
-//! write over a record of a newer format.
+//! A save writes an entry for each value that was set ([`Settings`]) and
+//! carries over every entry of the previous record that the firmware does
+//! not take ([`Writer::carry`]), so settings that only a newer firmware
+//! can read survive a rollback. It refuses to write over a record of a
+//! newer format.
 //!
 //! Erasing and programming run from RAM, with interrupts held off and the
 //! other core paused (embassy-rp's `Flash`), so the chip stalls while they
@@ -160,7 +160,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         let mut buf = [0; SLOT];
         let mut w = Writer::new(&mut buf[..Region::<SLOT>::MAX_PAYLOAD]).map_err(SaveError::Entries)?;
         settings.encode(&mut w).map_err(SaveError::Entries)?;
-        let dropped = previous.map_or(0, |p| w.carry(p, S::knows));
+        let dropped = previous.map_or(0, |p| w.carry(p, S::takes));
         let payload = w.finish();
         let len = payload.len();
         let append = store.journal.append(payload).map_err(SaveError::Store)?;

@@ -252,7 +252,7 @@ The room unit of step 1 had no NVM then, so it forgot what was written when it r
 
 ## Configuration in flash, 2026-12-14
 
-The coordinator reads its configuration from the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 1 (the glass's appearance), zone 0's from region 16 (its policy and condensation guard). A value at its default is not stored, so a coordinator that nobody configured holds no record and runs on its firmware's defaults. Nothing changes the configuration yet. The log at start:
+The coordinator reads its configuration from the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 1 (the glass's appearance), zone 0's from region 16 (its policy and condensation guard). Only a value that was set is stored, whatever its value, so a coordinator that nobody configured holds no record and runs on its firmware's defaults. Nothing changes the configuration yet. The log at start:
 
 ```text
 INFO  house: none stored (0 slots torn); the defaults: House { appearance: Appearance { language: Polish, ... } }

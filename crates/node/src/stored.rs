@@ -9,10 +9,11 @@
 //! - [`ITEMS`] and up: values with no register, each listed here, never
 //!   reused.
 //!
-//! A value at its default has no entry (`heatbus_store::entries::Settings`).
-//! A register's value is read back only at its width and only if a write
-//! would take it ([`Reg::accepts`]); otherwise its default applies. A
-//! register keeps its address for good (a move is a new major protocol
+//! Only a value that was set has an entry (`heatbus_store::entries::Settings`):
+//! a type that stores registers keeps a [`Set`] beside their values. A
+//! register's value is read back only at its width and only if a write
+//! would take it ([`Reg::accepts`]); otherwise it is unset, at its default.
+//! A register keeps its address for good (a move is a new major protocol
 //! version), so its tag does too.
 
 use heatbus_registers::Reg;
@@ -45,12 +46,89 @@ pub fn put_register(w: &mut Writer<'_>, space: u16, reg: &Reg, bits: u32) -> Res
 /// `reg`'s raw bits stored under its tag in `space`, if they are there at
 /// its width and a write would take them.
 pub fn register(entries: Entries<'_>, space: u16, reg: &Reg) -> Option<u32> {
-    let value = entries.get(tag(space, reg))?;
+    bits(reg, entries.get(tag(space, reg))?)
+}
+
+/// `value` as `reg`'s raw bits, if it has the register's width and a write
+/// would take it.
+fn bits(reg: &Reg, value: &[u8]) -> Option<u32> {
     if value.len() != 2 * usize::from(reg.words()) {
         return None;
     }
     let bits = value.iter().fold(0, |bits, &b| (bits << 8) | u32::from(b));
     reg.accepts(bits).then_some(bits)
+}
+
+/// Which of a stored type's values were set, one bit each, in the order
+/// the type lists them. A value that is not set is at its default and has
+/// no entry. A bit is set when its value is written, even at the default's
+/// value, or changes in any other way, and is cleared only by a reset; so a
+/// firmware update that changes a default changes only what nobody set
+/// (owner, 14.12.2026).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[must_use]
+pub struct Set(u32);
+
+impl Set {
+    /// Nothing set.
+    pub const NONE: Set = Set(0);
+    /// The most values one type can list.
+    pub const MAX: usize = 32;
+
+    /// The first `n` values.
+    pub const fn first(n: usize) -> Set {
+        assert!(n <= Set::MAX, "a type lists at most 32 values");
+        Set(if n == Set::MAX { u32::MAX } else { (1 << n) - 1 })
+    }
+
+    /// Whether value `i` is set.
+    pub const fn contains(self, i: usize) -> bool {
+        i < Set::MAX && self.0 & (1 << i) != 0
+    }
+
+    /// With value `i` set as well.
+    pub const fn with(self, i: usize) -> Set {
+        assert!(i < Set::MAX, "a type lists at most 32 values");
+        Set(self.0 | 1 << i)
+    }
+
+    /// Everything in either.
+    pub const fn union(self, other: Set) -> Set {
+        Set(self.0 | other.0)
+    }
+
+    /// What is in `self` and not in `other`.
+    pub const fn without(self, other: Set) -> Set {
+        Set(self.0 & !other.0)
+    }
+}
+
+/// Store each of `regs` that `set` holds, at its word in `words`, under its
+/// tag in `space`. One-word registers.
+pub fn put_registers(w: &mut Writer<'_>, space: u16, regs: &[&Reg], words: &[u16], set: Set) -> Result<(), EntryError> {
+    let mut stored = regs.iter().zip(words).enumerate().filter(|&(i, _)| set.contains(i));
+    stored.try_for_each(|(_, (reg, &word))| put_register(w, space, reg, word.into()))
+}
+
+/// Read `regs` stored in `space` into `words`, which hold their defaults;
+/// returns which were there. One-word registers.
+pub fn registers(entries: Entries<'_>, space: u16, regs: &[&Reg], words: &mut [u16]) -> Set {
+    let mut set = Set::NONE;
+    for (i, (reg, word)) in regs.iter().zip(words).enumerate() {
+        if let Some(bits) = register(entries, space, reg).and_then(|b| u16::try_from(b).ok()) {
+            *word = bits;
+            set = set.with(i);
+        }
+    }
+    set
+}
+
+/// Whether `value` stored under the tag `entry` is one of `regs` in
+/// `space`, at its width and a value a write would take: what
+/// [`registers`] reads.
+pub fn takes(space: u16, regs: &[&Reg], entry: u16, value: &[u8]) -> bool {
+    regs.iter().any(|reg| tag(space, reg) == entry && bits(reg, value).is_some())
 }
 
 #[cfg(test)]

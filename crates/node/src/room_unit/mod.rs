@@ -17,7 +17,8 @@
 //!
 //! Register semantics beyond §5.6, as documented in the spec:
 //! - writes are atomic and idempotent: rewriting the current value changes
-//!   nothing and bumps no counter;
+//!   nothing on the bus and bumps no counter, though a stored register
+//!   counts as set once written ([`Persistent::set`], [`nvm`]);
 //! - `setpoint_override` written alone takes the knob's path (§12.3): with
 //!   `override_duration` 0 it becomes the baseline, otherwise a hold of
 //!   `override_duration`; written together with `override_remaining`, the
@@ -54,6 +55,8 @@ use heatbus_registers::enums::{
     Accent, ClockShow, Command, DateFormat, DeviceType, ErrorCode, Language, Mode, TimeFormat,
 };
 use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
+
+use crate::stored::Set;
 
 pub mod gesture;
 pub mod interaction;
@@ -165,6 +168,9 @@ pub struct Persistent {
     pub cal: Calibration,
     /// How the screens look.
     pub appearance: Appearance,
+    /// Which of [`nvm::REGISTERS`] were set. Only those are stored; the
+    /// others are at their defaults.
+    pub set: Set,
 }
 
 /// The spec's default of an enum register, as the enum.
@@ -201,7 +207,7 @@ const fn default_u16(r: heatbus_registers::Reg) -> u16 {
 }
 
 impl Persistent {
-    /// First boot, or NVM lost: the spec's defaults (§12.3).
+    /// First boot, or NVM lost: the spec's defaults (§12.3), nothing set.
     pub const DEFAULT: Persistent = Persistent {
         policy: Policy {
             min: DeciCelsius(default_i16(ru::SETPOINT_MIN)),
@@ -218,6 +224,7 @@ impl Persistent {
             date_format: enum_default!(ru::DATE_FORMAT, DateFormat),
             accent: enum_default!(ru::ACCENT, Accent),
         },
+        set: Set::NONE,
     };
 }
 
@@ -291,6 +298,8 @@ pub struct RoomUnit {
     last_bus_error_at: Option<u32>,
     command: Option<Command>,
     persist: bool,
+    /// Which stored registers were set ([`Persistent::set`]).
+    set: Set,
     clock: Option<Clock>,
     appearance: Appearance,
     /// When a frame for the unit last arrived; `None` since boot.
@@ -301,14 +310,21 @@ pub struct RoomUnit {
 
 impl RoomUnit {
     /// Boot with what NVM held, or [`Persistent::DEFAULT`]. Invalid stored
-    /// policy falls back to the default policy.
+    /// policy falls back to the default policy, no longer set; a baseline
+    /// outside the policy is clamped to it, and set at that value.
     pub fn new(cfg: Config, stored: Persistent) -> RoomUnit {
-        let policy = if stored.policy.validate().is_ok() { stored.policy } else { Persistent::DEFAULT.policy };
+        let valid = stored.policy.validate().is_ok();
+        let policy = if valid { stored.policy } else { Persistent::DEFAULT.policy };
+        let setpoint = Setpoint::new(policy, stored.baseline);
+        let mut set = if valid { stored.set } else { stored.set.without(nvm::POLICY_SET) };
+        if setpoint.baseline() != stored.baseline {
+            set = set.with(nvm::BASELINE);
+        }
         let mode = Mode::from_raw(default_u16(ru::MODE)).unwrap_or(Mode::Heat);
         RoomUnit {
             cfg,
             uptime_s: 0,
-            setpoint: Setpoint::new(policy, stored.baseline),
+            setpoint,
             setpoint_version: 0,
             policy_version: 0,
             mode,
@@ -324,6 +340,7 @@ impl RoomUnit {
             last_bus_error_at: None,
             command: None,
             persist: false,
+            set,
             clock: None,
             appearance: stored.appearance,
             heard_at: None,
@@ -400,11 +417,13 @@ impl RoomUnit {
             baseline: self.setpoint.baseline(),
             cal: self.cal,
             appearance: self.appearance,
+            set: self.set,
         }
     }
 
-    /// `true` once after anything persistent changed. Debounce before writing
-    /// flash: a spun knob must not write twenty times (§12.3).
+    /// `true` once after anything persistent changed, a register newly set
+    /// included. Debounce before writing flash: a spun knob must not write
+    /// twenty times (§12.3).
     pub fn take_persist_request(&mut self) -> bool {
         core::mem::take(&mut self.persist)
     }
@@ -486,9 +505,17 @@ impl RoomUnit {
     fn local_change(&mut self, before: Setpoint) {
         if self.setpoint != before {
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
-            self.persist |= self.setpoint.baseline() != before.baseline();
+            self.mark_set(Persistent { baseline: before.baseline(), ..self.persistent() }, Set::NONE);
             self.changed();
         }
+    }
+
+    /// Marks as set the stored registers `written` names and those whose
+    /// values moved since `before`, and asks for a save if anything stored
+    /// changed.
+    fn mark_set(&mut self, before: Persistent, written: Set) {
+        self.set = self.set.union(written).union(self.persistent().moved(&before));
+        self.persist |= self.persistent() != before;
     }
 
     /// New raw readings from the sensors.
@@ -654,6 +681,8 @@ struct Staged {
     floor: Option<Option<i16>>,
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
+    /// The stored registers it names, as [`Persistent::set`] counts them.
+    written: Set,
 }
 
 impl RegisterBank for RoomUnit {
@@ -689,6 +718,9 @@ impl RoomUnit {
             offset = offset.saturating_add(reg.words());
             if !reg.accepts(bits) {
                 return Err(Exception::IllegalDataValue);
+            }
+            if let Some(i) = nvm::index(addr) {
+                staged.written = staged.written.with(i);
             }
             match addr {
                 a if a == ru::SETPOINT_MIN.addr => staged.min = Some(v.cast_signed()),
@@ -731,6 +763,7 @@ impl RoomUnit {
     /// other, then committed and counted. Nothing changes on an error.
     fn apply(&mut self, staged: &Staged) -> Result<(), Exception> {
         // 2. Policy first, so setpoints in the same request clamp against it.
+        let stored_before = self.persistent();
         let before = self.setpoint;
         let mut sp = self.setpoint;
         let mut policy = sp.policy();
@@ -760,12 +793,10 @@ impl RoomUnit {
         let mut changed = sp.policy() != before.policy();
         if changed {
             self.policy_version = self.policy_version.wrapping_add(1);
-            self.persist = true;
         }
         let state = |s: &Setpoint| (s.baseline(), s.hold(), s.remaining_s());
         if state(&sp) != state(&before) {
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
-            self.persist |= sp.baseline() != before.baseline();
             changed = true;
         }
         self.setpoint = sp;
@@ -777,7 +808,6 @@ impl RoomUnit {
         }
         if cal != self.cal {
             self.cal = cal;
-            self.persist = true;
             changed = true;
         }
         let a = self.appearance;
@@ -790,12 +820,12 @@ impl RoomUnit {
         };
         if appearance != self.appearance {
             self.appearance = appearance;
-            self.persist = true;
             changed = true;
         }
         if changed {
             self.changed();
         }
+        self.mark_set(stored_before, staged.written);
         // The coordinator's own figure, shown and not counted: it wrote it.
         if let Some(floor) = staged.floor {
             self.condensation_floor = floor.map(DeciCelsius);
@@ -1246,5 +1276,61 @@ mod tests {
         };
         let ru = RoomUnit::new(CFG, stored);
         assert_eq!(ru.setpoint().policy(), Persistent::DEFAULT.policy);
+        let stored = Persistent { set: nvm::POLICY_SET, ..stored };
+        assert_eq!(RoomUnit::new(CFG, stored).persistent().set, Set::NONE, "the policy no longer set");
+    }
+
+    /// The bits of `regs` in [`Persistent::set`].
+    fn set_of(regs: &[&heatbus_registers::Reg]) -> Set {
+        regs.iter().fold(Set::NONE, |set, reg| set.with(nvm::index(reg.addr).unwrap()))
+    }
+
+    #[test]
+    fn a_write_sets_what_it_names_even_at_the_value_it_holds() {
+        let mut ru = unit();
+        let cc = ru.change_counter();
+        // Polish and amber are the defaults: nothing changes but what is set.
+        write(&mut ru, ru::LANGUAGE.addr, &[Language::Polish.raw()]).unwrap();
+        write(&mut ru, ru::ACCENT.addr, &[Accent::Amber.raw()]).unwrap();
+        assert_eq!((ru.persistent().set, ru.change_counter()), (set_of(&[&ru::LANGUAGE, &ru::ACCENT]), cc));
+        assert!(ru.take_persist_request(), "stored");
+        write(&mut ru, ru::LANGUAGE.addr, &[Language::Polish.raw()]).unwrap();
+        assert!(!ru.take_persist_request(), "set already");
+        // What is not stored sets nothing.
+        write(&mut ru, ru::MODE.addr, &[Mode::Off.raw()]).unwrap();
+        assert_eq!(ru.persistent().set, set_of(&[&ru::LANGUAGE, &ru::ACCENT]));
+        assert_eq!(RoomUnit::new(CFG, ru.persistent()).persistent(), ru.persistent(), "kept over a restart");
+    }
+
+    #[test]
+    fn the_ring_and_new_limits_set_the_baseline_and_a_hold_does_not() {
+        // The ring: the baseline, for good by default.
+        let mut ru = unit();
+        ru.apply_local(DeciCelsius(215));
+        assert_eq!(ru.persistent().set, set_of(&[&ru::SETPOINT_BASELINE]));
+        assert!(ru.take_persist_request());
+        // New limits clamp the baseline, 20.0 °C, to 21.0 °C.
+        let mut ru = unit();
+        write(&mut ru, ru::SETPOINT_MIN.addr, &[210]).unwrap();
+        assert_eq!(ru.persistent().baseline, DeciCelsius(210));
+        assert_eq!(ru.persistent().set, set_of(&[&ru::SETPOINT_MIN, &ru::SETPOINT_BASELINE]));
+        // A hold at the wall stores nothing.
+        let mut ru = unit();
+        ru.apply_local_hold(DeciCelsius(230), 3_600);
+        assert_eq!(ru.persistent().set, Set::NONE);
+        assert!(!ru.take_persist_request());
+    }
+
+    #[test]
+    fn a_baseline_outside_the_stored_limits_is_set_at_its_clamped_value() {
+        // A later firmware's default baseline outside limits set earlier.
+        let stored = Persistent {
+            policy: Policy { min: DeciCelsius(210), ..Policy::DEFAULT },
+            set: set_of(&[&ru::SETPOINT_MIN]),
+            ..Persistent::DEFAULT
+        };
+        let ru = RoomUnit::new(CFG, stored);
+        assert_eq!(ru.persistent().baseline, DeciCelsius(210));
+        assert_eq!(ru.persistent().set, set_of(&[&ru::SETPOINT_MIN, &ru::SETPOINT_BASELINE]));
     }
 }

@@ -102,7 +102,7 @@ const KNOB_STEP: i16 = 5;
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
 /// A record's slot in the settings' region: 512 bytes hold every setting
-/// of today away from its default almost six times over, and 8 slots fill
+/// of today, all of them set, almost six times over, and 8 slots fill
 /// a sector, so a sector is erased once in 8 saves. Fixed for good, as the
 /// region is (§12.8).
 const SLOT: usize = 512;

@@ -2,15 +2,22 @@
 //! [`Persistent`] as the registers marked NVM in §5.6, each under its own
 //! address ([`stored::OWN`]), its value as on the wire.
 //!
-//! A register at its default has no entry, so a unit that nobody set takes
-//! the defaults of whichever firmware it runs. The unit cannot tell a value
-//! written to it from one it held: its coordinator, which keeps what it
-//! wants on the unit, knows which values were set (§4.6). A record without
-//! one of the registers, or with a value no write would take, gives that
-//! register its default. Entries this firmware does not know are carried
-//! over by the platform's save (`heatbus_store::entries::Writer::carry`).
+//! Only a register that was set has an entry ([`Persistent::set`]), so a
+//! unit that nobody set takes the defaults of whichever firmware it runs
+//! (owner, 14.12.2026). A register is set by a write over the bus, even of
+//! the value it holds, and by any other change of its value: the ring
+//! moving the baseline, or new limits clamping it. Nothing on the unit
+//! resets one: its coordinator keeps what it wants on it anyway (§4.6). A
+//! record without one of the registers, or with a value no write would
+//! take, leaves that register unset, at its default; the platform's save
+//! carries such a value over (`heatbus_store::entries::Writer::carry`), so
+//! a value only a newer firmware can read survives a rollback.
 //! [`super::RoomUnit::new`] then checks the policy as a whole and clamps
 //! the baseline to it.
+//!
+//! The registers a coordinator keeps on its units, the policy and the
+//! appearance, are listed apart ([`POLICY`], [`APPEARANCE`]): the
+//! coordinator stores them too (`crate::config`).
 //!
 //! How the bytes survive a power cut is the platform's (`heatbus-store`).
 
@@ -21,9 +28,18 @@ use heatbus_registers::{Reg, room_unit as ru};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use super::{Appearance, Calibration, Persistent};
-use crate::stored::{self, OWN};
+use crate::stored::{self, OWN, Set};
 
-/// The registers stored, in the order of [`Persistent`]'s words.
+/// The policy's registers (§9.3, §9.4): the setpoint's limits and the
+/// hold rules.
+pub const POLICY: [&Reg; 4] = [&ru::SETPOINT_MIN, &ru::SETPOINT_MAX, &ru::OVERRIDE_DURATION, &ru::OVERRIDE_PERMANENT];
+
+/// The appearance's registers (§9.5): how the glass looks.
+pub const APPEARANCE: [&Reg; 5] = [&ru::LANGUAGE, &ru::CLOCK_SHOW, &ru::TIME_FORMAT, &ru::DATE_FORMAT, &ru::ACCENT];
+
+/// The registers stored, in the order of [`Persistent`]'s words and of
+/// the bits of [`Persistent::set`]: the policy, the baseline, the
+/// calibration offsets, the appearance.
 pub const REGISTERS: [&Reg; 14] = [
     &ru::SETPOINT_MIN,
     &ru::SETPOINT_MAX,
@@ -41,52 +57,114 @@ pub const REGISTERS: [&Reg; 14] = [
     &ru::ACCENT,
 ];
 
-/// The longest payload in bytes, with every register away from its
-/// default: the format byte, and an entry (tag, length, one word) a
-/// register.
+/// The policy's bits in [`Persistent::set`].
+pub const POLICY_SET: Set = Set::first(POLICY.len());
+/// The baseline's bit in [`Persistent::set`].
+pub const BASELINE: usize = POLICY.len();
+
+/// The longest payload in bytes, with every register set: the format
+/// byte, and an entry (tag, length, one word) a register.
 pub const BYTES: usize = 1 + REGISTERS.len() * (4 + 2);
 
 const _: () = {
+    assert!(REGISTERS.len() <= Set::MAX, "one bit a register");
     let mut i = 0;
     while i < REGISTERS.len() {
         assert!(REGISTERS[i].nvm && REGISTERS[i].words() == 1, "the stored registers are NVM's, one word each");
         i += 1;
     }
+    let mut i = 0;
+    while i < POLICY.len() {
+        assert!(REGISTERS[i].addr == POLICY[i].addr, "the policy comes first");
+        i += 1;
+    }
+    assert!(REGISTERS[BASELINE].addr == ru::SETPOINT_BASELINE.addr, "the baseline follows the policy");
+    let at = REGISTERS.len() - APPEARANCE.len();
+    let mut i = 0;
+    while i < APPEARANCE.len() {
+        assert!(REGISTERS[at + i].addr == APPEARANCE[i].addr, "the appearance comes last");
+        i += 1;
+    }
 };
+
+/// The place of the register at `addr` in [`REGISTERS`], if it is stored.
+pub const fn index(addr: u16) -> Option<usize> {
+    let mut i = 0;
+    while i < REGISTERS.len() {
+        if REGISTERS[i].addr == addr {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The words of [`POLICY`], as the wire has them.
+pub const fn policy_words(p: &Policy) -> [u16; POLICY.len()] {
+    [p.min.0.cast_unsigned(), p.max.0.cast_unsigned(), p.override_duration_s, p.override_permanent as u16]
+}
+
+/// The policy of [`POLICY`]'s words, not checked as a whole.
+pub const fn policy_of(words: [u16; POLICY.len()]) -> Policy {
+    let [min, max, duration, permanent] = words;
+    Policy {
+        min: DeciCelsius(min.cast_signed()),
+        max: DeciCelsius(max.cast_signed()),
+        override_duration_s: duration,
+        override_permanent: permanent != 0,
+    }
+}
+
+impl Appearance {
+    /// The words of [`APPEARANCE`], as the wire has them.
+    pub const fn words(&self) -> [u16; APPEARANCE.len()] {
+        [self.language.raw(), self.clock_show.raw(), self.time_format.raw(), self.date_format.raw(), self.accent.raw()]
+    }
+
+    /// The appearance of [`APPEARANCE`]'s words; one that names no value
+    /// at its default.
+    pub fn from_words(words: [u16; APPEARANCE.len()]) -> Appearance {
+        let [language, clock_show, time_format, date_format, accent] = words;
+        let d = Persistent::DEFAULT.appearance;
+        Appearance {
+            language: Language::from_raw(language).unwrap_or(d.language),
+            clock_show: ClockShow::from_raw(clock_show).unwrap_or(d.clock_show),
+            time_format: TimeFormat::from_raw(time_format).unwrap_or(d.time_format),
+            date_format: DateFormat::from_raw(date_format).unwrap_or(d.date_format),
+            accent: Accent::from_raw(accent).unwrap_or(d.accent),
+        }
+    }
+}
 
 impl Persistent {
     /// The words of [`REGISTERS`], as the wire has them.
     const fn words(&self) -> [u16; REGISTERS.len()] {
-        let (p, c, a) = (&self.policy, &self.cal, &self.appearance);
+        let [min, max, duration, permanent] = policy_words(&self.policy);
+        let [language, clock_show, time_format, date_format, accent] = self.appearance.words();
+        let c = &self.cal;
         [
-            p.min.0.cast_unsigned(),
-            p.max.0.cast_unsigned(),
-            p.override_duration_s,
-            p.override_permanent as u16,
+            min,
+            max,
+            duration,
+            permanent,
             self.baseline.0.cast_unsigned(),
             c.temp.cast_unsigned(),
             c.rh.cast_unsigned(),
             c.co2.cast_unsigned(),
             c.pressure.cast_unsigned(),
-            a.language.raw(),
-            a.clock_show.raw(),
-            a.time_format.raw(),
-            a.date_format.raw(),
-            a.accent.raw(),
+            language,
+            clock_show,
+            time_format,
+            date_format,
+            accent,
         ]
     }
 
     /// The settings of [`REGISTERS`]' words, which a write would take.
-    fn from_words(words: [u16; REGISTERS.len()]) -> Persistent {
+    fn from_words(words: [u16; REGISTERS.len()], set: Set) -> Persistent {
         let [min, max, duration, permanent, baseline, temp, rh, co2, pressure, lang, show, time, date, accent] = words;
-        let d = Persistent::DEFAULT.appearance;
         Persistent {
-            policy: Policy {
-                min: DeciCelsius(min.cast_signed()),
-                max: DeciCelsius(max.cast_signed()),
-                override_duration_s: duration,
-                override_permanent: permanent != 0,
-            },
+            policy: policy_of([min, max, duration, permanent]),
             baseline: DeciCelsius(baseline.cast_signed()),
             cal: Calibration {
                 temp: temp.cast_signed(),
@@ -94,36 +172,32 @@ impl Persistent {
                 co2: co2.cast_signed(),
                 pressure: pressure.cast_signed(),
             },
-            appearance: Appearance {
-                language: Language::from_raw(lang).unwrap_or(d.language),
-                clock_show: ClockShow::from_raw(show).unwrap_or(d.clock_show),
-                time_format: TimeFormat::from_raw(time).unwrap_or(d.time_format),
-                date_format: DateFormat::from_raw(date).unwrap_or(d.date_format),
-                accent: Accent::from_raw(accent).unwrap_or(d.accent),
-            },
+            appearance: Appearance::from_words([lang, show, time, date, accent]),
+            set,
         }
+    }
+
+    /// The registers whose values differ between `self` and `other`.
+    pub(super) fn moved(&self, other: &Persistent) -> Set {
+        let differ = self.words().into_iter().zip(other.words()).enumerate().filter(|(_, (a, b))| a != b);
+        differ.fold(Set::NONE, |set, (i, _)| set.with(i))
     }
 }
 
 impl Settings for Persistent {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        let changed = REGISTERS.iter().zip(self.words()).zip(Persistent::DEFAULT.words()).filter(|((_, v), d)| v != d);
-        changed.map(|(set, _)| set).try_for_each(|(reg, word)| stored::put_register(w, OWN, reg, word.into()))
+        stored::put_registers(w, OWN, &REGISTERS, &self.words(), self.set)
     }
 
     fn from_payload(payload: &[u8]) -> Persistent {
         let Some(entries) = read(payload).entries() else { return Persistent::DEFAULT };
         let mut words = Persistent::DEFAULT.words();
-        for (word, reg) in words.iter_mut().zip(REGISTERS) {
-            if let Some(bits) = stored::register(entries, OWN, reg).and_then(|b| u16::try_from(b).ok()) {
-                *word = bits;
-            }
-        }
-        Persistent::from_words(words)
+        let set = stored::registers(entries, OWN, &REGISTERS, &mut words);
+        Persistent::from_words(words, set)
     }
 
-    fn knows(tag: u16) -> bool {
-        REGISTERS.iter().any(|reg| stored::tag(OWN, reg) == tag)
+    fn takes(tag: u16, value: &[u8]) -> bool {
+        stored::takes(OWN, &REGISTERS, tag, value)
     }
 }
 
@@ -132,7 +206,7 @@ mod tests {
     use super::*;
     use heatbus_store::entries::FORMAT;
 
-    /// Everything but the defaults.
+    /// Every register set, and none at its default.
     fn changed() -> Persistent {
         Persistent {
             policy: Policy {
@@ -150,13 +224,32 @@ mod tests {
                 date_format: DateFormat::Iso,
                 accent: Accent::Blue,
             },
+            set: Set::first(REGISTERS.len()),
         }
+    }
+
+    /// The accent's bit.
+    fn accent() -> usize {
+        index(ru::ACCENT.addr).unwrap()
     }
 
     fn payload(p: &Persistent, buf: &mut [u8]) -> usize {
         let mut w = Writer::new(buf).unwrap();
         p.encode(&mut w).unwrap();
         w.finish().len()
+    }
+
+    /// `p` saved over `previous`, as the platform saves.
+    fn save(p: &Persistent, previous: &[u8]) -> Vec<u8> {
+        let mut buf = [0; 2 * BYTES];
+        let mut w = Writer::new(&mut buf).unwrap();
+        p.encode(&mut w).unwrap();
+        assert_eq!(w.carry(previous, Persistent::takes), 0);
+        w.finish().to_vec()
+    }
+
+    fn tags(payload: &[u8]) -> Vec<u16> {
+        read(payload).entries().unwrap().into_iter().map(|e| e.tag).collect()
     }
 
     #[test]
@@ -166,6 +259,7 @@ mod tests {
         for reg in nvm {
             assert_eq!(REGISTERS.iter().filter(|r| r.addr == reg.addr).count(), 1, "{}", reg.name);
         }
+        assert_eq!((index(ru::SETPOINT_BASELINE.addr), index(ru::LOCAL_TIME.addr)), (Some(BASELINE), None));
     }
 
     #[test]
@@ -179,37 +273,29 @@ mod tests {
     }
 
     #[test]
-    fn only_what_differs_from_the_defaults_is_stored() {
-        let blue = Persistent {
-            appearance: Appearance { accent: Accent::Blue, ..Persistent::DEFAULT.appearance },
-            ..Persistent::DEFAULT
-        };
-        let mut previous = [0; BYTES];
-        let len = payload(&blue, &mut previous);
-        let e = read(&previous[..len]).entries().unwrap();
-        assert_eq!(e.into_iter().map(|e| e.tag).collect::<Vec<_>>(), [ru::ACCENT.addr]);
-        // Set back to amber: the accent's entry leaves the record.
+    fn what_was_set_is_stored_even_at_the_defaults_value() {
+        // Amber, the default, chosen on purpose: kept should a later
+        // firmware change the default.
+        let amber = Persistent { set: Set::NONE.with(accent()), ..Persistent::DEFAULT };
         let mut buf = [0; BYTES];
-        let mut w = Writer::new(&mut buf).unwrap();
-        Persistent::DEFAULT.encode(&mut w).unwrap();
-        assert_eq!(w.carry(&previous[..len], Persistent::knows), 0);
-        assert_eq!(w.finish(), [FORMAT]);
+        let len = payload(&amber, &mut buf);
+        assert_eq!(tags(&buf[..len]), [ru::ACCENT.addr]);
+        assert_eq!(Persistent::from_payload(&buf[..len]), amber);
+        // Nothing set: nothing stored, and the accent's entry is dropped.
+        assert_eq!(save(&Persistent::DEFAULT, &buf[..len]), [FORMAT]);
     }
 
     #[test]
-    fn a_register_missing_or_with_a_value_no_write_would_take_has_its_default() {
+    fn a_register_missing_or_with_a_value_no_write_would_take_is_not_set() {
         // An older firmware's record: the policy and the baseline only, and
         // a baseline of 40.0 °C.
         let mut buf = [0; BYTES];
         let mut w = Writer::new(&mut buf).unwrap();
-        for reg in &REGISTERS[..4] {
-            let word = changed().words()[REGISTERS.iter().position(|r| r.addr == reg.addr).unwrap()];
-            stored::put_register(&mut w, OWN, reg, word.into()).unwrap();
-        }
+        stored::put_registers(&mut w, OWN, &POLICY, &policy_words(&changed().policy), POLICY_SET).unwrap();
         w.put(ru::SETPOINT_BASELINE.addr, &400u16.to_be_bytes()).unwrap();
         let len = w.finish().len();
         let p = Persistent::from_payload(&buf[..len]);
-        assert_eq!(p.policy, changed().policy);
+        assert_eq!((p.policy, p.set), (changed().policy, POLICY_SET));
         assert_eq!(
             (p.baseline, p.cal, p.appearance),
             (Persistent::DEFAULT.baseline, Persistent::DEFAULT.cal, Persistent::DEFAULT.appearance)
@@ -218,22 +304,30 @@ mod tests {
 
     #[test]
     fn a_newer_firmwares_settings_are_kept_across_a_save() {
-        // A newer firmware stored a register this one does not know.
-        let mut newer = [0; 2 * BYTES];
-        let mut w = Writer::new(&mut newer).unwrap();
-        changed().encode(&mut w).unwrap();
-        w.put(0x0050, &[0, 7]).unwrap();
-        let newer = w.finish().to_vec();
-        assert_eq!(Persistent::from_payload(&newer), changed());
-        // This one saves a change, and carries the rest.
+        // A newer firmware stored a register this one does not know, and an
+        // accent this one cannot read.
         let mut buf = [0; 2 * BYTES];
         let mut w = Writer::new(&mut buf).unwrap();
-        Persistent { baseline: DeciCelsius(190), ..changed() }.encode(&mut w).unwrap();
-        assert_eq!(w.carry(&newer, Persistent::knows), 0);
-        let saved = w.finish();
-        let e = read(saved).entries().unwrap();
-        assert_eq!(e.get(0x0050), Some(&[0, 7][..]));
-        assert_eq!(Persistent::from_payload(saved).baseline, DeciCelsius(190));
+        Persistent { set: changed().set.without(Set::NONE.with(accent())), ..changed() }.encode(&mut w).unwrap();
+        w.put(0x0050, &[0, 7]).unwrap();
+        w.put(ru::ACCENT.addr, &[0, 99]).unwrap();
+        let newer = w.finish().to_vec();
+        let p = Persistent::from_payload(&newer);
+        assert_eq!((p.appearance.accent, p.set.contains(accent())), (Persistent::DEFAULT.appearance.accent, false));
+        // This one saves a change, and carries the rest.
+        let saved = save(&Persistent { baseline: DeciCelsius(190), ..p }, &newer);
+        let e = read(&saved).entries().unwrap();
+        assert_eq!((e.get(0x0050), e.get(ru::ACCENT.addr)), (Some(&[0, 7][..]), Some(&[0, 99][..])));
+        assert_eq!(Persistent::from_payload(&saved).baseline, DeciCelsius(190));
+        // An accent set over it replaces it.
+        let green = Persistent {
+            appearance: Appearance { accent: Accent::Green, ..p.appearance },
+            set: p.set.with(accent()),
+            ..p
+        };
+        let saved = save(&green, &saved);
+        assert_eq!(read(&saved).entries().unwrap().get(ru::ACCENT.addr), Some(&Accent::Green.raw().to_be_bytes()[..]));
+        assert_eq!(tags(&saved).iter().filter(|&&t| t == ru::ACCENT.addr).count(), 1);
     }
 
     #[test]

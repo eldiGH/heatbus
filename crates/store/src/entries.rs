@@ -10,17 +10,20 @@
 //! rollbacks:
 //! - a tag keeps its meaning for good. New data gets a new tag; a tag no
 //!   longer used is never given to anything else;
-//! - a value at its default is not stored. A missing entry is the default,
+//! - only a value that was set is stored, whatever it was set to, even the
+//!   default's value (owner, 14.12.2026). A missing entry is the default,
 //!   whatever the firmware reading it takes the default to be, so a
-//!   firmware update that changes a default changes it wherever nobody
+//!   firmware update that changes a default changes it only where nobody
 //!   set the value ([`Settings`]);
-//! - a reader takes a value only at the length it expects, and the
-//!   default otherwise;
-//! - a save carries over every entry of the previous record whose tag it
-//!   does not know ([`Writer::carry`]): an older firmware keeps what a
-//!   newer one stored, and the newer one finds it again after a rollback
-//!   and a roll forward. A tag it knows but did not write is a value set
-//!   back to its default, and is dropped;
+//! - a reader takes a value only at the length it expects and if it is
+//!   valid, and the default otherwise;
+//! - a save carries over every entry of the previous record that this
+//!   firmware does not take ([`Writer::carry`], [`Settings::takes`]): a tag
+//!   it does not know, or a value it cannot read, such as a colour a newer
+//!   firmware added. An older firmware keeps what a newer one stored, and
+//!   the newer one finds it again after a rollback and a roll forward. An
+//!   entry it takes but did not write is a value reset to its default, and
+//!   is dropped;
 //! - [`FORMAT`] changes only if this framing does. A payload of a newer
 //!   format ([`Stored::Newer`]) was written by a newer firmware: read it as
 //!   nothing, and never write over it.
@@ -139,22 +142,23 @@ impl core::error::Error for EntryError {}
 
 /// Settings that a region holds as entries.
 ///
-/// A value at its default has no entry: a firmware takes a missing entry
-/// as its own default, so only what was set survives an update that
-/// changes a default.
+/// A value that nobody set has no entry: a firmware takes a missing entry
+/// as its own default, so an update that changes a default changes only
+/// the values nobody set.
 pub trait Settings: Sized {
-    /// Write an entry for each value that differs from its default.
+    /// Write an entry for each value that was set, whatever its value.
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError>;
 
     /// The settings `payload` holds, each value it lacks, or holds at a
-    /// length or value this firmware does not take, at its default. A
-    /// payload with no entries this firmware can read gives the defaults.
+    /// length or value this firmware does not take, unset and at its
+    /// default. A payload with no entries this firmware can read gives the
+    /// defaults.
     fn from_payload(payload: &[u8]) -> Self;
 
-    /// Whether [`Settings::encode`] may write `tag`. A save does not carry
-    /// the previous record's entry with such a tag over, so a value set
-    /// back to its default leaves the record.
-    fn knows(tag: u16) -> bool;
+    /// Whether [`Settings::from_payload`] takes `value` under `tag`. A save
+    /// drops the previous record's entry it would take and did not write,
+    /// a value reset to its default, and carries over every other.
+    fn takes(tag: u16, value: &[u8]) -> bool;
 }
 
 /// A payload being written into a buffer: [`FORMAT`], then entries.
@@ -188,14 +192,14 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Add every entry of `previous`, the record this one replaces, whose
-    /// tag this firmware does not know (`knows`, [`Settings::knows`]) and
-    /// this payload does not have, as far as they fit. Call it after the
-    /// entries of this save. Returns how many did not fit.
-    pub fn carry(&mut self, previous: &[u8], knows: impl Fn(u16) -> bool) -> u32 {
+    /// Add every entry of `previous`, the record this one replaces, that
+    /// this firmware does not take (`takes`, [`Settings::takes`]) and this
+    /// payload does not have, as far as they fit. Call it after the entries
+    /// of this save. Returns how many did not fit.
+    pub fn carry(&mut self, previous: &[u8], takes: impl Fn(u16, &[u8]) -> bool) -> u32 {
         let Stored::Entries(entries) = read(previous) else { return 0 };
         let mut dropped = 0;
-        for e in entries.into_iter().filter(|e| !knows(e.tag)) {
+        for e in entries.into_iter().filter(|e| !takes(e.tag, e.value)) {
             match self.put(e.tag, e.value) {
                 Ok(()) | Err(EntryError::Duplicate(_)) => {}
                 Err(EntryError::Full) => dropped += 1,
@@ -255,23 +259,28 @@ mod tests {
     }
 
     #[test]
-    fn a_save_carries_what_it_does_not_know() {
-        // A newer firmware stored tags 1 to 4; this one knows 1, 3 and 4.
+    fn a_save_carries_what_it_does_not_take() {
+        // A newer firmware stored tags 1 to 6. This one takes tags 1, 3, 4
+        // and 5, but not 5's value 9, which only the newer one knows.
+        let takes = |tag, value: &[u8]| [1, 3, 4, 5].contains(&tag) && value != [9];
         let mut newer = [0; 64];
         let mut w = Writer::new(&mut newer).unwrap();
-        for (tag, value) in [(1, [1]), (2, [2]), (3, [3]), (4, [4])] {
+        for (tag, value) in [(1, [1]), (2, [2]), (3, [3]), (4, [4]), (5, [9]), (6, [6])] {
             w.put(tag, &value).unwrap();
         }
         let newer = w.finish().to_vec();
+        // It sets 3 and 1, resets 4, leaves 5 alone, and sets 6 over a tag
+        // it does not know.
         let mut buf = [0; 64];
         let mut w = Writer::new(&mut buf).unwrap();
         w.put(3, &[33]).unwrap();
         w.put(1, &[11]).unwrap();
-        assert_eq!(w.carry(&newer, |tag| tag != 2), 0);
+        w.put(6, &[66]).unwrap();
+        assert_eq!(w.carry(&newer, takes), 0);
         assert_eq!(
             entries(w.finish()),
-            [(3, vec![33]), (1, vec![11]), (2, vec![2])],
-            "its own values, tag 2 kept, tag 4 back at its default"
+            [(3, vec![33]), (1, vec![11]), (6, vec![66]), (2, vec![2]), (5, vec![9])],
+            "its own values; tags 2 and 5 kept; tag 4 back at its default"
         );
     }
 
@@ -285,7 +294,7 @@ mod tests {
         let mut buf = [0; 16];
         let mut w = Writer::new(&mut buf).unwrap();
         w.put(1, &[1, 1]).unwrap();
-        assert_eq!(w.carry(&old, |_| false), 1, "tag 5 does not fit");
+        assert_eq!(w.carry(&old, |_, _| false), 1, "tag 5 does not fit");
         assert_eq!(entries(w.finish()), [(1, vec![1, 1]), (6, vec![6])]);
     }
 
@@ -296,7 +305,7 @@ mod tests {
         assert_eq!(read(&[0, 1, 0, 0xA0]), Stored::Unreadable, "before format 1");
         let mut buf = [0; 16];
         let mut w = Writer::new(&mut buf).unwrap();
-        assert_eq!(w.carry(&[FORMAT + 1, 1, 0, 1, 0, 7], |_| false), 0);
+        assert_eq!(w.carry(&[FORMAT + 1, 1, 0, 1, 0, 7], |_, _| false), 0);
         assert_eq!(w.finish(), [FORMAT], "nothing carried from a format it cannot read");
     }
 
