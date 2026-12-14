@@ -118,16 +118,19 @@ Base `0x0000`, 2048 registers.
 | `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request. |
 | `0x0502` | `selector_status` | u16 | R |  |  |  |  | Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6). Enum [`SelectorStatus`](#selectorstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0503` | `data_age` | u16 | R | s |  |  |  | How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0504–0x0505` | `refresh_now` | u32 | W |  |  |  |  | Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0506` | `pending_flags` | u16 | R |  |  |  |  | What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself. Bitfield [`PendingFlags`](#pendingflags). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0700` | `inventory_count` | u16 | R |  |  |  |  | How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0701` | `inventory_version` | u16 | R |  |  |  |  | Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
 | `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest. |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5). |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
-| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). |
+| `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7). |
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
-| `0x0700–0x07ff` | `inventory` | Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise. |
+| `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
 
 ## Enums
 
@@ -279,6 +282,15 @@ What the coordinator has written to the selected device and not yet seen it hold
 | 3 | `0x0008` | `clock` | The local date and time. |
 | 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
 
+### `InventoryStatus` *(provisional)*
+
+One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `stale` | Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6). |
+| 1 | `0x0002` | `coordinator` | A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set. |
+
 ### `HouseSet`
 
 Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.
@@ -333,9 +345,13 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.zone_set` (`0x0107`): Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).
 - `coordinator.selector_status` (`0x0502`): Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
 - `coordinator.data_age` (`0x0503`): How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.
+- `coordinator.refresh_now` (`0x0504`): Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request.
 - `coordinator.pending_flags` (`0x0506`): What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
+- `coordinator.inventory_count` (`0x0700`): How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
+- `coordinator.inventory_version` (`0x0701`): Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.
 - enum `DateFormat`: How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
+- bitfield `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.

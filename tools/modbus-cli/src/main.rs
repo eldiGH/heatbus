@@ -5,11 +5,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use heatbus_modbus_cli::{Device, Master, Session, Target, baseline, hold, read, read_all, wall, wanted, write};
+use heatbus_modbus_cli::{
+    Device, Master, Session, Target, baseline, hold, inventory, read, read_all, refresh, wall, wanted, write,
+};
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
 use heatbus_protocol::path::Path;
+use heatbus_registers::bits::inventory_status;
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -51,6 +54,12 @@ enum Command {
         #[arg(required = true)]
         assignments: Vec<String>,
     },
+    /// List the devices the coordinator at the port holds (§4.6): path,
+    /// whether stale, and seconds since each last answered.
+    Inventory,
+    /// Ask the coordinator at the port to read the device at PATH in full
+    /// at once (`refresh_now`, §4.6), as 1 or 3,1.
+    Refresh { target: Path },
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
     /// change counter moves, or every 30 s; then write what it keeps on the
@@ -117,6 +126,21 @@ fn main() -> Result<()> {
         Command::Write { assignments } => {
             let device = Device::find(&mut master, args.path)?;
             write(&mut master, &device, &assignments)?;
+            println!("ok");
+        }
+        Command::Inventory => {
+            anyhow::ensure!(args.path.is_none(), "the inventory is the coordinator's at the port");
+            let (version, entries) = inventory(&mut master)?;
+            println!("inventory_version {version}, {} devices", entries.len());
+            for e in entries {
+                let stale = if e.status & inventory_status::STALE != 0 { "stale" } else { "" };
+                let age = e.age_s.map_or_else(|| "n/a".to_owned(), |s| format!("{s} s"));
+                println!("{:<12} {:<6} {age}", e.path.to_string(), stale);
+            }
+        }
+        Command::Refresh { target } => {
+            anyhow::ensure!(args.path.is_none(), "refresh asks the coordinator at the port");
+            refresh(&mut master, target)?;
             println!("ok");
         }
         Command::Poll { set, clock, setpoint, hold: held, end_hold, seconds, stats, verbose } => {

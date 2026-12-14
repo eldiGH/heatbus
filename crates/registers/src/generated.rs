@@ -732,6 +732,25 @@ pub mod bits {
         };
     }
 
+    /// `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
+    pub mod inventory_status {
+        /// Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6).
+        pub const STALE: u16 = 0x0001; // bit 0
+        /// A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set.
+        pub const COORDINATOR: u16 = 0x0002; // bit 1
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "InventoryStatus",
+            doc: "One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.",
+            provisional: true,
+            bits: &[
+                crate::Bit { name: "stale", bit: 0, doc: "Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6)." },
+                crate::Bit { name: "coordinator", bit: 1, doc: "A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set." },
+            ],
+        };
+    }
+
     /// `HouseSet`: Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.
     pub mod house_set {
         /// `language`.
@@ -2598,6 +2617,27 @@ pub mod coordinator {
         doc: "How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.",
     };
 
+    /// `0x0504` `refresh_now`: u32, W, since protocol 1.1, provisional.
+    ///
+    /// Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request.
+    pub const REFRESH_NOW: crate::Reg = crate::Reg {
+        name: "refresh_now",
+        addr: 0x0504,
+        ty: crate::Type::U32,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request.",
+    };
+
     /// `0x0506` `pending_flags`: u16, R, since protocol 1.1, provisional.
     ///
     /// What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
@@ -2617,6 +2657,48 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.",
+    };
+
+    /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
+    pub const INVENTORY_COUNT: crate::Reg = crate::Reg {
+        name: "inventory_count",
+        addr: 0x0700,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.",
+    };
+
+    /// `0x0701` `inventory_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.
+    pub const INVENTORY_VERSION: crate::Reg = crate::Reg {
+        name: "inventory_version",
+        addr: 0x0701,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.",
     };
 
     /// Every register of the block, by address.
@@ -2644,7 +2726,10 @@ pub mod coordinator {
         SELECTOR,
         SELECTOR_STATUS,
         DATA_AGE,
+        REFRESH_NOW,
         PENDING_FLAGS,
+        INVENTORY_COUNT,
+        INVENTORY_VERSION,
     ];
 
     /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest.
@@ -2671,12 +2756,12 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7).
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7).",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).
@@ -2687,12 +2772,12 @@ pub mod coordinator {
         doc: "Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).",
     };
 
-    /// `0x0700–0x07ff`: Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise.
+    /// `0x0700–0x07ff`: Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.
     pub const RANGE_INVENTORY: crate::RangeDef = crate::RangeDef {
         name: "inventory",
         first: 0x0700,
         last: 0x07ff,
-        doc: "Subtree inventory: paths plus per-entry stale flag and age (§4.6). TODO: itemise.",
+        doc: "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.",
     };
 
     /// Every named range of the block, by address.

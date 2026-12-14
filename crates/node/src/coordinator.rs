@@ -11,6 +11,12 @@
 //! and read it in full, and stays known while stale, its data ageing (§4.6),
 //! until the poller removes it.
 //!
+//! The inventory (§4.6) lists those devices, in path order, each with its
+//! path, whether it is stale, and its age; `inventory_version` moves when
+//! one joins, leaves, or turns stale or fresh, so a parent reads the
+//! entries only then. `refresh_now` asks for a device's full block out of
+//! turn (§4.6 forced refresh).
+//!
 //! The configuration (§12.8, [`Config`]) is read and written here too: the
 //! house's settings in the identity range, and one zone's at a time in the
 //! schedule range, the zone chosen by `zone`. A setting reads the value in
@@ -26,8 +32,10 @@
 //! 0A (gateway path unavailable); a selector written with a malformed path
 //! gets exception 03; `data_age` counts from the device's last answered
 //! read, as [`RoomUnitPoller::age_ms`] does; the configuration's registers
-//! and their reset, as above. The other ranges of §5.7 are not itemised yet
-//! and read 0, as gaps do.
+//! and their reset, as above; the inventory's layout (an entry of 4
+//! registers per device, from 0x0704) and `refresh_now` answering 0A for a
+//! path it does not hold, 03 for a malformed one (15.12.2026). The other
+//! ranges of §5.7 are not itemised yet and read 0, as gaps do.
 //!
 //! # Platform contract
 //!
@@ -36,13 +44,16 @@
 //! - Each request from the parent goes through
 //!   [`heatbus_protocol::slave::serve`] with [`Coordinator::bank`], given
 //!   the ports' pollers (port `p` at index `p − 1`) and the time; then
-//!   [`Coordinator::take_command`], acted on after the reply is sent, and
+//!   [`Coordinator::take_command`], acted on after the reply is sent;
 //!   [`Coordinator::take_changes`]: the house or the zones to store, and to
-//!   keep on the units that show them ([`Zone::wanted`]).
+//!   keep on the units that show them ([`Zone::wanted`]); and
+//!   [`Coordinator::take_refresh`]: the ports whose poller is to
+//!   [`RoomUnitPoller::refresh`], and to wake.
 
 use heatbus_protocol::Exception;
-use heatbus_protocol::path::Path;
+use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
+use heatbus_registers::bits::inventory_status;
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, SelectorStatus};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
@@ -64,6 +75,49 @@ pub struct Coordinator {
     config_version: u16,
     zone: usize,
     changes: Changes,
+    /// Each port's place in the inventory as the parent last saw it.
+    listed: [Listing; MAX_PORTS],
+    inventory_version: u16,
+    /// Ports to read out of turn, bit `i` for port `i + 1`.
+    refresh: u16,
+}
+
+/// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
+/// path). Ports past this are not served.
+const MAX_PORTS: usize = MAX_PORT as usize;
+
+/// Registers in an inventory entry: path (2), status, age.
+const ENTRY_LEN: u16 = 4;
+/// Where the inventory's first entry starts.
+const ENTRIES: u16 = co::RANGE_INVENTORY.first + 4;
+const _: () = assert!(
+    co::INVENTORY_COUNT.addr == co::RANGE_INVENTORY.first
+        && co::INVENTORY_VERSION.addr == co::INVENTORY_COUNT.addr + 1
+        && (co::RANGE_INVENTORY.last + 1 - ENTRIES).is_multiple_of(ENTRY_LEN)
+        && (co::RANGE_INVENTORY.last + 1 - ENTRIES) / ENTRY_LEN >= MAX_PORT as u16,
+    "the inventory's count and version, then whole entries, one for every port at least"
+);
+const _: () = assert!(MAX_PORTS <= u16::BITS as usize, "a port's refresh is one bit");
+
+/// A port's place in the inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listing {
+    /// No device the selector can name.
+    Absent,
+    /// A device, answering.
+    Fresh,
+    /// A device whose polls fail, its data ageing (§4.6).
+    Stale,
+}
+
+impl Listing {
+    fn of(poller: &RoomUnitPoller) -> Listing {
+        match (poller.mirror().is_some(), poller.is_stale()) {
+            (false, _) => Listing::Absent,
+            (true, false) => Listing::Fresh,
+            (true, true) => Listing::Stale,
+        }
+    }
 }
 
 /// What requests changed in the configuration since the platform last
@@ -118,6 +172,9 @@ impl Coordinator {
             config_version: 0,
             zone: 0,
             changes: Changes::NONE,
+            listed: [Listing::Absent; MAX_PORTS],
+            inventory_version: 0,
+            refresh: 0,
         }
     }
 
@@ -147,9 +204,27 @@ impl Coordinator {
         self.command.take()
     }
 
+    /// The ports the parent asked to read out of turn since the last call,
+    /// as indices into the ports given to [`Self::bank`].
+    pub fn take_refresh(&mut self) -> impl Iterator<Item = usize> + use<> {
+        let ports = core::mem::take(&mut self.refresh);
+        (0..MAX_PORTS).filter(move |i| ports & (1 << i) != 0)
+    }
+
     /// The block as the parent reads it at `now_ms`, the platform's clock,
-    /// with the pollers of the ports: port `p` at index `p − 1`.
-    pub const fn bank<'a>(&'a mut self, ports: &'a [RoomUnitPoller], now_ms: u64) -> Bank<'a> {
+    /// with the pollers of the ports: port `p` at index `p − 1`, at most
+    /// [`MAX_PORT`].
+    pub fn bank<'a>(&'a mut self, ports: &'a [RoomUnitPoller], now_ms: u64) -> Bank<'a> {
+        let ports = &ports[..ports.len().min(MAX_PORTS)];
+        let mut moved = false;
+        for (listed, poller) in self.listed.iter_mut().zip(ports) {
+            let now = Listing::of(poller);
+            moved |= *listed != now;
+            *listed = now;
+        }
+        if moved {
+            self.inventory_version = self.inventory_version.wrapping_add(1);
+        }
         Bank { coordinator: self, ports, now_ms }
     }
 }
@@ -166,20 +241,49 @@ pub struct Bank<'a> {
 enum Selected<'a> {
     /// The coordinator itself.
     Itself,
-    /// The room unit on a port.
-    Port(&'a RoomUnitPoller),
+    /// The room unit on a port, at this index of the ports.
+    Port(usize, &'a RoomUnitPoller),
 }
 
 impl Bank<'_> {
     /// The device the selector names, if this coordinator holds it.
     fn selected(&self) -> Option<Selected<'_>> {
-        let path = self.coordinator.selector;
+        self.at(self.coordinator.selector)
+    }
+
+    /// The device at `path`, if this coordinator holds it.
+    fn at(&self, path: Path) -> Option<Selected<'_>> {
         let Some(port) = path.first() else { return Some(Selected::Itself) };
         if !path.rest().is_here() {
             return None;
         }
-        let poller = self.ports.get(usize::from(port).checked_sub(1)?)?;
-        poller.mirror().is_some().then_some(Selected::Port(poller))
+        let i = usize::from(port).checked_sub(1)?;
+        let poller = self.ports.get(i)?;
+        poller.mirror().is_some().then_some(Selected::Port(i, poller))
+    }
+
+    /// The devices the inventory lists, in path order: the port's number,
+    /// and its poller.
+    fn held(&self) -> impl Iterator<Item = (u8, &RoomUnitPoller)> {
+        (1..).zip(self.ports).filter(|(_, poller)| poller.mirror().is_some())
+    }
+
+    /// Register `n` of the inventory's entries.
+    fn entry_word(&self, n: u16) -> u16 {
+        let Some((port, poller)) = self.held().nth(usize::from(n / ENTRY_LEN)) else { return 0 };
+        let [path_hi, path_lo] = Path::from_hops(&[port]).expect("a port's number is one hop").to_words();
+        match n % ENTRY_LEN {
+            0 => path_hi,
+            1 => path_lo,
+            2 => {
+                if poller.is_stale() {
+                    inventory_status::STALE
+                } else {
+                    0
+                }
+            }
+            _ => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+        }
     }
 
     /// The register at `addr`.
@@ -190,9 +294,12 @@ impl Bank<'_> {
                 // `n` lies below the window, so this does not recurse again.
                 Some(Selected::Itself) => self.word(n),
                 // Past the device's block, the window reads 0, as a gap.
-                Some(Selected::Port(poller)) => Ok(poller.word(n).unwrap_or(0)),
+                Some(Selected::Port(_, poller)) => Ok(poller.word(n).unwrap_or(0)),
                 None => Err(Exception::GatewayPathUnavailable),
             };
+        }
+        if addr >= ENTRIES && co::RANGE_INVENTORY.contains(addr) {
+            return Ok(self.entry_word(addr - ENTRIES));
         }
         if !co::BLOCK.contains(addr) {
             return Err(Exception::IllegalDataAddress);
@@ -225,13 +332,15 @@ impl Bank<'_> {
             }
             a if a == co::DATA_AGE.addr => match selected {
                 Some(Selected::Itself) => 0,
-                Some(Selected::Port(poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Selected::Port(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
                 None => na::U16,
             },
             a if a == co::PENDING_FLAGS.addr => match selected {
-                Some(Selected::Port(poller)) => poller.pending(self.now_ms).bits(),
+                Some(Selected::Port(_, poller)) => poller.pending(self.now_ms).bits(),
                 Some(Selected::Itself) | None => 0,
             },
+            a if a == co::INVENTORY_COUNT.addr => u16::try_from(self.held().count()).unwrap_or(u16::MAX),
+            a if a == co::INVENTORY_VERSION.addr => c.inventory_version,
             // `cmd` and the gaps.
             _ => 0,
         })
@@ -276,7 +385,7 @@ impl RegisterBank for Bank<'_> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         let c = &*self.coordinator;
-        let (mut selector, mut command) = (None, None);
+        let (mut selector, mut command, mut refresh) = (None, None, 0);
         let mut house = (c.config.house.words(), c.config.house.set);
         let mut k = c.zone;
         // The selected zone's settings, staged once the request first
@@ -306,6 +415,14 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::SELECTOR.addr => {
                     selector = Some(Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?);
                 }
+                a if a == co::REFRESH_NOW.addr => {
+                    let path = Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?;
+                    match self.at(path) {
+                        Some(Selected::Port(i, _)) => refresh |= 1 << i,
+                        Some(Selected::Itself) => {}
+                        None => return Err(Exception::GatewayPathUnavailable),
+                    }
+                }
                 a if a == co::CMD.addr => {
                     command = Some(request::command(request::low(bits), self.coordinator.commands)?);
                 }
@@ -334,6 +451,7 @@ impl RegisterBank for Bank<'_> {
         c.zone = k;
         c.selector = selector.unwrap_or(c.selector);
         c.command = command.or(c.command);
+        c.refresh |= refresh;
         Ok(())
     }
 }
@@ -431,6 +549,60 @@ mod tests {
         // The same mirror, read later: older.
         let mut bank = c.bank(&ports, 63_400);
         assert_eq!(selection(&mut bank)[1], 62, "62.x s since its last read");
+    }
+
+    #[test]
+    fn the_inventory_lists_the_devices_held_in_path_order_with_their_state_and_age() {
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut ports = [RoomUnitPoller::new(1), RoomUnitPoller::new(1), RoomUnitPoller::new(1)];
+        let mut bank = c.bank(&ports, 0);
+        assert_eq!(read(&mut bank, co::INVENTORY_COUNT.addr, 2).unwrap(), [0, 0], "nothing held, version 0");
+
+        // Room units on ports 1 and 3; port 2 has none.
+        let (mut one, mut three) = (bench(), bench());
+        one.run_until(1_500);
+        three.run_until(1_500);
+        core::mem::swap(&mut ports[0], &mut one.poller);
+        core::mem::swap(&mut ports[2], &mut three.poller);
+        let mut bank = c.bank(&ports, 1_500);
+        let header_and_two = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 3 * 4).unwrap();
+        assert_eq!(header_and_two, [2, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]);
+
+        // Port 3's unit stops answering: stale after 3 failed polls, its age growing.
+        core::mem::swap(&mut ports[2], &mut three.poller);
+        three.line = crate::poll::tests::Line::Drop;
+        three.run_until(5_500);
+        core::mem::swap(&mut ports[2], &mut three.poller);
+        let mut bank = c.bank(&ports, 5_500);
+        let entry = read(&mut bank, co::INVENTORY_VERSION.addr, 1).unwrap();
+        assert_eq!(entry, [2], "turning stale moves the version");
+        assert_eq!(read(&mut bank, ENTRIES + ENTRY_LEN, 4).unwrap(), [0, 3, inventory_status::STALE, 4]);
+        let mut bank = c.bank(&ports, 9_500);
+        assert_eq!(read(&mut bank, co::INVENTORY_VERSION.addr, 1).unwrap(), [2], "ages do not move it");
+        assert_eq!(read(&mut bank, ENTRIES + ENTRY_LEN + 3, 1).unwrap(), [8]);
+        let last = co::RANGE_INVENTORY.last;
+        assert_eq!(read(&mut bank, last, 1).unwrap(), [0], "past the count, entries read 0");
+    }
+
+    #[test]
+    fn refresh_now_takes_a_path_it_holds_and_refuses_one_it_does_not() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let ports = [b.poller, RoomUnitPoller::new(1)];
+        let mut bank = c.bank(&ports, 1_500);
+        let words = |hops: &[u8]| Path::from_hops(hops).unwrap().to_words();
+        write(&mut bank, co::REFRESH_NOW.addr, &words(&[1])).unwrap();
+        write(&mut bank, co::REFRESH_NOW.addr, &words(&[])).unwrap();
+        for hops in [&[2][..], &[1, 1]] {
+            let e = exception(write(&mut bank, co::REFRESH_NOW.addr, &words(hops)));
+            assert_eq!(e, Exception::GatewayPathUnavailable, "{hops:?}");
+        }
+        let e = exception(write(&mut bank, co::REFRESH_NOW.addr, &[0, 0x0010]));
+        assert_eq!(e, Exception::IllegalDataValue);
+        assert_eq!(read(&mut bank, co::REFRESH_NOW.addr, 2).unwrap(), [0, 0], "write-only");
+        assert_eq!(c.take_refresh().collect::<Vec<_>>(), [0], "port 1, once");
+        assert_eq!(c.take_refresh().count(), 0);
     }
 
     #[test]

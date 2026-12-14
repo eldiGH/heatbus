@@ -29,7 +29,7 @@ impl fmt::Display for MasterError {
         match *self {
             MasterError::Exception(code) => match Exception::from_code(code) {
                 Some(e) => write!(f, "{e}"),
-                None => write!(f, "exception {code:02}"),
+                None => write!(f, "exception {code:02X}"),
             },
             MasterError::WrongUnit(unit) => write!(f, "reply from unit {unit}"),
             MasterError::WrongFunction(fc) => write!(f, "reply with function code {fc:#04x}"),

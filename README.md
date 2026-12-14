@@ -58,7 +58,7 @@ tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
-  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, and the coordinator's poll loop
+  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, and the coordinator's poll loop
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
@@ -121,6 +121,7 @@ cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --clock --set accent=blue 
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --setpoint 21.5 --hold 23:2h  # and pass a new baseline and a 2 h hold on once
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 write zone=3 setpoint_min=16 setpoint_max=24   # a coordinator: zone 3's limits
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 --path 1 read          # the room unit on its port 1, from its mirror
+cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 inventory              # the devices the coordinator holds; refresh 1: read port 1 now
 ```
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.

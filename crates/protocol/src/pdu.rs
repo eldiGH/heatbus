@@ -95,7 +95,7 @@ impl fmt::Display for Exception {
             Exception::GatewayPathUnavailable => "gateway path unavailable",
             Exception::GatewayTargetFailed => "gateway target failed to respond",
         };
-        write!(f, "exception {:02} ({what})", self.code())
+        write!(f, "exception {:02X} ({what})", self.code())
     }
 }
 
@@ -271,6 +271,7 @@ mod tests {
     #[test]
     fn exceptions_display_code_and_meaning() {
         assert_eq!(Exception::IllegalDataAddress.to_string(), "exception 02 (illegal data address)");
+        assert_eq!(Exception::GatewayPathUnavailable.to_string(), "exception 0A (gateway path unavailable)");
     }
 
     #[test]

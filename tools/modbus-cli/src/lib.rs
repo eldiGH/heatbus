@@ -229,6 +229,50 @@ pub fn read_all(master: &mut Master, device: &Device) -> Result<Vec<(&'static Re
     Ok(shown)
 }
 
+/// One device in a coordinator's inventory (§4.6, §5.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its path, relative to the coordinator.
+    pub path: Path,
+    /// Its status, as `InventoryStatus`.
+    pub status: u16,
+    /// Seconds since it last answered a read; `None` if never.
+    pub age_s: Option<u16>,
+}
+
+/// The inventory of the coordinator at the port: its version, and every
+/// entry, read in as few requests as fit.
+pub fn inventory(master: &mut Master) -> Result<(u16, Vec<Entry>)> {
+    let [count, version] = read(master, co::INVENTORY_COUNT.addr, 2)?[..] else {
+        unreachable!("a read of 2 registers returns 2")
+    };
+    let first = co::RANGE_INVENTORY.first + 4;
+    let words = (first..=co::RANGE_INVENTORY.last).len();
+    let wanted = usize::from(count) * 4;
+    ensure!(wanted <= words, "inventory_count {count}: more entries than the range holds");
+    let mut raw = Vec::with_capacity(wanted);
+    while raw.len() < wanted {
+        let at = first + u16::try_from(raw.len())?;
+        let n = u16::try_from((wanted - raw.len()).min(usize::from(MAX_READ) / 4 * 4))?;
+        raw.extend(read(master, at, n)?);
+    }
+    let entries = raw
+        .chunks_exact(4)
+        .map(|e| {
+            let path = Path::from_raw(u32::from(e[0]) << 16 | u32::from(e[1]))
+                .map_err(|err| anyhow!("an entry's path {:#06x}{:04x}: {err}", e[0], e[1]))?;
+            Ok(Entry { path, status: e[2], age_s: (e[3] != heatbus_registers::na::U16).then_some(e[3]) })
+        })
+        .collect::<Result<_>>()?;
+    Ok((version, entries))
+}
+
+/// Ask the coordinator at the port to read the device at `path` in full at
+/// once (`refresh_now`, §4.6).
+pub fn refresh(master: &mut Master, path: Path) -> Result<()> {
+    write_words(master, co::REFRESH_NOW.addr, &path.to_words()).with_context(|| format!("refreshing {path}"))
+}
+
 /// `regs`, in address order, as runs that one read each covers.
 fn runs(regs: impl Iterator<Item = &'static Reg>) -> Vec<Vec<&'static Reg>> {
     let mut runs: Vec<Vec<&'static Reg>> = Vec::new();

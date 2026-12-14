@@ -282,7 +282,7 @@ On the bench, with the NVM area blanked first (`probe-rs download --binary-forma
 
 ## The slave side
 
-Built 2026-12-14 and run on the bench the same evening: all seven steps pass (results below the steps). It needs 4777 #3 (see Wiring). The PC is the coordinator's parent: `heatbus-modbus-cli` reads the header first, so it names the coordinator's registers (`docs/registers.md`, Coordinator). Flash today's coordinator; the room unit stays as it is. In `firmware/`, as in step 3, with the coordinator's log open. On the PC, `D=/dev/ttyUSB0` and `cargo run -q -p heatbus-modbus-cli -- -d $D` stands for `cli` below.
+Built 2026-12-14 and run on the bench the same evening: all eight steps pass, the eighth on 2026-12-15 (results below the steps). It needs 4777 #3 (see Wiring). The PC is the coordinator's parent: `heatbus-modbus-cli` reads the header first, so it names the coordinator's registers (`docs/registers.md`, Coordinator). Flash today's coordinator; the room unit stays as it is. In `firmware/`, as in step 3, with the coordinator's log open. On the PC, `D=/dev/ttyUSB0` and `cargo run -q -p heatbus-modbus-cli -- -d $D` stands for `cli` below.
 
 1. `cli read`: the coordinator's registers. Expect `device_type coordinator`, `uptime` counting, `config_version 0`, the house's settings at the defaults with `house_set` 0, zone 0 at 5.0–30.0 °C with the guard on at 5.0 K and `zone_set` 0, and `selector_status ready` (0 selects the coordinator itself).
 2. `cli --path 1 read`: the room unit, read from the coordinator's mirror through the window. It must match the coordinator's last full read, `uptime` a little behind the unit's own. `cli read data_age` afterwards: the seconds since that read, 0 to 1 at 1 Hz polling.
@@ -291,6 +291,7 @@ Built 2026-12-14 and run on the bench the same evening: all seven steps pass (re
 5. `cli write cmd=reboot`: the reply comes first, then the coordinator restarts. Its log at start shows `house: record 1` and `zone 0: record …`, and it writes nothing to the unit, which already holds it.
 6. Reset: `cli write language=n/a` and `cli write zone=0 setpoint_min=n/a setpoint_max=n/a`. The values return to the defaults and their bits clear; the unit follows; the saved records lose those entries.
 7. The analyser on the upstream line, as in section 5: the gap before each reply at least t3.5 (4.0 ms at 9600), the driver released after the last stop bit, no echo. `tools/bench/b1_timing.py` measures it from a capture of the coordinator's TX, RX and RSE on GP11–13.
+8. `cli inventory`: one device, `[1]`, not stale, 0–1 s old; `inventory_version` 1. `cli refresh 1`: the coordinator's log shows `up: fn 0x10 0x0504+2 ok`, then `full block ok` within about 0.3 s, out of the 30 s rhythm. `cli refresh 2` (no unit there) and `cli refresh 1,1`: exception 0A.
 
 **On the bench (2026-12-14):**
 
@@ -302,6 +303,7 @@ Built 2026-12-14 and run on the bench the same evening: all seven steps pass (re
 - **5:** the CLI got its reply, then the coordinator restarted, read `house: record 1` and `zone 0: record 1` (every zone read within 47 ms), and wrote nothing to the unit.
 - **6:** after the resets, `house_set 0x0010` (only `accent` set) and `zone_set 0`, the values back at their defaults, the unit following in one cycle; the saved records shrank to 7 bytes (the house: the format byte and `accent`'s entry) and 1 byte (zone 0: the format byte alone).
 - **7:** a 25 s capture of both lines (`--channels D0=UTX,D1=URX,D2=URSE,D3=CTX,D4=CRX,D5=CRSE`; on the bench analyser, labelled CH1–CH8, sigrok's D*n* is CH*n+1*) while the PC read both devices four times and wrote once: `b1_timing.py --slave U` over 34 replies of 7–199 bytes: gap before the reply 4.78–4.80 ms (t3.5 3.65 ms), RSE up 106–118 µs before the first start bit and down 12–28 µs after the last stop bit, no gap inside a reply, no echo; no problems. `--master C` on the same capture: the room unit polled every 1000.1 ms throughout, 25 of 25 answered, 7.00–7.04 ms after each request, so serving the parent did not disturb the port.
+- **8** (2026-12-15): as expected; three refreshes, each `full block ok` 281 ms after the request (the full block's time on the wire, so the read began at once); 0A for `[2]` and `[1,1]`.
 
 A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is erased first. The coordinator saves between its port's transactions, and only once the upstream line has been quiet for 200 ms, so a request that comes during an erase is rare; one that does may be lost, and the parent retries.
 

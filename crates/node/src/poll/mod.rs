@@ -11,7 +11,8 @@
 //!   (125 registers) in the same cycle;
 //! - read the full block instead of the hot one when there is no mirror yet,
 //!   while the device is stale (its full read after the header failed), and
-//!   when the last full read is 30 s old;
+//!   when the last full read is 30 s old, and when the parent asked for it
+//!   out of turn ([`RoomUnitPoller::refresh`], §4.6 forced refresh);
 //! - then write what the coordinator keeps on the unit where the mirror
 //!   differs ([`writes`]), then the setpoint commands waiting
 //!   ([`commands`]), and read the full block once more if anything was
@@ -382,6 +383,8 @@ pub struct RoomUnitPoller {
     commands: Commands,
     /// An event that came with another, given with the next reply.
     deferred: Option<Event>,
+    /// The next cycle reads the full block ([`Self::refresh`]).
+    refresh: bool,
 }
 
 impl RoomUnitPoller {
@@ -410,6 +413,7 @@ impl RoomUnitPoller {
             writes: Writes::NONE,
             commands: Commands::NONE,
             deferred: None,
+            refresh: false,
         }
     }
 
@@ -457,13 +461,16 @@ impl RoomUnitPoller {
                 bump(&mut self.counters.polls);
                 self.attempt = 0;
                 self.writes.confirm = false;
-                if !self.identified {
+                let request = if !self.identified {
                     Request::Header
                 } else if self.full_due(now_ms) {
                     Request::Full
                 } else {
                     Request::Hot
-                }
+                };
+                // A header read is followed by a full one in the same cycle.
+                self.refresh = false;
+                request
             }
         };
         self.step = Step::Sent(request);
@@ -594,6 +601,18 @@ impl RoomUnitPoller {
         self.last_problem
     }
 
+    /// Read the full block out of turn (§4.6 forced refresh): a cycle
+    /// starts at once if none is under way, or follows the one that is, and
+    /// reads the full block instead of the hot one. The rhythm then goes on
+    /// from that cycle. Wake the port, since [`Self::due_ms`] may have moved
+    /// earlier.
+    pub const fn refresh(&mut self, now_ms: u64) {
+        self.refresh = true;
+        if matches!(self.step, Step::Wait) && now_ms < self.next_cycle_ms {
+            self.next_cycle_ms = now_ms;
+        }
+    }
+
     /// The link's health since start.
     pub const fn counters(&self) -> &Counters {
         &self.counters
@@ -602,7 +621,7 @@ impl RoomUnitPoller {
     /// Only a good full read ends staleness, so a stale device gets one
     /// every cycle until it succeeds.
     const fn full_due(&self, now_ms: u64) -> bool {
-        !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
+        self.refresh || !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
     }
 
     /// The link works; the device is the problem. Reported once, until a
@@ -828,6 +847,19 @@ pub(crate) mod tests {
     /// Time on the wire at 9600 8N1.
     fn bytes_ms(n: usize) -> u64 {
         (n as u64 * 1042).div_ceil(1000)
+    }
+
+    #[test]
+    fn a_refresh_reads_the_full_block_at_once_and_the_rhythm_goes_on_from_there() {
+        let mut b = bench();
+        b.run_until(2_500);
+        b.poller.refresh(2_500);
+        assert_eq!(b.poller.due_ms(), 2_500, "due at once, not at 3 s");
+        b.run_until(4_000);
+        assert_eq!(b.reads(2_500), [Request::Full, Request::Hot]);
+        assert_eq!(b.log.iter().find(|(t, _)| *t >= 2_500).unwrap().0, 2_500);
+        assert_eq!(b.log.last().unwrap().0, 3_500, "the next cycle a second after the refresh");
+        assert!(b.poller.age_ms(3_000).unwrap() < 500, "the age counts from the refresh");
     }
 
     #[test]

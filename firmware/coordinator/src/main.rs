@@ -47,6 +47,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
+use embassy_futures::select::select;
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{PIO0, PIO1};
@@ -54,6 +55,7 @@ use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::config::{Config, House, ZONES, Zone};
 use heatbus_node::coordinator::{Changes, Coordinator};
@@ -162,6 +164,10 @@ struct Shared {
 type SharedCell = Mutex<ThreadModeRawMutex, RefCell<Shared>>;
 
 static SHARED: StaticCell<SharedCell> = StaticCell::new();
+
+/// Wakes the room-unit port's task before its poller's next due time: the
+/// parent asked for a device's full block out of turn (`refresh_now`).
+static PORT_WAKE: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
 /// The flash's NVM area.
 type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
@@ -336,6 +342,12 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     }
                 }
                 s.configured(now);
+                for i in s.coordinator.take_refresh() {
+                    if let Some(poller) = s.ports.get_mut(i) {
+                        poller.refresh(now.as_millis());
+                        PORT_WAKE.signal(());
+                    }
+                }
                 served.reply
             }),
             Err(e) => {
@@ -427,7 +439,8 @@ async fn room_unit_port(
         });
         if due > now.as_millis() {
             let save_at = save_due.map(|at| Instant::from_millis(at).max(now + SAVE_RETRY));
-            Timer::at(Instant::from_millis(due).min(next_stats).min(save_at.unwrap_or(Instant::MAX))).await;
+            let at = Instant::from_millis(due).min(next_stats).min(save_at.unwrap_or(Instant::MAX));
+            select(Timer::at(at), PORT_WAKE.wait()).await;
             continue;
         }
         let Some((request, n)) = shared.lock(|s| s.borrow_mut().ports[0].request(now.as_millis(), &mut req)) else {
