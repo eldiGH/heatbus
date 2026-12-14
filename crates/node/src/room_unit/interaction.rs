@@ -9,14 +9,14 @@
 //!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
 //!  │  TIMER     the hold's time left; rotate to change it, down to END and up
-//!  │            to ∞ where the policy allows; press, or 8 s → applied
+//!  │            to ∞ where the policy allows; press, or 4 s → applied
 //!  │            (never ∞ by the timeout where the default is a hold),
 //!  │            DISPLAY; untouched, nothing changes; its end button →
 //!  │            the hold ends, DISPLAY
 //!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
-//!  ├─ press, or 8 s → during a hold, the hold takes it and keeps its end;
+//!  ├─ press, or 4 s → during a hold, the hold takes it and keeps its end;
 //!  │          else the zone's default: kept for good where override_duration
 //!  │          is 0, else held that long → DISPLAY. The timeout applies
 //!  │          nothing where the candidate is the setpoint as it is
@@ -24,7 +24,7 @@
 //! DURATION  how long: a hold's length, or ∞ where the policy offers it;
 //!  │        starts at a running hold's time left, else at
 //!  │        override_duration, or 2 h where that is 0;
-//!  │        8 s → the length shown applies (never ∞ where the default is
+//!  │        4 s → the length shown applies (never ∞ where the default is
 //!  │        a hold: the default instead), DISPLAY
 //!  │ press
 //!  └─ held for the chosen length, or kept for good (∞) → DISPLAY
@@ -65,7 +65,7 @@
 //!   setpoint as from DISPLAY, and a tap wakes to the home page (owner,
 //!   2026-12-11, with the real ring: two detents of waking and showing
 //!   before the first change were one too many);
-//! - left alone for 8 s, a screen applies what it was turned to, as a press
+//! - left alone for 4 s, a screen applies what it was turned to, as a press
 //!   would (§9.5 dropped ADJUST's and TIMER's): someone who turns the ring
 //!   and walks away gets what they turned to. The first detent only shows
 //!   the setpoint, so a bump changes nothing; turning back, or a long
@@ -116,8 +116,10 @@ use super::RoomUnit;
 
 /// DISPLAY goes dark after this long without input.
 pub const DISPLAY_TIMEOUT_MS: u64 = 10_000;
-/// ADJUST, DURATION and TIMER end after this long without input.
-pub const EDIT_TIMEOUT_MS: u64 = 8_000;
+/// ADJUST, DURATION and TIMER end after this long without input, counted
+/// from the last detent or touch (owner, 2026-12-14: 8 s was too long, and
+/// 5 s still a tad).
+pub const EDIT_TIMEOUT_MS: u64 = 4_000;
 /// How long a press lasts before it is an [`Input::LongPress`].
 pub const LONG_PRESS_MS: u64 = 2_000;
 /// One detent: 0.5 °C.
@@ -683,10 +685,11 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(1), 100, &mut u);
         assert_eq!(ui.screen(), adjusting(200));
-        ui.input(Input::Button, 5_000, &mut u);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(200), Some(5_000 + EDIT_TIMEOUT_MS)));
+        let late = EDIT_TIMEOUT_MS;
+        ui.input(Input::Button, late, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(200), Some(late + EDIT_TIMEOUT_MS)));
         // Where the default is a hold, a press holds nothing either.
-        ui.input(Input::Press, 5_100, &mut u);
+        ui.input(Input::Press, late + 100, &mut u);
         assert_eq!(ui.screen(), HOME);
         assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 0));
 
@@ -817,14 +820,15 @@ mod tests {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(4), 1_000, &mut u);
-        ui.tick(8_999, &mut u);
+        let applied = 1_000 + EDIT_TIMEOUT_MS;
+        ui.tick(applied - 1, &mut u);
         assert_eq!(ui.screen(), adjusting(215));
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200, "nothing before the timeout");
-        ui.tick(9_000, &mut u);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(19_000)));
+        ui.tick(applied, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(applied + DISPLAY_TIMEOUT_MS)));
         assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::SETPOINT_BASELINE)), (215, 215));
         assert!(u.take_persist_request(), "for good, the zone's default");
-        ui.tick(19_000, &mut u);
+        ui.tick(applied + DISPLAY_TIMEOUT_MS, &mut u);
         assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None));
 
         // Where the default is a hold, held that long.
