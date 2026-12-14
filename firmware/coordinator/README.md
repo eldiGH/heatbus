@@ -14,9 +14,10 @@ What the firmware does now:
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
+- answers its parent on a second PIO UART (PIO1), where the parent reads the coordinator's registers, the room unit's through the window, and sets the configuration (see The slave side);
 - a watchdog, fed only while the port task runs.
 
-What it does not do yet: no control loop, no outputs, no slave side, no uplink, and nothing that changes its configuration.
+What it does not do yet: no control loop, no outputs, no uplink, no child coordinators.
 
 ## What you need
 
@@ -24,10 +25,11 @@ What it does not do yet: no control loop, no outputs, no slave side, no uplink, 
 - Pico 2 H #2: the coordinator.
 - Pico 2 H #3: the coordinator's debug probe.
 - 4777 #2.
+- For the slave side only: 4777 #3, and the USB ↔ RS-485 adapter as the coordinator's parent.
 - A push button, or a jumper wire, for the room unit's bench knob.
 - The logic analyser.
 
-The USB ↔ RS-485 adapter stays off the bus: a link has one master.
+The USB ↔ RS-485 adapter stays off the room unit's bus: a link has one master. On the upstream link it is the master.
 
 ## 1. Make Pico #3 a debug probe
 
@@ -60,6 +62,18 @@ The coordinator uses the same pins as the room unit, so its 4777 is wired the sa
 | GND (13) | ground | GND |
 
 The bus: 4777 #1 **A** to 4777 #2 **A**, **B** to **B**, and **GND** to **GND**.
+
+The upstream port, for the slave side, on the next three pins and a third 4777:
+
+| Pico #2 (physical pin) | Signal | 4777 #3 |
+|---|---|---|
+| GP11 (15) | PIO1 UART TX | DI |
+| GP12 (16) | PIO1 UART RX | RO |
+| GP13 (17) | direction, high = transmit | RSE |
+| 3V3 OUT (36) | 3.3 V | VCC |
+| GND (18) | ground | GND |
+
+Its bus: 4777 #3 **A** to the USB adapter's **A**, **B** to **B**, **GND** to **GND**. Unwired, the port only waits: RX has a pull-up, and nothing is heard.
 
 The bench knob: a push button from the room unit's GP15 (pin 20) to GND (pin 18). Each press raises the setpoint by 0.5 °C, as a turn of the knob would, and wraps from 30.0 °C back to 5.0 °C. Touching a jumper wire from GP15 to GND works too; the firmware debounces it.
 
@@ -252,17 +266,33 @@ The room unit of step 1 had no NVM then, so it forgot what was written when it r
 
 ## Configuration in flash, 2026-12-14
 
-The coordinator reads its configuration from the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 1 (the glass's appearance), zone 0's from region 16 (its policy and condensation guard). Only a value that was set is stored, whatever its value, so a coordinator that nobody configured holds no record and runs on its firmware's defaults. Nothing changes the configuration yet. The log at start:
+The coordinator reads its configuration from the NVM area, the flash's last 512 KiB, which `memory.x` keeps out of the image (§12.8): the house's from region 1 (the glass's appearance), zone k's from region 16 + k (its policy and condensation guard), for all 48 zones. Only a value that was set is stored, whatever its value, so a coordinator that nobody configured holds no record and runs on its firmware's defaults. The parent changes the configuration through the slave side (below). The log at start, which lists only the regions that hold a record:
 
 ```text
-INFO  house: none stored (0 slots torn); the defaults: House { appearance: Appearance { language: Polish, ... } }
-INFO  zone 0: none stored (0 slots torn); the defaults: Zone { policy: Policy { min: DeciCelsius(50), ... }, condensation_margin: Some(DeciCelsius(50)) }
+INFO  house: none stored; the defaults: House { appearance: Appearance { language: Polish, ... }, set: Set(0) }
+INFO  zones with no record: the defaults: Zone { policy: Policy { min: DeciCelsius(50), ... }, condensation_guard: true, condensation_margin: DeciCelsius(50), set: Set(0) }
 ```
+
+Reading the house and the 48 zones takes 44 ms at start (bench, 2026-12-14, all regions empty).
 
 On the bench, with the NVM area blanked first (`probe-rs download --binary-format bin --base-address 0x10380000` of 512 KiB of 0xFF):
 - Both boards started from their defaults; the coordinator wrote nothing.
 - A temporary build that kept blue on the unit, without storing it, made the room unit save blue. The unit came back blue from a restart, and the coordinator wrote nothing.
 - The default build set amber back, and the unit's record lost the accent's entry.
+
+## The slave side, to try
+
+Built 2026-12-14, **not yet run on the bench**: it needs 4777 #3 (see Wiring). The PC is the coordinator's parent: `heatbus-modbus-cli` reads the header first, so it names the coordinator's registers (`docs/registers.md`, Coordinator). Flash today's coordinator; the room unit stays as it is. In `firmware/`, as in step 3, with the coordinator's log open. On the PC, `D=/dev/ttyUSB0` and `cargo run -q -p heatbus-modbus-cli -- -d $D` stands for `cli` below.
+
+1. `cli read`: the coordinator's registers. Expect `device_type coordinator`, `uptime` counting, `config_version 0`, the house's settings at the defaults with `house_set` 0, zone 0 at 5.0–30.0 °C with the guard on at 5.0 K and `zone_set` 0, and `selector_status ready` (0 selects the coordinator itself).
+2. `cli --path 1 read`: the room unit, read from the coordinator's mirror through the window. It must match the coordinator's last full read, `uptime` a little behind the unit's own. `cli read data_age` afterwards: the seconds since that read, 0 to 1 at 1 Hz polling.
+3. `cli write language=english accent=blue`: the coordinator's log shows `house: …` with the new values; in the same cycle it writes `language` to `accent` to the unit (`fn 0x10 0x0043+5 ok` in the room unit's log), and the glass would turn English and blue. `cli read config_version house_set`: 1, and `language | accent`. About 2 s later: `House saved: record 1, … bytes`.
+4. `cli write zone=0 setpoint_min=16 setpoint_max=24`: one request; the unit's limits follow in the next cycle. `cli write setpoint_min=25`: refused with exception 03 (the limits would cross), and `config_version` does not move.
+5. `cli write cmd=reboot`: the reply comes first, then the coordinator restarts. Its log at start shows `house: record 1` and `zone 0: record …`, and it writes nothing to the unit, which already holds it.
+6. Reset: `cli write language=n/a` and `cli write zone=0 setpoint_min=n/a setpoint_max=n/a`. The values return to the defaults and their bits clear; the unit follows; the saved records lose those entries.
+7. The analyser on the upstream line, as in section 5: the gap before each reply at least t3.5 (4.0 ms at 9600), the driver released after the last stop bit, no echo. `tools/bench/b1_timing.py` measures it from a capture of the coordinator's TX, RX and RSE on GP11–13.
+
+A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is erased first. The coordinator saves between its port's transactions, and only once the upstream line has been quiet for 200 ms, so a request that comes during an erase is rare; one that does may be lost, and the parent retries.
 
 ## When it does not work
 

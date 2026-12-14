@@ -321,16 +321,16 @@ impl Reg {
         }
     }
 
-    /// Whether the register takes the raw bit pattern `bits`: inside its
-    /// write range or its "not available" sentinel, and one of its enum's
-    /// values. What a write must pass, and a stored value read back.
+    /// Whether the register takes the raw bit pattern `bits`: its "not
+    /// available" sentinel, or a value inside its write range and, for an
+    /// enum, one of the enum's values. What a write must pass, and a stored
+    /// value read back.
     pub fn accepts(&self, bits: u32) -> bool {
-        let in_range = self.in_range(self.ty.value(bits)) || self.na == Some(bits);
         let named = match self.kind {
             Kind::Enum(def) => u16::try_from(bits).is_ok_and(|v| def.name_of(v).is_some()),
             _ => true,
         };
-        in_range && named
+        self.na == Some(bits) || (self.in_range(self.ty.value(bits)) && named)
     }
 
     /// Displayable physical value of a raw bit pattern: `21.37 °C`, `heat`, `n/a`.
@@ -570,7 +570,9 @@ mod tests {
         let floor = room_unit::CONDENSATION_FLOOR;
         assert!(floor.accepts(u32::from(0x8000u16)), "its sentinel");
         let accent = room_unit::ACCENT;
-        assert!(accent.accepts(1) && !accent.accepts(99));
+        assert!(accent.accepts(1) && !accent.accepts(99) && !accent.accepts(0xFFFF), "no sentinel");
+        let house = coordinator::ACCENT;
+        assert!(house.accepts(0xFFFF) && !house.accepts(99), "an enum's sentinel, which is no value of the enum");
     }
 
     #[test]

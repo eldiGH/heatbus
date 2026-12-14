@@ -16,7 +16,7 @@
 //!   and the setpoint commands it passes on ([`poll::commands`]).
 //! - [`coordinator::Coordinator`]: the coordinator's register block as its
 //!   parent sees it (§4.4, §5.7): the header, the selector and the window
-//!   onto a device's mirror.
+//!   onto a device's mirror, and the configuration's registers.
 //! - [`config`]: the coordinator's configuration, for the house and each
 //!   zone, and [`stored`]: what the tags of a stored record mean on both
 //!   boards (§12.8), with the room unit's in [`room_unit::nvm`].

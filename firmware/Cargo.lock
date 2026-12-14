@@ -771,6 +771,7 @@ dependencies = [
  "embassy-executor",
  "embassy-futures",
  "embassy-rp",
+ "embassy-sync",
  "embassy-time",
  "fixed",
  "heatbus-node",
@@ -780,6 +781,7 @@ dependencies = [
  "heatbus-store",
  "panic-probe",
  "pio",
+ "static_cell",
 ]
 
 [[package]]
@@ -863,6 +865,7 @@ dependencies = [
  "defmt",
  "embassy-executor",
  "embassy-rp",
+ "embassy-time",
  "heatbus-protocol",
  "heatbus-store",
  "static_cell",

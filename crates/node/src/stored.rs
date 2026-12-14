@@ -26,9 +26,12 @@ pub const ROOM_UNIT: u16 = 0x1000;
 /// The first tag of the items with no register.
 pub const ITEMS: u16 = 0x2000;
 
-/// A zone's condensation guard (§10.5): the margin over the dew point,
-/// i16 in 0.1 K, or 0x8000 with the guard off. A coordinator's zone region.
+/// A zone's condensation guard's margin over the dew point (§10.5), i16 in
+/// 0.1 K. A coordinator's zone region.
 pub const CONDENSATION_MARGIN: u16 = ITEMS;
+/// Whether a zone's condensation guard runs (§10.5), u16: 1 on, 0 off. A
+/// coordinator's zone region.
+pub const CONDENSATION_GUARD: u16 = ITEMS + 1;
 
 /// The tag of `reg` in `space`.
 pub const fn tag(space: u16, reg: &Reg) -> u16 {
@@ -101,6 +104,12 @@ impl Set {
     /// What is in `self` and not in `other`.
     pub const fn without(self, other: Set) -> Set {
         Set(self.0 & !other.0)
+    }
+
+    /// The bits, value `i` at bit `i`, as a coordinator's `house_set` and
+    /// `zone_set` show them (§5.7).
+    pub const fn bits(self) -> u32 {
+        self.0
     }
 }
 

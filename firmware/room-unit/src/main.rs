@@ -315,12 +315,7 @@ fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
 /// Act on what the last request asked for, now that its reply is out.
 async fn after_reply(unit: &mut RoomUnit) {
     match unit.take_command() {
-        Some(Command::Reboot) => {
-            info!("reboot requested");
-            // The reply is out; give the debug probe time to read the log.
-            Timer::after_millis(100).await;
-            cortex_m::peripheral::SCB::sys_reset();
-        }
+        Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
         Some(other) => warn!("command {} not supported", other),
         None => {}
     }

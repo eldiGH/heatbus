@@ -2,7 +2,10 @@
 //!
 //! - [`Master`]: one request, one reply, over a serial port or another
 //!   tool's pty, following the platform contract of `heatbus_node::poll`.
-//! - [`read`] and [`write`]: registers by name, values as people write them.
+//! - [`Device`]: the device a command talks to, room unit or coordinator,
+//!   by its header; at the port, or through a coordinator's window (§5.7).
+//! - [`read`], [`read_all`] and [`write`]: its registers by name, values as
+//!   people write them.
 //! - [`Session`]: the coordinator's room-unit poller (`heatbus_node::poll`)
 //!   running in real time, so the poll loop can be tried against
 //!   `heatbus-node-sim` or a real room unit before the coordinator firmware
@@ -17,9 +20,12 @@ use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
 use heatbus_protocol::master;
+use heatbus_protocol::path::Path;
+use heatbus_protocol::pdu::MAX_READ;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::{Reg, room_unit as ru};
+use heatbus_registers::enums::{DeviceType, SelectorStatus};
+use heatbus_registers::{Block, Reg, coordinator as co, room_unit as ru};
 use heatbus_serial::Port;
 
 /// Silence inside a reply that ends it early. A reply ends by its length;
@@ -118,6 +124,45 @@ impl Master {
     }
 }
 
+/// The device a command talks to: the one at the port, or one that a
+/// coordinator there holds, read through its window (§5.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// Its block, as its header's `device_type` names it.
+    pub block: &'static Block,
+    /// Where its registers are read: 0 at the port, the window's first
+    /// address through a coordinator.
+    pub base: u16,
+}
+
+impl Device {
+    /// The device at the port; or, given a path, the device the
+    /// coordinator at the port holds there, which it then selects.
+    pub fn find(master: &mut Master, path: Option<Path>) -> Result<Device> {
+        let base = match path {
+            None => 0,
+            Some(path) => {
+                write_words(master, co::SELECTOR.addr, &path.to_words())
+                    .with_context(|| format!("selecting {path}: is a coordinator at the port?"))?;
+                let status = read(master, co::SELECTOR_STATUS.addr, 1)?[0];
+                ensure!(
+                    status == SelectorStatus::Ready.raw(),
+                    "the coordinator holds no device at {path}: selector_status {}",
+                    co::SELECTOR_STATUS.display(status.into())
+                );
+                co::RANGE_WINDOW.first
+            }
+        };
+        let raw = read(master, base + ru::DEVICE_TYPE.addr, 1)?[0];
+        let block = match DeviceType::from_raw(raw) {
+            Some(DeviceType::RoomUnit) => &ru::BLOCK,
+            Some(DeviceType::Coordinator) => &co::BLOCK,
+            None => bail!("device_type {raw}: no register map for it"),
+        };
+        Ok(Device { block, base })
+    }
+}
+
 /// A register named on the command line: by name, or by address (`0x0060`,
 /// `96`) when the map has nothing there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,17 +174,17 @@ pub enum Target {
 }
 
 impl Target {
-    /// The register named `text`, or at the address `text`.
-    pub fn parse(text: &str) -> Result<Target> {
-        if let Some(reg) = ru::BLOCK.by_name(text) {
+    /// The register of `block` named `text`, or at the address `text`.
+    pub fn parse(block: &'static Block, text: &str) -> Result<Target> {
+        if let Some(reg) = block.by_name(text) {
             return Ok(Target::Reg(reg));
         }
         let addr = match text.strip_prefix("0x") {
             Some(hex) => u16::from_str_radix(hex, 16).ok(),
             None => text.parse().ok(),
         }
-        .ok_or_else(|| anyhow!("{text:?} is not a room unit register or an address"))?;
-        Ok(match ru::BLOCK.registers.iter().find(|r| r.addr == addr) {
+        .ok_or_else(|| anyhow!("{text:?} is not a {} register or an address", block.name))?;
+        Ok(match block.at(addr) {
             Some(reg) => Target::Reg(reg),
             None => Target::Addr(addr),
         })
@@ -172,13 +217,39 @@ pub fn read(master: &mut Master, start: u16, count: u16) -> Result<Vec<u16>> {
     Ok(words.iter().collect())
 }
 
-/// Write `NAME=VALUE` assignments: one register with function 06, adjacent
-/// ones (or a 32-bit one) in one request with function 16.
-pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
+/// Every register of `device` worth showing ([`shown_registers`]), with
+/// its bits, in as few requests as fit (§5.2: at most 125 registers each).
+pub fn read_all(master: &mut Master, device: &Device) -> Result<Vec<(&'static Reg, u32)>> {
+    let mut shown = Vec::new();
+    for run in runs(shown_registers(device.block)) {
+        let (start, last) = (run[0].addr, run[run.len() - 1].last());
+        let words = read(master, device.base + start, last - start + 1)?;
+        shown.extend(run.iter().filter_map(|&reg| Some((reg, bits_in(&words, start, reg)?))));
+    }
+    Ok(shown)
+}
+
+/// `regs`, in address order, as runs that one read each covers.
+fn runs(regs: impl Iterator<Item = &'static Reg>) -> Vec<Vec<&'static Reg>> {
+    let mut runs: Vec<Vec<&'static Reg>> = Vec::new();
+    for reg in regs {
+        match runs.last_mut() {
+            Some(run) if reg.last() - run[0].addr < MAX_READ => run.push(reg),
+            _ => runs.push(vec![reg]),
+        }
+    }
+    runs
+}
+
+/// Write `NAME=VALUE` assignments to `device`'s registers: one register
+/// with function 06, adjacent ones (or a 32-bit one) in one request with
+/// function 16. Only at the port: a coordinator's window is read-only.
+pub fn write(master: &mut Master, device: &Device, assignments: &[String]) -> Result<()> {
+    ensure!(device.base == 0, "a coordinator's window is read-only (§5.7): write to the device at its own port");
     let mut items = Vec::new();
     for a in assignments {
         let (name, value) = a.split_once('=').with_context(|| format!("{a:?}: expected NAME=VALUE"))?;
-        let target = Target::parse(name.trim())?;
+        let target = Target::parse(device.block, name.trim())?;
         let bits = match target {
             Target::Reg(reg) => reg.parse(value).map_err(|e| anyhow!("{}: {value:?}: {e}", reg.name))?,
             Target::Addr(addr) => {
@@ -204,15 +275,19 @@ pub fn write(master: &mut Master, assignments: &[String]) -> Result<()> {
             _ => words.extend([u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]),
         }
     }
+    write_words(master, start, &words)
+}
 
+/// Write `words` from `start`: one with function 06, more with function 16.
+fn write_words(master: &mut Master, start: u16, words: &[u16]) -> Result<()> {
     let unit = master.unit();
     let mut req = [0u8; MAX_ADU];
-    if let [value] = words[..] {
+    if let [value] = *words {
         let n = master::write_single(unit, start, value, &mut req);
         let adu = master.transact(&req[..n])??;
         Ok(master::write_single_response(adu, unit, start, value)?)
     } else {
-        let Some(n) = master::write_multiple(unit, start, &words, &mut req) else {
+        let Some(n) = master::write_multiple(unit, start, words, &mut req) else {
             bail!("{} registers do not fit one request", words.len());
         };
         let adu = master.transact(&req[..n])??;
@@ -287,14 +362,15 @@ fn parse_word(text: &str) -> Option<u32> {
     Some(u32::from(word))
 }
 
-/// The registers worth showing: no copies (the hot block repeats others).
-pub fn shown_registers() -> impl Iterator<Item = &'static Reg> {
-    ru::BLOCK.registers.iter().filter(|r| r.alias_of.is_none())
+/// The registers of `block` worth showing: no copies (the hot block
+/// repeats others).
+pub fn shown_registers(block: &'static Block) -> impl Iterator<Item = &'static Reg> {
+    block.registers.iter().filter(|r| r.alias_of.is_none())
 }
 
-/// A register's raw bits in a block image starting at `ru::BASE`.
-pub fn bits_in(block: &[u16], reg: &Reg) -> Option<u32> {
-    reg.bits_from_words(block.get(usize::from(reg.addr.checked_sub(ru::BASE)?)..)?)
+/// A register's raw bits in `words`, read from `start`.
+pub fn bits_in(words: &[u16], start: u16, reg: &Reg) -> Option<u32> {
+    reg.bits_from_words(words.get(usize::from(reg.addr.checked_sub(start)?)..)?)
 }
 
 /// One request of a poll session, and what came of it.
@@ -406,5 +482,18 @@ mod tests {
         let err = wanted(&["setpoint_baseline=21".into()]).unwrap_err();
         assert!(format!("{err:#}").contains("not a register the coordinator keeps"), "{err:#}");
         assert!(wanted(&["accent=teal".into()]).is_err());
+    }
+
+    #[test]
+    fn a_block_is_read_in_as_few_runs_as_fit_and_names_are_its_own() {
+        let one = runs(shown_registers(&ru::BLOCK));
+        assert_eq!(one.len(), 1, "a room unit's block is one read (§5.2)");
+        for run in runs(shown_registers(&co::BLOCK)) {
+            assert!(run[run.len() - 1].last() - run[0].addr < MAX_READ, "{} fits one read", run[0].name);
+        }
+        assert_eq!(Target::parse(&co::BLOCK, "setpoint_min").unwrap(), Target::Reg(&co::SETPOINT_MIN));
+        assert_eq!(Target::parse(&ru::BLOCK, "setpoint_min").unwrap(), Target::Reg(&ru::SETPOINT_MIN));
+        assert_eq!(Target::parse(&co::BLOCK, "0x0101").unwrap(), Target::Reg(&co::SETPOINT_MIN));
+        assert!(Target::parse(&co::BLOCK, "temp_air").is_err(), "a room unit's register");
     }
 }

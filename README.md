@@ -44,7 +44,8 @@ crates/
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port,
-                      its register bank as its parent sees it (selector and window) and its configuration; what each board stores
+                      its register bank as its parent sees it (selector, window, configuration) and its configuration;
+                      what each board stores
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
@@ -57,14 +58,14 @@ tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
-  modbus-cli/         a Modbus master: registers by name, and the coordinator's poll loop
+  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, and the coordinator's poll loop
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          RP2350 room unit firmware
-  coordinator/        RP2350 coordinator firmware (so far: polls one room unit)
+  coordinator/        RP2350 coordinator firmware (so far: polls one room unit, serves its parent, keeps its configuration)
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
-                      the NVM area of its flash
+                      the NVM area of its flash, the reboot
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)
@@ -110,7 +111,7 @@ The simulator's console takes commands that change the simulated room (`temp 23.
 
 To stand in for a room unit on a real RS-485 bus, use `--device /dev/ttyUSB0`.
 
-`heatbus-modbus-cli` reads and writes registers by name, and polls a room unit as the coordinator will. It works against the simulator's pty or a real room unit behind a USB ↔ RS-485 adapter:
+`heatbus-modbus-cli` reads and writes registers by name, and polls a room unit as the coordinator will. It works against the simulator's pty, or a real room unit or coordinator behind a USB ↔ RS-485 adapter: it reads the device's header first, and names that device's registers. With `--path 1` it reads the room unit on a coordinator's port 1 from the coordinator's mirror:
 
 ```sh
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N read                        # the whole block, by name
@@ -118,6 +119,8 @@ cargo run -p heatbus-modbus-cli -- -d /dev/pts/N write setpoint_baseline=21.5
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll                        # events, changes, failures, link counters
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --clock --set accent=blue   # and keep the PC's clock and a blue accent on the unit
 cargo run -p heatbus-modbus-cli -- -d /dev/pts/N poll --setpoint 21.5 --hold 23:2h  # and pass a new baseline and a 2 h hold on once
+cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 write zone=3 setpoint_min=16 setpoint_max=24   # a coordinator: zone 3's limits
+cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 --path 1 read          # the room unit on its port 1, from its mirror
 ```
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use heatbus_modbus_cli::{Master, Session, Step, baseline, read, wanted, write};
+use heatbus_modbus_cli::{Device, Master, Session, Step, baseline, read, read_all, wanted, write};
 use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::Group;
 use heatbus_node::poll::{Event, Problem, Request};
@@ -66,33 +66,38 @@ fn registers_by_name() {
     let block = read(&mut m, ru::BASE, ru::LEN).unwrap();
     assert_eq!(block.len(), ru::LEN as usize);
     assert_eq!(ru::DEVICE_TYPE.display(u32::from(block[1])).to_string(), "room_unit");
+    let unit = Device::find(&mut m, None).unwrap();
+    assert_eq!(unit, Device { block: &ru::BLOCK, base: 0 }, "named by its header");
+    let shown = read_all(&mut m, &unit).unwrap();
+    assert!(shown.iter().any(|&(reg, bits)| reg.addr == ru::SETPOINT_MAX.addr && bits == 300));
+    assert!(Device::find(&mut m, Some("1".parse().unwrap())).is_err(), "a room unit has no window");
 
     // A policy, then a baseline above it: clamped (§12.3).
-    write(&mut m, &["setpoint_max=22".into(), "setpoint_min=18".into()]).unwrap();
-    write(&mut m, &["setpoint_baseline=25".into()]).unwrap();
+    write(&mut m, &unit, &["setpoint_max=22".into(), "setpoint_min=18".into()]).unwrap();
+    write(&mut m, &unit, &["setpoint_baseline=25".into()]).unwrap();
     assert_eq!(read(&mut m, ru::SETPOINT_EFFECTIVE.addr, 1).unwrap(), [220]);
 
     // A timed hold in one request, as the coordinator will send it.
-    write(&mut m, &["override_remaining=600".into(), "setpoint_override=21.5".into()]).unwrap();
+    write(&mut m, &unit, &["override_remaining=600".into(), "setpoint_override=21.5".into()]).unwrap();
     assert_eq!(read(&mut m, ru::SETPOINT_EFFECTIVE.addr, 1).unwrap(), [215]);
     assert_eq!(read(&mut m, ru::OVERRIDE_REMAINING.addr, 1).unwrap(), [600]);
 
     // Signed and scaled.
-    write(&mut m, &["cal_temp_offset=-0.25".into()]).unwrap();
+    write(&mut m, &unit, &["cal_temp_offset=-0.25".into()]).unwrap();
     assert_eq!(read(&mut m, ru::CAL_TEMP_OFFSET.addr, 1).unwrap(), [(-25i16).cast_unsigned()]);
 
     // The device's answers come back as errors.
-    let err = write(&mut m, &["setpoint_effective=20".into()]).unwrap_err().to_string();
+    let err = write(&mut m, &unit, &["setpoint_effective=20".into()]).unwrap_err().to_string();
     assert!(err.starts_with("exception 02"), "{err}");
-    let err = write(&mut m, &["setpoint_baseline=40".into()]).unwrap_err().to_string();
+    let err = write(&mut m, &unit, &["setpoint_baseline=40".into()]).unwrap_err().to_string();
     assert!(err.starts_with("exception 03"), "{err}");
 
     // Mistakes caught before anything is sent.
-    let err = write(&mut m, &["setpoint_min=18".into(), "setpoint_baseline=20".into()]).unwrap_err().to_string();
+    let err = write(&mut m, &unit, &["setpoint_min=18".into(), "setpoint_baseline=20".into()]).unwrap_err().to_string();
     assert!(err.contains("adjacent"), "{err}");
-    let err = write(&mut m, &["setpoint_baseline=20.55".into()]).unwrap_err().to_string();
+    let err = write(&mut m, &unit, &["setpoint_baseline=20.55".into()]).unwrap_err().to_string();
     assert!(err.contains("decimal places"), "{err}");
-    assert!(write(&mut m, &["no_such_register=1".into()]).is_err());
+    assert!(write(&mut m, &unit, &["no_such_register=1".into()]).is_err());
 }
 
 /// Run the session until `until_ms`, collecting its steps.

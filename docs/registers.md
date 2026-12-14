@@ -99,7 +99,22 @@ Base `0x0000`, 2048 registers.
 | `0x0001` | `device_type` | u16 | R |  |  |  |  | 1 on a coordinator. Never moves. Enum [`DeviceType`](#devicetype). |
 | `0x0002` | `fw_version` | u16 | R |  |  |  |  | Firmware version. Never moves. Read as major.minor: `major << 8 | minor`. |
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
+| `0x0005` | `config_version` | u16 | R |  |  |  |  | Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0040` | `language` | u16 | R/W |  |  |  |  | The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`Language`](#language). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0041` | `clock_show` | u16 | R/W |  |  |  |  | The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`ClockShow`](#clockshow). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0042` | `time_format` | u16 | R/W |  |  |  |  | The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`TimeFormat`](#timeformat). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0043` | `date_format` | u16 | R/W |  |  |  |  | The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`DateFormat`](#dateformat). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0044` | `accent` | u16 | R/W |  |  |  |  | The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`Accent`](#accent). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0045` | `house_set` | u16 | R |  |  |  |  | Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8). Bitfield [`HouseSet`](#houseset). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
+| `0x0100` | `zone` | u16 | R/W |  |  |  | 0 … 47 | Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0101` | `setpoint_min` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0102` | `setpoint_max` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0103` | `override_duration` | u16 | R/W | s |  |  | 0 … 65534 | What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0104` | `override_permanent` | u16 | R/W |  |  |  | 0 … 1 | Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0105` | `condensation_guard` | u16 | R/W |  |  |  | 0 … 1 | 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0106` | `condensation_margin` | i16 | R/W | 0.1 K |  |  | 0 (0.0 K) … 100 (10.0 K) | How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0107` | `zone_set` | u16 | R |  |  |  |  | Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8). Bitfield [`ZoneSet`](#zoneset). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request. |
 | `0x0502` | `selector_status` | u16 | R |  |  |  |  | Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6). Enum [`SelectorStatus`](#selectorstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0503` | `data_age` | u16 | R | s |  |  |  | How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -107,8 +122,8 @@ Base `0x0000`, 2048 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3). |
-| `0x0100–0x03ff` | `schedule` | Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise. |
+| `0x0000–0x00ff` | `identity` | Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest. |
+| `0x0100–0x03ff` | `schedule` | Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5). |
 | `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
 | `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505 (a path, §4.6; not itemised yet), `pending_flags` 0x0506 (§4.4, §4.6, §5.7). |
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
@@ -264,6 +279,31 @@ What the coordinator has written to the selected device and not yet seen it hold
 | 3 | `0x0008` | `clock` | The local date and time. |
 | 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
 
+### `HouseSet`
+
+Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `language` | `language`. |
+| 1 | `0x0002` | `clock_show` | `clock_show`. |
+| 2 | `0x0004` | `time_format` | `time_format`. |
+| 3 | `0x0008` | `date_format` | `date_format`. |
+| 4 | `0x0010` | `accent` | `accent`. |
+
+### `ZoneSet`
+
+Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `setpoint_min` | `setpoint_min`. |
+| 1 | `0x0002` | `setpoint_max` | `setpoint_max`. |
+| 2 | `0x0004` | `override_duration` | `override_duration`. |
+| 3 | `0x0008` | `override_permanent` | `override_permanent`. |
+| 4 | `0x0010` | `condensation_guard` | `condensation_guard`. |
+| 5 | `0x0020` | `condensation_margin` | `condensation_margin`. |
+
 ## Provisional choices
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
@@ -276,6 +316,21 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `room_unit.date_format` (`0x0046`): How the date on home is written.
 - `room_unit.accent` (`0x0047`): The primary colour of the screens.
 - `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
+- `coordinator.config_version` (`0x0005`): Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.
+- `coordinator.language` (`0x0040`): The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.clock_show` (`0x0041`): The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.time_format` (`0x0042`): The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.date_format` (`0x0043`): The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.accent` (`0x0044`): The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.house_set` (`0x0045`): Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).
+- `coordinator.zone` (`0x0100`): Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
+- `coordinator.setpoint_min` (`0x0101`): The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.setpoint_max` (`0x0102`): The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.override_duration` (`0x0103`): What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.override_permanent` (`0x0104`): Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.condensation_guard` (`0x0105`): 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.condensation_margin` (`0x0106`): How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+- `coordinator.zone_set` (`0x0107`): Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).
 - `coordinator.selector_status` (`0x0502`): Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
 - `coordinator.data_age` (`0x0503`): How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.
 - `coordinator.pending_flags` (`0x0506`): What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.

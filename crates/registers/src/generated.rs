@@ -731,6 +731,65 @@ pub mod bits {
             ],
         };
     }
+
+    /// `HouseSet`: Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.
+    pub mod house_set {
+        /// `language`.
+        pub const LANGUAGE: u16 = 0x0001; // bit 0
+        /// `clock_show`.
+        pub const CLOCK_SHOW: u16 = 0x0002; // bit 1
+        /// `time_format`.
+        pub const TIME_FORMAT: u16 = 0x0004; // bit 2
+        /// `date_format`.
+        pub const DATE_FORMAT: u16 = 0x0008; // bit 3
+        /// `accent`.
+        pub const ACCENT: u16 = 0x0010; // bit 4
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "HouseSet",
+            doc: "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.",
+            provisional: false,
+            bits: &[
+                crate::Bit { name: "language", bit: 0, doc: "`language`." },
+                crate::Bit { name: "clock_show", bit: 1, doc: "`clock_show`." },
+                crate::Bit { name: "time_format", bit: 2, doc: "`time_format`." },
+                crate::Bit { name: "date_format", bit: 3, doc: "`date_format`." },
+                crate::Bit { name: "accent", bit: 4, doc: "`accent`." },
+            ],
+        };
+    }
+
+    /// `ZoneSet`: Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults.
+    pub mod zone_set {
+        /// `setpoint_min`.
+        pub const SETPOINT_MIN: u16 = 0x0001; // bit 0
+        /// `setpoint_max`.
+        pub const SETPOINT_MAX: u16 = 0x0002; // bit 1
+        /// `override_duration`.
+        pub const OVERRIDE_DURATION: u16 = 0x0004; // bit 2
+        /// `override_permanent`.
+        pub const OVERRIDE_PERMANENT: u16 = 0x0008; // bit 3
+        /// `condensation_guard`.
+        pub const CONDENSATION_GUARD: u16 = 0x0010; // bit 4
+        /// `condensation_margin`.
+        pub const CONDENSATION_MARGIN: u16 = 0x0020; // bit 5
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "ZoneSet",
+            doc: "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults.",
+            provisional: false,
+            bits: &[
+                crate::Bit { name: "setpoint_min", bit: 0, doc: "`setpoint_min`." },
+                crate::Bit { name: "setpoint_max", bit: 1, doc: "`setpoint_max`." },
+                crate::Bit { name: "override_duration", bit: 2, doc: "`override_duration`." },
+                crate::Bit { name: "override_permanent", bit: 3, doc: "`override_permanent`." },
+                crate::Bit { name: "condensation_guard", bit: 4, doc: "`condensation_guard`." },
+                crate::Bit { name: "condensation_margin", bit: 5, doc: "`condensation_margin`." },
+            ],
+        };
+    }
 }
 
 /// Room unit: The room unit's whole device block (§5.6): one read of 125 registers fetches it. Gaps read 0.
@@ -2140,6 +2199,153 @@ pub mod coordinator {
         doc: "Seconds since boot.",
     };
 
+    /// `0x0005` `config_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.
+    pub const CONFIG_VERSION: crate::Reg = crate::Reg {
+        name: "config_version",
+        addr: 0x0005,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.",
+    };
+
+    /// `0x0040` `language`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const LANGUAGE: crate::Reg = crate::Reg {
+        name: "language",
+        addr: 0x0040,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::Language::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0041` `clock_show`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CLOCK_SHOW: crate::Reg = crate::Reg {
+        name: "clock_show",
+        addr: 0x0041,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::ClockShow::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0042` `time_format`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const TIME_FORMAT: crate::Reg = crate::Reg {
+        name: "time_format",
+        addr: 0x0042,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::TimeFormat::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0043` `date_format`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DATE_FORMAT: crate::Reg = crate::Reg {
+        name: "date_format",
+        addr: 0x0043,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::DateFormat::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0044` `accent`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const ACCENT: crate::Reg = crate::Reg {
+        name: "accent",
+        addr: 0x0044,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::Accent::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0045` `house_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).
+    pub const HOUSE_SET: crate::Reg = crate::Reg {
+        name: "house_set",
+        addr: 0x0045,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::house_set::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -2159,6 +2365,174 @@ pub mod coordinator {
         since_minor: 0,
         provisional: false,
         doc: "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.",
+    };
+
+    /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
+    pub const ZONE: crate::Reg = crate::Reg {
+        name: "zone",
+        addr: 0x0100,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
+    };
+
+    /// `0x0101` `setpoint_min`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const SETPOINT_MIN: crate::Reg = crate::Reg {
+        name: "setpoint_min",
+        addr: 0x0101,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0102` `setpoint_max`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const SETPOINT_MAX: crate::Reg = crate::Reg {
+        name: "setpoint_max",
+        addr: 0x0102,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0103` `override_duration`: u16, R/W, s, since protocol 1.1, provisional.
+    ///
+    /// What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
+        name: "override_duration",
+        addr: 0x0103,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 65534)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0104` `override_permanent`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
+        name: "override_permanent",
+        addr: 0x0104,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 1)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0105` `condensation_guard`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CONDENSATION_GUARD: crate::Reg = crate::Reg {
+        name: "condensation_guard",
+        addr: 0x0105,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 1)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0106` `condensation_margin`: i16, R/W, 0.1 K, since protocol 1.1, provisional.
+    ///
+    /// How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CONDENSATION_MARGIN: crate::Reg = crate::Reg {
+        name: "condensation_margin",
+        addr: 0x0106,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "K",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 100)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0107` `zone_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).
+    pub const ZONE_SET: crate::Reg = crate::Reg {
+        name: "zone_set",
+        addr: 0x0107,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::zone_set::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).",
     };
 
     /// `0x0500` `selector`: u32, R/W.
@@ -2251,27 +2625,42 @@ pub mod coordinator {
         DEVICE_TYPE,
         FW_VERSION,
         UPTIME,
+        CONFIG_VERSION,
+        LANGUAGE,
+        CLOCK_SHOW,
+        TIME_FORMAT,
+        DATE_FORMAT,
+        ACCENT,
+        HOUSE_SET,
         CMD,
+        ZONE,
+        SETPOINT_MIN,
+        SETPOINT_MAX,
+        OVERRIDE_DURATION,
+        OVERRIDE_PERMANENT,
+        CONDENSATION_GUARD,
+        CONDENSATION_MARGIN,
+        ZONE_SET,
         SELECTOR,
         SELECTOR_STATUS,
         DATA_AGE,
         PENDING_FLAGS,
     ];
 
-    /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3).
+    /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity, state, port modes, RTC status, uplink status, error registers, `config_version`. TODO: itemise (step 3).",
+        doc: "Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest.",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise.
+    /// `0x0100–0x03ff`: Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy: 10 zones × 8 slots × 3 registers (`day_mask`, `start_min`, setpoint; §8.2), plus mode and `away_setpoint` per zone. TODO: itemise.",
+        doc: "Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
     /// `0x0400–0x04ff`: Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.

@@ -4,32 +4,59 @@
 //! house in one region and each zone in a region of its own, so a change to
 //! one zone rewrites only that zone's record.
 //!
-//! What the coordinator keeps on its units is stored as those units'
-//! registers ([`stored::ROOM_UNIT`]): the appearance's and the policy's
-//! ([`nvm::APPEARANCE`](APPEARANCE), [`nvm::POLICY`](POLICY)). A value is taken as the unit
-//! would take it, and a policy that is not valid as a whole falls back to
-//! the default, unset. The guard has a tag of its own
-//! ([`stored::CONDENSATION_MARGIN`]).
+//! Each lists its settings in the order the coordinator's registers show
+//! them ([`House::SETTINGS`], [`Zone::SETTINGS`]; §5.7), which is also the
+//! order of their bits in [`House::set`] and [`Zone::set`]. What the
+//! coordinator keeps on its units is stored as those units' registers
+//! ([`stored::ROOM_UNIT`]): the appearance's and the policy's
+//! ([`nvm::APPEARANCE`](APPEARANCE), [`nvm::POLICY`](POLICY)), each taken
+//! as the unit would take it. The guard's switch and margin have tags of
+//! their own ([`stored::CONDENSATION_GUARD`],
+//! [`stored::CONDENSATION_MARGIN`]), taken as the coordinator's registers
+//! would. A policy that is not valid as a whole falls back to the default,
+//! unset.
 //!
 //! Only what was set is stored, whatever it was set to ([`House::set`],
 //! [`Zone::set`]; owner, 14.12.2026), so a house that nobody configured
 //! takes the defaults of whichever firmware it runs. Whoever changes the
 //! configuration sets a value's bit with it, and clears the bit to reset
-//! the value to its default. Proposal: the guard's margin is 0.0–10.0 K,
-//! 5.0 K by default.
+//! the value to its default. Proposals: the guard is on by default (owner,
+//! 10.12.2026: a switch, on by default, and a margin, per zone), its margin
+//! 0.0–10.0 K, 5.0 K by default; 48 zones a house (§12.8: one NVM region
+//! each).
 
 use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::na;
+use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
-use crate::stored::{self, CONDENSATION_MARGIN, ROOM_UNIT, Set};
+use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, ROOM_UNIT, Set};
 
-/// The guard's margins a zone may have, in 0.1 K.
-const MARGINS: core::ops::RangeInclusive<i16> = 0..=100;
+/// How many zones a house can have, numbered from 0: the values of the
+/// coordinator's `zone` register (§5.7), each zone with an NVM region of
+/// its own (§12.8).
+pub const ZONES: usize = match co::ZONE.range {
+    Some((0, last)) if last >= 0 => last.cast_unsigned() as usize + 1,
+    _ => panic!("zones are numbered from 0"),
+};
+
+/// A coordinator's configuration: the house, and every zone it can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// What the house's units have in common.
+    pub house: House,
+    /// Each zone, by its number in the house. The root holds every zone
+    /// (§12.8); a coordinator further down, those it regulates.
+    pub zones: [Zone; ZONES],
+}
+
+impl Config {
+    /// Nothing set: every value at the firmware's default.
+    pub const DEFAULT: Config = Config { house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
+}
 
 /// What the house's units have in common.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +64,7 @@ const MARGINS: core::ops::RangeInclusive<i16> = 0..=100;
 pub struct House {
     /// How every unit's glass looks.
     pub appearance: Appearance,
-    /// Which of [`nvm::APPEARANCE`](APPEARANCE) were set. Only those are stored; the
+    /// Which of [`House::SETTINGS`] were set. Only those are stored; the
     /// others are at their defaults.
     pub set: Set,
 }
@@ -48,29 +75,49 @@ pub struct House {
 pub struct Zone {
     /// The setpoint's limits and what a change at the wall does.
     pub policy: Policy,
-    /// The condensation guard's margin over the dew point; `None` with the
-    /// guard off.
-    pub condensation_margin: Option<DeciCelsius>,
-    /// Which were set: [`nvm::POLICY`](POLICY), then the guard ([`Zone::GUARD`]).
-    /// Only those are stored; the others are at their defaults.
+    /// Whether the condensation guard runs.
+    pub condensation_guard: bool,
+    /// How far above the dew point the guard keeps the floor.
+    pub condensation_margin: DeciCelsius,
+    /// Which of [`Zone::SETTINGS`] were set. Only those are stored; the
+    /// others are at their defaults.
     pub set: Set,
 }
+
+/// How many settings a zone has.
+const ZONE_SETTINGS: usize = POLICY.len() + 2;
 
 impl House {
     /// The spec's defaults, nothing set.
     pub const DEFAULT: House = House { appearance: Persistent::DEFAULT.appearance, set: Set::NONE };
+
+    /// The coordinator's registers that show the house's settings, in
+    /// order: [`nvm::APPEARANCE`](APPEARANCE)'s.
+    pub const SETTINGS: [&Reg; APPEARANCE.len()] =
+        [&co::LANGUAGE, &co::CLOCK_SHOW, &co::TIME_FORMAT, &co::DATE_FORMAT, &co::ACCENT];
+
+    /// The settings' words, as [`House::SETTINGS`] show them.
+    pub const fn words(&self) -> [u16; APPEARANCE.len()] {
+        self.appearance.words()
+    }
+
+    /// The house of its settings' words; a word that names no value is at
+    /// its default.
+    pub fn from_words(words: [u16; APPEARANCE.len()], set: Set) -> House {
+        House { appearance: Appearance::from_words(words), set }
+    }
 }
 
 impl Settings for House {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, ROOM_UNIT, &APPEARANCE, &self.appearance.words(), self.set)
+        stored::put_registers(w, ROOM_UNIT, &APPEARANCE, &self.words(), self.set)
     }
 
     fn from_payload(payload: &[u8]) -> House {
         let Some(entries) = read(payload).entries() else { return House::DEFAULT };
-        let mut words = House::DEFAULT.appearance.words();
+        let mut words = House::DEFAULT.words();
         let set = stored::registers(entries, ROOM_UNIT, &APPEARANCE, &mut words);
-        House { appearance: Appearance::from_words(words), set }
+        House::from_words(words, set)
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
@@ -80,11 +127,54 @@ impl Settings for House {
 
 impl Zone {
     /// The spec's policy, and the guard on at 5.0 K; nothing set.
-    pub const DEFAULT: Zone =
-        Zone { policy: Persistent::DEFAULT.policy, condensation_margin: Some(DeciCelsius(50)), set: Set::NONE };
+    pub const DEFAULT: Zone = Zone {
+        policy: Persistent::DEFAULT.policy,
+        condensation_guard: true,
+        condensation_margin: DeciCelsius(50),
+        set: Set::NONE,
+    };
 
-    /// The guard's bit in [`Zone::set`].
-    pub const GUARD: usize = POLICY.len();
+    /// The coordinator's registers that show the selected zone's settings,
+    /// in order: [`nvm::POLICY`](POLICY)'s, then the guard's switch and
+    /// margin.
+    pub const SETTINGS: [&Reg; ZONE_SETTINGS] = [
+        &co::SETPOINT_MIN,
+        &co::SETPOINT_MAX,
+        &co::OVERRIDE_DURATION,
+        &co::OVERRIDE_PERMANENT,
+        &co::CONDENSATION_GUARD,
+        &co::CONDENSATION_MARGIN,
+    ];
+
+    /// The settings with tags of their own: their places in
+    /// [`Zone::SETTINGS`], and their tags.
+    const ITEMS: [(usize, u16); 2] = [(POLICY.len(), CONDENSATION_GUARD), (POLICY.len() + 1, CONDENSATION_MARGIN)];
+
+    /// The settings' words, as [`Zone::SETTINGS`] show them.
+    pub const fn words(&self) -> [u16; ZONE_SETTINGS] {
+        let [min, max, duration, permanent] = policy_words(&self.policy);
+        let guard = self.condensation_guard as u16;
+        [min, max, duration, permanent, guard, self.condensation_margin.0.cast_unsigned()]
+    }
+
+    /// The zone of its settings' words, if its policy is valid as a whole.
+    /// Each word is one its register takes.
+    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set) -> Option<Zone> {
+        let [min, max, duration, permanent, guard, margin] = words;
+        let policy = policy_of([min, max, duration, permanent]);
+        policy.validate().ok()?;
+        Some(Zone {
+            policy,
+            condensation_guard: guard != 0,
+            condensation_margin: DeciCelsius(margin.cast_signed()),
+            set,
+        })
+    }
+
+    /// The guard's margin over the dew point, where the guard runs.
+    pub const fn guard(&self) -> Option<DeciCelsius> {
+        if self.condensation_guard { Some(self.condensation_margin) } else { None }
+    }
 
     /// What the coordinator keeps on the zone's unit: the zone's policy and
     /// the house's appearance.
@@ -95,48 +185,51 @@ impl Zone {
 
 impl Settings for Zone {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, ROOM_UNIT, &POLICY, &policy_words(&self.policy), self.set)?;
-        if !self.set.contains(Zone::GUARD) {
-            return Ok(());
-        }
-        let margin = self.condensation_margin.map_or(na::I16, |m| m.0);
-        w.put(CONDENSATION_MARGIN, &margin.to_be_bytes())
+        let words = self.words();
+        stored::put_registers(w, ROOM_UNIT, &POLICY, &words[..POLICY.len()], self.set)?;
+        let items = Zone::ITEMS.into_iter().filter(|&(i, _)| self.set.contains(i));
+        items.into_iter().try_for_each(|(i, tag)| w.put(tag, &words[i].to_be_bytes()))
     }
 
     fn from_payload(payload: &[u8]) -> Zone {
         let Some(entries) = read(payload).entries() else { return Zone::DEFAULT };
-        let mut words = policy_words(&Zone::DEFAULT.policy);
-        let mut zone = Zone { set: stored::registers(entries, ROOM_UNIT, &POLICY, &mut words), ..Zone::DEFAULT };
-        zone.policy = policy_of(words);
-        if zone.policy.validate().is_err() {
-            (zone.policy, zone.set) = (Zone::DEFAULT.policy, Set::NONE);
+        let mut words = Zone::DEFAULT.words();
+        let mut set = stored::registers(entries, ROOM_UNIT, &POLICY, &mut words[..POLICY.len()]);
+        for (i, tag) in Zone::ITEMS {
+            if let Some(word) = entries.get(tag).and_then(|value| item(Zone::SETTINGS[i], value)) {
+                (words[i], set) = (word, set.with(i));
+            }
         }
-        if let Some(m) = entries.get(CONDENSATION_MARGIN).and_then(margin) {
-            zone.condensation_margin = (m != na::I16).then_some(DeciCelsius(m));
-            zone.set = zone.set.with(Zone::GUARD);
-        }
-        zone
+        Zone::from_words(words, set).unwrap_or_else(|| {
+            // A policy not valid as a whole: the default's, unset.
+            words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
+            Zone::from_words(words, set.without(Set::first(POLICY.len()))).expect("the default policy is valid")
+        })
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
-        stored::takes(ROOM_UNIT, &POLICY, tag, value) || (tag == CONDENSATION_MARGIN && margin(value).is_some())
+        stored::takes(ROOM_UNIT, &POLICY, tag, value)
+            || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
     }
 }
 
-/// The guard's margin stored as `value`, in 0.1 K or 0x8000 with the guard
-/// off, if this firmware takes it.
-fn margin(value: &[u8]) -> Option<i16> {
-    let m = i16::from_be_bytes(value.try_into().ok()?);
-    (m == na::I16 || MARGINS.contains(&m)).then_some(m)
+/// `value` stored for the setting `reg` shows, if it is one word that the
+/// register takes, and not its "not available" value, which resets it.
+fn item(reg: &Reg, value: &[u8]) -> Option<u16> {
+    let word = u16::from_be_bytes(value.try_into().ok()?);
+    (reg.accepts(word.into()) && reg.na != Some(word.into())).then_some(word)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heatbus_registers::Reg;
     use heatbus_registers::enums::{Accent, Language};
     use heatbus_registers::room_unit as ru;
+    use heatbus_registers::{Kind, na};
     use heatbus_store::entries::FORMAT;
+
+    const GUARD: usize = POLICY.len();
+    const MARGIN: usize = GUARD + 1;
 
     fn payload(encode: impl FnOnce(&mut Writer<'_>) -> Result<(), EntryError>) -> Vec<u8> {
         let mut buf = [0; 256];
@@ -164,8 +257,9 @@ mod tests {
     fn narrow() -> Zone {
         Zone {
             policy: Policy { override_permanent: true, ..Policy::DEFAULT },
-            condensation_margin: Some(DeciCelsius(30)),
-            set: bits(&POLICY, &[&ru::OVERRIDE_PERMANENT]).with(Zone::GUARD),
+            condensation_margin: DeciCelsius(30),
+            set: bits(&POLICY, &[&ru::OVERRIDE_PERMANENT]).with(MARGIN),
+            ..Zone::DEFAULT
         }
     }
 
@@ -173,13 +267,14 @@ mod tests {
     fn the_house_and_a_zone_are_read_back_as_stored() {
         let limits = Zone {
             policy: Policy::new(DeciCelsius(160), DeciCelsius(240), 7_200).unwrap(),
-            set: Set::first(POLICY.len() + 1),
+            set: Set::first(ZONE_SETTINGS),
             ..narrow()
         };
+        let off = Zone { condensation_guard: false, ..limits };
         for house in [House::DEFAULT, english()] {
             assert_eq!(House::from_payload(&payload(|w| house.encode(w))), house);
         }
-        for zone in [Zone::DEFAULT, narrow(), limits, Zone { condensation_margin: None, ..limits }] {
+        for zone in [Zone::DEFAULT, narrow(), limits, off] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }
@@ -188,6 +283,7 @@ mod tests {
     fn what_is_kept_on_the_units_is_stored_as_their_registers_where_it_was_set() {
         assert_eq!(tags(&payload(|w| english().encode(w))), [0x1043, 0x1047]);
         assert_eq!(tags(&payload(|w| narrow().encode(w))), [0x1040, CONDENSATION_MARGIN]);
+        assert_eq!(narrow().guard(), Some(DeciCelsius(30)));
         assert_eq!(
             (payload(|w| House::DEFAULT.encode(w)), payload(|w| Zone::DEFAULT.encode(w))),
             (vec![FORMAT], vec![FORMAT])
@@ -195,7 +291,8 @@ mod tests {
         // Polish and the guard at 5.0 K, the defaults, chosen on purpose.
         let polish = House { set: bits(&APPEARANCE, &[&ru::LANGUAGE]), ..House::DEFAULT };
         assert_eq!(tags(&payload(|w| polish.encode(w))), [0x1043]);
-        let guarded = Zone { set: Set::NONE.with(Zone::GUARD), ..Zone::DEFAULT };
+        let guarded = Zone { set: Set::NONE.with(GUARD), ..Zone::DEFAULT };
+        assert_eq!(tags(&payload(|w| guarded.encode(w))), [CONDENSATION_GUARD]);
         assert_eq!(Zone::from_payload(&payload(|w| guarded.encode(w))), guarded);
         assert_eq!(narrow().wanted(&english()).appearance, Some(english().appearance));
     }
@@ -212,13 +309,14 @@ mod tests {
         };
         for tag in 0..=0x3000 {
             assert_eq!(House::takes(tag, &valid(tag)), appearance.contains(&tag), "0x{tag:04X}");
-            let zone = policy.contains(&tag) || tag == CONDENSATION_MARGIN;
+            let zone = policy.contains(&tag) || [CONDENSATION_GUARD, CONDENSATION_MARGIN].contains(&tag);
             assert_eq!(Zone::takes(tag, &valid(tag)), zone, "0x{tag:04X}");
         }
         assert!(!House::takes(0x1047, &[0, 99]), "an accent only a newer firmware knows");
         assert!(!House::takes(0x1047, &[0]), "a value of another width");
         assert!(!Zone::takes(CONDENSATION_MARGIN, &200i16.to_be_bytes()), "20.0 K");
-        assert!(Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "the guard off");
+        assert!(!Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "not available, a reset: never stored");
+        assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");
     }
 
     #[test]
@@ -230,11 +328,42 @@ mod tests {
             w.put(CONDENSATION_MARGIN, &200i16.to_be_bytes())
         });
         assert_eq!(Zone::from_payload(&stored), Zone::DEFAULT);
+        // The same limits beside the guard switched off: only the guard taken.
+        let stored = payload(|w| {
+            stored::put_register(w, ROOM_UNIT, &ru::SETPOINT_MIN, 260)?;
+            stored::put_register(w, ROOM_UNIT, &ru::SETPOINT_MAX, 180)?;
+            w.put(CONDENSATION_GUARD, &0u16.to_be_bytes())
+        });
+        let off = Zone { condensation_guard: false, set: Set::NONE.with(GUARD), ..Zone::DEFAULT };
+        assert_eq!((Zone::from_payload(&stored), off.guard()), (off, None));
         // Only the accent: the rest of the appearance at its defaults.
         let stored = payload(|w| stored::put_register(w, ROOM_UNIT, &ru::ACCENT, Accent::Green.raw().into()));
         let house = House::from_payload(&stored);
         assert_eq!(house.appearance, Appearance { accent: Accent::Green, ..House::DEFAULT.appearance });
         assert_eq!(house.set, bits(&APPEARANCE, &[&ru::ACCENT]));
         assert_eq!((House::from_payload(&[]), Zone::from_payload(&[])), (House::DEFAULT, Zone::DEFAULT));
+    }
+
+    #[test]
+    fn the_settings_are_the_coordinators_registers_in_order_each_at_its_bit() {
+        let lists = [
+            (&House::SETTINGS[..], &APPEARANCE[..], &co::HOUSE_SET),
+            (&Zone::SETTINGS[..], &POLICY[..], &co::ZONE_SET),
+        ];
+        for (settings, on_the_unit, mask) in lists {
+            let Kind::Bits(bits) = mask.kind else { panic!("{} is a bitfield", mask.name) };
+            for (i, reg) in settings.iter().enumerate() {
+                assert_eq!(reg.addr, settings[0].addr + u16::try_from(i).unwrap(), "{} is next", reg.name);
+                let bit = bits.bits.iter().find(|b| b.name == reg.name).map(|b| usize::from(b.bit));
+                assert_eq!(bit, Some(i), "{}'s bit in {}", reg.name, mask.name);
+                assert!(on_the_unit.get(i).is_none_or(|unit| unit.name == reg.name), "{} as on the unit", reg.name);
+            }
+            assert_eq!(mask.addr, settings[settings.len() - 1].addr + 1, "{} after the values", mask.name);
+        }
+        assert_eq!(
+            (Zone::SETTINGS[GUARD].name, Zone::SETTINGS[MARGIN].name),
+            ("condensation_guard", "condensation_margin")
+        );
+        assert_eq!(ZONES, 48);
     }
 }

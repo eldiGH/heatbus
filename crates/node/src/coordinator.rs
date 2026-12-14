@@ -11,30 +11,46 @@
 //! and read it in full, and stays known while stale, its data ageing (§4.6),
 //! until the poller removes it.
 //!
+//! The configuration (§12.8, [`Config`]) is read and written here too: the
+//! house's settings in the identity range, and one zone's at a time in the
+//! schedule range, the zone chosen by `zone`. A setting reads the value in
+//! effect. A write sets it, even at the value it holds, and writing its
+//! "not available" value resets it to the firmware's default; `house_set`
+//! and `zone_set` show which are set. A write is checked as a whole, as
+//! every write is (§5.2): a zone whose limits would cross gets exception
+//! 03, and nothing changes. `config_version` moves once for each request
+//! that changed the configuration.
+//!
 //! Proposals, where §5.7 is silent (14.12.2026): the window is read-only; a
 //! read that touches it while the selector names no device gets exception
 //! 0A (gateway path unavailable); a selector written with a malformed path
 //! gets exception 03; `data_age` counts from the device's last answered
-//! read, as [`RoomUnitPoller::age_ms`] does. The other ranges of §5.7 are
-//! not itemised yet and read 0, as gaps do.
+//! read, as [`RoomUnitPoller::age_ms`] does; the configuration's registers
+//! and their reset, as above. The other ranges of §5.7 are not itemised yet
+//! and read 0, as gaps do.
 //!
 //! # Platform contract
 //!
+//! - [`Coordinator::new`] with the configuration the NVM holds.
 //! - [`Coordinator::advance`] once a second, with the uptime.
 //! - Each request from the parent goes through
 //!   [`heatbus_protocol::slave::serve`] with [`Coordinator::bank`], given
 //!   the ports' pollers (port `p` at index `p − 1`) and the time; then
-//!   [`Coordinator::take_command`], acted on after the reply is sent.
+//!   [`Coordinator::take_command`], acted on after the reply is sent, and
+//!   [`Coordinator::take_changes`]: the house or the zones to store, and to
+//!   keep on the units that show them ([`Zone::wanted`]).
 
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, SelectorStatus};
-use heatbus_registers::{PROTOCOL_VERSION, na};
+use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
+use crate::config::{Config, House, ZONES, Zone};
 use crate::poll::RoomUnitPoller;
 use crate::request;
+use crate::stored::Set;
 
 /// The coordinator's own registers.
 #[derive(Clone, Debug)]
@@ -44,13 +60,76 @@ pub struct Coordinator {
     uptime_s: u32,
     selector: Path,
     command: Option<Command>,
+    config: Config,
+    config_version: u16,
+    zone: usize,
+    changes: Changes,
+}
+
+/// What requests changed in the configuration since the platform last
+/// took it ([`Coordinator::take_changes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[must_use]
+pub struct Changes {
+    house: bool,
+    zones: u64,
+}
+
+const _: () = assert!(ZONES <= u64::BITS as usize, "a zone's change is one bit");
+
+impl Changes {
+    /// Nothing changed.
+    pub const NONE: Changes = Changes { house: false, zones: 0 };
+
+    /// Whether nothing changed.
+    pub const fn is_empty(&self) -> bool {
+        !self.house && self.zones == 0
+    }
+
+    /// Whether the house's settings changed.
+    pub const fn house(&self) -> bool {
+        self.house
+    }
+
+    /// Whether zone `k`'s settings changed.
+    pub const fn zone(&self, k: usize) -> bool {
+        k < ZONES && self.zones & (1 << k) != 0
+    }
+
+    /// Everything either changed.
+    pub const fn union(self, other: Changes) -> Changes {
+        Changes { house: self.house || other.house, zones: self.zones | other.zones }
+    }
 }
 
 impl Coordinator {
-    /// Boot: `fw_version` as `major << 8 | minor`, and the commands the
-    /// platform can carry out; writing any other gets exception 03.
-    pub const fn new(fw_version: u16, commands: &'static [Command]) -> Coordinator {
-        Coordinator { fw_version, commands, uptime_s: 0, selector: Path::HERE, command: None }
+    /// Boot: `fw_version` as `major << 8 | minor`, the commands the
+    /// platform can carry out (writing any other gets exception 03), and
+    /// the configuration the NVM holds.
+    pub const fn new(fw_version: u16, commands: &'static [Command], config: Config) -> Coordinator {
+        Coordinator {
+            fw_version,
+            commands,
+            uptime_s: 0,
+            selector: Path::HERE,
+            command: None,
+            config,
+            config_version: 0,
+            zone: 0,
+            changes: Changes::NONE,
+        }
+    }
+
+    /// The configuration in effect.
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// What the parent changed in the configuration since the last call:
+    /// the house or the zones to store, and to keep on their units.
+    pub const fn take_changes(&mut self) -> Changes {
+        core::mem::replace(&mut self.changes, Changes::NONE)
     }
 
     /// Once a second, with the seconds since boot.
@@ -119,6 +198,13 @@ impl Bank<'_> {
             return Err(Exception::IllegalDataAddress);
         }
         let c = &self.coordinator;
+        if let Some(i) = setting(&House::SETTINGS, addr) {
+            return Ok(c.config.house.words()[i]);
+        }
+        let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
+        if let Some(i) = setting(&Zone::SETTINGS, addr) {
+            return Ok(zone.words()[i]);
+        }
         let [uptime_hi, uptime_lo] = split(c.uptime_s);
         let [selector_hi, selector_lo] = c.selector.to_words();
         let selected = self.selected();
@@ -128,6 +214,10 @@ impl Bank<'_> {
             a if a == co::FW_VERSION.addr => c.fw_version,
             a if a == co::UPTIME.addr => uptime_hi,
             a if a == co::UPTIME.addr + 1 => uptime_lo,
+            a if a == co::CONFIG_VERSION.addr => c.config_version,
+            a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
+            a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
+            a if a == co::ZONE_SET.addr => request::low(zone.set.bits()),
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
             a if a == co::SELECTOR_STATUS.addr => {
@@ -145,6 +235,23 @@ impl Bank<'_> {
             // `cmd` and the gaps.
             _ => 0,
         })
+    }
+}
+
+/// Which of `settings`, a run of adjacent registers, is at `addr`.
+fn setting(settings: &[&Reg], addr: u16) -> Option<usize> {
+    let i = usize::from(addr.checked_sub(settings.first()?.addr)?);
+    (i < settings.len()).then_some(i)
+}
+
+/// Write setting `i` of `staged`, the words and what is set: `word`, or
+/// where it is `reg`'s "not available" value, a reset to `default`.
+fn stage<const N: usize>(staged: &mut ([u16; N], Set), i: usize, reg: &Reg, word: u16, default: [u16; N]) {
+    let (words, set) = staged;
+    if reg.na == Some(word.into()) {
+        (words[i], *set) = (default[i], set.without(Set::NONE.with(i)));
+    } else {
+        (words[i], *set) = (word, set.with(i));
     }
 }
 
@@ -168,10 +275,34 @@ impl RegisterBank for Bank<'_> {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+        let c = &*self.coordinator;
         let (mut selector, mut command) = (None, None);
+        let mut house = (c.config.house.words(), c.config.house.set);
+        let mut k = c.zone;
+        // The selected zone's settings, staged once the request first
+        // writes one: after `zone`, which lies below them.
+        let mut zone = None;
         for register in request::written(&co::BLOCK, start, values) {
             let (reg, bits) = register?;
+            let word = request::low(bits);
+            if let Some(i) = setting(&House::SETTINGS, reg.addr) {
+                stage(&mut house, i, reg, word, House::DEFAULT.words());
+                continue;
+            }
+            if let Some(i) = setting(&Zone::SETTINGS, reg.addr) {
+                let selected = c.config.zones.get(k).ok_or(Exception::ServerDeviceFailure)?;
+                stage(
+                    zone.get_or_insert_with(|| (selected.words(), selected.set)),
+                    i,
+                    reg,
+                    word,
+                    Zone::DEFAULT.words(),
+                );
+                continue;
+            }
             match reg.addr {
+                // Inside `zone`'s range, which is ZONES long.
+                a if a == co::ZONE.addr => k = usize::from(word),
                 a if a == co::SELECTOR.addr => {
                     selector = Some(Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?);
                 }
@@ -182,7 +313,25 @@ impl RegisterBank for Bank<'_> {
                 _ => return Err(Exception::ServerDeviceFailure),
             }
         }
+        let house = House::from_words(house.0, house.1);
+        let zone =
+            zone.map(|(words, set)| Zone::from_words(words, set).ok_or(Exception::IllegalDataValue)).transpose()?;
+
         let c = &mut *self.coordinator;
+        let mut changes = Changes { house: house != c.config.house, zones: 0 };
+        c.config.house = house;
+        if let Some(zone) = zone
+            && let Some(held) = c.config.zones.get_mut(k)
+            && *held != zone
+        {
+            *held = zone;
+            changes.zones |= 1 << k;
+        }
+        if !changes.is_empty() {
+            c.config_version = c.config_version.wrapping_add(1);
+            c.changes = c.changes.union(changes);
+        }
+        c.zone = k;
         c.selector = selector.unwrap_or(c.selector);
         c.command = command.or(c.command);
         Ok(())
@@ -196,7 +345,9 @@ mod tests {
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
-    use heatbus_registers::bits::pending_flags;
+    use heatbus_protocol::units::DeciCelsius;
+    use heatbus_registers::bits::{house_set, pending_flags, zone_set};
+    use heatbus_registers::enums::{Accent, Language};
     use heatbus_registers::room_unit as ru;
 
     const COMMANDS: &[Command] = &[Command::Reboot];
@@ -249,7 +400,7 @@ mod tests {
 
     #[test]
     fn the_header_identifies_a_coordinator() {
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         c.advance(70_000);
         let mut bank = c.bank(&[], 0);
         assert_eq!(
@@ -258,7 +409,8 @@ mod tests {
             "70,000 s: 1 · 65,536 + 4,464"
         );
         assert_eq!(read(&mut bank, co::CMD.addr, 1).unwrap(), [0], "write-only reads 0");
-        assert_eq!(read(&mut bank, 0x0100, 125).unwrap(), [0; 125], "a range not itemised yet");
+        let zone_state = co::RANGE_ZONE_STATE.first;
+        assert_eq!(read(&mut bank, zone_state, 125).unwrap(), [0; 125], "a range not itemised yet");
         assert_eq!(exception(read(&mut bank, co::LEN - 1, 2)), Exception::IllegalDataAddress, "past the block");
     }
 
@@ -266,7 +418,7 @@ mod tests {
     fn the_window_shows_the_room_unit_on_a_port_as_mirrored() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let ports = [b.poller];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
@@ -285,7 +437,7 @@ mod tests {
     fn a_path_it_does_not_hold_is_unknown_and_the_window_answers_0a() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let ports = [b.poller, RoomUnitPoller::new(1)];
         let mut bank = c.bank(&ports, 1_500);
         let unknown = [SelectorStatus::UnknownPath.raw(), na::U16, 0];
@@ -304,7 +456,7 @@ mod tests {
 
     #[test]
     fn the_coordinator_itself_is_the_empty_path() {
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
         assert_eq!(selection(&mut bank), [SelectorStatus::Ready.raw(), 0, 0]);
         let window = read(&mut bank, co::RANGE_WINDOW.first, 3).unwrap();
@@ -321,7 +473,7 @@ mod tests {
         let mut appearance = Persistent::DEFAULT.appearance;
         appearance.accent = Accent::Blue;
         b.poller.want(Wanted { appearance: Some(appearance), ..Wanted::default() }).unwrap();
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let ports = [b.poller];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
@@ -330,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_command_is_taken_once_and_an_unsupported_one_refused() {
-        let mut c = Coordinator::new(0x0102, COMMANDS);
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::CMD.addr, &[Command::Reboot.raw()]).unwrap();
         assert_eq!(
@@ -340,5 +492,81 @@ mod tests {
         assert_eq!(exception(write(&mut bank, co::UPTIME.addr, &[0, 0])), Exception::IllegalDataAddress, "read only");
         assert_eq!(c.take_command(), Some(Command::Reboot));
         assert_eq!(c.take_command(), None);
+    }
+
+    /// The house's settings and `house_set`.
+    fn house(bank: &mut Bank<'_>) -> Vec<u16> {
+        read(bank, co::LANGUAGE.addr, 6).unwrap()
+    }
+
+    /// `zone`, the selected zone's settings and `zone_set`.
+    fn zone(bank: &mut Bank<'_>) -> Vec<u16> {
+        read(bank, co::ZONE.addr, 8).unwrap()
+    }
+
+    #[test]
+    fn the_configuration_reads_the_values_in_effect_and_none_set() {
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(house(&mut bank), [0, 0, 0, 0, 0, 0], "Polish, the rest the language's, amber");
+        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, 0], "zone 0: 5.0–30.0 °C, for good, guarded at 5.0 K");
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [0]);
+    }
+
+    #[test]
+    fn a_write_sets_a_setting_even_at_its_value_and_not_available_resets_it() {
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::LANGUAGE.addr, &[Language::English.raw()]).unwrap();
+        write(&mut bank, co::ACCENT.addr, &[Accent::Amber.raw()]).unwrap();
+        let set = house_set::LANGUAGE | house_set::ACCENT;
+        assert_eq!(house(&mut bank), [1, 0, 0, 0, 0, set], "amber, the default's value, set");
+        write(&mut bank, co::ACCENT.addr, &[Accent::Amber.raw()]).unwrap();
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [2], "the same again changes nothing");
+        write(&mut bank, co::LANGUAGE.addr, &[na::U16]).unwrap();
+        assert_eq!(house(&mut bank), [0, 0, 0, 0, 0, house_set::ACCENT], "reset to Polish");
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [3]);
+        assert_eq!(exception(write(&mut bank, co::ACCENT.addr, &[99])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut bank, co::HOUSE_SET.addr, &[0])), Exception::IllegalDataAddress, "read-only");
+
+        let changes = c.take_changes();
+        assert!(changes.house() && !changes.zone(0));
+        assert_eq!(c.config().house.appearance.accent, Accent::Amber);
+        assert!(c.take_changes().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn a_zone_is_chosen_and_set_in_one_request() {
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[3, 160, 240, 7_200]).unwrap();
+        let set = zone_set::SETPOINT_MIN | zone_set::SETPOINT_MAX | zone_set::OVERRIDE_DURATION;
+        assert_eq!(zone(&mut bank), [3, 160, 240, 7_200, 0, 1, 50, set]);
+        write(&mut bank, co::CONDENSATION_GUARD.addr, &[0, 30]).unwrap();
+        write(&mut bank, co::SETPOINT_MIN.addr, &[na::I16.cast_unsigned()]).unwrap();
+        let set = (set - zone_set::SETPOINT_MIN) | zone_set::CONDENSATION_GUARD | zone_set::CONDENSATION_MARGIN;
+        assert_eq!(zone(&mut bank), [3, 50, 240, 7_200, 0, 0, 30, set], "the minimum reset to 5.0 °C");
+        write(&mut bank, co::ZONE.addr, &[0]).unwrap();
+        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, 0], "zone 0 untouched");
+        assert_eq!(exception(write(&mut bank, co::ZONE.addr, &[48])), Exception::IllegalDataValue, "48 zones");
+
+        let changes = c.take_changes();
+        assert!(changes.zone(3) && !changes.zone(0) && !changes.house());
+        let three = c.config().zones[3];
+        assert_eq!((three.policy.min, three.policy.max, three.guard()), (DeciCelsius(50), DeciCelsius(240), None));
+    }
+
+    #[test]
+    fn limits_that_would_cross_are_refused_and_nothing_changes() {
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[3, 160, 240]).unwrap();
+        assert_eq!(exception(write(&mut bank, co::SETPOINT_MIN.addr, &[250])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut bank, co::ZONE.addr, &[5, 250, 240])), Exception::IllegalDataValue);
+        assert_eq!(zone(&mut bank)[..3], [3, 160, 240], "zone 3 still chosen, as it was");
+        // Both limits in one request may move past each other.
+        write(&mut bank, co::SETPOINT_MIN.addr, &[250, 280]).unwrap();
+        assert_eq!(zone(&mut bank)[..3], [3, 250, 280]);
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [2]);
     }
 }

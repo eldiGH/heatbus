@@ -1,21 +1,21 @@
-//! `heatbus-modbus-cli`: a room unit's registers by name, and the
-//! coordinator's poll loop, from the host.
+//! `heatbus-modbus-cli`: a room unit's or a coordinator's registers by
+//! name, and the coordinator's poll loop, from the host.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use heatbus_modbus_cli::{
-    Master, Session, Target, baseline, bits_in, hold, read, shown_registers, wall, wanted, write,
-};
+use heatbus_modbus_cli::{Device, Master, Session, Target, baseline, hold, read, read_all, wall, wanted, write};
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
+use heatbus_protocol::path::Path;
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
 use heatbus_serial::Port;
 
-/// A Modbus RTU master for heatbus: read and write a room unit's registers
-/// by name, or poll it as the coordinator will.
+/// A Modbus RTU master for heatbus: read and write a room unit's or a
+/// coordinator's registers by name, or poll a room unit as the coordinator
+/// does.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -29,14 +29,20 @@ struct Args {
     /// Modbus unit id.
     #[arg(long, default_value_t = DEFAULT_UNIT_ID)]
     unit: u8,
+    /// Read the device at this path through the coordinator at the port,
+    /// from its mirror (§4.3, §5.7): ports from that coordinator, as 1 or
+    /// 3,1. Reads only.
+    #[arg(long, global = true)]
+    path: Option<Path>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Read registers by name or address; with none, the whole room unit block
-    /// in one request.
+    /// Read registers by name or address; with none, every register of the
+    /// device's block. Names are the device's own: its header says whether
+    /// it is a room unit or a coordinator.
     Read { registers: Vec<String> },
     /// Write NAME=VALUE: one register with function 06, adjacent ones in one
     /// function 16 request. Values as `read` shows them, without the unit:
@@ -92,17 +98,16 @@ fn main() -> Result<()> {
     let mut master = Master::new(port, args.unit, args.baud);
     match args.command {
         Command::Read { registers } if registers.is_empty() => {
-            let block = read(&mut master, ru::BASE, ru::LEN)?;
-            for reg in shown_registers() {
-                if let Some(bits) = bits_in(&block, reg) {
-                    print_reg(reg, bits);
-                }
+            let device = Device::find(&mut master, args.path)?;
+            for (reg, bits) in read_all(&mut master, &device)? {
+                print_reg(reg, bits);
             }
         }
         Command::Read { registers } => {
+            let device = Device::find(&mut master, args.path)?;
             for name in registers {
-                let target = Target::parse(&name)?;
-                let words = read(&mut master, target.addr(), target.words())?;
+                let target = Target::parse(device.block, &name)?;
+                let words = read(&mut master, device.base + target.addr(), target.words())?;
                 match target {
                     Target::Reg(reg) => print_reg(reg, reg.bits_from_words(&words).unwrap_or_default()),
                     Target::Addr(addr) => println!("{addr:#06x}  {:<24} {} ({:#06x})", "", words[0], words[0]),
@@ -110,10 +115,12 @@ fn main() -> Result<()> {
             }
         }
         Command::Write { assignments } => {
-            write(&mut master, &assignments)?;
+            let device = Device::find(&mut master, args.path)?;
+            write(&mut master, &device, &assignments)?;
             println!("ok");
         }
         Command::Poll { set, clock, setpoint, hold: held, end_hold, seconds, stats, verbose } => {
+            anyhow::ensure!(args.path.is_none(), "poll polls the room unit at the port, as a coordinator does");
             let mut commands = Vec::new();
             commands.extend(setpoint.as_deref().map(baseline).transpose()?);
             commands.extend(held.as_deref().map(hold).transpose()?);
