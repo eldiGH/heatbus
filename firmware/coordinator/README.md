@@ -216,6 +216,18 @@ Every metric passes:
 
 **Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It is built, but not yet run on the bench, because B2 was running on these boards. Repeat tests 1–5 and the two-sided capture before relying on them.
 
+## B2, from 2026-12-10
+
+The same two boards, coordinator and room unit, on 30 m of unshielded installation cable (OWY 4×0.75) instead of the short bench wires, from 10:20 on 2026-12-10. The cable lay coiled, and from that evening on a PC's power strip. The coordinator was flashed with the build of the time (93df3e0), and its counters run from then. A short `probe-rs attach` reads them without stopping it, though an attach can cost one retry.
+
+| When | Hours | Polls | Failed | Retries | Timeouts, CRC, framing, exceptions |
+|---|---|---|---|---|---|
+| 2026-12-10 19:49 | 9.5 | 34,141 | 0 | 1 | 0 |
+| 2026-12-11 07:57 | 21.6 | 77,821 | 0 | 1 | 0 |
+| 2026-12-14 00:17 | 85.9 | 309,421 | 0 | 1 | 0 |
+
+The one retry is a malformed hot reply at the moment the logger attached, on the first day. Over a weekend the room unit answered every request. The test is not finished: a coil on a power strip is not a cable laid along a loaded 230 V cord, which is what B2 tests (§16). This run covers the length and the shared 0 V core.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**
