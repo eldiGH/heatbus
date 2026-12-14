@@ -1,5 +1,6 @@
-//! The round 1.43" AMOLED of §7.1: 466×466 pixels behind a CO5300 driver on
-//! a quad-SPI bus, clocked by one PIO state machine and fed by DMA.
+//! The bench board's round 1.43" AMOLED: 466×466 pixels behind a CO5300
+//! driver (§7.1 chooses 1.75" for the room unit, with the same pixels and
+//! driver) on a quad-SPI bus, clocked by one PIO state machine and fed by DMA.
 //!
 //! The bus, as Waveshare's examples drive it on this board:
 //! - Every transfer starts with a 4-byte header sent one bit per clock on

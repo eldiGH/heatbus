@@ -35,7 +35,7 @@ pub const DETENTS_PER_TURN: u16 = 24;
 /// A finger that moves this far from where it landed is dragging.
 pub const SLOP_PX: u16 = 16;
 /// A drag inside the band is a swipe if it ends this far across from where
-/// it landed: about 6 mm on the 1.43" glass.
+/// it landed: about 6 mm on the 1.43" glass, 7.5 mm on the 1.75" (§7.1).
 pub const SWIPE_PX: u16 = 80;
 /// Taps this far down the glass or further are on the button's place: the
 /// bottom, in the ring's gap, below ADJUST's candidate and TIMER's lines.
