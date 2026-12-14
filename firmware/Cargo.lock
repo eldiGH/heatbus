@@ -848,6 +848,7 @@ dependencies = [
  "heatbus-protocol",
  "heatbus-registers",
  "heatbus-rp",
+ "heatbus-store",
  "panic-probe",
  "static_cell",
 ]
@@ -857,9 +858,11 @@ name = "heatbus-rp"
 version = "0.1.0"
 dependencies = [
  "cortex-m",
+ "defmt",
  "embassy-executor",
  "embassy-rp",
  "heatbus-protocol",
+ "heatbus-store",
  "static_cell",
 ]
 
@@ -870,6 +873,13 @@ dependencies = [
  "defmt",
  "heatbus-registers",
  "libm",
+]
+
+[[package]]
+name = "heatbus-store"
+version = "0.1.0"
+dependencies = [
+ "defmt",
 ]
 
 [[package]]

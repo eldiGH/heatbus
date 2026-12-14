@@ -1,0 +1,17 @@
+[package]
+name = "heatbus-store"
+description = "heatbus settings in NOR flash across power cuts: a record log over two sectors, sans-I/O. no_std."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+defmt = ["dep:defmt"]
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+
+[lints]
+workspace = true

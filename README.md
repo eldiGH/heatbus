@@ -46,6 +46,7 @@ crates/
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
+  store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
                       redrawn only where they change and shared between two cores, rolling figures and a gliding ring,
                       sliding pages and fading screens, the fade; Polish or English, the date and time formats, an
@@ -60,7 +61,8 @@ tools/
 firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls one room unit)
-  rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature
+  rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
+                      settings in its flash
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)

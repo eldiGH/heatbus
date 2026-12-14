@@ -21,6 +21,7 @@ heatbus-control = { path = "../crates/control", features = ["defmt"] }
 heatbus-node = { path = "../crates/node", features = ["defmt"] }
 heatbus-display = { path = "../crates/display", features = ["defmt"] }
 heatbus-sensors = { path = "../crates/sensors", features = ["defmt"] }
+heatbus-store = { path = "../crates/store", features = ["defmt"] }
 heatbus-rp = { path = "rp" }
 heatbus-amoled-board = { path = "amoled-board" }
 

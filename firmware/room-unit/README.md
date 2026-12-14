@@ -7,12 +7,12 @@ What the firmware does now:
 - the full room unit register block from `spec/registers.toml`, with the same semantics as `heatbus-node-sim`, since both run `heatbus-node`;
 - clamping, holds, versions, `change_counter`, the hot block, and the exceptions;
 - the `reboot` command;
+- the settings marked NVM in §5.6 kept in the flash's last 8 KiB across resets and power cuts (see Settings in flash);
 - a watchdog.
 
 What it does not do yet:
 
 - no sensors: measurements read "not available", except `temp_mcu` (the chip's own sensor, accurate only to a few °C);
-- no NVM: values written over the bus last until reset;
 - no display or encoder. A bench knob stands in for the encoder: a push button from GP15 to GND raises the setpoint by 0.5 °C per press (see Wiring).
 
 ## Wiring
@@ -153,6 +153,29 @@ The firmware with the defmt-rtt fix answered 122 transactions, every reply type,
 Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the firmware's t3.5 wait. The release time is the BUSY poll period, 1/8 character, so it ranges up to about 130 µs.
 
 **Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It ran on the bench on 2026-12-14, after B2, answering the coordinator of step 3 at protocol 1.1. Its reply came 7.01–7.12 ms after each request (median 7.02), against 6.99–7.06 ms before the change, so sleeping costs the reply next to nothing. That was measured from the coordinator's side (`firmware/coordinator/README.md`), since the analyser's room-unit channels were no longer wired. The other step 1 metrics (the driver's release, gaps inside replies) were not repeated.
+
+## Settings in flash
+
+The registers marked NVM in §5.6 survive resets and power cuts: the policy, the baseline, the calibration offsets and the glass's appearance, 30 bytes. They live in the flash's last 8 KiB, which `memory.x` keeps out of the image, so flashing a new image leaves them alone. Each save appends a record in a 64-byte slot, and the newest whole record counts (`heatbus-store`). Every 64th save erases a 4 KiB sector first. A save comes 2 s after the last change, once the bus has been quiet for 200 ms, which falls between the coordinator's cycles. The flash holds interrupts off while it works, and a request that arrives meanwhile waits in the UART's FIFO.
+
+The log at start, and at each save:
+
+```text
+INFO  settings: record 155 (0 slots torn)
+INFO  settings saved: record 156, 535 us
+INFO  settings saved: record 129, a sector erased first, 34342 us
+```
+
+"none stored" means the first start, or nothing readable, so the spec's defaults apply. Torn slots are saves cut short by a power cut, or damage. A save that fails is logged and raises `nvm_fault` in `error_flags` until one succeeds.
+
+### Result, 2026-12-14
+
+- **Speed:** a coordinator build that changed the accent every 3 s made the unit save 153 times, with no failure. A save took 535–551 µs, programming one slot and reading it back. The erase of a sector holding 64 records took 34.3 ms in all, and that of a blank sector only 2.2 ms (the flash seems to skip a blank sector).
+- **No cost to the bus:** in the first 6 minutes the coordinator made 361 polls and 119 writes, with no failed poll, retry or timeout. The saves fell 200 ms after the cycle's last request, as designed.
+- **Restarts** (the same image flashed again): the unit came back with its last record and no torn slots. With the accent blue, the coordinator's first full read after the restart found it blue and wrote nothing.
+- **A change in the last 2 s before a restart is lost.** It happened once: the restart came 2 s after a change, and the unit came back with the value before it.
+
+Not tested on the bench: a power cut during a save. `heatbus-store`'s host tests cut the power at every byte through three rounds of both sectors. On the board it needs the supply pulled by hand, many times, while a build saves continuously.
 
 ## When it does not answer
 

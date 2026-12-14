@@ -12,7 +12,8 @@
 //! - bus requests through [`heatbus_protocol::slave::serve`], since
 //!   `RoomUnit` is a [`RegisterBank`];
 //! - afterwards [`RoomUnit::take_command`] (act after the reply is sent) and
-//!   [`RoomUnit::take_persist_request`] (debounce, then write NVM).
+//!   [`RoomUnit::take_persist_request`] (debounce, then store
+//!   [`RoomUnit::persistent`] as [`nvm`] has it).
 //!
 //! Register semantics beyond §5.6, as documented in the spec:
 //! - writes are atomic and idempotent: rewriting the current value changes
@@ -37,8 +38,8 @@
 //!   `date_format`, `accent`) is kept in NVM and moves `change_counter`.
 //!
 //! The clock counts on from [`RoomUnit::advance`]'s uptime, which the
-//! platform's crystal keeps: tens of ppm, a fraction of a second between
-//! the coordinator's hourly writes.
+//! platform's crystal keeps: tens of ppm, so the coordinator, which sets it
+//! again once it is 2 s off, seldom needs to.
 //!
 //! The platform calls [`RoomUnit::heard`] for every frame addressed to the
 //! unit; [`RoomUnit::link_lost`] says when the coordinator has been silent
@@ -52,11 +53,12 @@ use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{
     Accent, ClockShow, Command, DateFormat, DeviceType, ErrorCode, Language, Mode, TimeFormat,
 };
-use heatbus_registers::{Kind, PROTOCOL_VERSION, na, room_unit as ru};
+use heatbus_registers::{Kind, PROTOCOL_VERSION, Reg, na, room_unit as ru};
 
 pub mod gesture;
 pub mod interaction;
 pub mod knob;
+pub mod nvm;
 
 /// Deadbands for `change_counter` (§13.4), in register units.
 ///
@@ -626,6 +628,18 @@ impl RoomUnit {
     }
 }
 
+/// Whether `bits` is a value `reg` takes: in its range or its "not
+/// available" sentinel, and one of its enum's values. What a write must
+/// pass, and a word read back from NVM.
+fn valid(reg: &Reg, bits: u32) -> bool {
+    let in_range = reg.in_range(reg.ty.value(bits)) || reg.na == Some(bits);
+    let named = match reg.kind {
+        Kind::Enum(def) => u16::try_from(bits).is_ok_and(|v| def.name_of(v).is_some()),
+        _ => true,
+    };
+    in_range && named
+}
+
 /// The values of one write request, by register, before they are applied.
 #[derive(Default)]
 #[expect(
@@ -685,12 +699,7 @@ impl RoomUnit {
                 _ => return Err(Exception::IllegalDataAddress),
             };
             offset = offset.saturating_add(reg.words());
-            if !reg.in_range(reg.ty.value(bits)) && reg.na != Some(bits) {
-                return Err(Exception::IllegalDataValue);
-            }
-            if let Kind::Enum(def) = reg.kind
-                && def.name_of(v).is_none()
-            {
+            if !valid(reg, bits) {
                 return Err(Exception::IllegalDataValue);
             }
             match addr {

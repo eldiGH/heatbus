@@ -3,8 +3,13 @@
 //!
 //! The register semantics live in `heatbus-node` (`RoomUnit`), the framing
 //! in `heatbus-protocol`; this is the I/O shell around them. No sensors yet:
-//! measurements read "not available" except the MCU temperature, and
-//! settings written over the bus last until reset (NVM comes later).
+//! measurements read "not available" except the MCU temperature.
+//!
+//! The settings marked NVM in §5.6 survive a power cut in the flash's last
+//! two sectors (`heatbus_rp::store`, `heatbus_node::room_unit::nvm`). A
+//! change is saved [`SAVE_AFTER`] after the last one, once the bus has been
+//! quiet for [`QUIET`]: between the coordinator's cycles, so that the stall
+//! of an erase falls where no request is due.
 //!
 //! Bench wiring (Pico 2 + Waveshare 4777). These are the bench defaults; the
 //! room unit's board will decide the real pins. UART0 (GP0/GP1) stays free
@@ -31,22 +36,25 @@ mod rs485;
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either3, select3};
+use embassy_rp::Peri;
 use embassy_rp::adc::{self, Adc, Channel};
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::peripherals::UART1;
+use embassy_rp::peripherals::{FLASH, UART1};
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
-use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
+use heatbus_node::room_unit::{Condition, Config, Persistent, Readings, RoomUnit, nvm};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::Command;
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
+use heatbus_rp::store::Store;
+use heatbus_store::debounce::Debounce;
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -91,6 +99,23 @@ const TICK: Duration = Duration::from_secs(1);
 const WATCHDOG: Duration = Duration::from_secs(3);
 /// One press of the bench knob: 0.5 °C.
 const KNOB_STEP: i16 = 5;
+/// The Pico 2's flash, as `memory.x` has it.
+const FLASH_SIZE: usize = 4 * 1024 * 1024;
+/// A record's slot in flash: the settings and the journal's 10 bytes fit,
+/// and 64 slots fill a sector, so a sector is erased once in 64 saves.
+const SLOT: usize = 64;
+/// The settings are saved this long after the last change, so that a run
+/// of changes (the knob pressed again, a coordinator writing several
+/// groups) costs one record.
+const SAVE_AFTER: Duration = Duration::from_secs(2);
+/// ... and only once the bus has been this long without a byte: the
+/// coordinator's requests come in a burst once a second, so this falls
+/// after a cycle's last reply.
+const QUIET: Duration = Duration::from_millis(200);
+
+/// The settings' store in flash.
+type Settings = Store<'static, FLASH_SIZE, SLOT>;
+const _: () = assert!(nvm::BYTES <= Settings::MAX_PAYLOAD, "the settings fit a slot");
 
 /// A press of the bench knob, for the main loop.
 static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -133,7 +158,9 @@ async fn main_task(spawner: Spawner) {
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
 
-    let mut unit = RoomUnit::new(CONFIG, Persistent::DEFAULT);
+    let (mut settings, stored) = load(p.FLASH);
+    let mut unit = RoomUnit::new(CONFIG, stored);
+    let mut save = Debounce::new(SAVE_AFTER.as_millis());
     let mut rx = Receiver::new(Direction::Request);
     let mut out = [0u8; MAX_ADU];
     let mut buf = [0u8; 64];
@@ -142,6 +169,7 @@ async fn main_task(spawner: Spawner) {
 
     loop {
         let deadline = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
+        let deadline = save.due().map_or(deadline, |due| deadline.min(Instant::from_millis(due).max(last_rx + QUIET)));
         match select3(port.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
             Either3::First(Ok(n)) => {
                 last_rx = Instant::now();
@@ -188,6 +216,9 @@ async fn main_task(spawner: Spawner) {
                     rx.clear();
                     after_reply(&mut unit).await;
                 }
+                if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
+                    persist(&mut settings, &mut unit);
+                }
                 if now >= next_tick {
                     next_tick += TICK;
                     watchdog.feed(WATCHDOG);
@@ -197,6 +228,10 @@ async fn main_task(spawner: Spawner) {
                     unit.update_readings(Readings { temp_mcu, ..Readings::default() });
                 }
             }
+        }
+        // The bus or the knob changed a setting kept in NVM.
+        if unit.take_persist_request() {
+            save.changed(Instant::now().as_millis());
         }
     }
 }
@@ -240,11 +275,37 @@ fn handle(frame: Result<Adu<'_>, FrameError>, unit: &mut RoomUnit, out: &mut [u8
     }
 }
 
+/// The settings' store, and the settings it holds: the spec's defaults
+/// where it holds none.
+fn load(flash: Peri<'static, FLASH>) -> (Settings, Persistent) {
+    let (settings, found) = Settings::open(flash);
+    let stored = found.payload.map_or(Persistent::DEFAULT, |payload| Persistent::from_bytes(payload.as_slice()));
+    if found.payload.is_some() {
+        info!("settings: record {=u32} ({=u32} slots torn)", found.seq, found.torn);
+    } else {
+        info!("settings: none stored ({=u32} slots torn); the spec's defaults", found.torn);
+    }
+    (settings, stored)
+}
+
+/// Save the settings as they are now. A save that fails raises
+/// `nvm_fault` until one succeeds.
+fn persist(settings: &mut Settings, unit: &mut RoomUnit) {
+    let started = Instant::now();
+    let result = settings.save(&unit.persistent().to_bytes());
+    let took = started.elapsed().as_micros();
+    match result {
+        Ok(saved) => {
+            let erased = if saved.erased { ", a sector erased first" } else { "" };
+            info!("settings saved: record {=u32}{=str}, {=u64} us", saved.seq, erased, took);
+        }
+        Err(e) => warn!("settings not saved: {}", e),
+    }
+    unit.set_condition(Condition::NvmFault, result.is_err());
+}
+
 /// Act on what the last request asked for, now that its reply is out.
 async fn after_reply(unit: &mut RoomUnit) {
-    if unit.take_persist_request() {
-        info!("settings changed; not persisted (no NVM in step 1)");
-    }
     match unit.take_command() {
         Some(Command::Reboot) => {
             info!("reboot requested");

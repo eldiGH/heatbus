@@ -1,0 +1,370 @@
+//! A journal of records in two sectors of NOR flash: each save appends a
+//! record, and the newest whose checksum holds is the one that counts.
+//!
+//! NOR flash erases a sector at a time, to all ones, and programming only
+//! turns ones into zeros. Erasing is what wears the flash and stalls the
+//! chip, so records go one after another into slots of `SLOT` bytes, and a
+//! sector is erased only once the other is full:
+//!
+//! - a record is its sequence number (u32), its length (u16), the payload,
+//!   and a CRC-32 over the three, little-endian. The rest of its slot stays
+//!   erased;
+//! - the newest record whose checksum holds wins. A save cut short by a
+//!   power cut fails its checksum, and the record before it stands;
+//! - when a sector is full, the other is erased and takes the next record.
+//!   Until that record is whole, the full sector keeps the newest good one.
+//!
+//! In 4 KiB sectors of 64-byte slots, each erase serves 64 records: at the
+//! 100,000 erases a sector is rated for, about 13 million saves.
+//!
+//! # Platform contract
+//!
+//! - The region is two sectors of `SECTOR` bytes, used for nothing else.
+//! - At start, read the whole region and give it to [`Journal::recover`].
+//! - To save, ask [`Journal::append`], erase the sector it names, if any,
+//!   then program its bytes at its offset. Offsets count from the region's
+//!   start. Programming the slot's erased tail (0xFF) leaves it erased.
+//! - Erasing and programming may stall the chip: do it when the bus is
+//!   quiet.
+
+use core::fmt;
+
+use crate::crc32;
+
+/// What a record's header and checksum take of its slot.
+const OVERHEAD: usize = 4 + 2 + 4;
+/// A byte of erased flash.
+const ERASED: u8 = 0xFF;
+
+/// Where the next record goes, in two sectors of `SECTOR` bytes, in slots
+/// of `SLOT` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Journal<const SECTOR: usize, const SLOT: usize> {
+    /// The sector the newest record is in.
+    active: usize,
+    /// The next slot there; past the last when the sector is full, or must
+    /// be erased before it is written.
+    next: usize,
+    /// The newest record's sequence number; 0 before the first.
+    seq: u32,
+}
+
+/// One save: erase the sector at `erase`, if any, then program `bytes` at
+/// `offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Append<const SLOT: usize> {
+    /// The sector to erase first, by its offset in the region.
+    pub erase: Option<u32>,
+    /// Where `bytes` go, from the region's start.
+    pub offset: u32,
+    /// The slot as it is programmed.
+    pub bytes: [u8; SLOT],
+}
+
+/// A record's payload, copied out of the region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Payload<const SLOT: usize> {
+    bytes: [u8; SLOT],
+    len: usize,
+}
+
+impl<const SLOT: usize> Payload<SLOT> {
+    /// The payload as it was appended.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// What [`Journal::recover`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recovered<const SLOT: usize> {
+    /// The newest record's payload; `None` where no record holds.
+    pub payload: Option<Payload<SLOT>>,
+    /// The newest record's sequence number, 0 without one.
+    pub seq: u32,
+    /// Slots written that hold no good record: a save cut short, which a
+    /// power cut leaves, or damage.
+    pub torn: u32,
+}
+
+/// Why the journal could not do what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum StoreError {
+    /// The region given is not two sectors.
+    Region,
+    /// The payload is longer than a slot holds.
+    TooLong,
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            StoreError::Region => "the region is not two sectors",
+            StoreError::TooLong => "the payload is longer than a slot holds",
+        })
+    }
+}
+
+impl core::error::Error for StoreError {}
+
+impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
+    /// Slots in a sector.
+    const SLOTS: usize = SECTOR / SLOT;
+    /// The longest payload.
+    pub const MAX_PAYLOAD: usize = SLOT - OVERHEAD;
+    /// The region: two sectors.
+    pub const REGION: usize = 2 * SECTOR;
+    const LAYOUT: () = assert!(
+        SLOT > OVERHEAD && SECTOR.is_multiple_of(SLOT) && SECTOR / SLOT >= 2 && 2 * SECTOR <= u32::MAX as usize,
+        "a sector holds two slots or more, a slot more than a record's header, and the region fits u32 offsets"
+    );
+
+    /// Read the journal out of `region`, the two sectors as they are in
+    /// flash.
+    pub fn recover(region: &[u8]) -> Result<(Journal<SECTOR, SLOT>, Recovered<SLOT>), StoreError> {
+        let () = Self::LAYOUT;
+        if region.len() != Self::REGION {
+            return Err(StoreError::Region);
+        }
+        // The newest record (its sequence number, sector and payload), and
+        // the last slot written in each sector.
+        let mut newest: Option<(u32, usize, &[u8])> = None;
+        let mut last_used = [None; 2];
+        let mut torn = 0;
+        for (sector, bytes) in region.chunks_exact(SECTOR).enumerate() {
+            for (slot, bytes) in bytes.chunks_exact(SLOT).enumerate() {
+                if bytes.iter().all(|&b| b == ERASED) {
+                    continue;
+                }
+                last_used[sector] = Some(slot);
+                match record(bytes) {
+                    Some((seq, payload)) if newest.is_none_or(|(n, ..)| seq > n) => {
+                        newest = Some((seq, sector, payload));
+                    }
+                    Some(_) => {}
+                    None => torn += 1,
+                }
+            }
+        }
+        let journal = match newest {
+            Some((seq, active, _)) => Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq },
+            // Nothing holds: the first record goes into the first sector,
+            // erased first unless it is.
+            None if last_used[0].is_none() => Journal { active: 0, next: 0, seq: 0 },
+            None => Journal { active: 1, next: Self::SLOTS, seq: 0 },
+        };
+        let payload = newest.map(|(_, _, payload)| {
+            let mut bytes = [ERASED; SLOT];
+            bytes[..payload.len()].copy_from_slice(payload);
+            Payload { bytes, len: payload.len() }
+        });
+        Ok((journal, Recovered { payload, seq: journal.seq, torn }))
+    }
+
+    /// Append `payload`: what to erase and program. The journal moves on at
+    /// once, so a save that fails costs a slot, not the next save.
+    pub fn append(&mut self, payload: &[u8]) -> Result<Append<SLOT>, StoreError> {
+        if payload.len() > Self::MAX_PAYLOAD {
+            return Err(StoreError::TooLong);
+        }
+        let erase = if self.next >= Self::SLOTS {
+            self.active ^= 1;
+            self.next = 0;
+            Some(offset(self.active * SECTOR))
+        } else {
+            None
+        };
+        // 4 billion saves: a wrap is past any flash's life.
+        let seq = self.seq.wrapping_add(1);
+        let len = u16::try_from(payload.len()).expect("a payload fits a slot, whose length fits u16");
+        let mut bytes = [ERASED; SLOT];
+        let end = 6 + payload.len();
+        bytes[..4].copy_from_slice(&seq.to_le_bytes());
+        bytes[4..6].copy_from_slice(&len.to_le_bytes());
+        bytes[6..end].copy_from_slice(payload);
+        let crc = crc32::checksum(&bytes[..end]);
+        bytes[end..end + 4].copy_from_slice(&crc.to_le_bytes());
+        let at = offset(self.active * SECTOR + self.next * SLOT);
+        self.next += 1;
+        self.seq = seq;
+        Ok(Append { erase, offset: at, bytes })
+    }
+
+    /// The newest record's sequence number; 0 before the first.
+    pub const fn seq(&self) -> u32 {
+        self.seq
+    }
+}
+
+/// An offset in the region, which [`Journal::LAYOUT`] keeps within u32.
+fn offset(at: usize) -> u32 {
+    u32::try_from(at).expect("the region fits u32 offsets")
+}
+
+/// The record in `slot`, its sequence number and payload, if its checksum
+/// holds.
+fn record(slot: &[u8]) -> Option<(u32, &[u8])> {
+    let seq = u32::from_le_bytes(slot.get(..4)?.try_into().ok()?);
+    let len = usize::from(u16::from_le_bytes(slot.get(4..6)?.try_into().ok()?));
+    let body = slot.get(..6 + len)?;
+    let crc = u32::from_le_bytes(slot.get(6 + len..10 + len)?.try_into().ok()?);
+    (crc32::checksum(body) == crc).then(|| (seq, &body[6..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    const SECTOR: usize = 256;
+    const SLOT: usize = 32;
+    type J = Journal<SECTOR, SLOT>;
+    /// Slots in a sector, as the tests count them.
+    #[expect(clippy::cast_possible_truncation, reason = "8 slots")]
+    const SLOTS: u32 = (SECTOR / SLOT) as u32;
+
+    /// NOR flash that may lose power: erasing sets bytes to 0xFF, programming
+    /// can only clear bits, and after `budget` bytes erased or programmed
+    /// nothing more happens.
+    struct Flash {
+        bytes: Vec<u8>,
+        budget: usize,
+        erases: usize,
+    }
+
+    impl Flash {
+        fn new() -> Flash {
+            Flash { bytes: vec![ERASED; J::REGION], budget: usize::MAX, erases: 0 }
+        }
+
+        /// Whether power is still on after one more byte.
+        fn spend(&mut self) -> bool {
+            self.budget = self.budget.saturating_sub(1);
+            self.budget > 0
+        }
+
+        /// Do `a`, as far as the power lasts. Whether it all happened.
+        fn apply(&mut self, a: &Append<SLOT>) -> bool {
+            if let Some(at) = a.erase {
+                self.erases += 1;
+                for i in at as usize..at as usize + SECTOR {
+                    if !self.spend() {
+                        return false;
+                    }
+                    self.bytes[i] = ERASED;
+                }
+            }
+            for (i, &new) in (a.offset as usize..).zip(&a.bytes) {
+                assert_eq!(self.bytes[i] & new, new, "programmed over written flash");
+                if !self.spend() {
+                    return false;
+                }
+                self.bytes[i] &= new;
+            }
+            true
+        }
+
+        fn recover(&self) -> (J, Recovered<SLOT>) {
+            J::recover(&self.bytes).unwrap()
+        }
+    }
+
+    /// The payload of save `n`: its number, and as many bytes as fit.
+    fn payload(n: u32) -> Vec<u8> {
+        let len = (n as usize * 7) % (J::MAX_PAYLOAD + 1);
+        (0..len)
+            .map(|i| u8::try_from((n as usize + i) % 256).unwrap())
+            .chain(n.to_le_bytes())
+            .take(len.max(4))
+            .collect()
+    }
+
+    fn newest(r: &Recovered<SLOT>) -> Option<Vec<u8>> {
+        r.payload.map(|p| p.as_slice().to_vec())
+    }
+
+    #[test]
+    fn a_blank_region_has_nothing_and_its_first_record_needs_no_erase() {
+        let mut flash = Flash::new();
+        let (mut j, r) = flash.recover();
+        assert_eq!(r, Recovered { payload: None, seq: 0, torn: 0 });
+        let a = j.append(b"hello").unwrap();
+        assert_eq!((a.erase, a.offset), (None, 0));
+        assert!(flash.apply(&a));
+        assert_eq!(newest(&flash.recover().1).as_deref(), Some(&b"hello"[..]));
+    }
+
+    #[test]
+    fn the_newest_record_wins_round_both_sectors_with_one_erase_a_sector() {
+        let mut flash = Flash::new();
+        let (mut j, _) = flash.recover();
+        let saves = 10 * SLOTS;
+        for n in 1..=saves {
+            assert!(flash.apply(&j.append(&payload(n)).unwrap()));
+            let (again, r) = flash.recover();
+            assert_eq!(newest(&r), Some(payload(n)), "save {n}");
+            assert_eq!((r.seq, r.torn), (n, 0));
+            assert_eq!(again, j, "a restart carries on where it was");
+        }
+        // The first sector filled without one; each fill after it, one.
+        assert_eq!(flash.erases, saves as usize / SLOTS as usize - 1);
+    }
+
+    #[test]
+    fn a_power_cut_at_any_byte_leaves_the_last_whole_record() {
+        // Each run saves until the power fails at byte `cut`, restarts, and
+        // saves twice more: the journal must always give the last save that
+        // finished, or the one cut short if it got through.
+        let bytes_per_round = 3 * (SECTOR / SLOT) * SLOT + 3 * SECTOR;
+        for cut in 1..bytes_per_round {
+            let mut flash = Flash::new();
+            flash.budget = cut;
+            let (mut j, _) = flash.recover();
+            let mut done = 0;
+            let mut n = 0;
+            loop {
+                n += 1;
+                if !flash.apply(&j.append(&payload(n)).unwrap()) {
+                    break;
+                }
+                done = n;
+            }
+            flash.budget = usize::MAX;
+            let (mut j, r) = flash.recover();
+            // A cut in the slot's erased tail leaves the save whole.
+            let before = (done > 0).then(|| payload(done));
+            let got = newest(&r);
+            assert!(got == before || got == Some(payload(n)), "cut at byte {cut}, after save {done}: {got:?}");
+            for m in [1_000, 1_001] {
+                assert!(flash.apply(&j.append(&payload(m)).unwrap()));
+                assert_eq!(newest(&flash.recover().1), Some(payload(m)), "cut at byte {cut}, then save {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_region_of_something_else_is_erased_before_the_first_record() {
+        let mut flash = Flash::new();
+        for (i, b) in flash.bytes.iter_mut().enumerate() {
+            *b = u8::try_from(i * 37 % 251).unwrap();
+        }
+        let (mut j, r) = flash.recover();
+        assert_eq!(newest(&r), None);
+        assert_eq!(r.torn, 2 * SLOTS);
+        let a = j.append(b"fresh").unwrap();
+        assert_eq!((a.erase, a.offset), (Some(0), 0));
+        assert!(flash.apply(&a));
+        assert_eq!(newest(&flash.recover().1).as_deref(), Some(&b"fresh"[..]));
+    }
+
+    #[test]
+    fn a_payload_must_fit_and_the_region_must_be_two_sectors() {
+        let (mut j, _) = Flash::new().recover();
+        assert_eq!(j.append(&[0; J::MAX_PAYLOAD + 1]), Err(StoreError::TooLong));
+        assert!(j.append(&[0; J::MAX_PAYLOAD]).is_ok());
+        assert_eq!(J::recover(&[ERASED; SECTOR]).map(|_| ()), Err(StoreError::Region));
+    }
+}
