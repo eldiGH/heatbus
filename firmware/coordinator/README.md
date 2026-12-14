@@ -214,7 +214,13 @@ Every metric passes:
 - **Lost log lines.** The coordinator's log lacked the first full read's register list. With `disable-blocking-mode`, defmt-rtt writes over lines the host has not read yet; that list is about 2 KiB, and the ring was 1 KiB. The ring is now 8 KiB.
 - **No full read after a garbled one.** In test 3, the room unit answered the header after being stale, but both tries at the full read were garbled. The poller then read the hot block, so the device stayed stale until `change_counter` moved or 30 s passed. A stale device now gets a full read every cycle until one succeeds.
 
-**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It is built, but not yet run on the bench, because B2 was running on these boards. Repeat tests 1–5 and the two-sided capture before relying on them.
+**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It ran on the bench on 2026-12-14, after B2, both boards on the current build (e66cdbc), at protocol 1.1. Tests 1–5 were not repeated, and the analyser watched only the coordinator's side; its room-unit channels were no longer wired. Over 70 s, every master-side metric passed:
+- the cycle was 1000.11 ms;
+- RSE rose 111.5–112.5 µs before the first start bit, and fell 16.3–18.3 µs after the last stop bit;
+- no gaps inside requests, no echo, the two drivers never on at once;
+- the reply came 7.01–7.12 ms after the request (6.99–7.06 ms on 2026-12-07).
+
+The coordinator read the room unit's header as 1.1, and its full read had the 1.1 registers. In its first 4 minutes the coordinator made 241 polls, with no failure or retry.
 
 ## B2, from 2026-12-10
 
@@ -225,8 +231,11 @@ The same two boards, coordinator and room unit, on 30 m of unshielded installati
 | 2026-12-10 19:49 | 9.5 | 34,141 | 0 | 1 | 0 |
 | 2026-12-11 07:57 | 21.6 | 77,821 | 0 | 1 | 0 |
 | 2026-12-14 00:17 | 85.9 | 309,421 | 0 | 1 | 0 |
+| 2026-12-14 12:07, the end | 97.8 | 352,021 | 0 | 2 | 0 |
 
-The one retry is a malformed hot reply at the moment the logger attached, on the first day. Over a weekend the room unit answered every request. The test is not finished: a coil on a power strip is not a cable laid along a loaded 230 V cord, which is what B2 tests (§16). This run covers the length and the shared 0 V core.
+Both retries are malformed hot replies at the moment a debugger attached: the logger on the first day, and the final reading. Between them, over a weekend, the room unit answered every request. The run covers the length and the shared 0 V core, and they pass. A coil on a power strip is not a cable laid along a loaded 230 V cord, which is what B2 is for (§16). The owner has no setup for that now (2026-12-14), so that part waits.
+
+Afterwards (2026-12-14) both boards were flashed with the current build (below).
 
 ## When it does not work
 

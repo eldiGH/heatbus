@@ -152,7 +152,7 @@ The firmware with the defmt-rtt fix answered 122 transactions, every reply type,
 
 Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the firmware's t3.5 wait. The release time is the BUSY poll period, 1/8 character, so it ranges up to about 130 µs.
 
-**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It is built, but not yet run on the bench, because B2 was running on these boards. Repeat the timing capture before relying on them.
+**Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It ran on the bench on 2026-12-14, after B2, answering the coordinator of step 3 at protocol 1.1. Its reply came 7.01–7.12 ms after each request (median 7.02), against 6.99–7.06 ms before the change, so sleeping costs the reply next to nothing. That was measured from the coordinator's side (`firmware/coordinator/README.md`), since the analyser's room-unit channels were no longer wired. The other step 1 metrics (the driver's release, gaps inside replies) were not repeated.
 
 ## When it does not answer
 
