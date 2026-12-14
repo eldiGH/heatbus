@@ -255,3 +255,4 @@ When the code needs something the design leaves open, add it here and in the des
 ## Later improvements (owner's wishes, not scheduled)
 
 - **Custom date and time templates** (owner, 2026-12-10: keep the presets for now): a template such as "%a %d %b" in place of `date_format`'s presets. It needs a string register type in the spec and its generator, a length limit, and validation on write.
+- **ADJUST's way in and out** (owner, 2026-12-14): ADJUST fades in and out like other screens (200 ms). That is fine, but something smoother would be nicer. One idea to start from: home's setpoint grows into ADJUST's figure on the first detent, and the applied value shrinks back into its place on home, instead of a cross-fade. The scenes already animate figures and fades (`heatbus_display`), so the motion would be a new transition between two scenes.
