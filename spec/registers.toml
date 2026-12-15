@@ -76,8 +76,8 @@ values = [
   { name = "nvm_fault", value = 2, doc = "NVM could not be read or written; running on defaults." },
   { name = "supply_low", value = 3, doc = "Supply voltage at the node below its threshold." },
   { name = "bus_frame", value = 4, doc = "A malformed frame arrived (bad CRC, overflow)." },
-  { name = "port_link", value = 5, doc = "A coordinator: a port's device stopped answering (stale, §4.6)." },
-  { name = "port_incompatible", value = 6, doc = "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit." },
+  { name = "port_link", value = 5, doc = "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
+  { name = "port_incompatible", value = 6, doc = "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
 ]
 
 [[enum]]
@@ -191,7 +191,7 @@ bits = [
   { name = "nvm_fault", bit = 1, doc = "NVM unusable; running on defaults." },
   { name = "supply_low", bit = 2, doc = "Supply voltage below threshold." },
   { name = "bus_errors", bit = 3, doc = "A malformed frame arrived in the last 60 s." },
-  { name = "port_link", bit = 4, doc = "A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed." },
+  { name = "port_link", bit = 4, doc = "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
   { name = "port_incompatible", bit = 5, doc = "A coordinator: a port's device cannot be used, until a compatible one answers." },
 ]
 
@@ -212,7 +212,7 @@ doc = "One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third 
 provisional = true
 bits = [
   { name = "stale", bit = 0, doc = "Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6)." },
-  { name = "coordinator", bit = 1, doc = "A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set." },
+  { name = "coordinator", bit = 1, doc = "A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer." },
 ]
 
 [[bitfield]]
@@ -763,7 +763,7 @@ doc = "Short block for 1 Hz polling (§5.4): read these 6 registers every second
 [[block]]
 name = "coordinator"
 title = "Coordinator"
-doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3)."
+doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out."
 base = 0x0000
 len = 0x0800
 
@@ -1209,7 +1209,7 @@ access = "r"
 enum = "SelectorStatus"
 since_minor = 1
 provisional = true
-doc = "Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6)."
+doc = "Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6)."
 
 [[block.register]]
 addr = 0x0503

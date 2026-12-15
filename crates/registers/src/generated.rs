@@ -204,9 +204,9 @@ pub mod enums {
         SupplyLow = 3,
         /// A malformed frame arrived (bad CRC, overflow).
         BusFrame = 4,
-        /// A coordinator: a port's device stopped answering (stale, §4.6).
+        /// A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6).
         PortLink = 5,
-        /// A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit.
+        /// A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls.
         PortIncompatible = 6,
     }
 
@@ -222,8 +222,8 @@ pub mod enums {
                 crate::EnumValue { name: "nvm_fault", value: 2, doc: "NVM could not be read or written; running on defaults." },
                 crate::EnumValue { name: "supply_low", value: 3, doc: "Supply voltage at the node below its threshold." },
                 crate::EnumValue { name: "bus_frame", value: 4, doc: "A malformed frame arrived (bad CRC, overflow)." },
-                crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering (stale, §4.6)." },
-                crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit." },
+                crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
+                crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
             ],
         };
 
@@ -1014,7 +1014,7 @@ pub mod bits {
         pub const SUPPLY_LOW: u16 = 0x0004; // bit 2
         /// A malformed frame arrived in the last 60 s.
         pub const BUS_ERRORS: u16 = 0x0008; // bit 3
-        /// A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed.
+        /// A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts.
         pub const PORT_LINK: u16 = 0x0010; // bit 4
         /// A coordinator: a port's device cannot be used, until a compatible one answers.
         pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
@@ -1029,7 +1029,7 @@ pub mod bits {
                 crate::Bit { name: "nvm_fault", bit: 1, doc: "NVM unusable; running on defaults." },
                 crate::Bit { name: "supply_low", bit: 2, doc: "Supply voltage below threshold." },
                 crate::Bit { name: "bus_errors", bit: 3, doc: "A malformed frame arrived in the last 60 s." },
-                crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed." },
+                crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
                 crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
             ],
         };
@@ -1067,7 +1067,7 @@ pub mod bits {
     pub mod inventory_status {
         /// Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6).
         pub const STALE: u16 = 0x0001; // bit 0
-        /// A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set.
+        /// A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer.
         pub const COORDINATOR: u16 = 0x0002; // bit 1
 
         /// The bitfield as the spec describes it.
@@ -1077,7 +1077,7 @@ pub mod bits {
             provisional: true,
             bits: &[
                 crate::Bit { name: "stale", bit: 0, doc: "Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6)." },
-                crate::Bit { name: "coordinator", bit: 1, doc: "A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set." },
+                crate::Bit { name: "coordinator", bit: 1, doc: "A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer." },
             ],
         };
     }
@@ -2458,7 +2458,7 @@ pub mod room_unit {
     }
 }
 
-/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3).
+/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.
 pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
@@ -3370,7 +3370,7 @@ pub mod coordinator {
 
     /// `0x0502` `selector_status`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
+    /// Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
     pub const SELECTOR_STATUS: crate::Reg = crate::Reg {
         name: "selector_status",
         addr: 0x0502,
@@ -3386,7 +3386,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).",
+        doc: "Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).",
     };
 
     /// `0x0503` `data_age`: u16, R, s, since protocol 1.1, provisional.
@@ -3609,7 +3609,7 @@ pub mod coordinator {
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",
-        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3).",
+        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

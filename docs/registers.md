@@ -89,7 +89,7 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int16 -r 7 /dev/ttyUSB0 215     # 
 
 ## Coordinator (`coordinator`)
 
-The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3).
+The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.
 
 Base `0x0000`, 2048 registers.
 
@@ -138,7 +138,7 @@ Base `0x0000`, 2048 registers.
 | `0x0106` | `condensation_margin` | i16 | R/W | 0.1 K |  |  | 0 (0.0 K) … 100 (10.0 K) | How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0107` | `zone_set` | u16 | R |  |  |  |  | Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8). Bitfield [`ZoneSet`](#zoneset). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0500–0x0501` | `selector` | u32 | R/W |  |  |  |  | Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request. |
-| `0x0502` | `selector_status` | u16 | R |  |  |  |  | Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6). Enum [`SelectorStatus`](#selectorstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0502` | `selector_status` | u16 | R |  |  |  |  | Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6). Enum [`SelectorStatus`](#selectorstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0503` | `data_age` | u16 | R | s |  |  |  | How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0504–0x0505` | `refresh_now` | u32 | W |  |  |  |  | Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0506` | `pending_flags` | u16 | R |  |  |  |  | What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself. Bitfield [`PendingFlags`](#pendingflags). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -219,8 +219,8 @@ Values of `last_error_code` (§5.6 0x0052).
 | 2 | `nvm_fault` | NVM could not be read or written; running on defaults. |
 | 3 | `supply_low` | Supply voltage at the node below its threshold. |
 | 4 | `bus_frame` | A malformed frame arrived (bad CRC, overflow). |
-| 5 | `port_link` | A coordinator: a port's device stopped answering (stale, §4.6). |
-| 6 | `port_incompatible` | A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit. |
+| 5 | `port_link` | A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6). |
+| 6 | `port_incompatible` | A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls. |
 
 ### `ClockStatus` *(provisional)*
 
@@ -369,7 +369,7 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 | 1 | `0x0002` | `nvm_fault` | NVM unusable; running on defaults. |
 | 2 | `0x0004` | `supply_low` | Supply voltage below threshold. |
 | 3 | `0x0008` | `bus_errors` | A malformed frame arrived in the last 60 s. |
-| 4 | `0x0010` | `port_link` | A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed. |
+| 4 | `0x0010` | `port_link` | A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts. |
 | 5 | `0x0020` | `port_incompatible` | A coordinator: a port's device cannot be used, until a compatible one answers. |
 
 ### `PendingFlags`
@@ -391,7 +391,7 @@ One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third registe
 | Bit | Mask | Name | Meaning |
 |---|---|---|---|
 | 0 | `0x0001` | `stale` | Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6). |
-| 1 | `0x0002` | `coordinator` | A child coordinator, whose own inventory lists the devices below it (§4.5). Child coordinators are not polled yet, so this is never set. |
+| 1 | `0x0002` | `coordinator` | A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer. |
 
 ### `HouseSet`
 
@@ -467,7 +467,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.condensation_guard` (`0x0105`): 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.condensation_margin` (`0x0106`): How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.zone_set` (`0x0107`): Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).
-- `coordinator.selector_status` (`0x0502`): Whether the selector names a device this coordinator holds: itself, or a device on one of its ports that it has identified and read in full (§4.4). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
+- `coordinator.selector_status` (`0x0502`): Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).
 - `coordinator.data_age` (`0x0503`): How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.
 - `coordinator.refresh_now` (`0x0504`): Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request.
 - `coordinator.pending_flags` (`0x0506`): What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
