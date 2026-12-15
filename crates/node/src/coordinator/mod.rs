@@ -72,7 +72,7 @@ use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
 use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
-use crate::regulate::{Reading, Regulator};
+use crate::regulate::{self, Reading, Regulator};
 use crate::request;
 use crate::uplink::Uplink;
 use settings::Staged;
@@ -117,6 +117,12 @@ pub struct Coordinator {
     uplink: Uplink,
     /// Its zones' regulation, and their state.
     regulator: Regulator,
+    /// What each port's child showed of its zone state: its version, `None`
+    /// while it shows none.
+    below: [Option<u16>; MAX_PORTS],
+    /// Moves when any of `below` does: added to the regulator's version, so
+    /// `zone_state_version` moves with the zones below too.
+    below_version: u16,
     /// What each zone's base last was on its unit.
     keepers: [Keeper; ZONES],
     /// Each zone's `schedule_version`.
@@ -236,6 +242,8 @@ impl Coordinator {
             window_base: 0,
             uplink: Uplink::new(&config.ports, 0),
             regulator: Regulator::new(),
+            below: [None; MAX_PORTS],
+            below_version: 0,
             keepers: [Keeper::NEW; ZONES],
             schedule_versions: [0; ZONES],
             zone_commands: [None; ZONES],
@@ -332,6 +340,15 @@ impl Coordinator {
         // found unreachable; a port with no room unit has none to wait for.
         let cycle_done = ports.iter().all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable()));
         self.regulator.step(uptime_s, cycle_done, &readings);
+        for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
+            let now = match port {
+                Port::Coordinator(child) => child.zone_state_version(),
+                _ => None,
+            };
+            if core::mem::replace(seen, now) != now {
+                self.below_version = self.below_version.wrapping_add(1);
+            }
+        }
         self.errors.advance(uptime_s);
         self.errors.set(Condition::PortLink, ports.iter().any(Port::is_unreachable));
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
@@ -502,6 +519,27 @@ impl Bank<'_> {
     }
 
     /// The register at `addr`.
+    /// The zone state's register at `addr` (§10.3): a zone this
+    /// coordinator regulates shows its own state, any other the state of
+    /// the first child below which it is regulated. The version moves with
+    /// either.
+    fn zone_state_word(&self, addr: u16) -> u16 {
+        let regulator = &self.coordinator.regulator;
+        if addr == co::ZONE_STATE_VERSION.addr {
+            return regulator.version().wrapping_add(self.coordinator.below_version);
+        }
+        let Some(n) = addr.checked_sub(regulate::ENTRIES) else { return 0 };
+        let k = usize::from(n / regulate::ENTRY_LEN);
+        if regulator.zone(k).is_some_and(|z| z.flags != 0) {
+            return regulator.word(addr);
+        }
+        let below = self.ports.iter().find_map(|port| match port {
+            Port::Coordinator(child) => child.zone_state(k),
+            _ => None,
+        });
+        below.map_or(0, |entry| entry[usize::from(n % regulate::ENTRY_LEN)])
+    }
+
     fn word(&self, addr: u16) -> Result<u16, Exception> {
         if co::RANGE_WINDOW.contains(addr) {
             // What this coordinator holds no copy of reads as unavailable.
@@ -522,7 +560,7 @@ impl Bank<'_> {
             return Ok(self.entry_word(addr - ENTRIES));
         }
         if co::RANGE_ZONE_STATE.contains(addr) {
-            return Ok(self.coordinator.regulator.word(addr));
+            return Ok(self.zone_state_word(addr));
         }
         if let Some(n) = name_offset(addr) {
             let zone = self.coordinator.config.zones.get(self.coordinator.zone);
@@ -1231,6 +1269,40 @@ mod tests {
         let not_held = Event::ChildNotHeld(Kept::House);
         assert_eq!(events, [Event::Online, not_held, not_held]);
         assert_eq!(k2.writes, 1 + 2, "at 0 s and 30 s");
+    }
+
+    #[test]
+    fn the_zones_regulated_below_a_child_show_in_the_parents_zone_state() {
+        // K2 regulates zone 0 on the unit on its port 1; K1 has K2 on its port 1.
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut k2_ports = vec![Port::RoomUnit(b.poller)];
+        k2.advance(1_500, &mut k2_ports);
+        let entry = |bank: &mut Bank<'_>, k: u16| read(bank, regulate::ENTRIES + k * regulate::ENTRY_LEN, 5).unwrap();
+        let k2_zone_0 = entry(&mut k2.bank(&k2_ports, 1_500), 0);
+        assert_ne!(k2_zone_0[0], 0, "K2 regulates zone 0");
+
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        let before = read(&mut k1.bank(&k1_ports, 0), co::ZONE_STATE_VERSION.addr, 1).unwrap();
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        run_child(child, &mut k2, &k2_ports, (0, 1_200), false);
+        k1.advance(1_200, &mut k1_ports);
+        let mut bank = k1.bank(&k1_ports, 1_200);
+        assert_eq!(entry(&mut bank, 0), k2_zone_0, "zone 0, as K2 regulates it");
+        assert_eq!(entry(&mut bank, 1), [0; 5], "regulated nowhere");
+        assert_ne!(read(&mut bank, co::ZONE_STATE_VERSION.addr, 1).unwrap(), before, "the version moved");
+        assert_eq!(
+            read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap(),
+            read(&mut bank, co::ZONE_STATE_VERSION.addr, 1).unwrap()
+        );
+
+        // K2 goes silent: once it is stale, K1 shows nothing for its zones.
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        run_child(child, &mut k2, &k2_ports, (1_200, 5_500), true);
+        k1.advance(5_500, &mut k1_ports);
+        assert_eq!(entry(&mut k1.bank(&k1_ports, 5_500), 0), [0; 5]);
     }
 
     #[test]

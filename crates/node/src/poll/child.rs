@@ -10,7 +10,9 @@
 //! - read the child's hot block (`0x0070`, 5 registers: its configuration's,
 //!   inventory's and zone state's versions, error flags, clock status);
 //!   when the inventory's version moved, read its count and entries again,
-//!   up to 31 entries a request;
+//!   up to 31 entries a request; when its zone state's version moved, read
+//!   the zone state (§10.3), in two requests, so the parent shows the
+//!   zones regulated below it ([`ChildPoller::zone_state`]);
 //! - every [`SWEEP_MS`], and at once when there is no mirror yet or the
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
@@ -52,7 +54,8 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{DeviceType, SelectorStatus};
 use heatbus_registers::na;
 
-use crate::config::House;
+use crate::config::{House, ZONES};
+use crate::regulate;
 use crate::stored::Set;
 
 use super::link::{Link, Next};
@@ -109,6 +112,17 @@ const _: () = assert!(
 /// Registers in the child's hot block.
 const HOT_LEN: u16 = 5;
 
+/// A zone's entry in the zone state.
+type ZoneEntry = [u16; regulate::ENTRY_LEN as usize];
+/// Zones in each of the zone state's two reads.
+#[expect(clippy::cast_possible_truncation, reason = "48 zones")]
+const ZONES_PER_READ: u16 = ZONES.div_ceil(2) as u16;
+const _: () = assert!(
+    co::HOT_ZONE_STATE_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 2
+        && regulate::ENTRIES - co::ZONE_STATE_VERSION.addr + ZONES_PER_READ * regulate::ENTRY_LEN <= 125,
+    "the zone state in two reads, the first from its version"
+);
+
 /// What a request reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -133,6 +147,9 @@ pub enum Request {
     Window(u16),
     /// Write the house's settings that differ.
     House,
+    /// Read the zone state: its version and the first half of the zones
+    /// (0), or the second half (1).
+    ZoneState(u8),
 }
 
 impl fmt::Display for Request {
@@ -148,6 +165,7 @@ impl fmt::Display for Request {
             Request::Status(i) => write!(f, "selection status: device {i}"),
             Request::Window(i) => write!(f, "window: device {i}"),
             Request::House => f.write_str("house settings"),
+            Request::ZoneState(half) => write!(f, "zone state, half {half}"),
         }
     }
 }
@@ -232,6 +250,12 @@ pub struct ChildPoller {
     listed_version: Option<u16>,
     /// The inventory's version as the last hot block showed it.
     hot_inventory_version: u16,
+    /// The zone state's version as the last hot block showed it.
+    hot_zone_state_version: u16,
+    /// The `zone_state_version` the zone state was read at; `None` before.
+    zone_state_version: Option<u16>,
+    /// Each zone's entry, as the child's zone state showed it.
+    zone_states: [ZoneEntry; ZONES],
     /// The count the entries now being read were announced with.
     announced: u16,
     /// The inventory's version moved: its entries are to be read.
@@ -274,6 +298,9 @@ impl ChildPoller {
             own_ms: None,
             listed_version: None,
             hot_inventory_version: 0,
+            hot_zone_state_version: 0,
+            zone_state_version: None,
+            zone_states: [[0; regulate::ENTRY_LEN as usize]; ZONES],
             announced: 0,
             relist: false,
             devices: [Device::NONE; MAX_DEVICES],
@@ -332,6 +359,10 @@ impl ChildPoller {
             }
             Request::Status(_) => master::read_holding(self.unit, co::SELECTOR_STATUS.addr, 2, out),
             Request::Window(_) => master::read_holding(self.unit, co::RANGE_WINDOW.first, WORDS, out),
+            Request::ZoneState(half) => {
+                let (start, count) = zone_state_span(half);
+                master::read_holding(self.unit, start, count, out)
+            }
             Request::House => {
                 let (values, n) = self.house_values();
                 master::write_multiple(self.unit, HOUSE_FIRST, &values[..n], out)
@@ -433,7 +464,8 @@ impl ChildPoller {
             | Request::Entries(_)
             | Request::Select(_)
             | Request::Status(_)
-            | Request::Window(_) => {
+            | Request::Window(_)
+            | Request::ZoneState(_) => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -448,6 +480,7 @@ impl ChildPoller {
             Request::Inventory | Request::Status(_) => 2,
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
+            Request::ZoneState(half) => zone_state_span(half).1,
             Request::Base | Request::Select(_) | Request::House => 0,
         }
     }
@@ -460,6 +493,19 @@ impl ChildPoller {
             Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
                 self.hot_inventory_version = word(1);
+                self.hot_zone_state_version = word(2);
+            }
+            Request::ZoneState(half) => {
+                let (start, _) = zone_state_span(half);
+                if half == 0 {
+                    self.zone_state_version = Some(word(0));
+                }
+                let first = usize::from(half) * usize::from(ZONES_PER_READ);
+                let skip = usize::from(regulate::ENTRIES.saturating_sub(start));
+                for (k, entry) in self.zone_states.iter_mut().enumerate().skip(first).take(ZONES_PER_READ.into()) {
+                    let at = skip + (k - first) * entry.len();
+                    *entry = core::array::from_fn(|j| word(at + j));
+                }
             }
             Request::Inventory => {
                 self.announced = word(0).min(MAX_LISTED);
@@ -523,7 +569,7 @@ impl ChildPoller {
         match request {
             Request::Base => Step::Send(Request::Inventory),
             Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
-            Request::Hot => self.sweep_or_wait(now_ms),
+            Request::Hot => self.zone_state_or_sweep(now_ms),
             Request::Inventory if self.relist && self.announced > 0 => Step::Send(Request::Entries(0)),
             Request::Inventory | Request::Entries(_) => {
                 if let Request::Entries(first) = request
@@ -535,8 +581,10 @@ impl ChildPoller {
                     self.relist = false;
                     self.count = usize::from(self.announced);
                 }
-                self.sweep_or_wait(now_ms)
+                self.zone_state_or_sweep(now_ms)
             }
+            Request::ZoneState(0) => Step::Send(Request::ZoneState(1)),
+            Request::ZoneState(_) => self.sweep_or_wait(now_ms),
             Request::Select(i) => Step::Send(Request::Status(i)),
             Request::Status(i) if self.sweep_ready => Step::Send(Request::Window(i)),
             Request::Status(i) | Request::Window(i) => self.next_device(i + 1),
@@ -595,6 +643,14 @@ impl ChildPoller {
         (values, self.house_present())
     }
 
+    /// The zone state, if its version moved, else the sweep if it is due.
+    const fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
+        match self.zone_state_version {
+            Some(version) if version == self.hot_zone_state_version => self.sweep_or_wait(now_ms),
+            _ => Step::Send(Request::ZoneState(0)),
+        }
+    }
+
     /// The sweep, if it is due, or the end of the cycle.
     const fn sweep_or_wait(&mut self, now_ms: u64) -> Step {
         if self.refresh || self.own_ms.is_none() || self.link.is_stale() || now_ms >= self.next_sweep_ms {
@@ -627,6 +683,7 @@ impl ChildPoller {
     const fn forget(&mut self) {
         self.own_ms = None;
         self.listed_version = None;
+        self.zone_state_version = None;
         self.relist = false;
         self.count = 0;
     }
@@ -657,6 +714,24 @@ impl ChildPoller {
     /// below joins, leaves, or turns stale or fresh.
     pub const fn inventory_version(&self) -> Option<u16> {
         self.listed_version
+    }
+
+    /// Zone `k`'s entry in the child's zone state (§10.3): `None` where
+    /// the child regulates no such zone, below it included, before its zone
+    /// state was read, and while the child is stale, since its last state
+    /// may no longer hold.
+    pub fn zone_state(&self, k: usize) -> Option<&ZoneEntry> {
+        if self.link.is_stale() || self.zone_state_version.is_none() {
+            return None;
+        }
+        self.zone_states.get(k).filter(|entry| entry[0] != 0)
+    }
+
+    /// The child's `zone_state_version` its zone state was read at, `None`
+    /// while [`ChildPoller::zone_state`] shows nothing: it moves when what
+    /// the parent shows of the zones below changes.
+    pub const fn zone_state_version(&self) -> Option<u16> {
+        if self.link.is_stale() { None } else { self.zone_state_version }
     }
 
     /// Whether the child turned stale ([`super::RoomUnitPoller::is_stale`]).
@@ -692,6 +767,18 @@ impl ChildPoller {
         if matches!(self.step, Step::Wait) && now_ms < self.next_cycle_ms {
             self.next_cycle_ms = now_ms;
         }
+    }
+}
+
+/// The zone state's `half`th read: where it starts, and how many registers.
+const fn zone_state_span(half: u8) -> (u16, u16) {
+    let entries = ZONES_PER_READ * regulate::ENTRY_LEN;
+    if half == 0 {
+        (co::ZONE_STATE_VERSION.addr, regulate::ENTRIES - co::ZONE_STATE_VERSION.addr + entries)
+    } else {
+        #[expect(clippy::cast_possible_truncation, reason = "48 zones")]
+        let rest = (ZONES as u16 - ZONES_PER_READ) * regulate::ENTRY_LEN;
+        (regulate::ENTRIES + entries, rest)
     }
 }
 
