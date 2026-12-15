@@ -580,13 +580,16 @@ fn watch_rollout(
     let (due, running) = match &s.ports[0] {
         poll::Port::RoomUnit(unit) => (Some(unit.due_ms()), unit.mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)])),
         poll::Port::Coordinator(child) => (Some(child.due_ms()), None),
+        poll::Port::Listening(prober) => {
+            (s.coordinator.may_probe(MASTER_PORT, now.as_millis()).then(|| prober.due_ms()), None)
+        }
         poll::Port::Off => (None, None),
     };
     let confirmed = s.update.state() != UpdateState::Trial;
     let failed_polls = match &s.ports[0] {
         poll::Port::RoomUnit(unit) => unit.counters().failed_polls,
         poll::Port::Coordinator(child) => child.counters().failed_polls,
-        poll::Port::Off => 0,
+        poll::Port::Listening(_) | poll::Port::Off => 0,
     };
     rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
     let paused = s.coordinator.rollout_paused();
@@ -601,6 +604,8 @@ fn watch_rollout(
 enum Asked {
     Unit(Request),
     Child(child::Request),
+    /// A probe of a listening port (§4.9).
+    Probe,
 }
 
 /// The master port: poll what its mode says (a room unit, a child
@@ -694,6 +699,14 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                     let event = child.reply(at, outcome);
                     log_child(child, request, event);
                 }
+                (poll::Port::Listening(prober), Asked::Probe) => {
+                    if let Some(mode) = prober.reply(at, outcome)
+                        && s.coordinator.found(MASTER_PORT, mode)
+                    {
+                        info!("port {=usize}: found a device, now {}", MASTER_PORT, mode);
+                        s.configured(Instant::from_millis(at));
+                    }
+                }
                 _ => {}
             }
         });
@@ -711,6 +724,11 @@ fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, u
         Shared { ports: [poll::Port::Coordinator(child)], .. } => {
             child.request(now_ms, req).map(|(r, n)| (Asked::Child(r), n))
         }
+        Shared { ports: [poll::Port::Listening(prober)], coordinator, .. } => coordinator
+            .may_probe(MASTER_PORT, now_ms)
+            .then(|| prober.request(now_ms, req))
+            .flatten()
+            .map(|n| (Asked::Probe, n)),
         Shared { ports: [poll::Port::Off], .. } => None,
     }
 }
@@ -726,7 +744,7 @@ fn log_stats(polled: &poll::Port, framing_errors: u32, now: Instant) {
             }
         }
         poll::Port::Coordinator(child) => info!("{} framing_errors: {=u32}", child.counters(), framing_errors),
-        poll::Port::Off => {}
+        poll::Port::Listening(_) | poll::Port::Off => {}
     }
 }
 

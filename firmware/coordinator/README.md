@@ -10,7 +10,7 @@ The polling logic is `heatbus-node::poll`, the same code `heatbus-modbus-cli pol
 
 What the firmware does now:
 
-- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until it is told: `modbus-cli -d /dev/ttyUSB0 write port_1_mode=room_unit` on the upstream port (port 2), and regulates no zone on the unit until its port is mapped: `write port_1_zone=0` (from release 0.13; earlier releases took port 1's unit as zone 0);
+- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until a parent talks to it on the upstream port (port 2): from then it probes port 1 every 10 s, and a room unit or coordinator that answers sets the port's mode (§4.9, from release 0.15; earlier releases needed `write port_1_mode=room_unit`). It regulates no zone on the unit until its port is mapped: `write port_1_zone=0` (from release 0.13; earlier releases took port 1's unit as zone 0);
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
@@ -399,6 +399,8 @@ At 9600 baud, both boards on the partition table:
 - **A downgrade left unconfirmed** (the sender stopped after `apply`): the board booted the old version on trial, warned at 60 s, and its watchdog returned it to the newer image 64 s after the reboot. A confirmed downgrade stayed through a reset.
 - **Settings** in the NVM area read back unchanged through every reboot.
 - **From the coordinator to its room unit:** 10 minutes after the coordinator confirmed release 0.2, it sent the unit its 62 KB image in 77 s, between its polls, and the unit confirmed. The first run then offered the image again at once, because the mirror still showed the old version: fixed (a minute's wait after an offer, and nothing sent to a unit already at the version). Release 0.3 then went down once; the coordinator's counters show 0 failed polls, and one timeout, retried, as the unit rebooted.
+
+**Port discovery** (§4.9): on the bench (2026-12-15), release 0.15 sent over the bus, then `port_1_mode = unconfigured` written from the PC: the next reads, 100 ms later, showed `room_unit` again, `config_version` moved by 2 (the write, then the discovery), the unit listed and zone 0 still regulated. A coordinator with no parent never probes; that is tested on the host (`ports_are_discovered_from_the_root_down_and_set_at_once`), since any read from the PC makes it a parent.
 
 ## When it does not work
 

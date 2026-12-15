@@ -49,6 +49,7 @@ pub mod changes;
 pub mod child;
 pub mod commands;
 mod link;
+pub mod probe;
 pub mod writes;
 
 use core::fmt;
@@ -714,7 +715,10 @@ pub enum Port {
     RoomUnit(RoomUnitPoller),
     /// `uplink_master` mode.
     Coordinator(child::ChildPoller),
-    /// Nothing: `unconfigured`, `uplink_slave` or `actuator_out`.
+    /// `unconfigured`: listening, and probed while the coordinator has a
+    /// parent ([`probe`]).
+    Listening(probe::Prober),
+    /// Nothing: `uplink_slave` or `actuator_out`.
     Off,
 }
 
@@ -724,7 +728,8 @@ impl Port {
         match mode {
             PortMode::RoomUnit => Port::RoomUnit(RoomUnitPoller::new(unit)),
             PortMode::UplinkMaster => Port::Coordinator(child::ChildPoller::new(unit)),
-            PortMode::Unconfigured | PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
+            PortMode::Unconfigured => Port::Listening(probe::Prober::new(unit)),
+            PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
         }
     }
 
@@ -735,7 +740,8 @@ impl Port {
             (&*self, mode),
             (Port::RoomUnit(_), PortMode::RoomUnit)
                 | (Port::Coordinator(_), PortMode::UplinkMaster)
-                | (Port::Off, PortMode::Unconfigured | PortMode::UplinkSlave | PortMode::ActuatorOut)
+                | (Port::Listening(_), PortMode::Unconfigured)
+                | (Port::Off, PortMode::UplinkSlave | PortMode::ActuatorOut)
         );
         if !same {
             *self = Port::of(mode, unit);
@@ -747,7 +753,7 @@ impl Port {
     pub const fn room_unit(&self) -> Option<&RoomUnitPoller> {
         match self {
             Port::RoomUnit(poller) => Some(poller),
-            Port::Coordinator(_) | Port::Off => None,
+            Port::Coordinator(_) | Port::Listening(_) | Port::Off => None,
         }
     }
 
@@ -755,7 +761,7 @@ impl Port {
     pub const fn room_unit_mut(&mut self) -> Option<&mut RoomUnitPoller> {
         match self {
             Port::RoomUnit(poller) => Some(poller),
-            Port::Coordinator(_) | Port::Off => None,
+            Port::Coordinator(_) | Port::Listening(_) | Port::Off => None,
         }
     }
 
@@ -764,7 +770,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.is_stale(),
             Port::Coordinator(poller) => poller.is_stale(),
-            Port::Off => false,
+            Port::Listening(_) | Port::Off => false,
         }
     }
 
@@ -774,7 +780,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.link.is_unreachable(),
             Port::Coordinator(poller) => poller.is_unreachable(),
-            Port::Off => false,
+            Port::Listening(_) | Port::Off => false,
         }
     }
 
@@ -783,7 +789,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.is_incompatible(),
             Port::Coordinator(poller) => poller.is_incompatible(),
-            Port::Off => false,
+            Port::Listening(_) | Port::Off => false,
         }
     }
 
@@ -792,7 +798,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.refresh(now_ms),
             Port::Coordinator(poller) => poller.refresh(now_ms),
-            Port::Off => {}
+            Port::Listening(_) | Port::Off => {}
         }
     }
 }

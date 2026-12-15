@@ -183,7 +183,7 @@ impl Listing {
         let (held, below) = match port {
             Port::RoomUnit(poller) => (poller.mirror().is_some(), None),
             Port::Coordinator(poller) => (poller.own().is_some(), poller.inventory_version()),
-            Port::Off => (false, None),
+            Port::Listening(_) | Port::Off => (false, None),
         };
         match (held, port.is_stale()) {
             (false, _) => Listing::Absent,
@@ -273,6 +273,32 @@ impl Coordinator {
     /// [`Uplink::heard`]).
     pub fn heard(&mut self, port: usize, now_ms: u64) -> bool {
         self.uplink.heard(&self.config.ports, port, now_ms)
+    }
+
+    /// Whether port `port`, numbered from 1, may probe its line at `now_ms`
+    /// ([`crate::poll::probe`], §4.9): only while the coordinator has a
+    /// parent, heard within [`crate::uplink::HOLD_MS`] on another port, so
+    /// the tree is discovered from the root down and two coordinators with
+    /// no parent never both take a link as master.
+    pub fn may_probe(&self, port: usize, now_ms: u64) -> bool {
+        self.uplink.holder(now_ms).is_some_and(|up| up != port)
+    }
+
+    /// Port `port`, numbered from 1, found a device that makes it `mode`
+    /// (§4.9, applied at once): the mode is set, as a parent's write would
+    /// set it, and stored. Nothing where the port is not listening, or
+    /// cannot take the mode; whether it was set.
+    pub fn found(&mut self, port: usize, mode: PortMode) -> bool {
+        let i = port.wrapping_sub(1);
+        let takes = self.board.ports.get(i).is_some_and(|modes| modes.contains(&mode));
+        if !takes || self.config.ports.mode(port) != PortMode::Unconfigured {
+            return false;
+        }
+        self.config.ports.modes[i] = mode;
+        self.config.ports.set = self.config.ports.set.with(i);
+        self.config_version = self.config_version.wrapping_add(1);
+        self.changes = self.changes.union(Changes { own: true, ..Changes::NONE });
+        true
     }
 
     /// Its zones' regulation (§10.3).
@@ -483,7 +509,7 @@ impl Bank<'_> {
             (Port::RoomUnit(poller), true) => poller.mirror().is_some().then_some(Selected::Port(i, poller)),
             (Port::Coordinator(poller), true) => poller.own().is_some().then_some(Selected::Child(i, poller)),
             (Port::Coordinator(poller), false) => poller.device(rest).map(|d| Selected::Below(i, d)),
-            (Port::RoomUnit(_), false) | (Port::Off, _) => None,
+            (Port::RoomUnit(_), false) | (Port::Listening(_) | Port::Off, _) => None,
         }
     }
 
@@ -511,7 +537,7 @@ impl Bank<'_> {
                     }),
                     Some(poller),
                 ),
-                Port::Off => (None, None),
+                Port::Listening(_) | Port::Off => (None, None),
             };
             let below = child.into_iter().flat_map(move |c| {
                 c.devices().filter_map(move |d| {
@@ -1206,6 +1232,75 @@ mod tests {
         assert_eq!(inventory[1], 2, "turning stale moves the version");
         assert_eq!(inventory[6], inventory_status::COORDINATOR | inventory_status::STALE);
         assert_eq!(inventory[10], inventory_status::STALE);
+    }
+
+    /// Probe port `port` of `k` at `now_ms`, through the prober on it, the
+    /// device answering through `answer` (`None`: silence); what it found.
+    fn probe(
+        k: &mut Coordinator,
+        ports: &mut [Port],
+        port: usize,
+        now_ms: u64,
+        answer: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+    ) -> Option<PortMode> {
+        if !k.may_probe(port, now_ms) {
+            return None;
+        }
+        let Port::Listening(prober) = &mut ports[port - 1] else { panic!("port {port} is not listening") };
+        let mut req = [0u8; MAX_ADU];
+        let n = prober.request(now_ms, &mut req)?;
+        let reply = answer(&req[..n]);
+        let outcome = reply.as_deref().map(adu).ok_or(crate::poll::Failure::Timeout);
+        let mode = prober.reply(now_ms, outcome)?;
+        if k.found(port, mode) {
+            ports[port - 1].follow(mode, 1);
+        }
+        Some(mode)
+    }
+
+    #[test]
+    fn ports_are_discovered_from_the_root_down_and_set_at_once() {
+        let mut unit = bench().device;
+        let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k2_ports = vec![Port::of(PortMode::Unconfigured, 1), Port::of(PortMode::Unconfigured, 1)];
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k1_ports = vec![Port::of(PortMode::Unconfigured, 1), Port::of(PortMode::Unconfigured, 1)];
+
+        // With no parent, no coordinator probes: two of them on one link
+        // never both take it.
+        assert!(!k1.may_probe(1, 0) && !k2.may_probe(1, 0));
+        assert_eq!(probe(&mut k1, &mut k1_ports, 2, 0, |_| panic!("no probe without a parent")), None);
+
+        // K1's parent speaks on its port 3: K1 probes ports 1 and 2.
+        assert!(k1.heard(3, 1_000));
+        assert!(!k1.may_probe(3, 1_000), "never the uplink's own port");
+        let found = probe(&mut k1, &mut k1_ports, 1, 1_000, |req| Some(bus(&mut unit, req)));
+        assert_eq!(found, Some(PortMode::RoomUnit));
+        assert!(matches!(k1_ports[0], Port::RoomUnit(_)), "the room unit is polled at once");
+        // K2, listening on its port 1, hears K1's probe: it promotes the port to
+        // its uplink, and answers.
+        let found = probe(&mut k1, &mut k1_ports, 2, 1_000, |req| {
+            k2.heard(1, 1_000).then(|| bus(&mut k2.bank(&k2_ports, 1_000), req))
+        });
+        assert_eq!(found, Some(PortMode::UplinkMaster));
+        assert!(matches!(k1_ports[1], Port::Coordinator(_)));
+        let changes = k1.take_changes();
+        assert!(changes.own(), "the modes are stored");
+        assert_eq!(k1.config().ports.mode(1), PortMode::RoomUnit);
+        assert_eq!(k1.config().ports.mode(2), PortMode::UplinkMaster);
+        assert_eq!(k1.config().ports.set, Set::NONE.with(0).with(1));
+
+        // K2 now has a parent, and probes its other port: nothing there, so it
+        // stays listening, and is probed again later.
+        assert!(k2.may_probe(2, 1_000) && !k2.may_probe(1, 1_000));
+        assert_eq!(probe(&mut k2, &mut k2_ports, 2, 1_000, |_| None), None);
+        assert_eq!(k2.config().ports.mode(2), PortMode::Unconfigured);
+        let Port::Listening(prober) = &k2_ports[1] else { unreachable!() };
+        assert_eq!(prober.due_ms(), 1_000 + crate::poll::probe::PROBE_EVERY_MS);
+        // A mode the board's port cannot take is never set.
+        assert!(!k2.found(3, PortMode::RoomUnit));
+        // Once the parent has been silent 5 minutes, K2 stops probing.
+        assert!(!k2.may_probe(2, 1_000 + crate::uplink::HOLD_MS));
     }
 
     #[test]
