@@ -332,6 +332,9 @@ When the code needs something the design leaves open, add it here and in the des
 
 - **Auto and Manual, designed as a whole** (owner, 2026-12-15: "we will have to come up with some design for the automatic/manual modes, but probably later"): how a zone's mode is chosen and shown (at the wall, in HA, the admin panel), what ∞ means in each (§8.3's pause of the schedule; owner: pausing a schedule is just Manual, so ∞ may not be needed at all, or Manual is the UX for it, to weigh then), and what a `set` equal to the base does. Schedules live on the coordinators and run without HA; their main editor is the admin panel, HA reads them (whether it writes them is open). HA is a convenience layer: it sets the current setpoint, for a hold or for good, perhaps entering Manual with it (owner, 2026-12-15).
 
+- **The board as a feature: Pico 2 and Pico 2 W** (owner, 2026-12-15, after the bench coordinator moved to a Pico 2 W): the coordinator firmware built for either board, chosen by a Cargo feature, supporting an RP2350 with the CYW43439 and one without. On the Pico 2 W the LED is the CYW43439's (WL_GPIO0), and GP23–25 and GP29 belong to that chip, so the firmware's status LED on GP25 shows nothing there. Do it with the first Pico 2 W code (Wi-Fi, §4.9), and fix the LED then.
+- **A friendly configuration tool for the whole network** (owner, 2026-12-15: "really love to have"): a Rust binary that reads, writes and configures every device of the tree in human terms (zones by name, ports, schedules, the house's settings, the rollout), a wrapper around Modbus with friendly labels rather than register names and addresses. `modbus-cli` stays the low-level tool.
+
 ## Noted improvements (found while building, not scheduled)
 
 Each has its context in the gap entries above; this is the list to pick from.
