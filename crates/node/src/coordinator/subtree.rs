@@ -24,8 +24,11 @@
 //! The contract: [`keep`] once a second for each port holding a child.
 //! It reads one zone's page at a time ([`ChildPoller::read_page`]) and, where
 //! anything differs, writes it ([`ChildPoller::write`]); the page read after
-//! the write shows whether the child holds it. One it refuses, or does not
-//! hold, is not written again until what is wanted changes.
+//! the write shows whether the child holds it. One it refuses is not
+//! written again until what is wanted changes, or the child restarts; one it
+//! accepts but does not hold is written again after
+//! [`child::KEEP_RETRY_MS`] (owner, 15.12.2026), as the house's settings
+//! are. Both are events.
 
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::{Reg, coordinator as co};
@@ -34,29 +37,31 @@ use heatbus_store::crc32::checksum;
 use super::{GRID, GRID_LEN, NAME};
 use crate::config::{MANUAL, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
-use crate::poll::child::{ChildPoller, Job, PAGE_FIRST, PAGE_LEN};
+use crate::poll::Event;
+use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
 use crate::stored::Set;
 
 /// The grid in two runs, each one request.
 const GRID_HALF: u16 = GRID_LEN / 2;
 
-/// One second's step for `child`, `zones` being the parent's: the zones
-/// whose manual setpoint the parent took from below, bit k for zone k.
-pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller) -> u64 {
+/// One second's step for `child` at `now_ms`, `zones` being the parent's:
+/// the zones whose manual setpoint the parent took from below, bit k for
+/// zone k.
+pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, now_ms: u64) -> u64 {
     let subtree = child.subtree_zones();
     for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| subtree & 1 << k != 0) {
         let digest = digest(zone);
-        if let Some(sync) = child.sync_mut(k)
-            && sync.digest != Some(digest)
-        {
-            sync.digest = Some(digest);
+        let Some(sync) = child.sync_mut(k) else { continue };
+        let retry = sync.retry_ms.is_some_and(|at| now_ms >= at);
+        if sync.digest != Some(digest) || retry {
+            (sync.digest, sync.retry_ms) = (Some(digest), None);
             child.check(u8::try_from(k).expect("48 zones"));
         }
     }
     let mut taken = 0;
     if let Some((k, page)) = child.take_page()
         && let Some(zone) = zones.get_mut(usize::from(k))
-        && compare(zone, child, k, &page)
+        && compare(zone, child, k, &page, now_ms)
     {
         taken |= 1 << k;
     }
@@ -69,7 +74,7 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller) -> u64 {
 /// Compare zone `k`'s `page` on the child with `zone`, the parent's: write
 /// what differs, and take the child's manual setpoint where it changed
 /// below. Whether it took it.
-fn compare(zone: &mut Zone, child: &mut ChildPoller, k: u8, page: &[u16; PAGE_LEN]) -> bool {
+fn compare(zone: &mut Zone, child: &mut ChildPoller, k: u8, page: &[u16; PAGE_LEN], now_ms: u64) -> bool {
     let Some(&mut mut sync) = child.sync_mut(usize::from(k)) else { return false };
     let word = |reg: &Reg| page[usize::from(reg.addr - PAGE_FIRST)];
     let theirs = Set::from_bits(u32::from(word(&co::ZONE_SET)));
@@ -135,10 +140,13 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, k: u8, page: &[u16; PAGE_LE
 
     if job.is_empty() {
         sync.verify = false;
-    } else if sync.verify || sync.refused == sync.digest {
-        // Written once and still not held, or refused: not again until
-        // what is wanted changes.
-        (sync.refused, sync.verify, sync.grid_sent) = (sync.digest, false, None);
+    } else if sync.verify {
+        // Written, accepted, and still not held: again in a while.
+        (sync.retry_ms, sync.verify, sync.grid_sent) = (Some(now_ms + child::KEEP_RETRY_MS), false, None);
+        child.note(Event::ChildNotHeld(Kept::Zone(k)));
+    } else if sync.refused == sync.digest || sync.retry_ms.is_some() {
+        // Refused: not again until what is wanted changes.
+        sync.grid_sent = None;
     } else {
         sync.verify = true;
         child.write(job);

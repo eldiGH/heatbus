@@ -161,16 +161,26 @@ pub struct ZoneSync {
     pub grid_sent: Option<u32>,
     /// The checksum of what is wanted, as last compared.
     pub digest: Option<u32>,
-    /// What the child refused or did not hold, until what is wanted changes.
+    /// What the child refused, until what is wanted changes.
     pub refused: Option<u32>,
+    /// The child accepted a write but did not hold it: written again from
+    /// this time on (ms), [`KEEP_RETRY_MS`] after.
+    pub retry_ms: Option<u64>,
     /// A job was written: the next page shows whether the child holds it.
     pub verify: bool,
 }
 
 impl ZoneSync {
     /// Nothing known.
-    pub const NONE: ZoneSync =
-        ZoneSync { manual: None, grid: None, grid_sent: None, digest: None, refused: None, verify: false };
+    pub const NONE: ZoneSync = ZoneSync {
+        manual: None,
+        grid: None,
+        grid_sent: None,
+        digest: None,
+        refused: None,
+        retry_ms: None,
+        verify: false,
+    };
 }
 
 /// Registers in an inventory entry: path (2), status, age.
@@ -387,6 +397,8 @@ pub struct ChildPoller {
     job: Option<Job>,
     /// What the parent knows of each zone on the child.
     sync: [ZoneSync; ZONES],
+    /// An event of the parent's side, given with the next reply.
+    noted: Option<Event>,
 }
 
 impl ChildPoller {
@@ -427,6 +439,7 @@ impl ChildPoller {
             page: None,
             job: None,
             sync: [ZoneSync::NONE; ZONES],
+            noted: None,
         }
     }
 
@@ -496,6 +509,17 @@ impl ChildPoller {
 
     /// The outcome of the request just sent.
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
+        let event = self.answer(now_ms, outcome);
+        event.or_else(|| self.noted.take())
+    }
+
+    /// Report `event` of the parent's side with the next reply.
+    pub const fn note(&mut self, event: Event) {
+        self.noted = Some(event);
+    }
+
+    /// [`ChildPoller::reply`], but for what was noted.
+    fn answer(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(request) = self.step else { return None };
         let answer = outcome.map_err(Problem::from).and_then(|adu| {
             if let Some(acknowledged) = self.acknowledged(request, adu) {

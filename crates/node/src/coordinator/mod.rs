@@ -316,7 +316,7 @@ impl Coordinator {
                 // Hop by hop: each coordinator keeps its house, and the zones
                 // below each child, on its children.
                 child.want_house(Some(&self.config.house));
-                zones |= subtree::keep(&mut self.config.zones, child);
+                zones |= subtree::keep(&mut self.config.zones, child, now_ms);
             }
             let Some(k) = self.config.ports.zone(i + 1) else {
                 // A unit no zone regulates on knows no schedule.
@@ -877,7 +877,7 @@ mod tests {
     use super::*;
     use crate::config::{House, PORTS, Ports};
     use crate::name::Name;
-    use crate::poll::child::ChildPoller;
+    use crate::poll::child::{self, ChildPoller};
     use crate::poll::tests::{Bench, bench};
     use crate::regulate;
     use crate::room_unit::RoomUnit;
@@ -1240,11 +1240,11 @@ mod tests {
         assert_eq!(k2.config().house.set, Set::NONE.with(5));
     }
 
-    /// A child coordinator that answers every write to the house's settings
-    /// with `refuse`, or, where that is `None`, accepts it and keeps
-    /// nothing.
+    /// A child coordinator that answers every write starting at `at` with
+    /// `refuse`, or, where that is `None`, accepts it and keeps nothing.
     struct Stubborn {
         k: core::cell::RefCell<Coordinator>,
+        at: u16,
         refuse: Option<Exception>,
         writes: usize,
     }
@@ -1254,7 +1254,7 @@ mod tests {
             self.k.borrow_mut().bank(&[], 0).read(start, out)
         }
         fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-            if start != co::LANGUAGE.addr {
+            if start != self.at {
                 return self.k.get_mut().bank(&[], 0).write(start, values);
             }
             self.writes += 1;
@@ -1287,7 +1287,12 @@ mod tests {
         let wants = |child: &mut ChildPoller| child.want_house(Some(&house));
 
         let code = Exception::ServerDeviceFailure;
-        let mut k2 = Stubborn { k: Coordinator::new(&BOARD, mapped()).into(), refuse: Some(code), writes: 0 };
+        let mut k2 = Stubborn {
+            k: Coordinator::new(&BOARD, mapped()).into(),
+            at: co::LANGUAGE.addr,
+            refuse: Some(code),
+            writes: 0,
+        };
         let mut child = ChildPoller::new(1);
         wants(&mut child);
         let events = run_stubborn(&mut child, &mut k2, (0, 35_000));
@@ -1424,6 +1429,38 @@ mod tests {
             (two.policy, two.name, two.grid, two.manual_setpoint),
             (one.policy, one.name, one.grid, DeciCelsius(190))
         );
+    }
+
+    #[test]
+    fn a_zones_settings_the_child_does_not_hold_are_reported_and_written_again_after_30_s() {
+        use crate::poll::Event;
+        use crate::poll::child::Kept;
+        let mut k2 =
+            Stubborn { k: Coordinator::new(&BOARD, mapped()).into(), at: child::PAGE_FIRST, refuse: None, writes: 0 };
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        write(&mut k1.bank(&[], 0), co::ZONE.addr, &[0, 170, 240]).unwrap();
+        let mut ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        let (mut now, mut next_second, mut events) = (0, 0, Vec::new());
+        let mut req = [0u8; MAX_ADU];
+        while now <= 45_000 {
+            if now >= next_second {
+                k1.advance(now, &mut ports);
+                k2.k.get_mut().advance(now, &mut []);
+                next_second += 1_000;
+            }
+            let Port::Coordinator(child) = &mut ports[0] else { unreachable!() };
+            if child.due_ms() <= now
+                && let Some((_, n)) = child.request(now, &mut req)
+            {
+                now += 30;
+                let reply = bus(&mut k2, &req[..n]);
+                events.extend(child.reply(now, Ok(adu(&reply))));
+                continue;
+            }
+            now = child.due_ms().min(next_second).max(now + 1);
+        }
+        let not_held = events.iter().filter(|e| **e == Event::ChildNotHeld(Kept::Zone(0))).count();
+        assert_eq!((k2.writes, not_held), (2, 2), "written at once and 30 s later, each reported");
     }
 
     #[test]
