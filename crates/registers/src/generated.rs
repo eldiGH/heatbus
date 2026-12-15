@@ -770,6 +770,183 @@ pub mod enums {
         }
     }
 
+    /// Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ZoneMode {
+        /// The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode.
+        Auto = 0,
+        /// The manual setpoint; the grid is kept, but not followed.
+        Manual = 1,
+    }
+
+    impl ZoneMode {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ZoneMode",
+            doc: "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "auto", value: 0, doc: "The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode." },
+                crate::EnumValue { name: "manual", value: 1, doc: "The manual setpoint; the grid is kept, but not followed." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Auto),
+                1 => Some(Self::Manual),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Auto => "auto",
+                Self::Manual => "manual",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ZoneMode {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum SetpointSource {
+        /// The zone's manual setpoint: in Manual, or in Auto with an empty grid.
+        Manual = 0,
+        /// The grid's current cell.
+        Schedule = 1,
+        /// A hold on the room unit, of a length or ∞.
+        Hold = 2,
+        /// Auto without valid time (§8.1, §10.4 level 4): the manual setpoint.
+        NoClock = 3,
+    }
+
+    impl SetpointSource {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "SetpointSource",
+            doc: "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "manual", value: 0, doc: "The zone's manual setpoint: in Manual, or in Auto with an empty grid." },
+                crate::EnumValue { name: "schedule", value: 1, doc: "The grid's current cell." },
+                crate::EnumValue { name: "hold", value: 2, doc: "A hold on the room unit, of a length or ∞." },
+                crate::EnumValue { name: "no_clock", value: 3, doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Manual),
+                1 => Some(Self::Schedule),
+                2 => Some(Self::Hold),
+                3 => Some(Self::NoClock),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Manual => "manual",
+                Self::Schedule => "schedule",
+                Self::Hold => "hold",
+                Self::NoClock => "no_clock",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for SetpointSource {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum SetpointCommand {
+        /// Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change.
+        Set = 1,
+        /// Hold `command_value` for `command_length` seconds.
+        Hold = 2,
+        /// End the hold running.
+        EndHold = 3,
+    }
+
+    impl SetpointCommand {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "SetpointCommand",
+            doc: "A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "set", value: 1, doc: "Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change." },
+                crate::EnumValue { name: "hold", value: 2, doc: "Hold `command_value` for `command_length` seconds." },
+                crate::EnumValue { name: "end_hold", value: 3, doc: "End the hold running." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                1 => Some(Self::Set),
+                2 => Some(Self::Hold),
+                3 => Some(Self::EndHold),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Set => "set",
+                Self::Hold => "hold",
+                Self::EndHold => "end_hold",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for SetpointCommand {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1096,6 +1273,10 @@ pub mod bits {
         pub const CONDENSATION: u16 = 0x0010; // bit 4
         /// Failsafe level 5 (§10.4): open until the first poll cycle completes.
         pub const BOOT: u16 = 0x0020; // bit 5
+        /// The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3).
+        pub const CLAMPED: u16 = 0x0040; // bit 6
+        /// An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4).
+        pub const NO_CLOCK: u16 = 0x0080; // bit 7
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1109,6 +1290,8 @@ pub mod bits {
                 crate::Bit { name: "lost", bit: 3, doc: "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
                 crate::Bit { name: "condensation", bit: 4, doc: "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
                 crate::Bit { name: "boot", bit: 5, doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
+                crate::Bit { name: "clamped", bit: 6, doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
+                crate::Bit { name: "no_clock", bit: 7, doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
             ],
         };
     }
@@ -1155,6 +1338,10 @@ pub mod bits {
         pub const CONDENSATION_GUARD: u16 = 0x0010; // bit 4
         /// `condensation_margin`.
         pub const CONDENSATION_MARGIN: u16 = 0x0020; // bit 5
+        /// `zone_mode`.
+        pub const ZONE_MODE: u16 = 0x0040; // bit 6
+        /// `manual_setpoint`.
+        pub const MANUAL_SETPOINT: u16 = 0x0080; // bit 7
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1168,6 +1355,8 @@ pub mod bits {
                 crate::Bit { name: "override_permanent", bit: 3, doc: "`override_permanent`." },
                 crate::Bit { name: "condensation_guard", bit: 4, doc: "`condensation_guard`." },
                 crate::Bit { name: "condensation_margin", bit: 5, doc: "`condensation_margin`." },
+                crate::Bit { name: "zone_mode", bit: 6, doc: "`zone_mode`." },
+                crate::Bit { name: "manual_setpoint", bit: 7, doc: "`manual_setpoint`." },
             ],
         };
     }
@@ -3492,6 +3681,69 @@ pub mod coordinator {
         doc: "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
+    /// `0x0107` `zone_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's mode (§8.3): auto, the default, follows the grid; manual, the manual setpoint. Reads the value in effect; writing the "not available" value resets it (§12.8).
+    pub const ZONE_MODE: crate::Reg = crate::Reg {
+        name: "zone_mode",
+        addr: 0x0107,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::ZoneMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected zone's mode (§8.3): auto, the default, follows the grid; manual, the manual setpoint. Reads the value in effect; writing the \"not available\" value resets it (§12.8).",
+    };
+
+    /// `0x0108` `manual_setpoint`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8).
+    pub const MANUAL_SETPOINT: crate::Reg = crate::Reg {
+        name: "manual_setpoint",
+        addr: 0x0108,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8).",
+    };
+
+    /// `0x0109` `schedule_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot.
+    pub const SCHEDULE_VERSION: crate::Reg = crate::Reg {
+        name: "schedule_version",
+        addr: 0x0109,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot.",
+    };
+
     /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
     /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bits of 0x0111–0x011D. 0x0107–0x011D are reserved for settings to come (mode, the default setpoint while the clock is unset, `preheat_lead`, deadbands, the TPI cycle, where the zone's unit and channels are) and read 0 meanwhile.
@@ -3660,6 +3912,90 @@ pub mod coordinator {
         doc: "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot.",
     };
 
+    /// `0x0508` `command_zone`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.
+    pub const COMMAND_ZONE: crate::Reg = crate::Reg {
+        name: "command_zone",
+        addr: 0x0508,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.",
+    };
+
+    /// `0x0509` `setpoint_command`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.
+    pub const SETPOINT_COMMAND: crate::Reg = crate::Reg {
+        name: "setpoint_command",
+        addr: 0x0509,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::SetpointCommand::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.",
+    };
+
+    /// `0x050a` `command_value`: i16, W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of a `set` or `hold` command. Reads 0.
+    pub const COMMAND_VALUE: crate::Reg = crate::Reg {
+        name: "command_value",
+        addr: 0x050a,
+        ty: crate::Type::I16,
+        access: crate::Access::Write,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The temperature of a `set` or `hold` command. Reads 0.",
+    };
+
+    /// `0x050b` `command_length`: u16, W, s, since protocol 1.1, provisional.
+    ///
+    /// How long a `hold` command holds. Reads 0.
+    pub const COMMAND_LENGTH: crate::Reg = crate::Reg {
+        name: "command_length",
+        addr: 0x050b,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((1, 65535)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How long a `hold` command holds. Reads 0.",
+    };
+
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
@@ -3751,6 +4087,9 @@ pub mod coordinator {
         OVERRIDE_PERMANENT,
         CONDENSATION_GUARD,
         CONDENSATION_MARGIN,
+        ZONE_MODE,
+        MANUAL_SETPOINT,
+        SCHEDULE_VERSION,
         ZONE_SET,
         ZONE_STATE_VERSION,
         SELECTOR,
@@ -3759,6 +4098,10 @@ pub mod coordinator {
         REFRESH_NOW,
         PENDING_FLAGS,
         WINDOW_BASE,
+        COMMAND_ZONE,
+        SETPOINT_COMMAND,
+        COMMAND_VALUE,
+        COMMAND_LENGTH,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
     ];
@@ -3771,20 +4114,20 @@ pub mod coordinator {
         doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).
+    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).",
+        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
-    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.
+    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.
     pub const RANGE_ZONE_STATE: crate::RangeDef = crate::RangeDef {
         name: "zone_state",
         first: 0x0400,
         last: 0x04ff,
-        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.",
+        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.",
     };
 
     /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).

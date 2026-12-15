@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Image, Master, Session, Target, baseline, clock_offset, fw_version, hold, inventory, read,
-    read_all, refresh, set_clock, update, wall, wanted, write, zones,
+    read_all, read_grid, refresh, set_clock, update, wall, wanted, week, write, write_grid, zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -17,6 +17,7 @@ use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_A
 use heatbus_node::update::sender::{Outcome, Step};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{inventory_status, zone_flags};
+use heatbus_registers::enums::SetpointSource;
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, coordinator as co, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -61,6 +62,11 @@ enum Command {
     /// List the devices the coordinator at the port holds (§4.6): path,
     /// whether stale, and seconds since each last answered.
     Inventory,
+    /// Show zone ZONE's week on the coordinator at the port (§8.2), or
+    /// write it from FILE, a line per group of days: "mon-fri 06:30 21.0
+    /// 22:00 18.0". Cells not named are empty and continue the value before
+    /// them; an empty file empties the grid.
+    Schedule { zone: u16, file: Option<std::path::PathBuf> },
     /// Show the zones the coordinator at the port regulates (§10.3, §10.4):
     /// open or closed, the target, the temperature, the duty and any
     /// failsafe level.
@@ -182,6 +188,16 @@ fn main() -> Result<()> {
                 let age = e.age_s.map_or_else(|| "n/a".to_owned(), |s| format!("{s} s"));
                 println!("{:<12} {:<6} {age}", e.path.to_string(), stale);
             }
+        }
+        Command::Schedule { zone, file } => {
+            anyhow::ensure!(args.path.is_none(), "the schedule is the coordinator's at the port");
+            if let Some(file) = file {
+                let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+                write_grid(&mut master, zone, &week::parse(&text)?)?;
+            }
+            let grid = read_grid(&mut master, zone)?;
+            let text = week::format(&grid);
+            print!("{}", if text.is_empty() { "empty: the zone follows its manual setpoint\n" } else { &text });
         }
         Command::Zones => {
             anyhow::ensure!(args.path.is_none(), "the zone state is the coordinator's at the port");
@@ -437,6 +453,8 @@ fn print_zones(master: &mut Master) -> Result<()> {
             (zone_flags::LOST, "lost"),
             (zone_flags::CONDENSATION, "condensation"),
             (zone_flags::BOOT, "boot"),
+            (zone_flags::CLAMPED, "clamped"),
+            (zone_flags::NO_CLOCK, "no-clock"),
         ];
         let open = if z.flags & zone_flags::OPEN != 0 { "open" } else { "closed" };
         let flags: Vec<_> =
@@ -444,7 +462,14 @@ fn print_zones(master: &mut Master) -> Result<()> {
         let flags = flags.join(" ");
         let target = z.target.map_or_else(|| "n/a".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 10.0));
         let temp = z.temperature.map_or_else(|| "n/a".to_owned(), |t| format!("{:.2} °C", f32::from(t) / 100.0));
-        println!("zone {k:<3} {flags:<24} target {target:<9} room {temp:<9} duty {} %", z.duty_pct);
+        let source = match z.source {
+            Some(SetpointSource::Manual) => "manual",
+            Some(SetpointSource::Schedule) => "schedule",
+            Some(SetpointSource::Hold) => "hold",
+            Some(SetpointSource::NoClock) => "manual (no clock)",
+            None => "?",
+        };
+        println!("zone {k:<3} {flags:<24} target {target:<9} room {temp:<9} duty {:>3} %  from {source}", z.duty_pct);
     }
     Ok(())
 }

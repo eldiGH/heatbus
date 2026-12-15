@@ -31,13 +31,16 @@
 
 use heatbus_control::failsafe::{self, BootGate, Freshness, StalenessConfig};
 use heatbus_control::hysteresis::{Hysteresis, HysteresisConfig};
+use heatbus_control::schedule::Source;
 use heatbus_control::tpi::{self, TpiConfig};
 use heatbus_control::{CentiCelsius, DeciCelsius};
 use heatbus_registers::bits::zone_flags;
 use heatbus_registers::coordinator as co;
+use heatbus_registers::enums::SetpointSource;
 use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
 
+use crate::baseline::Base;
 use crate::config::ZONES;
 use crate::poll::RoomUnitPoller;
 use crate::poll::writes::Floor;
@@ -72,12 +75,17 @@ pub struct Reading {
     pub setpoint: Option<DeciCelsius>,
     /// The condensation guard's floor, where it runs.
     pub floor: Option<DeciCelsius>,
+    /// What sets the setpoint (§8.3).
+    pub source: SetpointSource,
+    /// The zone's flags from its base: [`zone_flags::CLAMPED`] and
+    /// [`zone_flags::NO_CLOCK`].
+    pub base_flags: u16,
 }
 
 impl Reading {
     /// The reading in `unit`'s mirror at `now_ms`, with the floor the
-    /// coordinator keeps on it.
-    pub fn of(unit: &RoomUnitPoller, now_ms: u64) -> Reading {
+    /// coordinator keeps on it and the zone's `base`.
+    pub fn of(unit: &RoomUnitPoller, now_ms: u64, base: &Base) -> Reading {
         let fresh = unit.age_ms(now_ms).is_some_and(|age| age < VALID_MS);
         let word = |reg: &heatbus_registers::Reg| {
             unit.word(reg.addr).filter(|&w| fresh && w != na::I16.cast_unsigned()).map(u16::cast_signed)
@@ -86,10 +94,16 @@ impl Reading {
             Some(Floor::At(floor)) => Some(floor),
             Some(Floor::Off) | None => None,
         };
+        let mut base_flags = if base.clamped { zone_flags::CLAMPED } else { 0 };
+        if base.source == Source::NoClock {
+            base_flags |= zone_flags::NO_CLOCK;
+        }
         Reading {
             temperature: word(&ru::TEMP_AIR).map(CentiCelsius),
             setpoint: word(&ru::SETPOINT_EFFECTIVE).map(DeciCelsius),
             floor,
+            source: base.source(unit),
+            base_flags,
         }
     }
 }
@@ -106,11 +120,14 @@ pub struct ZoneState {
     pub temperature: Option<CentiCelsius>,
     /// The duty it runs, %.
     pub duty_pct: u16,
+    /// What sets its setpoint.
+    pub source: SetpointSource,
 }
 
 impl ZoneState {
     /// A zone not regulated.
-    pub const NONE: ZoneState = ZoneState { flags: 0, target: None, temperature: None, duty_pct: 0 };
+    pub const NONE: ZoneState =
+        ZoneState { flags: 0, target: None, temperature: None, duty_pct: 0, source: SetpointSource::Manual };
 
     /// Whether the zone's loop is to be open.
     pub const fn is_open(&self) -> bool {
@@ -130,7 +147,7 @@ impl ZoneState {
             Some(CentiCelsius(t)) => t.cast_unsigned(),
             None => na::I16.cast_unsigned(),
         };
-        [self.flags, target, temperature, self.duty_pct, 0]
+        [self.flags, target, temperature, self.duty_pct, self.source.raw()]
     }
 }
 
@@ -178,8 +195,8 @@ impl Regulator {
                 Some(reading) => zone.step(k, now_s, self.boot, reading),
                 None => ZoneState::NONE,
             };
-            moved |= (state.flags, state.target, state.duty_pct)
-                != (zone.state.flags, zone.state.target, zone.state.duty_pct);
+            moved |= (state.flags, state.target, state.duty_pct, state.source)
+                != (zone.state.flags, zone.state.target, zone.state.duty_pct, zone.state.source);
             zone.state = state;
         }
         if moved {
@@ -216,7 +233,7 @@ impl Zone {
         }
         let age_s = self.last.map(|(.., at)| now_s.saturating_sub(at));
         let freshness = failsafe::freshness(&StalenessConfig::DEFAULT, age_s);
-        let mut flags = zone_flags::REGULATED;
+        let mut flags = zone_flags::REGULATED | reading.base_flags;
         let (open, duty_pct, target, temperature) =
             if let (Freshness::Fresh | Freshness::Holding, Some((temperature, target, guarded, _))) =
                 (freshness, self.last)
@@ -251,7 +268,7 @@ impl Zone {
         if open {
             flags |= zone_flags::OPEN;
         }
-        ZoneState { flags, target, temperature, duty_pct }
+        ZoneState { flags, target, temperature, duty_pct, source: reading.source }
     }
 }
 
@@ -259,8 +276,12 @@ impl Zone {
 mod tests {
     use super::*;
 
+    /// A reading of nothing, from the manual setpoint.
+    const NONE: Reading =
+        Reading { temperature: None, setpoint: None, floor: None, source: SetpointSource::Manual, base_flags: 0 };
+
     fn reading(temp: i16, setpoint: i16) -> Reading {
-        Reading { temperature: Some(CentiCelsius(temp)), setpoint: Some(DeciCelsius(setpoint)), floor: None }
+        Reading { temperature: Some(CentiCelsius(temp)), setpoint: Some(DeciCelsius(setpoint)), ..NONE }
     }
 
     fn only_zone_0(r: Option<Reading>) -> [Option<Reading>; ZONES] {
@@ -314,7 +335,7 @@ mod tests {
         let mut r = Regulator::new();
         r.step(0, true, &only_zone_0(Some(reading(1900, 200))));
         assert!(r.zone(0).unwrap().is_open());
-        let silent = only_zone_0(Some(Reading { temperature: None, setpoint: None, floor: None }));
+        let silent = only_zone_0(Some(NONE));
         r.step(5 * 60 - 1, true, &silent);
         assert_eq!(r.zone(0).unwrap().flags & zone_flags::HOLDING, 0);
         r.step(5 * 60, true, &silent);
@@ -341,7 +362,7 @@ mod tests {
     #[test]
     fn a_zone_never_read_runs_the_safe_duty_staggered_by_zone() {
         let mut r = Regulator::new();
-        let none = [Some(Reading { temperature: None, setpoint: None, floor: None }); ZONES];
+        let none = [Some(NONE); ZONES];
         r.step(0, true, &none);
         assert_eq!(
             r.zone(0).unwrap().words(),

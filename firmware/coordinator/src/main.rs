@@ -146,6 +146,9 @@ static BOARD: Board = Board {
     fw_version: FW_VERSION,
     commands: COMMANDS,
     ports: &[&[PortMode::RoomUnit, PortMode::UplinkMaster], &[PortMode::UplinkSlave]],
+    // CET with the EU's summer time, until the house's configuration has a
+    // time zone (a proposal).
+    time_zone: TimeZone::CET,
 };
 /// The master line's port number.
 const MASTER_PORT: usize = 1;
@@ -161,10 +164,6 @@ mod room_unit_image {
     include!(concat!(env!("OUT_DIR"), "/room_unit_image.rs"));
 }
 
-/// The house's time zone, for the units' clocks (§8.1): CET with the EU's
-/// summer time, until the house's configuration has a time zone (a
-/// proposal).
-const TIME_ZONE: TimeZone = TimeZone::CET;
 /// After writing the RTC, read it back this soon.
 const READ_BACK: Duration = Duration::from_secs(2);
 
@@ -330,7 +329,7 @@ async fn main_task(spawner: Spawner) {
         let now = Instant::now();
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            s.coordinator.advance(now.as_millis(), &s.ports);
+            s.coordinator.advance(now.as_millis(), &mut s.ports);
             // The outputs are only the zone state until the actuators'
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
@@ -676,7 +675,7 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
 fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, usize)> {
     match s {
         Shared { ports: [poll::Port::RoomUnit(unit)], coordinator, .. } => {
-            unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &TIME_ZONE));
+            unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &BOARD.time_zone));
             unit.request(now_ms, req).map(|(r, n)| (Asked::Unit(r), n))
         }
         Shared { ports: [poll::Port::Coordinator(child)], .. } => {

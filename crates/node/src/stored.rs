@@ -32,6 +32,15 @@ pub const CONDENSATION_MARGIN: u16 = ITEMS;
 /// Whether a zone's condensation guard runs (§10.5), u16: 1 on, 0 off. A
 /// coordinator's zone region.
 pub const CONDENSATION_GUARD: u16 = ITEMS + 1;
+/// A zone's mode (§8.3), u16 as `zone_mode`. A coordinator's zone region.
+pub const ZONE_MODE: u16 = ITEMS + 2;
+/// A zone's manual setpoint (§8.3), i16 in 0.1 °C as `manual_setpoint`. A
+/// coordinator's zone region.
+pub const MANUAL_SETPOINT: u16 = ITEMS + 3;
+/// A zone's weekly grid (§8.2): its 336 cells, as the grid's registers
+/// carry them; stored only where a cell holds a value. A coordinator's zone
+/// region.
+pub const GRID: u16 = ITEMS + 4;
 
 /// The tag of `reg` in `space`.
 pub const fn tag(space: u16, reg: &Reg) -> u16 {

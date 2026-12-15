@@ -269,6 +269,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "heatbus-control",
  "heatbus-node",
  "heatbus-node-sim",
  "heatbus-protocol",

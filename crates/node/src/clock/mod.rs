@@ -22,7 +22,7 @@
 
 pub mod ds3231;
 
-use heatbus_control::time::TimeZone;
+use heatbus_control::time::{LocalTime, TimeZone};
 use heatbus_registers::enums::ClockStatus;
 use heatbus_registers::na;
 
@@ -112,6 +112,13 @@ impl Clock {
         let local = i64::try_from(utc).ok()? + i64::from(zone.offset_min(unix_s)) * 60_000;
         let local = u64::try_from(local).ok()?;
         Wall::new(u16::try_from(local / DAY_MS).ok()?, u32::try_from(local % DAY_MS).ok()?)
+    }
+
+    /// The local weekday and time at `now_ms` in `zone`, as a schedule
+    /// takes it (§8.2); `None` while the time is not valid.
+    pub fn local(&self, now_ms: u64, zone: &TimeZone) -> Option<LocalTime> {
+        let unix_s = i64::try_from(self.utc_ms(now_ms)? / 1000).ok()? + UNIX_2000_S;
+        Some(zone.local(unix_s))
     }
 
     /// Set the time: `utc_s` seconds since 2000-01-01 00:00 UTC, as of

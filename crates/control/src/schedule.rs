@@ -1,217 +1,201 @@
-//! Weekly schedule (§8.2) and the choice of a zone's baseline (§8.3, §10.4).
+//! The weekly grid (§8.2) and a zone's base (§8.3).
 //!
-//! Evaluation is stateless: the slot in effect is the most recent transition
-//! at or before now, looking back up to a week. Safe to run every tick and
-//! after a reset, and it handles daylight-saving jumps without special cases:
-//! a slot inside the skipped spring hour takes effect at 03:00, and the
-//! repeated autumn hour evaluates the same both times.
+//! A zone's week is 336 half-hour cells, Monday 00:00–00:30 first, one byte
+//! each: 0–250 is 5.0–30.0 °C in 0.1 °C steps, [`EMPTY`] continues the
+//! previous cell's value, round the week. A full grid is the classic
+//! schedule; a partial one leaves its uncovered stretches at the last value
+//! before them; an empty grid schedules nothing.
+//!
+//! Evaluation is stateless: the cell of the local weekday and time, or the
+//! last set cell before it. Safe every tick and after a reset, and summer
+//! time needs nothing special (§8.1): on the spring day the 02:00–03:00
+//! cells never apply, in autumn they apply twice.
+//!
+//! The base (§8.3, owner 15.12.2026) is what a zone heats to when nothing
+//! is held: in Manual its manual setpoint; in Auto the grid's value, or the
+//! manual setpoint where the grid is empty or the time is not valid (§10.4
+//! level 4).
 
 use crate::DeciCelsius;
-use crate::time::{LocalTime, MINUTES_PER_DAY, MINUTES_PER_WEEK};
+use crate::time::LocalTime;
 
-/// Slots per zone (§8.2, §18.3).
-pub const SLOTS_PER_ZONE: usize = 8;
+/// Cells a day: half hours (§8.2; owner, 15.12.2026).
+pub const CELLS_PER_DAY: usize = 48;
+/// Cells a week.
+pub const CELLS: usize = 7 * CELLS_PER_DAY;
+/// Minutes a cell lasts.
+pub const CELL_MIN: u16 = 30;
+/// A cell that continues the previous one.
+pub const EMPTY: u8 = 0xFF;
+/// The highest cell that holds a value: 30.0 °C.
+pub const MAX_CELL: u8 = 250;
+/// The value of cell 0: 5.0 °C, the bottom of the absolute range (§12.3).
+const ZERO: i16 = 50;
 
-/// Day bits of [`Slot::day_mask`]: bit 0 = Monday … bit 6 = Sunday.
-pub mod days {
-    /// Monday.
-    pub const MON: u8 = 1 << 0;
-    /// Tuesday.
-    pub const TUE: u8 = 1 << 1;
-    /// Wednesday.
-    pub const WED: u8 = 1 << 2;
-    /// Thursday.
-    pub const THU: u8 = 1 << 3;
-    /// Friday.
-    pub const FRI: u8 = 1 << 4;
-    /// Saturday.
-    pub const SAT: u8 = 1 << 5;
-    /// Sunday.
-    pub const SUN: u8 = 1 << 6;
-    /// Monday to Friday.
-    pub const WEEKDAYS: u8 = MON | TUE | WED | THU | FRI;
-    /// Saturday and Sunday.
-    pub const WEEKEND: u8 = SAT | SUN;
-    /// The whole week.
-    pub const EVERY_DAY: u8 = WEEKDAYS | WEEKEND;
+/// One cell's value, if it holds one: `None` for [`EMPTY`], and for the
+/// reserved 251–254, which evaluation skips as empty.
+pub const fn decode(cell: u8) -> Option<DeciCelsius> {
+    // u8 → i16 widens; `From` is not const.
+    if cell <= MAX_CELL { Some(DeciCelsius(ZERO + cell as i16)) } else { None }
 }
 
-/// One transition: from `start_min` on the days in `day_mask`, the baseline
-/// is `setpoint`. Three registers on the wire.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The cell holding `value`, if it lies in the absolute range.
+pub const fn encode(value: DeciCelsius) -> Option<u8> {
+    let cell = value.0 - ZERO;
+    if cell < 0 || cell > MAX_CELL as i16 {
+        return None;
+    }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 250")]
+    Some(cell as u8)
+}
+
+/// Whether a written cell is one the grid takes: a value or [`EMPTY`].
+pub const fn valid(cell: u8) -> bool {
+    cell <= MAX_CELL || cell == EMPTY
+}
+
+/// A zone's week.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Slot {
-    /// Bit 0 = Monday … bit 6 = Sunday; 0 = slot unused.
-    pub day_mask: u8,
-    /// Local time, 0–1439.
-    pub start_min: u16,
-    /// The baseline from then on.
-    pub setpoint: DeciCelsius,
-}
+pub struct Grid(pub [u8; CELLS]);
 
-impl Slot {
-    /// A slot that takes no part (its `day_mask` is 0).
-    pub const UNUSED: Slot = Slot { day_mask: 0, start_min: 0, setpoint: DeciCelsius(0) };
+impl Grid {
+    /// Nothing scheduled.
+    pub const EMPTY: Grid = Grid([EMPTY; CELLS]);
 
-    /// From `hour:minute` on the days in `day_mask`, `setpoint`.
-    pub const fn new(day_mask: u8, hour: u8, minute: u8, setpoint: DeciCelsius) -> Slot {
-        Slot { day_mask, start_min: hour as u16 * 60 + minute as u16, setpoint }
+    /// Whether no cell holds a value.
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|&c| decode(c).is_none())
     }
 
-    /// Used and well formed. Ill-formed slots are skipped by evaluation.
-    pub const fn is_active(&self) -> bool {
-        self.day_mask != 0 && self.day_mask & 0x80 == 0 && self.start_min < MINUTES_PER_DAY
+    /// The value at `now`: the cell's, or the last set cell's before it,
+    /// round the week; `None` for an empty grid.
+    pub fn value(&self, now: LocalTime) -> Option<DeciCelsius> {
+        let at = cell_of(now);
+        (0..CELLS).find_map(|back| decode(self.0[(at + CELLS - back) % CELLS]))
+    }
+
+    /// The next change after `now`: in how many minutes, and to what. A
+    /// cell that repeats the value in effect is no change. `None` where the
+    /// value never changes.
+    pub fn next_change(&self, now: LocalTime) -> Option<(u32, DeciCelsius)> {
+        let current = self.value(now)?;
+        let at = cell_of(now);
+        let into = u32::from(now.minute % CELL_MIN);
+        (1..CELLS).find_map(|ahead| {
+            let value = decode(self.0[(at + ahead) % CELLS]).filter(|&v| v != current)?;
+            let minutes = u32::try_from(ahead).ok()? * u32::from(CELL_MIN) - into;
+            Some((minutes, value))
+        })
     }
 }
 
-/// Index of the slot in effect at `now`, or `None` if no slot is active.
-/// Two slots starting at the same minute: the higher index wins.
-pub fn active_slot(slots: &[Slot], now: LocalTime) -> Option<usize> {
-    let now = now.week_minute();
-    let mut best: Option<(u32, usize)> = None;
-    for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.is_active()) {
-        for day in (0..7u32).filter(|d| slot.day_mask & (1 << d) != 0) {
-            let start = day * u32::from(MINUTES_PER_DAY) + u32::from(slot.start_min);
-            let age = (now + MINUTES_PER_WEEK - start) % MINUTES_PER_WEEK;
-            if best.is_none_or(|(a, _)| age <= a) {
-                best = Some((age, i));
-            }
-        }
-    }
-    best.map(|(_, i)| i)
+/// The cell of a local time.
+fn cell_of(now: LocalTime) -> usize {
+    usize::try_from(now.week_minute() / u32::from(CELL_MIN)).map_or(0, |c| c % CELLS)
 }
 
-/// The scheduled setpoint at `now`.
-pub fn evaluate(slots: &[Slot], now: LocalTime) -> Option<DeciCelsius> {
-    active_slot(slots, now).map(|i| slots[i].setpoint)
-}
-
-/// Per-zone mode (§8.3). Override is the room unit's hold, not a mode here.
+/// A zone's mode (§8.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ZoneMode {
-    /// The schedule sets the baseline.
+    /// The grid sets the base.
     Auto,
-    /// The baseline stays where HA put it; the schedule is ignored.
+    /// The manual setpoint is the base; the grid is kept, not followed.
     Manual,
 }
 
-/// Where a baseline came from, for provenance (§9.6).
+/// Where a base comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum BaselineSource {
-    /// The slot in effect.
+pub enum Source {
+    /// The manual setpoint: Manual, or Auto with an empty grid.
+    Manual,
+    /// The grid.
     Schedule,
-    /// The house is away (§8.3).
-    Away,
-    /// No valid time (§10.4 level 4), or no active slot.
-    Fallback,
+    /// Auto without valid time: the manual setpoint.
+    NoClock,
 }
 
-/// What [`scheduled_baseline`] decides from, for one zone.
-#[derive(Clone, Copy, Debug)]
-pub struct BaselineInputs<'a> {
-    /// The zone's mode.
-    pub mode: ZoneMode,
-    /// The house-wide away flag (§8.3).
-    pub away: bool,
-    /// Local time, or `None` while the RTC is not valid (§8.1: never run a
-    /// schedule on unvalidated time).
-    pub now: Option<LocalTime>,
-    /// The zone's schedule.
-    pub slots: &'a [Slot],
-    /// The zone's baseline while the house is away.
-    pub away_setpoint: DeciCelsius,
-    /// Per-zone default for when the schedule cannot run.
-    pub fallback: DeciCelsius,
-}
-
-/// The baseline the coordinator should give the zone, or `None` to leave it
-/// alone (manual mode). Away wins over both modes.
-pub fn scheduled_baseline(i: &BaselineInputs<'_>) -> Option<(DeciCelsius, BaselineSource)> {
-    if i.away {
-        return Some((i.away_setpoint, BaselineSource::Away));
-    }
-    match (i.mode, i.now) {
-        (ZoneMode::Manual, _) => None,
-        (ZoneMode::Auto, None) => Some((i.fallback, BaselineSource::Fallback)),
-        (ZoneMode::Auto, Some(now)) => Some(match evaluate(i.slots, now) {
-            Some(sp) => (sp, BaselineSource::Schedule),
-            None => (i.fallback, BaselineSource::Fallback),
-        }),
+/// The base of a zone in `mode` at `now` (`None` while the time is not
+/// valid), and where it comes from.
+pub fn base(mode: ZoneMode, grid: &Grid, manual: DeciCelsius, now: Option<LocalTime>) -> (DeciCelsius, Source) {
+    match (mode, now) {
+        (ZoneMode::Manual, _) => (manual, Source::Manual),
+        (ZoneMode::Auto, None) => (manual, Source::NoClock),
+        (ZoneMode::Auto, Some(now)) => grid.value(now).map_or((manual, Source::Manual), |v| (v, Source::Schedule)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use days::*;
 
     const fn d(v: i16) -> DeciCelsius {
         DeciCelsius(v)
     }
 
-    /// Weekdays 06:00 21 °C, 22:00 18 °C; weekend 08:00 21.5 °C, 23:00 18 °C.
-    const WEEK: [Slot; 4] = [
-        Slot::new(WEEKDAYS, 6, 0, d(210)),
-        Slot::new(WEEKDAYS, 22, 0, d(180)),
-        Slot::new(WEEKEND, 8, 0, d(215)),
-        Slot::new(WEEKEND, 23, 0, d(180)),
-    ];
+    /// The cell of `hour:minute` on `day` (0 = Monday).
+    const fn at(day: usize, hour: usize, minute: usize) -> usize {
+        day * CELLS_PER_DAY + hour * 2 + minute / 30
+    }
 
-    #[test]
-    fn picks_the_most_recent_transition() {
-        assert_eq!(evaluate(&WEEK, LocalTime::new(2, 12, 0)), Some(d(210)));
-        assert_eq!(evaluate(&WEEK, LocalTime::new(2, 22, 0)), Some(d(180)), "a slot is in effect at its start minute");
-        assert_eq!(evaluate(&WEEK, LocalTime::new(2, 21, 59)), Some(d(210)));
-        assert_eq!(evaluate(&WEEK, LocalTime::new(5, 7, 0)), Some(d(180)), "Saturday early: Friday night's setback");
+    /// Weekdays 06:30 21.0 °C, 22:00 18.0 °C; the weekend left out.
+    fn workdays() -> Grid {
+        let mut g = Grid::EMPTY;
+        for day in 0..5 {
+            g.0[at(day, 6, 30)] = encode(d(210)).unwrap();
+            g.0[at(day, 22, 0)] = encode(d(180)).unwrap();
+        }
+        g
     }
 
     #[test]
-    fn wraps_from_monday_back_to_sunday() {
-        assert_eq!(evaluate(&WEEK, LocalTime::new(0, 3, 0)), Some(d(180)), "Monday 03:00: Sunday 23:00");
-        let only_sunday = [Slot::new(SUN, 12, 0, d(190))];
-        assert_eq!(evaluate(&only_sunday, LocalTime::new(0, 0, 0)), Some(d(190)));
-        assert_eq!(evaluate(&only_sunday, LocalTime::new(6, 11, 59)), Some(d(190)), "six days and 23 h later");
+    fn cells_cover_the_absolute_range() {
+        assert_eq!((decode(0), decode(MAX_CELL), decode(251), decode(EMPTY)), (Some(d(50)), Some(d(300)), None, None));
+        assert_eq!((encode(d(49)), encode(d(50)), encode(d(215)), encode(d(301))), (None, Some(0), Some(165), None));
+        assert!(valid(0) && valid(MAX_CELL) && valid(EMPTY) && !valid(251) && !valid(254));
     }
 
     #[test]
-    fn unused_and_malformed_slots_are_ignored() {
-        let slots = [
-            Slot::UNUSED,
-            Slot { day_mask: 0x80, start_min: 0, setpoint: d(300) },
-            Slot { day_mask: MON, start_min: 1440, setpoint: d(300) },
-        ];
-        assert_eq!(evaluate(&slots, LocalTime::new(0, 12, 0)), None);
-        assert_eq!(evaluate(&[], LocalTime::new(0, 12, 0)), None);
+    fn a_cell_applies_from_its_start_and_empty_cells_continue_the_last_value() {
+        let g = workdays();
+        assert_eq!(g.value(LocalTime::new(1, 6, 29)), Some(d(180)), "Tuesday before 06:30: Monday night's");
+        assert_eq!(g.value(LocalTime::new(1, 6, 30)), Some(d(210)));
+        assert_eq!(g.value(LocalTime::new(1, 21, 59)), Some(d(210)));
+        assert_eq!(g.value(LocalTime::new(5, 12, 0)), Some(d(180)), "the weekend: Friday night's");
+        assert_eq!(g.value(LocalTime::new(0, 3, 0)), Some(d(180)), "Monday early: round the week from Friday");
+        assert_eq!(Grid::EMPTY.value(LocalTime::new(0, 3, 0)), None);
+        assert!(Grid::EMPTY.is_empty() && !g.is_empty());
     }
 
     #[test]
-    fn same_minute_later_slot_wins() {
-        let slots = [Slot::new(MON, 6, 0, d(200)), Slot::new(EVERY_DAY, 6, 0, d(190))];
-        assert_eq!(active_slot(&slots, LocalTime::new(0, 7, 0)), Some(1));
-    }
-
-    #[test]
-    fn modes_away_and_invalid_time() {
-        let base = BaselineInputs {
-            mode: ZoneMode::Auto,
-            away: false,
-            now: Some(LocalTime::new(2, 12, 0)),
-            slots: &WEEK,
-            away_setpoint: d(160),
-            fallback: d(200),
-        };
-        assert_eq!(scheduled_baseline(&base), Some((d(210), BaselineSource::Schedule)));
-        assert_eq!(scheduled_baseline(&BaselineInputs { now: None, ..base }), Some((d(200), BaselineSource::Fallback)));
-        assert_eq!(scheduled_baseline(&BaselineInputs { mode: ZoneMode::Manual, ..base }), None);
+    fn the_next_change_skips_cells_that_repeat_the_value() {
+        let mut g = workdays();
+        assert_eq!(g.next_change(LocalTime::new(1, 12, 10)), Some((9 * 60 + 50, d(180))), "22:00, in 9 h 50 min");
         assert_eq!(
-            scheduled_baseline(&BaselineInputs { mode: ZoneMode::Manual, away: true, ..base }),
-            Some((d(160), BaselineSource::Away))
+            g.next_change(LocalTime::new(4, 23, 0)),
+            Some((55 * 60 + 30, d(210))),
+            "Friday night to Monday 06:30"
         );
+        g.0[at(1, 23, 0)] = encode(d(180)).unwrap();
+        assert_eq!(g.next_change(LocalTime::new(1, 22, 10)), Some((8 * 60 + 20, d(210))), "23:00 repeats 18.0");
+        let mut flat = Grid::EMPTY;
+        flat.0[3] = encode(d(200)).unwrap();
+        assert_eq!(flat.next_change(LocalTime::new(2, 0, 0)), None, "one value all week");
+        assert_eq!(Grid::EMPTY.next_change(LocalTime::new(2, 0, 0)), None);
+    }
+
+    #[test]
+    fn the_base_follows_the_mode_the_grid_and_the_time() {
+        let (g, manual, now) = (workdays(), d(200), Some(LocalTime::new(1, 12, 0)));
+        assert_eq!(base(ZoneMode::Auto, &g, manual, now), (d(210), Source::Schedule));
+        assert_eq!(base(ZoneMode::Auto, &g, manual, None), (d(200), Source::NoClock));
+        assert_eq!(base(ZoneMode::Manual, &g, manual, now), (d(200), Source::Manual));
         assert_eq!(
-            scheduled_baseline(&BaselineInputs { slots: &[], ..base }),
-            Some((d(200), BaselineSource::Fallback))
+            base(ZoneMode::Auto, &Grid::EMPTY, manual, now),
+            (d(200), Source::Manual),
+            "an empty grid is Manual"
         );
     }
 }

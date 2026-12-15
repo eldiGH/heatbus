@@ -717,7 +717,9 @@ impl RoomUnit {
         if changed {
             self.policy_version = self.policy_version.wrapping_add(1);
         }
-        let state = |s: &Setpoint| (s.baseline(), s.hold(), s.remaining_s());
+        // The value of a hold that is not running is no part of the state:
+        // new limits that clamp it change nothing anyone sees.
+        let state = |s: &Setpoint| (s.baseline(), s.hold_active().then(|| s.hold()), s.remaining_s());
         if state(&sp) != state(&before) {
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
             changed = true;
@@ -916,6 +918,20 @@ mod tests {
             Exception::IllegalDataAddress
         );
         assert_eq!(ru.image().override_duration, 0);
+    }
+
+    #[test]
+    fn new_limits_that_clamp_an_ended_holds_value_change_no_setpoint() {
+        // The coordinator's baseline command waits on `setpoint_version`: a
+        // move there drops it as if the wall had changed the setpoint.
+        let mut ru = unit();
+        write(&mut ru, ru::SETPOINT_OVERRIDE.addr, &[230, 90]).unwrap();
+        write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
+        let v = ru.image().setpoint_version;
+        write(&mut ru, ru::SETPOINT_MAX.addr, &[200]).unwrap();
+        assert_eq!(ru.image().setpoint_version, v, "no hold runs, and the baseline 20.0 °C is within the limits");
+        write(&mut ru, ru::SETPOINT_MAX.addr, &[190]).unwrap();
+        assert_eq!(ru.image().setpoint_version, v + 1, "a baseline clamped is a change");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! |---|---|
 //! | [`setpoint`]: policy clamping, baseline, expiring hold | §9.3, §9.4, §12.3 |
 //! | [`time`]: civil dates, weekday, EU daylight saving | §8.1 |
-//! | [`schedule`]: weekly slots, modes, away, RTC fallback | §8.2–§8.4, §10.4 level 4 |
+//! | [`schedule`]: the weekly grid, modes and a zone's base | §8.2, §8.3, §10.4 level 4 |
 //! | [`hysteresis`]: Phase 1 regulation | §10.3 |
 //! | [`tpi`]: Phase 2 phase-staggered PWM | §10.3, §12.4 |
 //! | [`failsafe`]: stale readings, boot gate, staggered switch-on | §10.4 |

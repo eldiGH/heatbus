@@ -16,13 +16,19 @@
 //!   the coordinator at the port, mirroring its subtree through its window.
 //! - [`Image`] and [`update`]: a firmware image sent to the device at the
 //!   port, as a parent does (§12.7, `heatbus_node::update::sender`).
+//! - [`read_grid`], [`write_grid`] and [`week`]: a coordinator's zone's
+//!   weekly grid (§8.2), and the text it is read and written as.
+
+pub mod week;
 
 use std::time::{Duration, Instant};
 
 use sha2::Digest;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use heatbus_control::schedule::Grid;
 use heatbus_node::config::ZONES;
+use heatbus_node::coordinator;
 use heatbus_node::poll::changes::{self, Change};
 use heatbus_node::poll::child::{self, ChildPoller};
 use heatbus_node::poll::commands::Command;
@@ -36,7 +42,7 @@ use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::MAX_READ;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{DeviceType, SelectorStatus};
+use heatbus_registers::enums::{DeviceType, SelectorStatus, SetpointSource};
 use heatbus_registers::{Block, Reg, coordinator as co, room_unit as ru, update as up};
 use heatbus_serial::Port;
 
@@ -305,7 +311,8 @@ pub fn zones(master: &mut Master) -> Result<(u16, Vec<(usize, ZoneEntry)>)> {
         .filter(|(_, e)| e[0] != 0)
         .map(|(k, e)| {
             let na = |w: u16| (w != heatbus_registers::na::I16.cast_unsigned()).then_some(w.cast_signed());
-            (k, ZoneEntry { flags: e[0], target: na(e[1]), temperature: na(e[2]), duty_pct: e[3] })
+            let source = SetpointSource::from_raw(e[4]);
+            (k, ZoneEntry { flags: e[0], target: na(e[1]), temperature: na(e[2]), duty_pct: e[3], source })
         })
         .collect();
     Ok((version, entries))
@@ -322,6 +329,8 @@ pub struct ZoneEntry {
     pub temperature: Option<i16>,
     /// The duty it runs, %.
     pub duty_pct: u16,
+    /// What sets its setpoint, if a value this build knows.
+    pub source: Option<SetpointSource>,
 }
 
 /// Ask the coordinator at the port to read the device at `path` in full at
@@ -496,6 +505,29 @@ pub fn write(master: &mut Master, device: &Device, assignments: &[String]) -> Re
         }
     }
     write_words(master, start, &words)
+}
+
+/// Zone `zone`'s weekly grid on the coordinator at the port (§8.2).
+pub fn read_grid(master: &mut Master, zone: u16) -> Result<Grid> {
+    write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
+    let half = coordinator::GRID_LEN / 2;
+    let mut words = read(master, coordinator::GRID, half)?;
+    words.extend(read(master, coordinator::GRID + half, coordinator::GRID_LEN - half)?);
+    let mut grid = Grid::EMPTY;
+    for (cells, word) in grid.0.chunks_exact_mut(2).zip(words) {
+        cells.copy_from_slice(&word.to_be_bytes());
+    }
+    Ok(grid)
+}
+
+/// Write zone `zone`'s weekly grid on the coordinator at the port, in two
+/// requests.
+pub fn write_grid(master: &mut Master, zone: u16, grid: &Grid) -> Result<()> {
+    write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
+    let words: Vec<u16> = grid.0.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let half = usize::from(coordinator::GRID_LEN / 2);
+    write_words(master, coordinator::GRID, &words[..half]).context("writing the grid's first half")?;
+    write_words(master, coordinator::GRID + u16::try_from(half)?, &words[half..]).context("writing its second half")
 }
 
 /// Write `words` from `start`: one with function 06, more with function 16.

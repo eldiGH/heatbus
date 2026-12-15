@@ -26,12 +26,17 @@
 //!   checks it.
 //! - [`errors`]: the error registers (§13.7), the same on every device.
 //! - [`led`]: the status LED's blink code, the same on every board.
+//! - [`regulate`]: the coordinator's regulation of its zones (§10.3,
+//!   §10.4) and the zone state its parent reads.
+//! - [`baseline`]: each zone's base from its schedule or manual setpoint
+//!   (§8.3), kept on its room unit, and the parent's setpoint commands.
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
 //!   listening port promoting itself (§4.8).
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
 //!   and the parent's.
 #![cfg_attr(not(test), no_std)]
 
+pub mod baseline;
 pub mod clock;
 pub mod config;
 pub mod coordinator;

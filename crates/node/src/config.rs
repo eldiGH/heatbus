@@ -27,9 +27,10 @@
 //! 0.0–10.0 K, 5.0 K by default; 48 zones a house (§12.8: one NVM region
 //! each).
 
+use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::PortMode;
+use heatbus_registers::enums::{PortMode, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
@@ -43,6 +44,12 @@ use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, OWN, ROOM_UNI
 /// ports to zones (`port_N_zone`, reserved at 0x0031–0x003F).
 pub const fn port_zone(port: usize) -> usize {
     port.saturating_sub(1)
+}
+
+/// The port of zone `k`'s room unit, numbered from 1: [`port_zone`]'s
+/// inverse.
+pub const fn zone_port(k: usize) -> usize {
+    k + 1
 }
 
 /// How many zones a house can have, numbered from 0: the values of the
@@ -72,6 +79,10 @@ pub struct Config {
 
 impl Config {
     /// Nothing set: every value at the firmware's default.
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "48 zones' grids, 16 KiB, which a coordinator holds in its static state; built once at boot"
+    )]
     pub const DEFAULT: Config = Config { ports: Ports::DEFAULT, house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
 }
 
@@ -169,13 +180,22 @@ pub struct Zone {
     pub condensation_guard: bool,
     /// How far above the dew point the guard keeps the floor.
     pub condensation_margin: DeciCelsius,
+    /// Where its base comes from (§8.3).
+    pub mode: ZoneMode,
+    /// Its base in Manual, and in Auto without a grid or valid time.
+    pub manual_setpoint: DeciCelsius,
+    /// Its week (§8.2). Stored where it holds a value; not a setting with a
+    /// bit in `set`.
+    pub grid: Grid,
     /// Which of [`Zone::SETTINGS`] were set. Only those are stored; the
     /// others are at their defaults.
     pub set: Set,
 }
 
 /// How many settings a zone has.
-const ZONE_SETTINGS: usize = POLICY.len() + 2;
+const ZONE_SETTINGS: usize = POLICY.len() + 4;
+/// The manual setpoint's place in [`Zone::SETTINGS`].
+const MANUAL: usize = POLICY.len() + 3;
 
 impl House {
     /// The spec's defaults, nothing set.
@@ -221,12 +241,15 @@ impl Zone {
         policy: Persistent::DEFAULT.policy,
         condensation_guard: true,
         condensation_margin: DeciCelsius(50),
+        mode: ZoneMode::Auto,
+        manual_setpoint: Persistent::DEFAULT.baseline,
+        grid: Grid::EMPTY,
         set: Set::NONE,
     };
 
     /// The coordinator's registers that show the selected zone's settings,
     /// in order: [`nvm::POLICY`](POLICY)'s, then the guard's switch and
-    /// margin.
+    /// margin, the mode and the manual setpoint.
     pub const SETTINGS: [&Reg; ZONE_SETTINGS] = [
         &co::SETPOINT_MIN,
         &co::SETPOINT_MAX,
@@ -234,31 +257,61 @@ impl Zone {
         &co::OVERRIDE_PERMANENT,
         &co::CONDENSATION_GUARD,
         &co::CONDENSATION_MARGIN,
+        &co::ZONE_MODE,
+        &co::MANUAL_SETPOINT,
     ];
 
     /// The settings with tags of their own: their places in
     /// [`Zone::SETTINGS`], and their tags.
-    const ITEMS: [(usize, u16); 2] = [(POLICY.len(), CONDENSATION_GUARD), (POLICY.len() + 1, CONDENSATION_MARGIN)];
+    const ITEMS: [(usize, u16); 4] = [
+        (POLICY.len(), CONDENSATION_GUARD),
+        (POLICY.len() + 1, CONDENSATION_MARGIN),
+        (POLICY.len() + 2, stored::ZONE_MODE),
+        (POLICY.len() + 3, stored::MANUAL_SETPOINT),
+    ];
 
     /// The settings' words, as [`Zone::SETTINGS`] show them.
     pub const fn words(&self) -> [u16; ZONE_SETTINGS] {
         let [min, max, duration, permanent] = policy_words(&self.policy);
         let guard = self.condensation_guard as u16;
-        [min, max, duration, permanent, guard, self.condensation_margin.0.cast_unsigned()]
+        let (margin, manual) = (self.condensation_margin.0.cast_unsigned(), self.manual_setpoint.0.cast_unsigned());
+        [min, max, duration, permanent, guard, margin, self.mode.raw(), manual]
     }
 
-    /// The zone of its settings' words, if its policy is valid as a whole.
-    /// Each word is one its register takes.
-    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set) -> Option<Zone> {
-        let [min, max, duration, permanent, guard, margin] = words;
+    /// The zone of its settings' words and `grid`, if its policy is valid as
+    /// a whole. Each word is one its register takes.
+    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set, grid: Grid) -> Option<Zone> {
+        let [min, max, duration, permanent, guard, margin, mode, manual] = words;
         let policy = policy_of([min, max, duration, permanent]);
         policy.validate().ok()?;
         Some(Zone {
             policy,
             condensation_guard: guard != 0,
             condensation_margin: DeciCelsius(margin.cast_signed()),
+            mode: ZoneMode::from_raw(mode)?,
+            manual_setpoint: DeciCelsius(manual.cast_signed()),
+            grid,
             set,
         })
+    }
+
+    /// Set the manual setpoint, as the parent or a change at the wall does.
+    pub const fn set_manual(&mut self, value: DeciCelsius) {
+        self.manual_setpoint = value;
+        self.set = self.set.with(MANUAL);
+    }
+
+    /// Whether the manual setpoint was set.
+    pub const fn manual_set(&self) -> bool {
+        self.set.contains(MANUAL)
+    }
+
+    /// The zone's mode, as [`schedule::base`] takes it.
+    pub const fn schedule_mode(&self) -> schedule::ZoneMode {
+        match self.mode {
+            ZoneMode::Auto => schedule::ZoneMode::Auto,
+            ZoneMode::Manual => schedule::ZoneMode::Manual,
+        }
     }
 
     /// The guard's margin over the dew point, where the guard runs.
@@ -278,7 +331,8 @@ impl Settings for Zone {
         let words = self.words();
         stored::put_registers(w, ROOM_UNIT, &POLICY, &words[..POLICY.len()], self.set)?;
         let items = Zone::ITEMS.into_iter().filter(|&(i, _)| self.set.contains(i));
-        items.into_iter().try_for_each(|(i, tag)| w.put(tag, &words[i].to_be_bytes()))
+        items.into_iter().try_for_each(|(i, tag)| w.put(tag, &words[i].to_be_bytes()))?;
+        if self.grid.is_empty() { Ok(()) } else { w.put(stored::GRID, &self.grid.0) }
     }
 
     fn from_payload(payload: &[u8]) -> Zone {
@@ -290,17 +344,25 @@ impl Settings for Zone {
                 (words[i], set) = (word, set.with(i));
             }
         }
-        Zone::from_words(words, set).unwrap_or_else(|| {
+        let grid = entries.get(stored::GRID).and_then(grid).unwrap_or(Grid::EMPTY);
+        Zone::from_words(words, set, grid).unwrap_or_else(|| {
             // A policy not valid as a whole: the default's, unset.
             words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
-            Zone::from_words(words, set.without(Set::first(POLICY.len()))).expect("the default policy is valid")
+            Zone::from_words(words, set.without(Set::first(POLICY.len())), grid).expect("the default policy is valid")
         })
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
+            || (tag == stored::GRID && grid(value).is_some())
     }
+}
+
+/// A stored grid, if it is whole and every cell one the grid takes.
+fn grid(value: &[u8]) -> Option<Grid> {
+    let cells: [u8; schedule::CELLS] = value.try_into().ok()?;
+    cells.iter().all(|&c| schedule::valid(c)).then_some(Grid(cells))
 }
 
 /// `value` stored for the setting `reg` shows, if it is one word that the
@@ -416,7 +478,9 @@ mod tests {
         };
         for tag in 0..=0x3000 {
             assert_eq!(House::takes(tag, &valid(tag)), appearance.contains(&tag), "0x{tag:04X}");
-            let zone = policy.contains(&tag) || [CONDENSATION_GUARD, CONDENSATION_MARGIN].contains(&tag);
+            // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of range.
+            let zone =
+                policy.contains(&tag) || [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE].contains(&tag);
             assert_eq!(Zone::takes(tag, &valid(tag)), zone, "0x{tag:04X}");
         }
         assert!(!House::takes(0x1047, &[0, 99]), "an accent only a newer firmware knows");
@@ -424,6 +488,29 @@ mod tests {
         assert!(!Zone::takes(CONDENSATION_MARGIN, &200i16.to_be_bytes()), "20.0 K");
         assert!(!Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "not available, a reset: never stored");
         assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");
+        assert!(Zone::takes(stored::MANUAL_SETPOINT, &215i16.to_be_bytes()));
+        assert!(Zone::takes(stored::GRID, &[schedule::EMPTY; schedule::CELLS]));
+        let mut reserved = [schedule::EMPTY; schedule::CELLS];
+        reserved[7] = 251;
+        assert!(!Zone::takes(stored::GRID, &reserved), "a reserved cell");
+        assert!(!Zone::takes(stored::GRID, &[0; 10]), "part of a grid");
+    }
+
+    #[test]
+    fn a_zone_stores_its_mode_manual_setpoint_and_grid_where_set() {
+        let mut grid = Grid::EMPTY;
+        grid.0[13] = schedule::encode(DeciCelsius(210)).unwrap();
+        let mut zone = Zone { mode: ZoneMode::Manual, grid, ..Zone::DEFAULT };
+        zone.set = zone.set.with(MANUAL - 1);
+        zone.set_manual(DeciCelsius(195));
+        let mut buf = [0; 1024];
+        let mut w = Writer::new(&mut buf).unwrap();
+        zone.encode(&mut w).unwrap();
+        let stored = w.finish().to_vec();
+        assert_eq!(tags(&stored), [stored::ZONE_MODE, stored::MANUAL_SETPOINT, stored::GRID]);
+        assert_eq!(Zone::from_payload(&stored), zone);
+        assert!(tags(&payload(|w| Zone::DEFAULT.encode(w))).is_empty(), "an empty grid is not stored");
+        assert_eq!(Zone::DEFAULT.manual_setpoint, DeciCelsius(200), "the room unit's baseline default");
     }
 
     #[test]

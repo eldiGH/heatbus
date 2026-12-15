@@ -226,6 +226,8 @@ bits = [
   { name = "lost", bit = 3, doc = "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
   { name = "condensation", bit = 4, doc = "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
   { name = "boot", bit = 5, doc = "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
+  { name = "clamped", bit = 6, doc = "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
+  { name = "no_clock", bit = 7, doc = "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
 ]
 
 [[bitfield]]
@@ -249,6 +251,38 @@ bits = [
   { name = "override_permanent", bit = 3, doc = "`override_permanent`." },
   { name = "condensation_guard", bit = 4, doc = "`condensation_guard`." },
   { name = "condensation_margin", bit = 5, doc = "`condensation_margin`." },
+  { name = "zone_mode", bit = 6, doc = "`zone_mode`." },
+  { name = "manual_setpoint", bit = 7, doc = "`manual_setpoint`." },
+]
+
+[[enum]]
+name = "ZoneMode"
+doc = "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026)."
+provisional = true
+values = [
+  { name = "auto", value = 0, doc = "The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode." },
+  { name = "manual", value = 1, doc = "The manual setpoint; the grid is kept, but not followed." },
+]
+
+[[enum]]
+name = "SetpointSource"
+doc = "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register."
+provisional = true
+values = [
+  { name = "manual", value = 0, doc = "The zone's manual setpoint: in Manual, or in Auto with an empty grid." },
+  { name = "schedule", value = 1, doc = "The grid's current cell." },
+  { name = "hold", value = 2, doc = "A hold on the room unit, of a length or ∞." },
+  { name = "no_clock", value = 3, doc = "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
+]
+
+[[enum]]
+name = "SetpointCommand"
+doc = "A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`."
+provisional = true
+values = [
+  { name = "set", value = 1, doc = "Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change." },
+  { name = "hold", value = 2, doc = "Hold `command_value` for `command_length` seconds." },
+  { name = "end_hold", value = 3, doc = "End the hold running." },
 ]
 
 [[enum]]
@@ -1275,6 +1309,40 @@ provisional = true
 doc = "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
 
 [[block.register]]
+addr = 0x0107
+name = "zone_mode"
+type = "u16"
+access = "rw"
+enum = "ZoneMode"
+default = 0
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The selected zone's mode (§8.3): auto, the default, follows the grid; manual, the manual setpoint. Reads the value in effect; writing the \"not available\" value resets it (§12.8)."
+
+[[block.register]]
+addr = 0x0108
+name = "manual_setpoint"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8)."
+
+[[block.register]]
+addr = 0x0109
+name = "schedule_version"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot."
+
+[[block.register]]
 addr = 0x0400
 name = "zone_state_version"
 type = "u16"
@@ -1340,6 +1408,49 @@ provisional = true
 doc = "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot."
 
 [[block.register]]
+addr = 0x0508
+name = "command_zone"
+type = "u16"
+access = "w"
+range = [0, 47]
+since_minor = 1
+provisional = true
+doc = "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0."
+
+[[block.register]]
+addr = 0x0509
+name = "setpoint_command"
+type = "u16"
+access = "w"
+enum = "SetpointCommand"
+since_minor = 1
+provisional = true
+doc = "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0."
+
+[[block.register]]
+addr = 0x050A
+name = "command_value"
+type = "i16"
+access = "w"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of a `set` or `hold` command. Reads 0."
+
+[[block.register]]
+addr = 0x050B
+name = "command_length"
+type = "u16"
+access = "w"
+unit = "s"
+range = [1, 65535]
+since_minor = 1
+provisional = true
+doc = "How long a `hold` command holds. Reads 0."
+
+[[block.register]]
 addr = 0x0700
 name = "inventory_count"
 type = "u16"
@@ -1367,13 +1478,13 @@ doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x00
 first = 0x0100
 last = 0x03FF
 name = "schedule"
-doc = "Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5)."
+doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
 
 [[block.range]]
 first = 0x0400
 last = 0x04FF
 name = "zone_state"
-doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror."
+doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror."
 
 [[block.range]]
 first = 0x0500

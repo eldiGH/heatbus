@@ -342,6 +342,12 @@ On the bench (2026-12-15, release 0.6): the module answered with its oscillator-
 
 The coordinator regulates the zone of its port-1 room unit (`heatbus_node::regulate`) and logs the zone's state when it changes; there are no actuators yet. `modbus-cli zones` reads the zone state. Release 0.8: the bench room unit has no sensors, so its temperature reads n/a and zone 0 runs failsafe level 2, `open lost`, duty 30 %: open the first 9 minutes of every 30 from boot (zone 0's phase is 0). With a sensor, `closed` or `open`, the target and the room's temperature, and `holding` 5 minutes after the unit goes silent.
 
+## Schedules, 2026-12-15
+
+`modbus-cli schedule 0 week.txt` writes zone 0's week (a line per group of days: `mon-fri 06:30 21.0  22:00 18.0`), and without the file shows it. The zone's mode and manual setpoint are written after selecting the zone in a request of its own (`write zone=0`, then `write zone_mode=manual`), since a request's registers must be adjacent. The parent's setpoint commands go in one request: `write command_zone=0 setpoint_command=hold command_value=23 command_length=600`.
+
+Releases 0.9 and 0.10, Tuesday 13:39 local time: the week set the room unit's baseline to that cell's 21.0 °C, `zones` showing `from schedule`. A `set` of 19.5 °C in Auto became the unit's baseline; a hold of 23.0 °C showed `from hold` and ended with `end_hold`; a maximum of 20.0 °C flagged `clamped`. In Manual the unit took the 20.0 °C manual setpoint, and a `set` of 19.5 °C became the stored manual setpoint (`zone_set` 0x00C2). After a reboot the grid, the mode and the limit came back from flash, and the coordinator sent the clamped 20.0 °C at once. The first run found that new limits clamping an ended hold's leftover value (23.0 °C) moved the unit's `setpoint_version`, so the coordinator's baseline command was dropped as a change at the wall; the room unit's 0.10 fixes it.
+
 ## Firmware updates over the bus
 
 Both boards take a new image over Modbus while they keep working, through the RP2350's boot ROM (§12.7, `heatbus_node::update`, `heatbus_rp::update`). The board must have been booted from the partition table in [`../partition-table.json`](../partition-table.json): partitions A and B of 1788 KiB each, the NVM area outside them. A board flashed with `cargo run` (the image at the flash's start, over the table) runs as before but takes no image: `update_capacity` reads 0.
