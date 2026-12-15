@@ -10,7 +10,7 @@ The polling logic is `heatbus-node::poll`, the same code `heatbus-modbus-cli pol
 
 What the firmware does now:
 
-- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until it is told: `modbus-cli -d /dev/ttyUSB0 write port_1_mode=room_unit` on the upstream port (port 2);
+- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until it is told: `modbus-cli -d /dev/ttyUSB0 write port_1_mode=room_unit` on the upstream port (port 2), and regulates no zone on the unit until its port is mapped: `write port_1_zone=0` (from release 0.13; earlier releases took port 1's unit as zone 0);
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);

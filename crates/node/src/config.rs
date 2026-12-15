@@ -32,8 +32,8 @@ use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{PortMode, ZoneMode};
-use heatbus_registers::{Reg, coordinator as co};
+use heatbus_registers::enums::{ActuatorType, ChannelActuator, PortMode, ZoneMode};
+use heatbus_registers::{Reg, coordinator as co, na};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::name::Name;
@@ -41,19 +41,6 @@ use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
 use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, OWN, ROOM_UNIT, Set};
-
-/// The zone of the room unit on `port`, numbered from 1: port `p`'s is
-/// zone `p − 1`, a proposal until the coordinator's own region maps its
-/// ports to zones (`port_N_zone`, reserved at 0x0031–0x003F).
-pub const fn port_zone(port: usize) -> usize {
-    port.saturating_sub(1)
-}
-
-/// The port of zone `k`'s room unit, numbered from 1: [`port_zone`]'s
-/// inverse.
-pub const fn zone_port(k: usize) -> usize {
-    k + 1
-}
 
 /// How many zones a house can have, numbered from 0: the values of the
 /// coordinator's `zone` register (§5.7), each zone with an NVM region of
@@ -67,12 +54,14 @@ pub const ZONES: usize = match co::ZONE.range {
 /// path), each with its `port_N_mode`.
 pub const PORTS: usize = 15;
 
-/// A coordinator's configuration: its ports, the house, and every zone it
-/// can hold.
+/// A coordinator's configuration: its ports and channels, the house, and
+/// every zone it can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// What its ports do.
+    /// What its ports do, and their zones.
     pub ports: Ports,
+    /// Its actuator channels.
+    pub channels: [Channel; CHANNELS],
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -86,23 +75,52 @@ impl Config {
         clippy::large_stack_arrays,
         reason = "48 zones' grids, 16 KiB, which a coordinator holds in its static state; built once at boot"
     )]
-    pub const DEFAULT: Config = Config { ports: Ports::DEFAULT, house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
+    pub const DEFAULT: Config = Config {
+        ports: Ports::DEFAULT,
+        channels: [Channel::DEFAULT; CHANNELS],
+        house: House::DEFAULT,
+        zones: [Zone::DEFAULT; ZONES],
+    };
 }
 
-/// What a coordinator's ports do (§4.2).
+impl Config {
+    /// What the coordinator keeps on the room unit on `port`, numbered
+    /// from 1, from its configuration: its zone's policy and the house's
+    /// appearance; without a zone, the appearance alone ([`Zone::wanted`]).
+    pub fn wanted(&self, port: usize) -> Wanted {
+        match self.ports.zone(port).and_then(|k| self.zones.get(k)) {
+            Some(zone) => zone.wanted(&self.house),
+            None => Wanted { appearance: Some(self.house.appearance), ..Wanted::default() },
+        }
+    }
+
+    /// The condensation guard's margin for the room unit on `port`: its
+    /// zone's, where it has one and its guard runs ([`Zone::guard`]).
+    pub fn guard(&self, port: usize) -> Option<DeciCelsius> {
+        self.ports.zone(port).and_then(|k| self.zones.get(k)).and_then(Zone::guard)
+    }
+}
+
+/// What a coordinator's ports do (§4.2), and the zone of the room unit on
+/// each (§10.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Ports {
     /// Each port's mode, port 1 first.
     pub modes: [PortMode; PORTS],
-    /// Which of [`Ports::SETTINGS`] were set. Only those are stored; the
-    /// others are `unconfigured`.
+    /// Each port's zone, as [`Ports::ZONE_SETTINGS`] show them: a number
+    /// in the house, or "not available" for none.
+    zones: [u16; PORTS],
+    /// Which of [`Ports::SETTINGS`], then [`Ports::ZONE_SETTINGS`], were
+    /// set. Only those are stored; the others are `unconfigured`, or no
+    /// zone.
     pub set: Set,
 }
 
 impl Ports {
-    /// Every port listening only (§4.8), nothing set.
-    pub const DEFAULT: Ports = Ports { modes: [PortMode::Unconfigured; PORTS], set: Set::NONE };
+    /// Every port listening only (§4.8), none holding a zone, nothing set.
+    pub const DEFAULT: Ports =
+        Ports { modes: [PortMode::Unconfigured; PORTS], zones: [na::U16; PORTS], set: Set::NONE };
 
     /// The coordinator's registers that show the ports' modes, port 1 first.
     pub const SETTINGS: [&Reg; PORTS] = [
@@ -123,42 +141,194 @@ impl Ports {
         &co::PORT_15_MODE,
     ];
 
-    /// The settings' words, as [`Ports::SETTINGS`] show them.
+    /// The coordinator's registers that show the ports' zones, port 1
+    /// first; their bits in [`Ports::set`] follow the modes'.
+    pub const ZONE_SETTINGS: [&Reg; PORTS] = [
+        &co::PORT_1_ZONE,
+        &co::PORT_2_ZONE,
+        &co::PORT_3_ZONE,
+        &co::PORT_4_ZONE,
+        &co::PORT_5_ZONE,
+        &co::PORT_6_ZONE,
+        &co::PORT_7_ZONE,
+        &co::PORT_8_ZONE,
+        &co::PORT_9_ZONE,
+        &co::PORT_10_ZONE,
+        &co::PORT_11_ZONE,
+        &co::PORT_12_ZONE,
+        &co::PORT_13_ZONE,
+        &co::PORT_14_ZONE,
+        &co::PORT_15_ZONE,
+    ];
+
+    /// The modes' words, as [`Ports::SETTINGS`] show them.
     pub fn words(&self) -> [u16; PORTS] {
         self.modes.map(PortMode::raw)
     }
 
-    /// The ports of their modes' words, if each names a mode and at most
-    /// one is `uplink_slave` (§4.2: the network is a tree).
-    pub fn from_words(words: [u16; PORTS], set: Set) -> Option<Ports> {
+    /// The zones' words, as [`Ports::ZONE_SETTINGS`] show them.
+    pub const fn zone_words(&self) -> [u16; PORTS] {
+        self.zones
+    }
+
+    /// The ports of their modes' and zones' words, if each mode is one,
+    /// at most one is `uplink_slave` (§4.2: the network is a tree), and
+    /// each zone is a zone of the house or none, no zone on two ports.
+    pub fn from_words(words: [u16; PORTS], zones: [u16; PORTS], set: Set) -> Option<Ports> {
         let mut modes = [PortMode::Unconfigured; PORTS];
         for (mode, word) in modes.iter_mut().zip(words) {
             *mode = PortMode::from_raw(word)?;
         }
-        (modes.iter().filter(|&&m| m == PortMode::UplinkSlave).count() <= 1).then_some(Ports { modes, set })
+        let held = zones.iter().filter(|&&z| z != na::U16);
+        if held.clone().any(|&z| usize::from(z) >= ZONES) {
+            return None;
+        }
+        let twice = held.clone().enumerate().any(|(i, z)| held.clone().skip(i + 1).any(|other| other == z));
+        let uplinks = modes.iter().filter(|&&m| m == PortMode::UplinkSlave).count();
+        (uplinks <= 1 && !twice).then_some(Ports { modes, zones, set })
     }
 
     /// Port `port`'s mode, numbered from 1; `unconfigured` past the last.
     pub fn mode(&self, port: usize) -> PortMode {
         port.checked_sub(1).and_then(|i| self.modes.get(i)).copied().unwrap_or(PortMode::Unconfigured)
     }
-}
 
-impl Settings for Ports {
-    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.words(), self.set)
+    /// The zone of the room unit on port `port`, numbered from 1, if it
+    /// holds one.
+    pub fn zone(&self, port: usize) -> Option<usize> {
+        let word = *port.checked_sub(1).and_then(|i| self.zones.get(i))?;
+        (word != na::U16).then_some(usize::from(word))
     }
 
-    fn from_payload(payload: &[u8]) -> Ports {
-        let Some(entries) = read(payload).entries() else { return Ports::DEFAULT };
+    /// The port, numbered from 1, whose room unit is zone `k`'s, if any.
+    pub fn port_of(&self, k: usize) -> Option<usize> {
+        self.zones.iter().position(|&z| z != na::U16 && usize::from(z) == k).map(|i| i + 1)
+    }
+}
+
+/// The most actuator channels a coordinator has (§6.2), each chosen by
+/// `channel`.
+pub const CHANNELS: usize = match co::CHANNEL.range {
+    Some((0, last)) if last >= 0 => last.cast_unsigned() as usize + 1,
+    _ => panic!("channels are numbered from 0"),
+};
+
+/// One actuator channel (§6.2): which zone's loop it opens, its actuators'
+/// type, its loop's length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Channel {
+    /// The zone, by its number in the house, if any; none stays unfed.
+    pub zone: Option<usize>,
+    /// Its actuators' type, or the house's.
+    pub actuator: ChannelActuator,
+    /// Its loop's length in 0.1 m, while known (§10.6).
+    pub loop_length_dm: Option<u16>,
+    /// Which of [`Channel::SETTINGS`] were set.
+    pub set: Set,
+}
+
+impl Channel {
+    /// No zone, the house's type, length unknown; nothing set.
+    pub const DEFAULT: Channel =
+        Channel { zone: None, actuator: ChannelActuator::House, loop_length_dm: None, set: Set::NONE };
+
+    /// The coordinator's registers that show the selected channel.
+    pub const SETTINGS: [&Reg; 3] = [&co::CHANNEL_ZONE, &co::CHANNEL_ACTUATOR, &co::CHANNEL_LOOP_LENGTH];
+
+    /// The settings' words, as [`Channel::SETTINGS`] show them.
+    pub fn words(&self) -> [u16; 3] {
+        let zone = self.zone.and_then(|k| u16::try_from(k).ok()).unwrap_or(na::U16);
+        [zone, self.actuator.raw(), self.loop_length_dm.unwrap_or(na::U16)]
+    }
+
+    /// The channel of its settings' words, if each is one its register
+    /// takes; "not available" is no zone, or a length unknown.
+    pub fn from_words(words: [u16; 3], set: Set) -> Option<Channel> {
+        let [zone, actuator, length] = words;
+        let zone = (zone != na::U16).then_some(usize::from(zone));
+        if zone.is_some_and(|k| k >= ZONES) {
+            return None;
+        }
+        let actuator = ChannelActuator::from_raw(actuator)?;
+        let loop_length_dm = (length != na::U16).then_some(length);
+        Some(Channel { zone, actuator, loop_length_dm, set })
+    }
+
+    /// Which way its actuators work, given the house's type.
+    pub const fn actuator_type(&self, house: ActuatorType) -> ActuatorType {
+        match self.actuator {
+            ChannelActuator::House => house,
+            ChannelActuator::NormallyOpen => ActuatorType::NormallyOpen,
+            ChannelActuator::NormallyClosed => ActuatorType::NormallyClosed,
+        }
+    }
+}
+
+/// What the coordinator's own region holds (§12.8 region 0): its ports and
+/// its actuator channels, never replicated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Own {
+    /// What its ports do, and their zones.
+    pub ports: Ports,
+    /// Its actuator channels.
+    pub channels: [Channel; CHANNELS],
+}
+
+impl Own {
+    /// Nothing set.
+    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, channels: [Channel::DEFAULT; CHANNELS] };
+}
+
+/// The tag channel `ch`'s setting `i` is stored under.
+fn channel_tag(ch: usize, i: usize) -> u16 {
+    stored::CHANNEL + u16::try_from(4 * ch + i).unwrap_or(u16::MAX)
+}
+
+impl Settings for Own {
+    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        let ports = &self.ports;
+        let zone_set = Set::from_bits(ports.set.bits() >> PORTS);
+        stored::put_registers(w, OWN, &Ports::SETTINGS, &ports.words(), ports.set)?;
+        stored::put_registers(w, OWN, &Ports::ZONE_SETTINGS, &ports.zones, zone_set)?;
+        for (ch, channel) in self.channels.iter().enumerate() {
+            for (i, word) in channel.words().into_iter().enumerate().filter(|&(i, _)| channel.set.contains(i)) {
+                w.put(channel_tag(ch, i), &word.to_be_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn from_payload(payload: &[u8]) -> Own {
+        let Some(entries) = read(payload).entries() else { return Own::DEFAULT };
         let mut words = Ports::DEFAULT.words();
+        let mut zones = Ports::DEFAULT.zones;
         let set = stored::registers(entries, OWN, &Ports::SETTINGS, &mut words);
-        // Two uplinks stored can only come from a fault: listen on every port.
-        Ports::from_words(words, set).unwrap_or(Ports::DEFAULT)
+        let zone_set = stored::registers(entries, OWN, &Ports::ZONE_SETTINGS, &mut zones);
+        let set = set.union(Set::from_bits(zone_set.bits() << PORTS));
+        // Two uplinks or a zone twice stored can only come from a fault:
+        // listen on every port.
+        let ports = Ports::from_words(words, zones, set).unwrap_or(Ports::DEFAULT);
+        let mut channels = [Channel::DEFAULT; CHANNELS];
+        for (ch, channel) in channels.iter_mut().enumerate() {
+            let mut words = Channel::DEFAULT.words();
+            let mut set = Set::NONE;
+            for (i, reg) in Channel::SETTINGS.iter().enumerate() {
+                if let Some(word) = entries.get(channel_tag(ch, i)).and_then(|value| item(reg, value)) {
+                    (words[i], set) = (word, set.with(i));
+                }
+            }
+            *channel = Channel::from_words(words, set).unwrap_or(Channel::DEFAULT);
+        }
+        Own { ports, channels }
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
+        let channel = tag.checked_sub(stored::CHANNEL).map(usize::from).filter(|&n| n < 4 * CHANNELS);
         stored::takes(OWN, &Ports::SETTINGS, tag, value)
+            || (stored::takes(OWN, &Ports::ZONE_SETTINGS, tag, value) && item(&co::PORT_1_ZONE, value).is_some())
+            || channel.is_some_and(|n| Channel::SETTINGS.get(n % 4).is_some_and(|reg| item(reg, value).is_some()))
     }
 }
 
@@ -168,9 +338,10 @@ impl Settings for Ports {
 pub struct House {
     /// How every unit's glass looks.
     pub appearance: Appearance,
-    /// The time zone's registers, as [`House::TIME_ZONE`] show them; valid
-    /// as a whole ([`time_zone_of`]).
-    time_zone: [u16; TIME_ZONE],
+    /// The coordinator's own registers of the house, as [`House::OWN`]
+    /// show them: the time zone's, valid as a whole ([`time_zone_of`]),
+    /// then the actuators' type.
+    own: [u16; HOUSE_OWN],
     /// Which of [`House::SETTINGS`] were set. Only those are stored; the
     /// others are at their defaults.
     pub set: Set,
@@ -208,8 +379,11 @@ const MANUAL: usize = POLICY.len() + 3;
 
 /// How many registers the time zone takes (0x0045–0x004A).
 const TIME_ZONE: usize = 6;
-/// How many settings the house has: the appearance's, then the time zone's.
-const HOUSE_SETTINGS: usize = APPEARANCE.len() + TIME_ZONE;
+/// How many of the house's settings are the coordinator's own registers:
+/// the time zone's, then `actuator_type`.
+const HOUSE_OWN: usize = TIME_ZONE + 1;
+/// How many settings the house has: the appearance's, then its own.
+const HOUSE_SETTINGS: usize = APPEARANCE.len() + HOUSE_OWN;
 
 /// The time zone's registers of `zone`: `tz_offset`, `dst_save`,
 /// `dst_start`, `dst_start_time`, `dst_end`, `dst_end_time`. Without
@@ -255,10 +429,13 @@ pub fn time_zone_of(words: [u16; TIME_ZONE]) -> Option<TimeZone> {
 }
 
 impl House {
-    /// The spec's defaults, CET, nothing set.
+    /// The spec's defaults, CET, actuators normally open, nothing set.
     pub const DEFAULT: House = House {
         appearance: Persistent::DEFAULT.appearance,
-        time_zone: time_zone_words(&TimeZone::CET),
+        own: {
+            let zone = time_zone_words(&TimeZone::CET);
+            [zone[0], zone[1], zone[2], zone[3], zone[4], zone[5], ActuatorType::NormallyOpen.raw()]
+        },
         set: Set::NONE,
     };
 
@@ -276,11 +453,20 @@ impl House {
         &co::DST_START_TIME,
         &co::DST_END,
         &co::DST_END_TIME,
+        &co::ACTUATOR_TYPE,
     ];
 
-    /// The time zone's registers, stored as the coordinator's own.
-    pub const TIME_ZONE: [&Reg; TIME_ZONE] =
-        [&co::TZ_OFFSET, &co::DST_SAVE, &co::DST_START, &co::DST_START_TIME, &co::DST_END, &co::DST_END_TIME];
+    /// The house's settings stored as the coordinator's own registers: the
+    /// time zone's and `actuator_type`.
+    pub const OWN: [&Reg; HOUSE_OWN] = [
+        &co::TZ_OFFSET,
+        &co::DST_SAVE,
+        &co::DST_START,
+        &co::DST_START_TIME,
+        &co::DST_END,
+        &co::DST_END_TIME,
+        &co::ACTUATOR_TYPE,
+    ];
 
     /// The settings' words, as [`House::SETTINGS`] show them.
     pub const fn words(&self) -> [u16; HOUSE_SETTINGS] {
@@ -288,59 +474,66 @@ impl House {
         let appearance = self.appearance.words();
         let mut i = 0;
         while i < HOUSE_SETTINGS {
-            words[i] = if i < APPEARANCE.len() { appearance[i] } else { self.time_zone[i - APPEARANCE.len()] };
+            words[i] = if i < APPEARANCE.len() { appearance[i] } else { self.own[i - APPEARANCE.len()] };
             i += 1;
         }
         words
     }
 
     /// The house of its settings' words, if its time zone is valid as a
-    /// whole; an appearance word that names no value is at its default.
+    /// whole and its actuators' type one; an appearance word that names no
+    /// value is at its default.
     pub fn from_words(words: [u16; HOUSE_SETTINGS], set: Set) -> Option<House> {
-        let (appearance, zone) = words.split_at(APPEARANCE.len());
+        let (appearance, own) = words.split_at(APPEARANCE.len());
         let appearance = Appearance::from_words(appearance.try_into().ok()?);
-        let time_zone: [u16; TIME_ZONE] = zone.try_into().ok()?;
-        time_zone_of(time_zone)?;
-        Some(House { appearance, time_zone, set })
+        let own: [u16; HOUSE_OWN] = own.try_into().ok()?;
+        time_zone_of(own[..TIME_ZONE].try_into().ok()?)?;
+        ActuatorType::from_raw(own[TIME_ZONE])?;
+        Some(House { appearance, own, set })
     }
 
     /// The house's time zone.
     pub fn time_zone(&self) -> TimeZone {
-        time_zone_of(self.time_zone).unwrap_or(TimeZone::CET)
+        self.own[..TIME_ZONE].try_into().ok().and_then(time_zone_of).unwrap_or(TimeZone::CET)
+    }
+
+    /// Which way the house's actuators work.
+    pub fn actuator_type(&self) -> ActuatorType {
+        ActuatorType::from_raw(self.own[TIME_ZONE]).unwrap_or(ActuatorType::NormallyOpen)
     }
 }
 
 impl Settings for House {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
         let words = self.words();
-        let (appearance, zone) = words.split_at(APPEARANCE.len());
-        let zone_set = Set::from_bits(self.set.bits() >> APPEARANCE.len());
+        let (appearance, own) = words.split_at(APPEARANCE.len());
+        let own_set = Set::from_bits(self.set.bits() >> APPEARANCE.len());
         stored::put_registers(w, ROOM_UNIT, &APPEARANCE, appearance, self.set)?;
-        stored::put_registers(w, OWN, &House::TIME_ZONE, zone, zone_set)
+        stored::put_registers(w, OWN, &House::OWN, own, own_set)
     }
 
     fn from_payload(payload: &[u8]) -> House {
         let Some(entries) = read(payload).entries() else { return House::DEFAULT };
         let mut words = House::DEFAULT.words();
-        let (appearance, zone) = words.split_at_mut(APPEARANCE.len());
+        let (appearance, own) = words.split_at_mut(APPEARANCE.len());
         let set = stored::registers(entries, ROOM_UNIT, &APPEARANCE, appearance);
-        let zone_set = stored::registers(entries, OWN, &House::TIME_ZONE, zone);
-        let set = set.union(Set::from_bits(zone_set.bits() << APPEARANCE.len()));
+        let own_set = stored::registers(entries, OWN, &House::OWN, own);
+        let set = set.union(Set::from_bits(own_set.bits() << APPEARANCE.len()));
         // A time zone that is not valid as a whole can only come from a
         // fault: CET, unset.
         House::from_words(words, set).unwrap_or_else(|| {
             let mut words = words;
-            words[APPEARANCE.len()..].copy_from_slice(&House::DEFAULT.time_zone);
-            let set = set.without(Set::first(HOUSE_SETTINGS).without(Set::first(APPEARANCE.len())));
+            let zone = APPEARANCE.len()..APPEARANCE.len() + TIME_ZONE;
+            words[zone.clone()].copy_from_slice(&House::DEFAULT.own[..TIME_ZONE]);
+            let set = set.without(Set::first(zone.end).without(Set::first(zone.start)));
             House::from_words(words, set).unwrap_or(House::DEFAULT)
         })
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
         // "Not available" resets a setting, so it is never stored.
-        let reset = House::TIME_ZONE.iter().any(|r| r.na.is_some_and(|na| na.to_be_bytes()[2..] == *value));
-        stored::takes(ROOM_UNIT, &APPEARANCE, tag, value)
-            || (stored::takes(OWN, &House::TIME_ZONE, tag, value) && !reset)
+        let reset = House::OWN.iter().any(|r| r.na.is_some_and(|na| na.to_be_bytes()[2..] == *value));
+        stored::takes(ROOM_UNIT, &APPEARANCE, tag, value) || (stored::takes(OWN, &House::OWN, tag, value) && !reset)
     }
 }
 
@@ -530,14 +723,15 @@ mod tests {
     /// English and blue, in Sydney's time zone: AEST-10AEDT,M10.1.0,M4.1.0/3.
     fn sydney() -> House {
         let mut words = english().words();
-        words[5..].copy_from_slice(&[600, 60, 1010, 120, 410, 180]);
+        words[5..11].copy_from_slice(&[600, 60, 1010, 120, 410, 180]);
         let set = english().set.union(bits(&House::SETTINGS, &[&co::TZ_OFFSET, &co::DST_START, &co::DST_END]));
         House::from_words(words, set).unwrap()
     }
 
     #[test]
     fn the_time_zone_reads_as_its_registers_and_only_a_valid_one_is_taken() {
-        assert_eq!(House::DEFAULT.words()[5..], [60, 60, 350, 120, 1050, 180], "CET");
+        assert_eq!(House::DEFAULT.words()[5..], [60, 60, 350, 120, 1050, 180, 0], "CET, normally open");
+        assert_eq!(House::DEFAULT.actuator_type(), ActuatorType::NormallyOpen);
         assert_eq!(House::DEFAULT.time_zone(), TimeZone::CET);
         let zone = sydney().time_zone();
         assert_eq!((zone.std_offset_min, zone.dst.map(|d| (d.start.month, d.end.month))), (600, Some((10, 4))));
@@ -565,16 +759,66 @@ mod tests {
         let mut words = Ports::DEFAULT.words();
         words[0] = PortMode::RoomUnit.raw();
         words[1] = PortMode::UplinkSlave.raw();
-        let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
-        let back = Ports::from_payload(&payload(|w| ports.encode(w)));
+        let mut zones = Ports::DEFAULT.zone_words();
+        zones[0] = 7;
+        let set = Set::NONE.with(0).with(1).with(PORTS);
+        let ports = Ports::from_words(words, zones, set).unwrap();
+        let own = Own { ports, ..Own::DEFAULT };
+        let back = Own::from_payload(&payload(|w| own.encode(w))).ports;
         assert_eq!(back, ports);
-        assert_eq!(back.mode(1), PortMode::RoomUnit);
+        assert_eq!(
+            (back.mode(1), back.zone(1), back.zone(2), back.port_of(7)),
+            (PortMode::RoomUnit, Some(7), None, Some(1))
+        );
         assert_eq!(back.mode(16), PortMode::Unconfigured, "past the last port");
-        assert!(Ports::takes(co::PORT_1_MODE.addr, &[0, 1]));
+        assert!(Own::takes(co::PORT_1_MODE.addr, &[0, 1]));
+        assert!(Own::takes(co::PORT_1_ZONE.addr, &[0, 47]) && !Own::takes(co::PORT_1_ZONE.addr, &[0, 48]));
+        zones[1] = 7;
+        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "one zone on two ports");
+        zones[1] = 48;
+        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "no such zone");
+        zones[1] = na::U16;
         words[2] = PortMode::UplinkSlave.raw();
-        assert_eq!(Ports::from_words(words, Set::NONE), None, "a tree has one uplink");
+        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "a tree has one uplink");
         words[2] = 9;
-        assert_eq!(Ports::from_words(words, Set::NONE), None, "no such mode");
+        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "no such mode");
+    }
+
+    #[test]
+    fn everything_set_in_the_coordinators_own_region_fits_its_1_kib_slot() {
+        use heatbus_store::journal::Journal;
+        let mut own = Own::DEFAULT;
+        own.ports = Ports::from_words(
+            Ports::DEFAULT.words(),
+            core::array::from_fn(|i| u16::try_from(i).unwrap()),
+            Set::first(2 * PORTS),
+        )
+        .unwrap();
+        own.channels =
+            [Channel { zone: Some(47), loop_length_dm: Some(5000), set: Set::first(3), ..Channel::DEFAULT }; CHANNELS];
+        let mut buf = [0; 4096];
+        let mut w = Writer::new(&mut buf).unwrap();
+        own.encode(&mut w).unwrap();
+        let len = w.finish().len();
+        assert!(len <= Journal::<4096, 1024>::MAX_PAYLOAD, "{len} bytes");
+    }
+
+    #[test]
+    fn channels_are_stored_by_number_and_take_the_houses_type_unless_set() {
+        let mut own = Own::DEFAULT;
+        own.channels[3] = Channel::from_words([2, ChannelActuator::NormallyClosed.raw(), 425], Set::first(3)).unwrap();
+        own.channels[31] = Channel { zone: Some(5), set: Set::NONE.with(0), ..Channel::DEFAULT };
+        let stored = payload(|w| own.encode(w));
+        let tag = |ch: u16, i: u16| stored::CHANNEL + 4 * ch + i;
+        assert_eq!(tags(&stored), [tag(3, 0), tag(3, 1), tag(3, 2), tag(31, 0)]);
+        assert_eq!(Own::from_payload(&stored), own);
+        let house = ActuatorType::NormallyOpen;
+        assert_eq!(own.channels[3].actuator_type(house), ActuatorType::NormallyClosed);
+        assert_eq!(own.channels[31].actuator_type(house), ActuatorType::NormallyOpen, "the house's");
+        assert!(Own::takes(tag(0, 2), &425u16.to_be_bytes()) && !Own::takes(tag(0, 2), &5001u16.to_be_bytes()));
+        assert!(!Own::takes(tag(0, 0), &na::U16.to_be_bytes()), "a reset is never stored");
+        assert!(!Own::takes(tag(0, 3), &[0, 0]) && !Own::takes(tag(32, 0), &[0, 0]), "no such setting or channel");
+        assert_eq!(Channel::from_words([48, 0, 0], Set::NONE), None, "no such zone");
     }
 
     #[test]
@@ -615,9 +859,9 @@ mod tests {
     #[test]
     fn a_save_takes_its_own_tags_at_values_it_reads_and_no_others() {
         let appearance = [0x1043, 0x1044, 0x1045, 0x1046, 0x1047];
-        // The time zone's registers whose 0 is in range: the offset, the
-        // saving and the two times.
-        let time_zone = [0x0045, 0x0046, 0x0048, 0x004A];
+        // The house's own registers whose 0 is in range: the offset, the
+        // saving, the two times and the actuators' type.
+        let time_zone = [0x0045, 0x0046, 0x0048, 0x004A, 0x004B];
         let policy = [0x1007, 0x1008, 0x100C, 0x1040];
         // Each register at its default, anything else at 0.
         let valid = |tag| {

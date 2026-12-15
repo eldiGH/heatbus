@@ -16,9 +16,9 @@
 //! [`SAVE_AFTER`] after the last one, between the room-unit port's
 //! transactions and once the upstream line has been quiet for [`QUIET`],
 //! so that the stall of an erase falls where neither line expects a byte.
-//! The room unit on port 1 is zone 0, until the coordinator's own region
-//! maps its ports (§12.8). No clock yet (§8.1: the DS3231 and SNTP come
-//! later), so the unit shows none. No control loop, outputs or uplink yet.
+//! The room unit on port 1 is the zone `port_1_zone` names; with none, the
+//! unit is polled and shown the house's appearance, and no zone regulates
+//! on it. No outputs yet.
 //!
 //! The parent can update the firmware through the upstream port (§12.7,
 //! `heatbus_node::update`, `heatbus_rp::update`): the image goes into the
@@ -76,12 +76,13 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_control::time::civil_from_days;
 use heatbus_node::clock::{RESYNC_MS, Synced};
-use heatbus_node::config::{Config, House, Ports, ZONES, Zone};
+use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
+use heatbus_node::stored::Set;
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
@@ -146,6 +147,8 @@ static BOARD: Board = Board {
     fw_version: FW_VERSION,
     commands: COMMANDS,
     ports: &[&[PortMode::RoomUnit, PortMode::UplinkMaster], &[PortMode::UplinkSlave]],
+    // One 74HC595 (B3), not fitted yet: its channels can be configured.
+    channels: 8,
 };
 /// The master line's port number.
 const MASTER_PORT: usize = 1;
@@ -166,8 +169,8 @@ const READ_BACK: Duration = Duration::from_secs(2);
 
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// The coordinator's own configuration, its ports' modes (§4.2), later its
-/// actuator channels: region 0 of the NVM area, in 1 KiB slots. Each region
+/// The coordinator's own configuration, its ports' modes and zones (§4.2)
+/// and its actuator channels: region 0 of the NVM area, in 1 KiB slots. Each region
 /// keeps its place and slot size for good (§12.8).
 const OWN: Region<1024> = Region::new(0);
 /// The house's configuration, which the root replicates down (§8.4):
@@ -180,9 +183,6 @@ const FIRST_ZONE: usize = 16;
 /// A zone's slot: room for its weekly grid (§8.2) beside its settings.
 const ZONE_SLOT: usize = 2048;
 const _: () = assert!(FIRST_ZONE + ZONES <= REGIONS, "every zone has a region");
-/// The zone of the room unit on port 1, until the coordinator's own region
-/// maps its ports to zones (§12.8).
-const PORT_ZONE: usize = heatbus_node::config::port_zone(MASTER_PORT);
 /// The configuration is saved this long after the parent last changed it,
 /// so that a run of writes costs one record a region.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
@@ -291,7 +291,7 @@ async fn main_task(spawner: Spawner) {
     let (stores, config) = load(&mut nvm);
     let mut port = poll::Port::of(config.ports.mode(MASTER_PORT), UNIT);
     if let Some(unit) = port.room_unit_mut() {
-        unit.want(config.zones[PORT_ZONE].wanted(&config.house)).expect("a zone's policy is checked when it is read");
+        unit.want(config.wanted(MASTER_PORT)).expect("a zone's policy is checked when it is read");
     }
     let mut update = Receiver::new();
     update.set_trial(boot.trial);
@@ -330,8 +330,10 @@ async fn main_task(spawner: Spawner) {
             // The outputs are only the zone state until the actuators'
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
-            if zone_state_version.replace(regulator.version()) != Some(regulator.version()) {
-                info!("zone {=usize}: {}", PORT_ZONE, regulator.zone(PORT_ZONE));
+            if zone_state_version.replace(regulator.version()) != Some(regulator.version())
+                && let Some(k) = s.coordinator.config().ports.zone(MASTER_PORT)
+            {
+                info!("zone {=usize}: {}", k, regulator.zone(k));
             }
             // The same conditions as `port_link` and `port_incompatible`.
             heatbus_rp::led::set(Fault::Link, s.ports.iter().any(poll::Port::is_unreachable));
@@ -355,12 +357,16 @@ async fn main_task(spawner: Spawner) {
 
 /// The configuration the NVM holds, and the stores to save it in.
 fn load(nvm: &mut Nvm) -> (Stores, Config) {
-    let (own_store, ports) = open::<_, Ports>(nvm, OWN);
-    if let Some((ports, seq)) = &ports {
-        info!("ports: record {=u32}: {}", seq, ports);
+    let (own_store, own) = open::<_, Own>(nvm, OWN);
+    if let Some((own, seq)) = &own {
+        info!("ports: record {=u32}: {}", seq, own.ports);
+        for (ch, channel) in own.channels.iter().enumerate().filter(|(_, c)| c.set != Set::NONE) {
+            info!("channel {=usize}: {}", ch, channel);
+        }
     } else {
-        info!("ports: none stored; every port listening");
+        info!("ports: none stored; every port listening, no zones, no channels");
     }
+    let own = own.map_or(Own::DEFAULT, |(own, _)| own);
     let (house_store, house) = open::<_, House>(nvm, HOUSE);
     if let Some((house, seq)) = &house {
         info!("house: record {=u32}: {}", seq, house);
@@ -368,7 +374,8 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
         info!("house: none stored; the defaults: {}", House::DEFAULT);
     }
     let mut config = Config {
-        ports: ports.map_or(Ports::DEFAULT, |(ports, _)| ports),
+        ports: own.ports,
+        channels: own.channels,
         house: house.map_or(House::DEFAULT, |(house, _)| house),
         ..Config::DEFAULT
     };
@@ -403,7 +410,7 @@ fn open<const SLOT: usize, T: Settings>(nvm: &mut Nvm, region: Region<SLOT>) -> 
 /// What a region holds, for the log.
 #[derive(Clone, Copy, defmt::Format)]
 enum Record {
-    Ports,
+    Own,
     House,
     Zone(usize),
 }
@@ -411,8 +418,9 @@ enum Record {
 /// Save what `changes` names of `config`; whether every save succeeded.
 fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -> bool {
     let mut ok = true;
-    if changes.ports() {
-        ok &= report(Record::Ports, nvm.save(&mut stores.own, &config.ports));
+    if changes.own() {
+        let own = Own { ports: config.ports, channels: config.channels };
+        ok &= report(Record::Own, nvm.save(&mut stores.own, &own));
     }
     if changes.house() {
         ok &= report(Record::House, nvm.save(&mut stores.house, &config.house));
@@ -532,15 +540,16 @@ impl Shared {
         for k in (0..ZONES).filter(|&k| changes.zone(k)) {
             info!("zone {=usize}: {}", k, config.zones[k]);
         }
-        if changes.ports() {
+        if changes.own() {
             info!("ports: {}", config.ports);
             if self.ports[0].follow(config.ports.mode(MASTER_PORT), UNIT) {
                 info!("port {=usize}: now {}", MASTER_PORT, config.ports.mode(MASTER_PORT));
                 PORT_WAKE.signal(());
             }
         }
-        if changes.ports() || changes.house() || changes.zone(PORT_ZONE) {
-            let wanted = config.zones[PORT_ZONE].wanted(&config.house);
+        let zone = config.ports.zone(MASTER_PORT);
+        if changes.own() || changes.house() || zone.is_some_and(|k| changes.zone(k)) {
+            let wanted = config.wanted(MASTER_PORT);
             if let Some(unit) = self.ports[0].room_unit_mut() {
                 unit.want(wanted).expect("a zone's policy is checked when it is written");
             }
@@ -653,7 +662,7 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
         let outcome = port.transact(&req[..n]).await;
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            let margin = s.coordinator.config().zones[PORT_ZONE].guard();
+            let margin = s.coordinator.config().guard(MASTER_PORT);
             let at = Instant::now().as_millis();
             // The mode may have changed while the transaction ran: a reply
             // goes only to the poller that asked.

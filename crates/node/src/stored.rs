@@ -44,6 +44,10 @@ pub const GRID: u16 = ITEMS + 4;
 /// A zone's name ([`crate::name::Name`]), its bytes padding included;
 /// stored only where it has one. A coordinator's zone region.
 pub const NAME: u16 = ITEMS + 5;
+/// Actuator channel `ch`'s setting `i` is stored under `CHANNEL + 4·ch + i`
+/// ([`crate::config::Channel::SETTINGS`]' order), 32 channels at most. The
+/// coordinator's own region.
+pub const CHANNEL: u16 = ITEMS + 0x100;
 
 /// The tag of `reg` in `space`.
 pub const fn tag(space: u16, reg: &Reg) -> u16 {

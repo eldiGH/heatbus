@@ -55,7 +55,7 @@
 //!   [`Coordinator::take_refresh`]: the ports whose poller is to
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
-use heatbus_control::schedule::{self, Grid};
+use heatbus_control::schedule::{self, Ahead};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
@@ -67,15 +67,17 @@ use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::clock::Clock;
-use crate::config::{Config, House, Ports, ZONES, Zone, port_zone, zone_port};
+use crate::config::{Config, ZONES};
 use crate::errors::{Condition, Errors};
-use crate::name::{NAME_REGISTERS, Name};
+use crate::name::NAME_REGISTERS;
 use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{Reading, Regulator};
 use crate::request;
-use crate::stored::Set;
 use crate::uplink::Uplink;
+use settings::Staged;
+
+mod settings;
 
 /// The hot block's registers (§5.4), each a copy of another.
 const HOT: [&Reg; 5] = [
@@ -97,6 +99,9 @@ pub struct Board {
     /// Its ports, port 1 first, each with the modes it can take
     /// (`port_count` is their number). A mode a port cannot take gets 03.
     pub ports: &'static [&'static [PortMode]],
+    /// How many actuator channels it has (`channel_count`, at most
+    /// [`CHANNELS`]).
+    pub channels: usize,
 }
 
 /// The coordinator's own registers.
@@ -122,6 +127,8 @@ pub struct Coordinator {
     config: Config,
     config_version: u16,
     zone: usize,
+    /// The actuator channel the channel page shows.
+    channel: usize,
     changes: Changes,
     /// Each port's place in the inventory as the parent last saw it.
     listed: [Listing; MAX_PORTS],
@@ -180,7 +187,7 @@ impl Listing {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[must_use]
 pub struct Changes {
-    ports: bool,
+    own: bool,
     house: bool,
     zones: u64,
 }
@@ -189,16 +196,17 @@ const _: () = assert!(ZONES <= u64::BITS as usize, "a zone's change is one bit")
 
 impl Changes {
     /// Nothing changed.
-    pub const NONE: Changes = Changes { ports: false, house: false, zones: 0 };
+    pub const NONE: Changes = Changes { own: false, house: false, zones: 0 };
 
     /// Whether nothing changed.
     pub const fn is_empty(&self) -> bool {
-        !self.ports && !self.house && self.zones == 0
+        !self.own && !self.house && self.zones == 0
     }
 
-    /// Whether the ports' modes changed.
-    pub const fn ports(&self) -> bool {
-        self.ports
+    /// Whether the coordinator's own settings changed: its ports' modes and
+    /// zones, its channels (§12.8 region 0).
+    pub const fn own(&self) -> bool {
+        self.own
     }
 
     /// Whether the house's settings changed.
@@ -213,7 +221,7 @@ impl Changes {
 
     /// Everything either changed.
     pub const fn union(self, other: Changes) -> Changes {
-        Changes { ports: self.ports || other.ports, house: self.house || other.house, zones: self.zones | other.zones }
+        Changes { own: self.own || other.own, house: self.house || other.house, zones: self.zones | other.zones }
     }
 }
 
@@ -235,6 +243,7 @@ impl Coordinator {
             config,
             config_version: 0,
             zone: 0,
+            channel: 0,
             changes: Changes::NONE,
             listed: [Listing::Absent; MAX_PORTS],
             inventory_version: 0,
@@ -287,7 +296,13 @@ impl Coordinator {
         let mut readings = [None; ZONES];
         let mut zones = 0;
         for (i, port) in ports.iter_mut().enumerate() {
-            let k = port_zone(i + 1);
+            let Some(k) = self.config.ports.zone(i + 1) else {
+                // A unit no zone regulates on knows no schedule.
+                if let Some(unit) = port.room_unit_mut() {
+                    unit.want_ahead(Some(Ahead::NONE));
+                }
+                continue;
+            };
             let (Some(unit), Some(zone), Some(keeper)) =
                 (port.room_unit_mut(), self.config.zones.get_mut(k), self.keepers.get_mut(k))
             else {
@@ -518,16 +533,11 @@ impl Bank<'_> {
             return Err(Exception::IllegalDataAddress);
         }
         let c = &self.coordinator;
-        if let Some(i) = setting(&House::SETTINGS, addr) {
-            return Ok(c.config.house.words()[i]);
+        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr) {
+            return Ok(word);
         }
-        if let Some(i) = setting(&Ports::SETTINGS, addr) {
-            return Ok(c.config.ports.words()[i]);
-        }
+        let channel = c.config.channels.get(c.channel).ok_or(Exception::ServerDeviceFailure)?;
         let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
-        if let Some(i) = setting(&Zone::SETTINGS, addr) {
-            return Ok(zone.words()[i]);
-        }
         if let Some(original) = HOT.iter().find(|r| r.addr == addr).and_then(|r| r.alias_of) {
             return self.word(original.addr);
         }
@@ -553,6 +563,9 @@ impl Bank<'_> {
             a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
             a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
             a if a == co::ZONE_SET.addr => request::low(zone.set.bits()),
+            a if a == co::CHANNEL.addr => u16::try_from(c.channel).unwrap_or(na::U16),
+            a if a == co::CHANNEL_COUNT.addr => u16::try_from(c.board.channels).unwrap_or(u16::MAX),
+            a if a == co::CHANNEL_SET.addr => request::low(channel.set.bits()),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_versions.get(c.zone).copied().unwrap_or(0),
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
@@ -578,23 +591,6 @@ impl Bank<'_> {
             // `cmd` and the gaps.
             _ => 0,
         })
-    }
-}
-
-/// Which of `settings`, a run of adjacent registers, is at `addr`.
-fn setting(settings: &[&Reg], addr: u16) -> Option<usize> {
-    let i = usize::from(addr.checked_sub(settings.first()?.addr)?);
-    (i < settings.len()).then_some(i)
-}
-
-/// Write setting `i` of `staged`, the words and what is set: `word`, or
-/// where it is `reg`'s "not available" value, a reset to `default`.
-fn stage<const N: usize>(staged: &mut ([u16; N], Set), i: usize, reg: &Reg, word: u16, default: [u16; N]) {
-    let (words, set) = staged;
-    if reg.na == Some(word.into()) {
-        (words[i], *set) = (default[i], set.without(Set::NONE.with(i)));
-    } else {
-        (words[i], *set) = (word, set.with(i));
     }
 }
 
@@ -626,41 +622,14 @@ impl RegisterBank for Bank<'_> {
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
-        let mut house = (c.config.house.words(), c.config.house.set);
-        let mut ports = (c.config.ports.words(), c.config.ports.set);
-        let mut k = c.zone;
-        // The selected zone's settings, staged once the request first
-        // writes one: after `zone`, which lies below them.
-        let mut zone = None;
+        let mut staged = Staged::of(&c.config, c.zone, c.channel);
         for register in request::written(&co::BLOCK, start, values) {
             let (reg, bits) = register?;
             let word = request::low(bits);
-            if let Some(i) = setting(&House::SETTINGS, reg.addr) {
-                stage(&mut house, i, reg, word, House::DEFAULT.words());
-                continue;
-            }
-            if let Some(i) = setting(&Ports::SETTINGS, reg.addr) {
-                let takes = c.board.ports.get(i).is_some_and(|modes| modes.iter().any(|m| m.raw() == word));
-                if !takes && word != PortMode::Unconfigured.raw() {
-                    return Err(Exception::IllegalDataValue);
-                }
-                (ports.0[i], ports.1) = (word, ports.1.with(i));
-                continue;
-            }
-            if let Some(i) = setting(&Zone::SETTINGS, reg.addr) {
-                let selected = c.config.zones.get(k).ok_or(Exception::ServerDeviceFailure)?;
-                stage(
-                    zone.get_or_insert_with(|| (selected.words(), selected.set)),
-                    i,
-                    reg,
-                    word,
-                    Zone::DEFAULT.words(),
-                );
+            if staged.take(&c.config, c.board, reg, word)? {
                 continue;
             }
             match reg.addr {
-                // Inside `zone`'s range, which is ZONES long.
-                a if a == co::ZONE.addr => k = usize::from(word),
                 a if a == co::WINDOW_BASE.addr => window_base = Some(word),
                 // Inside its range, which is ZONES long.
                 a if (co::COMMAND_ZONE.addr..=co::COMMAND_LENGTH.addr).contains(&a) => {
@@ -687,29 +656,16 @@ impl RegisterBank for Bank<'_> {
                 _ => return Err(Exception::ServerDeviceFailure),
             }
         }
-        let house = House::from_words(house.0, house.1).ok_or(Exception::IllegalDataValue)?;
-        let ports = Ports::from_words(ports.0, ports.1).ok_or(Exception::IllegalDataValue)?;
-        let (grid, name) = c.config.zones.get(k).map_or((Grid::EMPTY, Name::EMPTY), |z| (z.grid, z.name));
-        let zone = zone
-            .map(|(words, set)| Zone::from_words(words, set, grid, name).ok_or(Exception::IllegalDataValue))
-            .transpose()?;
+        let checked = staged.check(&c.config)?;
         let zone_command = self.zone_command(zone_command)?;
 
         let c = &mut *self.coordinator;
-        let mut changes = Changes { ports: ports != c.config.ports, house: house != c.config.house, zones: 0 };
-        c.config.house = house;
-        c.config.ports = ports;
-        if let Some(zone) = zone
-            && let Some(held) = c.config.zones.get_mut(k)
-            && *held != zone
-        {
-            *held = zone;
-            changes.zones |= 1 << k;
-        }
+        let (changes, k, ch) = checked.keep(&mut c.config);
         if !changes.is_empty() {
             c.config_version = c.config_version.wrapping_add(1);
             c.changes = c.changes.union(changes);
         }
+        c.channel = ch;
         c.zone = k;
         c.selector = selector.unwrap_or(c.selector);
         c.window_base = window_base.unwrap_or(c.window_base);
@@ -776,7 +732,8 @@ impl Bank<'_> {
         };
         let value = value.map(|v| DeciCelsius(v.cast_signed()));
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
-        self.ports.get(zone_port(zone) - 1).and_then(Port::room_unit).ok_or(Exception::GatewayPathUnavailable)?;
+        let port = self.coordinator.config.ports.port_of(zone).ok_or(Exception::GatewayPathUnavailable)?;
+        self.ports.get(port - 1).and_then(Port::room_unit).ok_or(Exception::GatewayPathUnavailable)?;
         Ok(Some((zone, command)))
     }
 
@@ -843,10 +800,13 @@ impl Bank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{PORTS, Ports};
+    use crate::name::Name;
     use crate::poll::child::ChildPoller;
     use crate::poll::tests::{Bench, bench};
     use crate::regulate;
     use crate::room_unit::RoomUnit;
+    use crate::stored::Set;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
@@ -866,7 +826,17 @@ mod tests {
             &[PortMode::RoomUnit, PortMode::UplinkMaster],
             &[PortMode::UplinkSlave],
         ],
+        channels: 8,
     };
+
+    /// Nothing set but the zones of ports 1 and 2's room units: zones 0
+    /// and 1, as a parent would map them.
+    fn mapped() -> Config {
+        let mut zones = Ports::DEFAULT.zone_words();
+        (zones[0], zones[1]) = (0, 1);
+        let ports = Ports::from_words(Ports::DEFAULT.words(), zones, Set::NONE).unwrap();
+        Config { ports, ..Config::DEFAULT }
+    }
 
     /// The room unit's poller on `port`.
     fn unit(port: &mut Port) -> &mut RoomUnitPoller {
@@ -930,7 +900,7 @@ mod tests {
 
     #[test]
     fn the_header_identifies_a_coordinator() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         c.advance(70_000_000, &mut []);
         let mut bank = c.bank(&[], 0);
         assert_eq!(
@@ -950,7 +920,7 @@ mod tests {
     fn the_zone_of_the_room_unit_on_port_1_is_regulated_and_its_state_served() {
         use heatbus_registers::bits::zone_flags;
         let mut b = bench();
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
         c.advance(0, &mut ports);
         let mut bank = c.bank(&ports, 0);
@@ -978,7 +948,7 @@ mod tests {
     fn the_window_starts_at_window_base_and_what_is_not_held_is_unavailable() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let ports = vec![Port::RoomUnit(b.poller)];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
@@ -1016,7 +986,7 @@ mod tests {
     fn the_window_shows_the_room_unit_on_a_port_as_mirrored() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let ports = vec![Port::RoomUnit(b.poller)];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
@@ -1033,7 +1003,7 @@ mod tests {
 
     #[test]
     fn the_inventory_lists_the_devices_held_in_path_order_with_their_state_and_age() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut ports: Vec<Port> = (0..3).map(|_| Port::RoomUnit(RoomUnitPoller::new(1))).collect();
         let mut bank = c.bank(&ports, 0);
         assert_eq!(read(&mut bank, co::INVENTORY_COUNT.addr, 2).unwrap(), [0, 0], "nothing held, version 0");
@@ -1068,7 +1038,7 @@ mod tests {
     fn a_stale_port_raises_port_link_and_counts_one_error_event() {
         use heatbus_registers::bits::error_flags;
         use heatbus_registers::enums::ErrorCode;
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut one = bench();
         one.run_until(1_500);
         with_port(&mut one, |ports| c.advance(1_000, ports));
@@ -1116,7 +1086,7 @@ mod tests {
         let mut b = bench();
         b.run_until(1_500);
         let unit = *b.poller.mirror().unwrap();
-        let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k2 = Coordinator::new(&BOARD, mapped());
         let k2_ports = vec![Port::RoomUnit(b.poller)];
         // Someone left K2's window elsewhere: K1, its master, sets it back.
         write(&mut k2.bank(&k2_ports, 0), co::WINDOW_BASE.addr, &[ru::RANGE_HOT.first]).unwrap();
@@ -1124,7 +1094,7 @@ mod tests {
         run_child(&mut child, &mut k2, &k2_ports, (0, 1_200), false);
         assert_eq!(read(&mut k2.bank(&k2_ports, 1_200), co::WINDOW_BASE.addr, 1).unwrap(), [0]);
 
-        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k1 = Coordinator::new(&BOARD, mapped());
         let mut k1_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1)), Port::Coordinator(child)];
         let mut bank = k1.bank(&k1_ports, 1_500);
         let inventory = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 2 * 4).unwrap();
@@ -1168,7 +1138,7 @@ mod tests {
         let (mut one, mut two) = (bench(), bench());
         one.run_until(1_500);
         two.run_until(1_500);
-        let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k2 = Coordinator::new(&BOARD, mapped());
         let mut k2_ports = vec![
             Port::RoomUnit(core::mem::replace(&mut one.poller, RoomUnitPoller::new(1))),
             Port::RoomUnit(RoomUnitPoller::new(1)),
@@ -1203,7 +1173,7 @@ mod tests {
 
     #[test]
     fn port_modes_are_set_where_the_board_can_take_them_and_one_uplink_at_most() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         assert_eq!(read(&mut bank, co::PORT_COUNT.addr, 5).unwrap(), [3, 0, 0, 0, 0], "3 ports, all listening");
         write(&mut bank, co::PORT_1_MODE.addr, &[PortMode::RoomUnit.raw()]).unwrap();
@@ -1219,13 +1189,64 @@ mod tests {
         write(&mut bank, co::PORT_4_MODE.addr, &[PortMode::Unconfigured.raw()]).unwrap();
         assert_eq!(read(&mut bank, co::PORT_1_MODE.addr, 4).unwrap(), [1, 0, 2, 0]);
         let changes = c.take_changes();
-        assert!(changes.ports() && !changes.house());
+        assert!(changes.own() && !changes.house());
         assert_eq!(c.config().ports.set, Set::NONE.with(0).with(2).with(3), "set, even to the default");
     }
 
     #[test]
-    fn the_grid_is_written_and_read_through_the_zone_page() {
+    fn a_ports_zone_is_set_once_in_the_house_and_reset_to_none() {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [na::U16; 2], "none by default");
+        write(&mut bank, co::PORT_1_ZONE.addr, &[4, 9]).unwrap();
+        assert_eq!(
+            exception(write(&mut bank, co::PORT_2_ZONE.addr, &[4])),
+            Exception::IllegalDataValue,
+            "zone 4 twice"
+        );
+        assert_eq!(exception(write(&mut bank, co::PORT_2_ZONE.addr, &[48])), Exception::IllegalDataValue, "no zone 48");
+        write(&mut bank, co::PORT_2_ZONE.addr, &[na::U16]).unwrap();
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [4, na::U16]);
+        let ports = c.config().ports;
+        assert_eq!((ports.zone(1), ports.zone(2), ports.port_of(4)), (Some(4), None, Some(1)));
+        assert_eq!(ports.set, Set::NONE.with(PORTS), "port 1's zone set, port 2's reset");
+        assert!(c.take_changes().own());
+    }
+
+    #[test]
+    fn a_channel_is_chosen_and_set_in_one_request_within_the_boards_count() {
+        use heatbus_registers::bits::channel_set;
+        use heatbus_registers::enums::ChannelActuator;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(read(&mut bank, co::CHANNEL.addr, 5).unwrap(), [0, 8, na::U16, 0, na::U16], "8 channels");
+        let nc = ChannelActuator::NormallyClosed.raw();
+        write(&mut bank, co::CHANNEL.addr, &[5, 8, 2, nc, 425]).unwrap_err();
+        write(&mut bank, co::CHANNEL.addr, &[5]).unwrap();
+        write(&mut bank, co::CHANNEL_ZONE.addr, &[2, nc, 425]).unwrap();
+        let set = channel_set::CHANNEL_ZONE | channel_set::CHANNEL_ACTUATOR | channel_set::CHANNEL_LOOP_LENGTH;
+        assert_eq!(read(&mut bank, co::CHANNEL.addr, 5).unwrap(), [5, 8, 2, nc, 425]);
+        assert_eq!(read(&mut bank, co::CHANNEL_SET.addr, 1).unwrap(), [set]);
+        assert_eq!(exception(write(&mut bank, co::CHANNEL.addr, &[8])), Exception::IllegalDataValue, "no channel 8");
+        assert_eq!(exception(write(&mut bank, co::CHANNEL_ZONE.addr, &[48])), Exception::IllegalDataValue);
+        write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
+        assert_eq!(read(&mut bank, co::CHANNEL_ZONE.addr, 1).unwrap(), [na::U16], "another channel");
+        assert_eq!(c.config().channels[5].zone, Some(2));
+        assert!(c.take_changes().own());
+    }
+
+    #[test]
+    fn a_room_unit_on_a_port_without_a_zone_is_polled_but_regulates_nothing() {
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut b = bench();
+        b.run_until(5_000);
+        with_port(&mut b, |ports| c.advance(5_000, ports));
+        assert!(c.regulator().zone(0).is_some_and(|z| z.flags == 0), "zone 0: not regulated");
+    }
+
+    #[test]
+    fn the_grid_is_written_and_read_through_the_zone_page() {
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[3]).unwrap();
         assert_eq!(read(&mut bank, GRID, 2).unwrap(), [0xFFFF, 0xFFFF], "empty");
@@ -1249,7 +1270,7 @@ mod tests {
     fn the_schedule_sets_the_units_baseline_and_manual_takes_the_wall() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 1_500);
         // Tuesday 15.12.2026, 12:00 CET; from that cell on, 23.0 °C all week.
         write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
@@ -1311,7 +1332,7 @@ mod tests {
     fn scheduled() -> (Coordinator, Bench<RoomUnit>) {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 1_500);
         write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
         write(&mut bank, GRID + 36, &[0xFFA0]).unwrap();
@@ -1420,7 +1441,7 @@ mod tests {
     #[test]
     fn the_parent_sets_the_clock_through_utc_time() {
         use heatbus_registers::enums::ClockStatus;
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 10_000);
         assert_eq!(read(&mut bank, co::UTC_TIME.addr, 3).unwrap(), [0xFFFF, 0xFFFF, ClockStatus::Unset.raw()]);
         assert_eq!(exception(write(&mut bank, co::UTC_TIME.addr, &[0xFFFF, 0xFFFF])), Exception::IllegalDataValue);
@@ -1433,7 +1454,7 @@ mod tests {
     #[test]
     fn a_port_whose_device_was_never_found_raises_port_link() {
         use heatbus_registers::bits::error_flags;
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut b = bench();
         b.line = crate::poll::tests::Line::Drop;
         b.run_until(3_500);
@@ -1447,7 +1468,7 @@ mod tests {
     fn refresh_now_takes_a_path_it_holds_and_refuses_one_it_does_not() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let ports = vec![Port::RoomUnit(b.poller), Port::RoomUnit(RoomUnitPoller::new(1))];
         let mut bank = c.bank(&ports, 1_500);
         let words = |hops: &[u8]| Path::from_hops(hops).unwrap().to_words();
@@ -1468,7 +1489,7 @@ mod tests {
     fn a_path_it_does_not_hold_is_unknown_and_the_window_answers_0a() {
         let mut b = bench();
         b.run_until(1_500);
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let ports = vec![Port::RoomUnit(b.poller), Port::RoomUnit(RoomUnitPoller::new(1))];
         let mut bank = c.bank(&ports, 1_500);
         let unknown = [SelectorStatus::UnknownPath.raw(), na::U16, 0];
@@ -1487,7 +1508,7 @@ mod tests {
 
     #[test]
     fn the_coordinator_itself_is_the_empty_path() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         assert_eq!(selection(&mut bank), [SelectorStatus::Ready.raw(), 0, 0]);
         let window = read(&mut bank, co::RANGE_WINDOW.first, 3).unwrap();
@@ -1504,7 +1525,7 @@ mod tests {
         let mut appearance = Persistent::DEFAULT.appearance;
         appearance.accent = Accent::Blue;
         b.poller.want(Wanted { appearance: Some(appearance), ..Wanted::default() }).unwrap();
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let ports = vec![Port::RoomUnit(b.poller)];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
@@ -1513,7 +1534,7 @@ mod tests {
 
     #[test]
     fn a_command_is_taken_once_and_an_unsupported_one_refused() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::CMD.addr, &[Command::Reboot.raw()]).unwrap();
         assert_eq!(
@@ -1541,7 +1562,7 @@ mod tests {
 
     #[test]
     fn the_configuration_reads_the_values_in_effect_and_none_set() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         assert_eq!(house(&mut bank), [0, 0, 0, 0, 0, 0], "Polish, the rest the language's, amber");
         assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, 0], "zone 0: 5.0–30.0 °C, for good, guarded at 5.0 K");
@@ -1550,7 +1571,7 @@ mod tests {
 
     #[test]
     fn a_write_sets_a_setting_even_at_its_value_and_not_available_resets_it() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::LANGUAGE.addr, &[Language::English.raw()]).unwrap();
         write(&mut bank, co::ACCENT.addr, &[Accent::Amber.raw()]).unwrap();
@@ -1573,7 +1594,7 @@ mod tests {
     #[test]
     fn the_time_zone_is_set_as_a_whole_and_local_time_follows_it() {
         use heatbus_control::time::{DAYS_1970_TO_2000, LocalTime, days_from_civil};
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         // 2026-12-15 12:00 UTC, seconds since 2000.
         let days = (days_from_civil(2026, 12, 15) - DAYS_1970_TO_2000).cast_unsigned();
@@ -1596,7 +1617,7 @@ mod tests {
 
     #[test]
     fn a_zones_name_is_written_and_read_on_its_page_and_kept_valid() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         let salon = Name::of("Łazienka").unwrap();
         let words: Vec<u16> = (0..NAME_REGISTERS).map(|i| salon.word(i)).collect();
@@ -1617,7 +1638,7 @@ mod tests {
 
     #[test]
     fn a_zone_is_chosen_and_set_in_one_request() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[3, 160, 240, 7_200]).unwrap();
         let set = zone_set::SETPOINT_MIN | zone_set::SETPOINT_MAX | zone_set::OVERRIDE_DURATION;
@@ -1638,7 +1659,7 @@ mod tests {
 
     #[test]
     fn limits_that_would_cross_are_refused_and_nothing_changes() {
-        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[3, 160, 240]).unwrap();
         assert_eq!(exception(write(&mut bank, co::SETPOINT_MIN.addr, &[250])), Exception::IllegalDataValue);

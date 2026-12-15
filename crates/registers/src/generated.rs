@@ -396,6 +396,119 @@ pub mod enums {
         }
     }
 
+    /// Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does. Its channel's terminal sets its failsafe, and detection checks the terminal against this.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ActuatorType {
+        /// NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open).
+        NormallyOpen = 0,
+        /// NC: closed unfed, open while fed.
+        NormallyClosed = 1,
+    }
+
+    impl ActuatorType {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ActuatorType",
+            doc: "Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does. Its channel's terminal sets its failsafe, and detection checks the terminal against this.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "normally_open", value: 0, doc: "NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open)." },
+                crate::EnumValue { name: "normally_closed", value: 1, doc: "NC: closed unfed, open while fed." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::NormallyOpen),
+                1 => Some(Self::NormallyClosed),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::NormallyOpen => "normally_open",
+                Self::NormallyClosed => "normally_closed",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ActuatorType {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// The type of a channel's actuators (§6.2): the house's `actuator_type`, or this channel's own, for an installation that mixes them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ChannelActuator {
+        /// The house's `actuator_type`. The default.
+        House = 0,
+        /// NO, whatever the house's type.
+        NormallyOpen = 1,
+        /// NC, whatever the house's type.
+        NormallyClosed = 2,
+    }
+
+    impl ChannelActuator {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ChannelActuator",
+            doc: "The type of a channel's actuators (§6.2): the house's `actuator_type`, or this channel's own, for an installation that mixes them.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "house", value: 0, doc: "The house's `actuator_type`. The default." },
+                crate::EnumValue { name: "normally_open", value: 1, doc: "NO, whatever the house's type." },
+                crate::EnumValue { name: "normally_closed", value: 2, doc: "NC, whatever the house's type." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::House),
+                1 => Some(Self::NormallyOpen),
+                2 => Some(Self::NormallyClosed),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::House => "house",
+                Self::NormallyOpen => "normally_open",
+                Self::NormallyClosed => "normally_closed",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ChannelActuator {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1323,6 +1436,8 @@ pub mod bits {
         pub const DST_END: u16 = 0x0200; // bit 9
         /// `dst_end_time`.
         pub const DST_END_TIME: u16 = 0x0400; // bit 10
+        /// `actuator_type`.
+        pub const ACTUATOR_TYPE: u16 = 0x0800; // bit 11
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1341,6 +1456,29 @@ pub mod bits {
                 crate::Bit { name: "dst_start_time", bit: 8, doc: "`dst_start_time`." },
                 crate::Bit { name: "dst_end", bit: 9, doc: "`dst_end`." },
                 crate::Bit { name: "dst_end_time", bit: 10, doc: "`dst_end_time`." },
+                crate::Bit { name: "actuator_type", bit: 11, doc: "`actuator_type`." },
+            ],
+        };
+    }
+
+    /// `ChannelSet`: Which of the selected actuator channel's settings were set on a coordinator (§12.8, §5.7 0x00CF); the others are at the firmware's defaults.
+    pub mod channel_set {
+        /// `channel_zone`.
+        pub const CHANNEL_ZONE: u16 = 0x0001; // bit 0
+        /// `channel_actuator`.
+        pub const CHANNEL_ACTUATOR: u16 = 0x0002; // bit 1
+        /// `channel_loop_length`.
+        pub const CHANNEL_LOOP_LENGTH: u16 = 0x0004; // bit 2
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "ChannelSet",
+            doc: "Which of the selected actuator channel's settings were set on a coordinator (§12.8, §5.7 0x00CF); the others are at the firmware's defaults.",
+            provisional: false,
+            bits: &[
+                crate::Bit { name: "channel_zone", bit: 0, doc: "`channel_zone`." },
+                crate::Bit { name: "channel_actuator", bit: 1, doc: "`channel_actuator`." },
+                crate::Bit { name: "channel_loop_length", bit: 2, doc: "`channel_loop_length`." },
             ],
         };
     }
@@ -3583,6 +3721,321 @@ pub mod coordinator {
         doc: "How the coordinator knows the time (§8.1: `rtc_valid`).",
     };
 
+    /// `0x0031` `port_1_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_1_ZONE: crate::Reg = crate::Reg {
+        name: "port_1_zone",
+        addr: 0x0031,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0032` `port_2_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_2_ZONE: crate::Reg = crate::Reg {
+        name: "port_2_zone",
+        addr: 0x0032,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0033` `port_3_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_3_ZONE: crate::Reg = crate::Reg {
+        name: "port_3_zone",
+        addr: 0x0033,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0034` `port_4_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_4_ZONE: crate::Reg = crate::Reg {
+        name: "port_4_zone",
+        addr: 0x0034,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0035` `port_5_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_5_ZONE: crate::Reg = crate::Reg {
+        name: "port_5_zone",
+        addr: 0x0035,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0036` `port_6_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_6_ZONE: crate::Reg = crate::Reg {
+        name: "port_6_zone",
+        addr: 0x0036,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0037` `port_7_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_7_ZONE: crate::Reg = crate::Reg {
+        name: "port_7_zone",
+        addr: 0x0037,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0038` `port_8_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_8_ZONE: crate::Reg = crate::Reg {
+        name: "port_8_zone",
+        addr: 0x0038,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0039` `port_9_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_9_ZONE: crate::Reg = crate::Reg {
+        name: "port_9_zone",
+        addr: 0x0039,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003a` `port_10_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_10_ZONE: crate::Reg = crate::Reg {
+        name: "port_10_zone",
+        addr: 0x003a,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003b` `port_11_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_11_ZONE: crate::Reg = crate::Reg {
+        name: "port_11_zone",
+        addr: 0x003b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003c` `port_12_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_12_ZONE: crate::Reg = crate::Reg {
+        name: "port_12_zone",
+        addr: 0x003c,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003d` `port_13_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_13_ZONE: crate::Reg = crate::Reg {
+        name: "port_13_zone",
+        addr: 0x003d,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003e` `port_14_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_14_ZONE: crate::Reg = crate::Reg {
+        name: "port_14_zone",
+        addr: 0x003e,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x003f` `port_15_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const PORT_15_ZONE: crate::Reg = crate::Reg {
+        name: "port_15_zone",
+        addr: 0x003f,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
     /// `0x0040` `language`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
@@ -3814,9 +4267,30 @@ pub mod coordinator {
         doc: "The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
+    /// `0x004b` `actuator_type`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const ACTUATOR_TYPE: crate::Reg = crate::Reg {
+        name: "actuator_type",
+        addr: 0x004b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::ActuatorType::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
     /// `0x004f` `house_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.
+    /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004C–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.
     pub const HOUSE_SET: crate::Reg = crate::Reg {
         name: "house_set",
         addr: 0x004f,
@@ -3832,7 +4306,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.",
+        doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004C–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.",
     };
 
     /// `0x0050` `error_flags`: u16, R, since protocol 1.1, provisional.
@@ -4043,6 +4517,132 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "Hot block: alias of `clock_status`.",
+    };
+
+    /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.
+    pub const CHANNEL: crate::Reg = crate::Reg {
+        name: "channel",
+        addr: 0x00c0,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 31)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.",
+    };
+
+    /// `0x00c1` `channel_count`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many actuator channels this board has (§6.2).
+    pub const CHANNEL_COUNT: crate::Reg = crate::Reg {
+        name: "channel_count",
+        addr: 0x00c1,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How many actuator channels this board has (§6.2).",
+    };
+
+    /// `0x00c2` `channel_zone`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; "not available", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CHANNEL_ZONE: crate::Reg = crate::Reg {
+        name: "channel_zone",
+        addr: 0x00c2,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; \"not available\", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x00c3` `channel_actuator`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The selected channel's setting: its actuators' type, the house's by default (§6.2). Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CHANNEL_ACTUATOR: crate::Reg = crate::Reg {
+        name: "channel_actuator",
+        addr: 0x00c3,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::ChannelActuator::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected channel's setting: its actuators' type, the house's by default (§6.2). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x00c4` `channel_loop_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The selected channel's setting: the length of the loop its actuators serve, for the minimum open pipe length (§10.6); "not available", the default, while unknown. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const CHANNEL_LOOP_LENGTH: crate::Reg = crate::Reg {
+        name: "channel_loop_length",
+        addr: 0x00c4,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 5000)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected channel's setting: the length of the loop its actuators serve, for the minimum open pipe length (§10.6); \"not available\", the default, while unknown. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x00cf` `channel_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of the selected channel's settings (0x00C2–0x00CE) were set; the others are at the firmware's defaults (§12.8). 0x00C5–0x00CE are reserved for settings to come (travel times, §6.2) and read 0 meanwhile.
+    pub const CHANNEL_SET: crate::Reg = crate::Reg {
+        name: "channel_set",
+        addr: 0x00cf,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::channel_set::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which of the selected channel's settings (0x00C2–0x00CE) were set; the others are at the firmware's defaults (§12.8). 0x00C5–0x00CE are reserved for settings to come (travel times, §6.2) and read 0 meanwhile.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
@@ -4575,6 +5175,21 @@ pub mod coordinator {
         PORT_15_MODE,
         UTC_TIME,
         CLOCK_STATUS,
+        PORT_1_ZONE,
+        PORT_2_ZONE,
+        PORT_3_ZONE,
+        PORT_4_ZONE,
+        PORT_5_ZONE,
+        PORT_6_ZONE,
+        PORT_7_ZONE,
+        PORT_8_ZONE,
+        PORT_9_ZONE,
+        PORT_10_ZONE,
+        PORT_11_ZONE,
+        PORT_12_ZONE,
+        PORT_13_ZONE,
+        PORT_14_ZONE,
+        PORT_15_ZONE,
         LANGUAGE,
         CLOCK_SHOW,
         TIME_FORMAT,
@@ -4586,6 +5201,7 @@ pub mod coordinator {
         DST_START_TIME,
         DST_END,
         DST_END_TIME,
+        ACTUATOR_TYPE,
         HOUSE_SET,
         ERROR_FLAGS,
         ERROR_COUNT,
@@ -4597,6 +5213,12 @@ pub mod coordinator {
         HOT_ZONE_STATE_VERSION,
         HOT_ERROR_FLAGS,
         HOT_CLOCK_STATUS,
+        CHANNEL,
+        CHANNEL_COUNT,
+        CHANNEL_ZONE,
+        CHANNEL_ACTUATOR,
+        CHANNEL_LOOP_LENGTH,
+        CHANNEL_SET,
         ZONE,
         SETPOINT_MIN,
         SETPOINT_MAX,
@@ -4623,12 +5245,12 @@ pub mod coordinator {
         INVENTORY_VERSION,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

@@ -103,6 +103,25 @@ values = [
 ]
 
 [[enum]]
+name = "ActuatorType"
+provisional = true
+doc = "Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does. Its channel's terminal sets its failsafe, and detection checks the terminal against this."
+values = [
+  { name = "normally_open", value = 0, doc = "NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open)." },
+  { name = "normally_closed", value = 1, doc = "NC: closed unfed, open while fed." },
+]
+
+[[enum]]
+name = "ChannelActuator"
+provisional = true
+doc = "The type of a channel's actuators (§6.2): the house's `actuator_type`, or this channel's own, for an installation that mixes them."
+values = [
+  { name = "house", value = 0, doc = "The house's `actuator_type`. The default." },
+  { name = "normally_open", value = 1, doc = "NO, whatever the house's type." },
+  { name = "normally_closed", value = 2, doc = "NC, whatever the house's type." },
+]
+
+[[enum]]
 name = "Language"
 provisional = true
 doc = "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator."
@@ -246,6 +265,16 @@ bits = [
   { name = "dst_start_time", bit = 8, doc = "`dst_start_time`." },
   { name = "dst_end", bit = 9, doc = "`dst_end`." },
   { name = "dst_end_time", bit = 10, doc = "`dst_end_time`." },
+  { name = "actuator_type", bit = 11, doc = "`actuator_type`." },
+]
+
+[[bitfield]]
+name = "ChannelSet"
+doc = "Which of the selected actuator channel's settings were set on a coordinator (§12.8, §5.7 0x00CF); the others are at the firmware's defaults."
+bits = [
+  { name = "channel_zone", bit = 0, doc = "`channel_zone`." },
+  { name = "channel_actuator", bit = 1, doc = "`channel_actuator`." },
+  { name = "channel_loop_length", bit = 2, doc = "`channel_loop_length`." },
 ]
 
 [[bitfield]]
@@ -1044,7 +1073,7 @@ access = "r"
 bitfield = "HouseSet"
 since_minor = 1
 provisional = true
-doc = "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile."
+doc = "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004C–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile."
 
 [[block.register]]
 addr = 0x0006
@@ -1215,6 +1244,235 @@ provisional = true
 doc = "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
 
 [[block.register]]
+addr = 0x0031
+name = "port_1_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0032
+name = "port_2_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0033
+name = "port_3_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0034
+name = "port_4_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0035
+name = "port_5_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0036
+name = "port_6_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0037
+name = "port_7_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0038
+name = "port_8_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0039
+name = "port_9_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003A
+name = "port_10_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003B
+name = "port_11_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003C
+name = "port_12_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003D
+name = "port_13_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003E
+name = "port_14_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x003F
+name = "port_15_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x00C0
+name = "channel"
+type = "u16"
+access = "rw"
+range = [0, 31]
+since_minor = 1
+provisional = true
+doc = "Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once."
+
+[[block.register]]
+addr = 0x00C1
+name = "channel_count"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How many actuator channels this board has (§6.2)."
+
+[[block.register]]
+addr = 0x00C2
+name = "channel_zone"
+type = "u16"
+access = "rw"
+range = [0, 47]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; \"not available\", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x00C3
+name = "channel_actuator"
+type = "u16"
+access = "rw"
+enum = "ChannelActuator"
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The selected channel's setting: its actuators' type, the house's by default (§6.2). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x00C4
+name = "channel_loop_length"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 5000]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The selected channel's setting: the length of the loop its actuators serve, for the minimum open pipe length (§10.6); \"not available\", the default, while unknown. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x00CF
+name = "channel_set"
+type = "u16"
+access = "r"
+bitfield = "ChannelSet"
+since_minor = 1
+provisional = true
+doc = "Which of the selected channel's settings (0x00C2–0x00CE) were set; the others are at the firmware's defaults (§12.8). 0x00C5–0x00CE are reserved for settings to come (travel times, §6.2) and read 0 meanwhile."
+
+[[block.register]]
 addr = 0x0020
 name = "utc_time"
 type = "u32"
@@ -1359,6 +1617,17 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x004B
+name = "actuator_type"
+type = "u16"
+access = "rw"
+enum = "ActuatorType"
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8)."
 
 [[block.register]]
 addr = 0x0050
@@ -1717,7 +1986,7 @@ doc = "Moves, wrapping, when a device joins or leaves the inventory or turns sta
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF)."
+doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
 
 [[block.range]]
 first = 0x0100
