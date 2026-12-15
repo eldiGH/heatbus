@@ -1,0 +1,172 @@
+//! The zones of a child coordinator's subtree, kept on the child hop by
+//! hop (§4.5, §8.4; owner, 15.12.2026): each coordinator keeps the
+//! configuration of every zone below it, and writes it only to its direct
+//! children, each of which does the same below it.
+//!
+//! The parent is the authority for a zone's settings, mode, name and week:
+//! where the child's differ, the parent's are written, a setting the parent
+//! has not set as its "not available" value, which resets it there too.
+//!
+//! The manual setpoint flows both ways, the last change winning (owner,
+//! 15.12.2026): the coordinator that regulates the zone is its source of
+//! truth, as a change at the wall reaches it first.
+//! - The parent changed it since both last agreed: it goes down.
+//! - The child's moved since: the parent takes it, and its own parent
+//!   takes it in turn.
+//! - Before they first agree (a parent just started, a child new or
+//!   replaced): the child's wins where it was set there, and otherwise
+//!   the parent's goes down, which restores a replaced coordinator.
+//!
+//! The grid is compared by the child's `schedule_version` and the
+//! checksum of the grid last written, rather than read back, which would
+//! cost two long reads a zone; a parent that restarts writes each grid once.
+//!
+//! The contract: [`keep`] once a second for each port holding a child.
+//! It reads one zone's page at a time ([`ChildPoller::read_page`]) and, where
+//! anything differs, writes it ([`ChildPoller::write`]); the page read after
+//! the write shows whether the child holds it. One it refuses, or does not
+//! hold, is not written again until what is wanted changes.
+
+use heatbus_protocol::units::DeciCelsius;
+use heatbus_registers::{Reg, coordinator as co};
+use heatbus_store::crc32::checksum;
+
+use super::{GRID, GRID_LEN, NAME};
+use crate::config::{MANUAL, ZONES, Zone};
+use crate::name::NAME_REGISTERS;
+use crate::poll::child::{ChildPoller, Job, PAGE_FIRST, PAGE_LEN};
+use crate::stored::Set;
+
+/// The grid in two runs, each one request.
+const GRID_HALF: u16 = GRID_LEN / 2;
+
+/// One second's step for `child`, `zones` being the parent's: the zones
+/// whose manual setpoint the parent took from below, bit k for zone k.
+pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller) -> u64 {
+    let subtree = child.subtree_zones();
+    for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| subtree & 1 << k != 0) {
+        let digest = digest(zone);
+        if let Some(sync) = child.sync_mut(k)
+            && sync.digest != Some(digest)
+        {
+            sync.digest = Some(digest);
+            child.check(u8::try_from(k).expect("48 zones"));
+        }
+    }
+    let mut taken = 0;
+    if let Some((k, page)) = child.take_page()
+        && let Some(zone) = zones.get_mut(usize::from(k))
+        && compare(zone, child, k, &page)
+    {
+        taken |= 1 << k;
+    }
+    if let Some(k) = child.next_zone(subtree) {
+        child.read_page(k);
+    }
+    taken
+}
+
+/// Compare zone `k`'s `page` on the child with `zone`, the parent's: write
+/// what differs, and take the child's manual setpoint where it changed
+/// below. Whether it took it.
+fn compare(zone: &mut Zone, child: &mut ChildPoller, k: u8, page: &[u16; PAGE_LEN]) -> bool {
+    let Some(&mut mut sync) = child.sync_mut(usize::from(k)) else { return false };
+    let word = |reg: &Reg| page[usize::from(reg.addr - PAGE_FIRST)];
+    let theirs = Set::from_bits(u32::from(word(&co::ZONE_SET)));
+    let words = zone.words();
+    let mut job = Job::new(k);
+
+    let differs = (0..MANUAL).any(|i| {
+        let set = zone.set.contains(i);
+        set != theirs.contains(i) || (set && word(Zone::SETTINGS[i]) != words[i])
+    });
+    if differs {
+        let values: [u16; MANUAL] = core::array::from_fn(|i| setting(zone, i, words[i]));
+        job.push(PAGE_FIRST, &values);
+    }
+
+    let (mine, theirs_manual, set_there) = (words[MANUAL], word(&co::MANUAL_SETPOINT), theirs.contains(MANUAL));
+    let mut taken = false;
+    let send = |job: &mut Job| job.push(co::MANUAL_SETPOINT.addr, &[setting(zone, MANUAL, mine)]);
+    match sync.manual {
+        None if set_there => taken = true,
+        None if zone.manual_set() && mine != theirs_manual => {
+            send(&mut job);
+            sync.manual = Some(mine);
+        }
+        None => sync.manual = Some(theirs_manual),
+        Some(agreed) if mine != agreed => {
+            send(&mut job);
+            sync.manual = Some(mine);
+        }
+        Some(agreed) if theirs_manual != agreed => taken = true,
+        Some(_) => {}
+    }
+    if taken {
+        sync.manual = Some(theirs_manual);
+        let value = DeciCelsius(theirs_manual.cast_signed());
+        if set_there {
+            zone.set_manual(value);
+        } else {
+            zone.manual_setpoint = value;
+            zone.set = zone.set.without(Set::NONE.with(MANUAL));
+        }
+    }
+
+    let name: [u16; NAME_REGISTERS] = core::array::from_fn(|n| zone.name.word(n));
+    let at = usize::from(NAME - PAGE_FIRST);
+    if page[at..at + NAME_REGISTERS] != name {
+        job.push(NAME, &name);
+    }
+
+    let crc = checksum(&zone.grid.0);
+    let version = word(&co::SCHEDULE_VERSION);
+    if let Some(sent) = sync.grid_sent.take() {
+        sync.grid = Some((version, sent));
+    }
+    if sync.grid != Some((version, crc)) {
+        let grid: [u16; GRID_LEN as usize] =
+            core::array::from_fn(|n| u16::from_be_bytes([zone.grid.0[2 * n], zone.grid.0[2 * n + 1]]));
+        let half = usize::from(GRID_HALF);
+        job.push(GRID, &grid[..half]);
+        job.push(GRID + GRID_HALF, &grid[half..]);
+        sync.grid_sent = Some(crc);
+    }
+
+    if job.is_empty() {
+        sync.verify = false;
+    } else if sync.verify || sync.refused == sync.digest {
+        // Written once and still not held, or refused: not again until
+        // what is wanted changes.
+        (sync.refused, sync.verify, sync.grid_sent) = (sync.digest, false, None);
+    } else {
+        sync.verify = true;
+        child.write(job);
+    }
+    if let Some(held) = child.sync_mut(usize::from(k)) {
+        *held = sync;
+    }
+    taken
+}
+
+/// Setting `i`'s value to write: `word` where the parent set it, else its
+/// "not available" value, which resets it on the child.
+fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
+    let reset = Zone::SETTINGS[i].na.and_then(|na| u16::try_from(na).ok());
+    if zone.set.contains(i) { word } else { reset.unwrap_or(word) }
+}
+
+/// A checksum of what the parent wants of a zone: settings, what is set,
+/// name and grid.
+fn digest(zone: &Zone) -> u32 {
+    let mut bytes = [0u8; 2 * (MANUAL + 2 + NAME_REGISTERS) + GRID_LEN as usize * 2];
+    let words = zone.words();
+    let head = words.iter().copied().chain([u16::try_from(zone.set.bits()).unwrap_or(u16::MAX)]);
+    let name = (0..NAME_REGISTERS).map(|n| zone.name.word(n));
+    for (chunk, word) in bytes.chunks_exact_mut(2).zip(head.chain(name)) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    let at = 2 * (MANUAL + 2 + NAME_REGISTERS);
+    bytes[at..].copy_from_slice(&zone.grid.0);
+    checksum(&bytes)
+}

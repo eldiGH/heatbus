@@ -79,6 +79,7 @@ use crate::uplink::Uplink;
 use settings::Staged;
 
 mod settings;
+mod subtree;
 
 /// The hot block's registers (§5.4), each a copy of another.
 const HOT: [&Reg; 5] = [
@@ -312,8 +313,10 @@ impl Coordinator {
         let mut zones = 0;
         for (i, port) in ports.iter_mut().enumerate() {
             if let Port::Coordinator(child) = port {
-                // Hop by hop: each coordinator keeps its house on its children.
+                // Hop by hop: each coordinator keeps its house, and the zones
+                // below each child, on its children.
                 child.want_house(Some(&self.config.house));
+                zones |= subtree::keep(&mut self.config.zones, child);
             }
             let Some(k) = self.config.ports.zone(i + 1) else {
                 // A unit no zone regulates on knows no schedule.
@@ -1333,6 +1336,94 @@ mod tests {
         run_child(child, &mut k2, &k2_ports, (1_200, 5_500), true);
         k1.advance(5_500, &mut k1_ports);
         assert_eq!(entry(&mut k1.bank(&k1_ports, 5_500), 0), [0; 5]);
+    }
+
+    /// Run K1, with K2 on its port 1, from `span.0` to `span.1`: both
+    /// advance once a second, and K1's child poller talks to K2, which
+    /// booted at `span.2` on K1's clock.
+    fn run_tree(
+        k1: &mut Coordinator,
+        k1_ports: &mut [Port],
+        k2: &mut Coordinator,
+        k2_ports: &mut [Port],
+        span: (u64, u64, u64),
+    ) {
+        let (mut now, to, k2_boot) = span;
+        let mut next_second = now;
+        let mut req = [0u8; MAX_ADU];
+        while now <= to {
+            if now >= next_second {
+                k1.advance(now, k1_ports);
+                k2.advance(now - k2_boot, k2_ports);
+                next_second += 1_000;
+            }
+            let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+            if child.due_ms() <= now
+                && let Some((_, n)) = child.request(now, &mut req)
+            {
+                now += 30;
+                let reply = bus(&mut k2.bank(k2_ports, now - k2_boot), &req[..n]);
+                child.reply(now, Ok(adu(&reply)));
+                continue;
+            }
+            now = child.due_ms().min(next_second).max(now + 1);
+        }
+    }
+
+    #[test]
+    fn a_zone_below_a_child_takes_the_parents_configuration_and_its_manual_setpoint_flows_both_ways() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut k2_ports = vec![Port::RoomUnit(b.poller)];
+        let manual_on = |k: &mut Coordinator| read(&mut k.bank(&[], 0), co::MANUAL_SETPOINT.addr, 1).unwrap()[0];
+        // A manual setpoint set on K2 before K1 knew it: the regulating
+        // coordinator's wins.
+        write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50, 0, 205]).unwrap();
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = k1.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[0, 170, 240]).unwrap();
+        let salon = Name::of("Salon").unwrap();
+        write(&mut bank, NAME, &core::array::from_fn::<u16, NAME_REGISTERS, _>(|n| salon.word(n))).unwrap();
+        let mut cells = [0xFFFF; GRID_LEN as usize];
+        cells[20] = 0xD2FF; // Monday 10:00–10:30, 21.0 °C
+        write(&mut bank, GRID, &cells[..84]).unwrap();
+        write(&mut bank, GRID + 84, &cells[84..]).unwrap();
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 8_000, 0));
+
+        let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
+        assert_eq!((two.policy, two.name, two.grid), (one.policy, one.name, one.grid), "K1's configuration on K2");
+        assert_eq!(two.set, one.set, "K2's own settings reset, as K1 has not set them");
+        assert_eq!(one.manual_setpoint, DeciCelsius(205), "K2's manual setpoint came up");
+        assert!(one.manual_set());
+        let Port::Coordinator(child) = &k1_ports[0] else { unreachable!() };
+        let writes = child.counters().writes;
+
+        // Nothing differs: nothing more is written.
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (8_000, 30_000, 0));
+        let Port::Coordinator(child) = &k1_ports[0] else { unreachable!() };
+        assert_eq!(child.counters().writes, writes);
+
+        // Changed on K1 (the admin panel, HA): it goes down.
+        write(&mut k1.bank(&[], 30_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (30_000, 35_000, 0));
+        assert_eq!(manual_on(&mut k2), 215);
+
+        // Changed on K2 (at the wall, in Manual): it comes up.
+        write(&mut k2.bank(&[], 35_000), co::MANUAL_SETPOINT.addr, &[190]).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (35_000, 40_000, 0));
+        assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190));
+        assert_eq!(manual_on(&mut k2), 190, "and stays");
+
+        // K2 is replaced by a fresh one: K1 restores it, its setpoint included.
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (40_000, 50_000, 40_000));
+        let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
+        assert_eq!(
+            (two.policy, two.name, two.grid, two.manual_setpoint),
+            (one.policy, one.name, one.grid, DeciCelsius(190))
+        );
     }
 
     #[test]

@@ -28,8 +28,12 @@
 //!
 //! What the parent keeps on the child, hop by hop (§4.6, owner
 //! 15.12.2026: a coordinator writes only to its direct children, each child
-//! passing on what concerns its own): so far the house's settings
-//! ([`ChildPoller::want_house`]). After each read of the child's own block,
+//! passing on what concerns its own): the house's settings
+//! ([`ChildPoller::want_house`]) and the zones of the child's subtree
+//! (`crate::coordinator`, which reads a zone's page through
+//! [`ChildPoller::read_page`] and writes it through [`ChildPoller::write`],
+//! one zone a cycle; a round of every zone below runs each time the child's
+//! `config_version` moves). After each read of the child's own block,
 //! the house's registers that differ, in value or in whether they are set,
 //! are written in one request, a setting the parent has not set as its "not
 //! available" value, which resets it on the child too; the own block is
@@ -54,7 +58,7 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{DeviceType, SelectorStatus};
 use heatbus_registers::na;
 
-use crate::config::{House, ZONES};
+use crate::config::{House, PORTS, ZONES};
 use crate::regulate;
 use crate::stored::Set;
 
@@ -79,14 +83,94 @@ pub const KEEP_RETRY_MS: u64 = 30_000;
 pub enum Kept {
     /// The house's settings (§8.4: replicated down).
     House,
+    /// A zone's configuration: its number in the house.
+    Zone(u8),
 }
 
 impl fmt::Display for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kept::House => f.write_str("the house's settings"),
+            Kept::Zone(k) => write!(f, "zone {k}'s configuration"),
         }
     }
+}
+
+/// The zone page a parent reads: the selected zone's settings to
+/// `zone_set`.
+pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
+/// Its length.
+pub const PAGE_LEN: usize = (co::ZONE_SET.addr - co::ZONE.addr) as usize;
+/// The most a [`Job`] writes: the settings, the name and the grid.
+pub const JOB_WORDS: usize = 200;
+/// The most runs a [`Job`] writes.
+const JOB_RUNS: usize = 5;
+
+/// Writes to one zone's page on a child, each run in one request, the
+/// zone selected first.
+#[derive(Clone, Copy, Debug)]
+pub struct Job {
+    zone: u8,
+    runs: [(u16, u16); JOB_RUNS],
+    count: usize,
+    data: [u16; JOB_WORDS],
+    len: usize,
+}
+
+impl Job {
+    /// Nothing to write to `zone` yet.
+    pub const fn new(zone: u8) -> Job {
+        Job { zone, runs: [(0, 0); JOB_RUNS], count: 0, data: [0; JOB_WORDS], len: 0 }
+    }
+
+    /// Write `words` from `start`, in one request: at most 123 registers,
+    /// within [`JOB_WORDS`] and five runs a job, a broken invariant
+    /// otherwise.
+    pub fn push(&mut self, start: u16, words: &[u16]) {
+        let n = u16::try_from(words.len()).expect("a run fits one request");
+        assert!(n <= 123 && self.count < JOB_RUNS && self.len + words.len() <= JOB_WORDS, "a job's runs fit it");
+        self.runs[self.count] = (start, n);
+        self.data[self.len..self.len + words.len()].copy_from_slice(words);
+        self.count += 1;
+        self.len += words.len();
+    }
+
+    /// Whether it writes nothing.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Run `i`: where it starts and its words.
+    fn run(&self, i: usize) -> (u16, &[u16]) {
+        let (start, n) = self.runs[i];
+        let at: usize = self.runs[..i].iter().map(|&(_, n)| usize::from(n)).sum();
+        (start, &self.data[at..at + usize::from(n)])
+    }
+}
+
+/// What the parent knows of one zone's configuration on the child: kept
+/// by the parent's side (`crate::coordinator`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneSync {
+    /// The manual setpoint both last held, `None` before they agreed.
+    pub manual: Option<u16>,
+    /// The child's `schedule_version` when it took the grid with this
+    /// checksum.
+    pub grid: Option<(u16, u32)>,
+    /// The checksum of a grid written, until the page read after it.
+    pub grid_sent: Option<u32>,
+    /// The checksum of what is wanted, as last compared.
+    pub digest: Option<u32>,
+    /// What the child refused or did not hold, until what is wanted changes.
+    pub refused: Option<u32>,
+    /// A job was written: the next page shows whether the child holds it.
+    pub verify: bool,
+}
+
+impl ZoneSync {
+    /// Nothing known.
+    pub const NONE: ZoneSync =
+        ZoneSync { manual: None, grid: None, grid_sent: None, digest: None, refused: None, verify: false };
 }
 
 /// Registers in an inventory entry: path (2), status, age.
@@ -150,6 +234,12 @@ pub enum Request {
     /// Read the zone state: its version and the first half of the zones
     /// (0), or the second half (1).
     ZoneState(u8),
+    /// Select a zone (`zone`), for its page.
+    ZoneSelect(u8),
+    /// Read the selected zone's page.
+    ZonePage(u8),
+    /// Write run `i` of the job to the selected zone.
+    ZoneWrite(u8, u8),
 }
 
 impl fmt::Display for Request {
@@ -166,6 +256,9 @@ impl fmt::Display for Request {
             Request::Window(i) => write!(f, "window: device {i}"),
             Request::House => f.write_str("house settings"),
             Request::ZoneState(half) => write!(f, "zone state, half {half}"),
+            Request::ZoneSelect(k) => write!(f, "select zone {k}"),
+            Request::ZonePage(k) => write!(f, "zone {k}'s page"),
+            Request::ZoneWrite(k, i) => write!(f, "zone {k}: write {i}"),
         }
     }
 }
@@ -280,6 +373,20 @@ pub struct ChildPoller {
     /// A write was accepted: the next read of the own block shows whether
     /// the child holds it.
     house_verify: bool,
+    /// The child's `config_version` as the last hot block showed it.
+    hot_config_version: Option<u16>,
+    /// The `config_version` the round of zones under way started from.
+    round_config_version: Option<u16>,
+    /// Zones still to check in this round, bit k for zone k.
+    zone_check: u64,
+    /// The zone whose page is to be read.
+    page_for: Option<u8>,
+    /// A zone's page as read, until taken.
+    page: Option<(u8, [u16; PAGE_LEN])>,
+    /// Writes to a zone, until sent.
+    job: Option<Job>,
+    /// What the parent knows of each zone on the child.
+    sync: [ZoneSync; ZONES],
 }
 
 impl ChildPoller {
@@ -313,6 +420,13 @@ impl ChildPoller {
             house_refused: None,
             house_written_ms: None,
             house_verify: false,
+            hot_config_version: None,
+            round_config_version: None,
+            zone_check: 0,
+            page_for: None,
+            page: None,
+            job: None,
+            sync: [ZoneSync::NONE; ZONES],
         }
     }
 
@@ -368,6 +482,14 @@ impl ChildPoller {
                 master::write_multiple(self.unit, HOUSE_FIRST, &values[..n], out)
                     .expect("the house's settings fit any request")
             }
+            Request::ZoneSelect(k) => master::write_single(self.unit, co::ZONE.addr, k.into(), out),
+            #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
+            Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
+            Request::ZoneWrite(_, i) => {
+                let job = self.job.as_ref().expect("a write is asked only while its job is held");
+                let (start, words) = job.run(usize::from(i));
+                master::write_multiple(self.unit, start, words, out).expect("a run fits one request")
+            }
         };
         Some((request, n))
     }
@@ -376,21 +498,8 @@ impl ChildPoller {
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(request) = self.step else { return None };
         let answer = outcome.map_err(Problem::from).and_then(|adu| {
-            if let Request::Base = request {
-                return master::write_single_response(adu, self.unit, co::WINDOW_BASE.addr, 0)
-                    .map(|()| [0; 3])
-                    .map_err(problem);
-            }
-            if let Request::House = request {
-                let n = u16::try_from(self.house_values().1).expect("the house's settings fit any request");
-                return master::write_multiple_response(adu, self.unit, HOUSE_FIRST, n)
-                    .map(|()| [0; 3])
-                    .map_err(problem);
-            }
-            if let Request::Select(_) = request {
-                return master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2)
-                    .map(|()| [0; 3])
-                    .map_err(problem);
+            if let Some(acknowledged) = self.acknowledged(request, adu) {
+                return acknowledged.map(|()| [0; 3]).map_err(problem);
             }
             let count = self.expected(request);
             master::read_response(adu, self.unit, count).map_err(problem).map(|words| {
@@ -402,12 +511,10 @@ impl ChildPoller {
             Ok(head) => head,
             // A definite answer from a coordinator that is there: not a
             // failed poll, and not worth asking again.
-            Err(p @ Problem::Exception(code)) if request == Request::House => {
+            Err(p @ Problem::Exception(code)) if matches!(request, Request::House | Request::ZoneWrite(..)) => {
                 self.link.problem(p);
                 self.link.next_request();
-                self.house_refused = self.house;
-                self.step = self.next_device(0);
-                return Some(Event::ChildRefused { kept: Kept::House, code });
+                return Some(self.refused(request, code, now_ms));
             }
             Err(problem) => {
                 self.link.problem(problem);
@@ -465,11 +572,50 @@ impl ChildPoller {
             | Request::Select(_)
             | Request::Status(_)
             | Request::Window(_)
-            | Request::ZoneState(_) => {
+            | Request::ZoneState(_)
+            | Request::ZoneSelect(_)
+            | Request::ZonePage(_)
+            | Request::ZoneWrite(..) => {
                 self.step = self.after(request, now_ms);
                 None
             }
         }
+    }
+
+    /// The reply to `request`, if it writes: whether the child acknowledged
+    /// it. `None` for a read.
+    fn acknowledged(&self, request: Request, adu: Adu<'_>) -> Option<Result<(), master::MasterError>> {
+        Some(match request {
+            Request::Base => master::write_single_response(adu, self.unit, co::WINDOW_BASE.addr, 0),
+            Request::House => {
+                let n = u16::try_from(self.house_values().1).expect("the house's settings fit any request");
+                master::write_multiple_response(adu, self.unit, HOUSE_FIRST, n)
+            }
+            Request::ZoneSelect(k) => master::write_single_response(adu, self.unit, co::ZONE.addr, k.into()),
+            Request::ZoneWrite(_, i) => {
+                let (start, words) = self.job.as_ref()?.run(usize::from(i));
+                let n = u16::try_from(words.len()).unwrap_or(u16::MAX);
+                master::write_multiple_response(adu, self.unit, start, n)
+            }
+            Request::Select(_) => master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2),
+            _ => return None,
+        })
+    }
+
+    /// The child refused what is kept on it with exception `code`, a
+    /// definite answer from a coordinator that is there: not a failed poll,
+    /// and not worth asking again until what is wanted changes.
+    fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
+        if let Request::ZoneWrite(k, _) = request {
+            self.job = None;
+            let sync = &mut self.sync[usize::from(k)];
+            (sync.refused, sync.verify, sync.grid_sent) = (sync.digest, false, None);
+            self.step = self.sweep_or_wait(now_ms);
+            return Event::ChildRefused { kept: Kept::Zone(k), code };
+        }
+        self.house_refused = self.house;
+        self.step = self.next_device(0);
+        Event::ChildRefused { kept: Kept::House, code }
     }
 
     /// Registers a read request asks for.
@@ -481,7 +627,9 @@ impl ChildPoller {
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
             Request::ZoneState(half) => zone_state_span(half).1,
-            Request::Base | Request::Select(_) | Request::House => 0,
+            #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
+            Request::ZonePage(_) => PAGE_LEN as u16,
+            Request::Base | Request::Select(_) | Request::House | Request::ZoneSelect(_) | Request::ZoneWrite(..) => 0,
         }
     }
 
@@ -489,11 +637,22 @@ impl ChildPoller {
     fn take(&mut self, request: Request, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
         let word = |i: usize| words.get(i).unwrap_or(0);
         match request {
-            Request::Header | Request::Base | Request::Select(_) | Request::House => {}
+            Request::Header
+            | Request::Base
+            | Request::Select(_)
+            | Request::House
+            | Request::ZoneSelect(_)
+            | Request::ZoneWrite(..) => {}
+            Request::ZonePage(k) => {
+                let mut page = [0; PAGE_LEN];
+                let _ = words.copy_to(&mut page);
+                self.page = Some((k, page));
+            }
             Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
                 self.hot_inventory_version = word(1);
                 self.hot_zone_state_version = word(2);
+                self.hot_config_version = Some(word(0));
             }
             Request::ZoneState(half) => {
                 let (start, _) = zone_state_span(half);
@@ -533,6 +692,10 @@ impl ChildPoller {
                     before.0 != restart_marks(&self.own).0 || before.1 > restart_marks(&self.own).1
                 }) {
                     self.house_refused = None;
+                    // A coordinator replaced is one that restarted: compare
+                    // its zones afresh, as for a new one.
+                    self.sync = [ZoneSync::NONE; ZONES];
+                    self.round_config_version = None;
                 }
             }
             Request::Status(i) => {
@@ -584,7 +747,22 @@ impl ChildPoller {
                 self.zone_state_or_sweep(now_ms)
             }
             Request::ZoneState(0) => Step::Send(Request::ZoneState(1)),
-            Request::ZoneState(_) => self.sweep_or_wait(now_ms),
+            Request::ZoneState(_) => self.zone_or_sweep(now_ms),
+            Request::ZoneSelect(k) => match &self.job {
+                Some(job) if job.zone == k => Step::Send(Request::ZoneWrite(k, 0)),
+                _ => Step::Send(Request::ZonePage(k)),
+            },
+            Request::ZoneWrite(k, i) => {
+                let count = self.job.as_ref().map_or(0, |job| job.count);
+                if usize::from(i) + 1 < count {
+                    return Step::Send(Request::ZoneWrite(k, i + 1));
+                }
+                bump(&mut self.link.counters.writes);
+                self.job = None;
+                // Read back, so the parent sees what the child holds.
+                Step::Send(Request::ZonePage(k))
+            }
+            Request::ZonePage(_) => self.sweep_or_wait(now_ms),
             Request::Select(i) => Step::Send(Request::Status(i)),
             Request::Status(i) if self.sweep_ready => Step::Send(Request::Window(i)),
             Request::Status(i) | Request::Window(i) => self.next_device(i + 1),
@@ -643,12 +821,92 @@ impl ChildPoller {
         (values, self.house_present())
     }
 
-    /// The zone state, if its version moved, else the sweep if it is due.
+    /// The zone state, if its version moved, else a zone's page or job,
+    /// else the sweep if it is due.
     const fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
         match self.zone_state_version {
-            Some(version) if version == self.hot_zone_state_version => self.sweep_or_wait(now_ms),
+            Some(version) if version == self.hot_zone_state_version => self.zone_or_sweep(now_ms),
             _ => Step::Send(Request::ZoneState(0)),
         }
+    }
+
+    /// A zone's job or page, if one is due, else the sweep if it is due.
+    const fn zone_or_sweep(&mut self, now_ms: u64) -> Step {
+        if let Some(job) = &self.job {
+            return Step::Send(Request::ZoneSelect(job.zone));
+        }
+        if let Some(k) = self.page_for.take() {
+            return Step::Send(Request::ZoneSelect(k));
+        }
+        self.sweep_or_wait(now_ms)
+    }
+
+    /// The next zone of `subtree` (bit k for zone k) to check, one at a
+    /// time: a round of all of them starts whenever the child's
+    /// `config_version` moved, and [`ChildPoller::check`] adds one. `None`
+    /// while a page or a job is under way, the child is not read, or none
+    /// is due.
+    pub fn next_zone(&mut self, subtree: u64) -> Option<u8> {
+        if self.page_for.is_some() || self.page.is_some() || self.job.is_some() || self.own().is_none() {
+            return None;
+        }
+        if self.zone_check & subtree == 0 && self.hot_config_version != self.round_config_version {
+            self.round_config_version = self.hot_config_version;
+            self.zone_check |= subtree;
+        }
+        let due = self.zone_check & subtree;
+        if due == 0 {
+            return None;
+        }
+        let k = due.trailing_zeros();
+        self.zone_check &= !(1 << k);
+        u8::try_from(k).ok()
+    }
+
+    /// Check zone `k` in the next round.
+    pub const fn check(&mut self, k: u8) {
+        self.zone_check |= 1 << k;
+    }
+
+    /// Read zone `k`'s page in the next cycle.
+    pub const fn read_page(&mut self, k: u8) {
+        self.page_for = Some(k);
+    }
+
+    /// A zone's page as read, once: its number and registers from
+    /// [`PAGE_FIRST`].
+    pub const fn take_page(&mut self) -> Option<(u8, [u16; PAGE_LEN])> {
+        self.page.take()
+    }
+
+    /// Send `job` in the next cycle, then read its zone's page again.
+    pub const fn write(&mut self, job: Job) {
+        if !job.is_empty() {
+            self.job = Some(job);
+        }
+    }
+
+    /// What the parent knows of zone `k` on the child.
+    pub fn sync_mut(&mut self, k: usize) -> Option<&mut ZoneSync> {
+        self.sync.get_mut(k)
+    }
+
+    /// The zones the child's subtree regulates or will: those its ports and
+    /// the ports of every coordinator below it are mapped to, bit k for zone
+    /// k.
+    pub fn subtree_zones(&self) -> u64 {
+        let ports = |word: &dyn Fn(u16) -> Option<u16>| {
+            (0..PORTS_U16)
+                .filter_map(|i| word(co::PORT_1_ZONE.addr + i))
+                .filter(|&k| usize::from(k) < ZONES)
+                .fold(0u64, |mask, k| mask | 1 << k)
+        };
+        let Some(own) = self.own() else { return 0 };
+        let mut mask = ports(&|addr| own.get(usize::from(addr - co::BASE)).copied());
+        for device in self.devices().filter(|d| d.is_coordinator()) {
+            mask |= ports(&|addr| device.word(addr - co::BASE));
+        }
+        mask
     }
 
     /// The sweep, if it is due, or the end of the cycle.
@@ -684,6 +942,13 @@ impl ChildPoller {
         self.own_ms = None;
         self.listed_version = None;
         self.zone_state_version = None;
+        // A child replaced or long gone: compare everything afresh, and let
+        // a value it set win over the parent's only where it set one.
+        self.round_config_version = None;
+        self.page_for = None;
+        self.page = None;
+        self.job = None;
+        self.sync = [ZoneSync::NONE; ZONES];
         self.relist = false;
         self.count = 0;
     }
@@ -781,6 +1046,10 @@ const fn zone_state_span(half: u8) -> (u16, u16) {
         (regulate::ENTRIES + entries, rest)
     }
 }
+
+/// [`PORTS`] as a register count.
+#[expect(clippy::cast_possible_truncation, reason = "15 ports")]
+const PORTS_U16: u16 = PORTS as u16;
 
 /// Where the house's settings start.
 const HOUSE_FIRST: u16 = House::SETTINGS[0].addr;

@@ -375,7 +375,7 @@ pub struct Zone {
 /// How many settings a zone has.
 const ZONE_SETTINGS: usize = POLICY.len() + 4;
 /// The manual setpoint's place in [`Zone::SETTINGS`].
-const MANUAL: usize = POLICY.len() + 3;
+pub(crate) const MANUAL: usize = POLICY.len() + 3;
 
 /// How many registers the time zone takes (0x0045–0x004A).
 const TIME_ZONE: usize = 6;
