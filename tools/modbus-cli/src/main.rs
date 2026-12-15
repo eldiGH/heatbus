@@ -63,9 +63,10 @@ enum Command {
     /// whether stale, and seconds since each last answered.
     Inventory,
     /// Show zone ZONE's week on the coordinator at the port (§8.2), or
-    /// write it from FILE, a line per group of days: "mon-fri 06:30 21.0
-    /// 22:00 18.0". Cells not named are empty and continue the value before
-    /// them; an empty file empties the grid.
+    /// write it from FILE, a line per group of days, each a range and a
+    /// temperature: "mon-fri 06:30-08:00 21.0  22:00-06:30 18.0". Cells no
+    /// range covers are empty, the zone's manual setpoint; an empty file
+    /// empties the grid.
     Schedule { zone: u16, file: Option<std::path::PathBuf> },
     /// Show the zones the coordinator at the port regulates (§10.3, §10.4):
     /// open or closed, the target, the temperature, the duty and any

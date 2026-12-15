@@ -260,7 +260,7 @@ name = "ZoneMode"
 doc = "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026)."
 provisional = true
 values = [
-  { name = "auto", value = 0, doc = "The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode." },
+  { name = "auto", value = 0, doc = "The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode." },
   { name = "manual", value = 1, doc = "The manual setpoint; the grid is kept, but not followed." },
 ]
 
@@ -269,7 +269,7 @@ name = "SetpointSource"
 doc = "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register."
 provisional = true
 values = [
-  { name = "manual", value = 0, doc = "The zone's manual setpoint: in Manual, or in Auto with an empty grid." },
+  { name = "manual", value = 0, doc = "The zone's manual setpoint: in Manual, or in Auto in an empty cell." },
   { name = "schedule", value = 1, doc = "The grid's current cell." },
   { name = "hold", value = 2, doc = "A hold on the room unit, of a length or ∞." },
   { name = "no_clock", value = 3, doc = "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
@@ -1331,7 +1331,7 @@ range = [50, 300]
 na = 0x8000
 since_minor = 1
 provisional = true
-doc = "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8)."
+doc = "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in an empty cell of the grid or without valid time: the zone's normal temperature. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8)."
 
 [[block.register]]
 addr = 0x0109
@@ -1478,7 +1478,7 @@ doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x00
 first = 0x0100
 last = 0x03FF
 name = "schedule"
-doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
+doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
 
 [[block.range]]
 first = 0x0400

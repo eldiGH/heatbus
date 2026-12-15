@@ -128,7 +128,7 @@ cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 write zone=3 setpoint_min=16 
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 --path 1 read          # the room unit on its port 1, from its mirror
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 inventory              # the devices the coordinator holds; refresh 1: read port 1 now
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 zones                  # the zones it regulates: open or closed, target, room, duty, source
-cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 schedule 0 week.txt    # zone 0's week ("mon-fri 06:30 21.0  22:00 18.0"); without a file, show it
+cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 schedule 0 week.txt    # zone 0's week ("mon-fri 06:30-08:00 21.0", the rest the manual setpoint); without a file, show it
 ```
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.

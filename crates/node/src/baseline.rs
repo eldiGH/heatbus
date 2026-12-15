@@ -3,8 +3,8 @@
 //!
 //! What a zone heats to, first match wins: a hold on the unit; else the
 //! base ([`schedule::base`]: in Manual the manual setpoint, in Auto the
-//! grid's value, or the manual setpoint where the grid is empty or the time
-//! is not valid); clamped to the zone's limits; raised to the condensation
+//! current cell's value, or the manual setpoint where the cell is empty or
+//! the time is not valid); clamped to the zone's limits; raised to the condensation
 //! floor ([`crate::regulate`]).
 //!
 //! The base reaches the unit as its baseline (`setpoint_baseline`), sent as

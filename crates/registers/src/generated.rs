@@ -775,7 +775,7 @@ pub mod enums {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum ZoneMode {
-        /// The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode.
+        /// The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode.
         Auto = 0,
         /// The manual setpoint; the grid is kept, but not followed.
         Manual = 1,
@@ -788,7 +788,7 @@ pub mod enums {
             doc: "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "auto", value: 0, doc: "The weekly grid (§8.2); the manual setpoint while the time is not valid, or where the grid is empty. A new zone's mode." },
+                crate::EnumValue { name: "auto", value: 0, doc: "The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode." },
                 crate::EnumValue { name: "manual", value: 1, doc: "The manual setpoint; the grid is kept, but not followed." },
             ],
         };
@@ -829,7 +829,7 @@ pub mod enums {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum SetpointSource {
-        /// The zone's manual setpoint: in Manual, or in Auto with an empty grid.
+        /// The zone's manual setpoint: in Manual, or in Auto in an empty cell.
         Manual = 0,
         /// The grid's current cell.
         Schedule = 1,
@@ -846,7 +846,7 @@ pub mod enums {
             doc: "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "manual", value: 0, doc: "The zone's manual setpoint: in Manual, or in Auto with an empty grid." },
+                crate::EnumValue { name: "manual", value: 0, doc: "The zone's manual setpoint: in Manual, or in Auto in an empty cell." },
                 crate::EnumValue { name: "schedule", value: 1, doc: "The grid's current cell." },
                 crate::EnumValue { name: "hold", value: 2, doc: "A hold on the room unit, of a length or ∞." },
                 crate::EnumValue { name: "no_clock", value: 3, doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
@@ -3704,7 +3704,7 @@ pub mod coordinator {
 
     /// `0x0108` `manual_setpoint`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
     ///
-    /// The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8).
+    /// The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in an empty cell of the grid or without valid time: the zone's normal temperature. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8).
     pub const MANUAL_SETPOINT: crate::Reg = crate::Reg {
         name: "manual_setpoint",
         addr: 0x0108,
@@ -3720,7 +3720,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto without valid time or with an empty grid. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8).",
+        doc: "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in an empty cell of the grid or without valid time: the zone's normal temperature. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8).",
     };
 
     /// `0x0109` `schedule_version`: u16, R, since protocol 1.1, provisional.
@@ -4114,12 +4114,12 @@ pub mod coordinator {
         doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
+    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty and continues the previous cell's value round the week, and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
+        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
     /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.
