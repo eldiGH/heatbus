@@ -50,12 +50,10 @@ use heatbus_control::setpoint::{Applied, Policy, Setpoint};
 use heatbus_protocol::Exception;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::bits::error_flags;
-use heatbus_registers::enums::{
-    Accent, ClockShow, Command, DateFormat, DeviceType, ErrorCode, Language, Mode, TimeFormat,
-};
+use heatbus_registers::enums::{Accent, ClockShow, Command, DateFormat, DeviceType, Language, Mode, TimeFormat};
 use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
 
+use crate::errors::{Condition, Errors};
 use crate::request;
 use crate::stored::Set;
 
@@ -80,9 +78,6 @@ pub mod deadband {
     /// 10 Pa.
     pub const PRESSURE: i32 = 10;
 }
-
-/// `bus_errors` stays set this long after the last malformed frame.
-pub const BUS_ERROR_HOLD_S: u32 = 60;
 
 /// Seconds in a day, for the clock.
 const DAY_S: u32 = 24 * 3600;
@@ -229,36 +224,6 @@ impl Persistent {
     };
 }
 
-/// Conditions that hold an `error_flags` bit while active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Condition {
-    /// A fitted sensor does not answer, or answers nonsense.
-    SensorFault,
-    /// NVM cannot be read or written.
-    NvmFault,
-    /// The supply voltage is below what the unit needs.
-    SupplyLow,
-}
-
-impl Condition {
-    const fn bit(self) -> u16 {
-        match self {
-            Condition::SensorFault => error_flags::SENSOR_FAULT,
-            Condition::NvmFault => error_flags::NVM_FAULT,
-            Condition::SupplyLow => error_flags::SUPPLY_LOW,
-        }
-    }
-
-    const fn code(self) -> ErrorCode {
-        match self {
-            Condition::SensorFault => ErrorCode::SensorFault,
-            Condition::NvmFault => ErrorCode::NvmFault,
-            Condition::SupplyLow => ErrorCode::SupplyLow,
-        }
-    }
-}
-
 /// What the platform supports.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -292,11 +257,7 @@ pub struct RoomUnit {
     reported: Reported,
     change_counter: u16,
     sensor_flags: u16,
-    error_flags: u16,
-    error_count: u16,
-    last_error_code: ErrorCode,
-    last_error_at: Option<u32>,
-    last_bus_error_at: Option<u32>,
+    errors: Errors,
     command: Option<Command>,
     persist: bool,
     /// Which stored registers were set ([`Persistent::set`]).
@@ -334,11 +295,7 @@ impl RoomUnit {
             reported: Reported::default(),
             change_counter: 0,
             sensor_flags: 0,
-            error_flags: 0,
-            error_count: 0,
-            last_error_code: ErrorCode::None,
-            last_error_at: None,
-            last_bus_error_at: None,
+            errors: Errors::NONE,
             command: None,
             persist: false,
             set,
@@ -447,10 +404,7 @@ impl RoomUnit {
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
             self.changed();
         }
-        if self.error_flags & error_flags::BUS_ERRORS != 0
-            && self.last_bus_error_at.is_some_and(|t| uptime_s.saturating_sub(t) >= BUS_ERROR_HOLD_S)
-        {
-            self.error_flags &= !error_flags::BUS_ERRORS;
+        if self.errors.advance(uptime_s) {
             self.changed();
         }
     }
@@ -539,27 +493,15 @@ impl RoomUnit {
 
     /// Raise or clear a condition. A rising edge counts as an error event.
     pub const fn set_condition(&mut self, c: Condition, active: bool) {
-        let was = self.error_flags & c.bit() != 0;
-        if active && !was {
-            self.error_flags |= c.bit();
-            self.record_error(c.code());
-        } else if !active && was {
-            self.error_flags &= !c.bit();
+        if self.errors.set(c, active) {
             self.changed();
         }
     }
 
-    /// A malformed frame arrived: count it and hold `bus_errors` for a minute.
+    /// A malformed frame arrived: count it and hold `bus_errors` for
+    /// [`crate::errors::BUS_ERROR_HOLD_S`].
     pub const fn bus_error(&mut self) {
-        self.error_flags |= error_flags::BUS_ERRORS;
-        self.last_bus_error_at = Some(self.uptime_s);
-        self.record_error(ErrorCode::BusFrame);
-    }
-
-    const fn record_error(&mut self, code: ErrorCode) {
-        self.error_count = self.error_count.saturating_add(1);
-        self.last_error_code = code;
-        self.last_error_at = Some(self.uptime_s);
+        self.errors.bus_error();
         self.changed();
     }
 
@@ -605,10 +547,7 @@ impl RoomUnit {
         let r = &self.raw;
         let sp = &self.setpoint;
         let p = sp.policy();
-        let last_error_age = match self.last_error_at {
-            Some(t) => u16::try_from(self.uptime_s.saturating_sub(t)).unwrap_or(u16::MAX).min(na::U16 - 1),
-            None => na::U16,
-        };
+        let [error_flags, error_count, last_error_code, last_error_age] = self.errors.words();
         ru::Image {
             protocol_version: PROTOCOL_VERSION,
             device_type: DeviceType::RoomUnit.raw(),
@@ -648,9 +587,9 @@ impl RoomUnit {
             cal_rh_offset: self.cal.rh,
             cal_co2_offset: self.cal.co2,
             cal_pressure_offset: self.cal.pressure,
-            error_flags: self.error_flags,
-            error_count: self.error_count,
-            last_error_code: self.last_error_code.raw(),
+            error_flags,
+            error_count,
+            last_error_code,
             last_error_age,
         }
     }
@@ -831,10 +770,13 @@ impl RoomUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::BUS_ERROR_HOLD_S;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
+    use heatbus_registers::bits::error_flags;
     use heatbus_registers::bits::sensor_flags;
+    use heatbus_registers::enums::ErrorCode;
 
     const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
 

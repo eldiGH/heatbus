@@ -22,6 +22,7 @@
 //!   boards (§12.8), with the room unit's in [`room_unit::nvm`].
 //! - [`request`]: what a write request names, as every register bank
 //!   checks it.
+//! - [`errors`]: the error registers (§13.7), the same on every device.
 //! - [`led`]: the status LED's blink code, the same on every board.
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
 //!   and the parent's.
@@ -29,6 +30,7 @@
 
 pub mod config;
 pub mod coordinator;
+pub mod errors;
 pub mod led;
 pub mod poll;
 pub mod request;

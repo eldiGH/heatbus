@@ -106,6 +106,10 @@ Base `0x0000`, 2048 registers.
 | `0x0043` | `date_format` | u16 | R/W |  |  |  |  | The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`DateFormat`](#dateformat). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0044` | `accent` | u16 | R/W |  |  |  |  | The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`Accent`](#accent). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0045` | `house_set` | u16 | R |  |  |  |  | Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8). Bitfield [`HouseSet`](#houseset). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0050` | `error_flags` | u16 | R |  |  |  |  | Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device. Bitfield [`ErrorFlags`](#errorflags). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0051` | `error_count` | u16 | R |  |  |  |  | Error events since boot: each rising edge of a condition, and each malformed frame. Saturates. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
 | `0x0100` | `zone` | u16 | R/W |  |  |  | 0 … 47 | Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0101` | `setpoint_min` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -197,6 +201,8 @@ Values of `last_error_code` (§5.6 0x0052).
 | 2 | `nvm_fault` | NVM could not be read or written; running on defaults. |
 | 3 | `supply_low` | Supply voltage at the node below its threshold. |
 | 4 | `bus_frame` | A malformed frame arrived (bad CRC, overflow). |
+| 5 | `port_link` | A coordinator: a port's device stopped answering (stale, §4.6). |
+| 6 | `port_incompatible` | A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit. |
 
 ### `Language` *(provisional)*
 
@@ -323,6 +329,8 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 | 1 | `0x0002` | `nvm_fault` | NVM unusable; running on defaults. |
 | 2 | `0x0004` | `supply_low` | Supply voltage below threshold. |
 | 3 | `0x0008` | `bus_errors` | A malformed frame arrived in the last 60 s. |
+| 4 | `0x0010` | `port_link` | A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed. |
+| 5 | `0x0020` | `port_incompatible` | A coordinator: a port's device cannot be used, until a compatible one answers. |
 
 ### `PendingFlags`
 
@@ -389,6 +397,10 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.date_format` (`0x0043`): The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.accent` (`0x0044`): The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.house_set` (`0x0045`): Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).
+- `coordinator.error_flags` (`0x0050`): Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device.
+- `coordinator.error_count` (`0x0051`): Error events since boot: each rising edge of a condition, and each malformed frame. Saturates.
+- `coordinator.last_error_code` (`0x0052`): Code of the most recent error event.
+- `coordinator.last_error_age` (`0x0053`): Seconds since the most recent error event. Saturates; 0xFFFF before the first one.
 - `coordinator.zone` (`0x0100`): Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
 - `coordinator.setpoint_min` (`0x0101`): The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.setpoint_max` (`0x0102`): The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).

@@ -74,6 +74,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::config::{Config, House, ZONES, Zone};
 use heatbus_node::coordinator::{Changes, Coordinator};
+use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{Event, Request, RoomUnitPoller};
@@ -283,7 +284,10 @@ async fn main_task(spawner: Spawner) {
     loop {
         Timer::after_secs(1).await;
         let now = Instant::now();
-        shared.lock(|s| s.borrow_mut().coordinator.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX)));
+        shared.lock(|s| {
+            let s = &mut *s.borrow_mut();
+            s.coordinator.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX), &s.ports);
+        });
         let since = low_ms(now).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
         let alive = u64::from(since) <= ALIVE_WITHIN.as_millis();
         // A new image works once its room-unit port runs and its parent has
@@ -344,18 +348,21 @@ enum Record {
     Zone(usize),
 }
 
-/// Save what `changes` names of `config`.
-fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) {
+/// Save what `changes` names of `config`; whether every save succeeded.
+fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -> bool {
+    let mut ok = true;
     if changes.house() {
-        report(Record::House, nvm.save(&mut stores.house, &config.house));
+        ok &= report(Record::House, nvm.save(&mut stores.house, &config.house));
     }
     for (k, store) in stores.zones.iter_mut().enumerate().filter(|&(k, _)| changes.zone(k)) {
-        report(Record::Zone(k), nvm.save(store, &config.zones[k]));
+        ok &= report(Record::Zone(k), nvm.save(store, &config.zones[k]));
     }
+    heatbus_rp::led::set(Fault::Storage, !ok);
+    ok
 }
 
-/// Log a save's outcome.
-fn report(record: Record, result: Result<Saved, SaveError>) {
+/// Log a save's outcome; whether it succeeded.
+fn report(record: Record, result: Result<Saved, SaveError>) -> bool {
     match &result {
         Ok(saved) => {
             let erased = if saved.erased { ", a sector erased first" } else { "" };
@@ -366,7 +373,7 @@ fn report(record: Record, result: Result<Saved, SaveError>) {
         }
         Err(e) => warn!("{} not saved: {}", record, e),
     }
-    heatbus_rp::led::set(Fault::Storage, result.is_err());
+    result.is_ok()
 }
 
 /// The low 32 bits of `t` in milliseconds, for timestamps in atomics: it
@@ -418,6 +425,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             }),
             Err(e) => {
                 warn!("up: frame dropped: {} ({=u32} framing errors so far)", e, upstream.framing_errors());
+                shared.lock(|s| s.borrow_mut().coordinator.bus_error());
                 None
             }
         };
@@ -504,7 +512,8 @@ async fn room_unit_port(mut port: Port, shared: &'static SharedCell) {
             shared.lock(|s| {
                 let s = &mut *s.borrow_mut();
                 if let Some(changes) = s.take_save(now) {
-                    save(&mut s.nvm, &mut s.stores, s.coordinator.config(), changes);
+                    let ok = save(&mut s.nvm, &mut s.stores, s.coordinator.config(), changes);
+                    s.coordinator.set_condition(Condition::NvmFault, !ok);
                 }
             });
         }

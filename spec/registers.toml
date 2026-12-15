@@ -76,6 +76,8 @@ values = [
   { name = "nvm_fault", value = 2, doc = "NVM could not be read or written; running on defaults." },
   { name = "supply_low", value = 3, doc = "Supply voltage at the node below its threshold." },
   { name = "bus_frame", value = 4, doc = "A malformed frame arrived (bad CRC, overflow)." },
+  { name = "port_link", value = 5, doc = "A coordinator: a port's device stopped answering (stale, §4.6)." },
+  { name = "port_incompatible", value = 6, doc = "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit." },
 ]
 
 [[enum]]
@@ -167,6 +169,8 @@ bits = [
   { name = "nvm_fault", bit = 1, doc = "NVM unusable; running on defaults." },
   { name = "supply_low", bit = 2, doc = "Supply voltage below threshold." },
   { name = "bus_errors", bit = 3, doc = "A malformed frame arrived in the last 60 s." },
+  { name = "port_link", bit = 4, doc = "A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed." },
+  { name = "port_incompatible", bit = 5, doc = "A coordinator: a port's device cannot be used, until a compatible one answers." },
 ]
 
 [[bitfield]]
@@ -846,6 +850,46 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0050
+name = "error_flags"
+type = "u16"
+access = "r"
+bitfield = "ErrorFlags"
+since_minor = 1
+provisional = true
+doc = "Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device."
+
+[[block.register]]
+addr = 0x0051
+name = "error_count"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Error events since boot: each rising edge of a condition, and each malformed frame. Saturates."
+
+[[block.register]]
+addr = 0x0052
+name = "last_error_code"
+type = "u16"
+access = "r"
+enum = "ErrorCode"
+since_minor = 1
+provisional = true
+doc = "Code of the most recent error event."
+
+[[block.register]]
+addr = 0x0053
+name = "last_error_age"
+type = "u16"
+access = "r"
+unit = "s"
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Seconds since the most recent error event. Saturates; 0xFFFF before the first one."
 
 [[block.register]]
 addr = 0x0060

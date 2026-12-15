@@ -34,13 +34,18 @@
 //! read, as [`RoomUnitPoller::age_ms`] does; the configuration's registers
 //! and their reset, as above; the inventory's layout (an entry of 4
 //! registers per device, from 0x0704) and `refresh_now` answering 0A for a
-//! path it does not hold, 03 for a malformed one (15.12.2026). The other
+//! path it does not hold, 03 for a malformed one (15.12.2026); the error
+//! registers (§13.7) at a room unit's addresses, with `port_link` while a
+//! port's device is stale and `port_incompatible` while one cannot be used
+//! (15.12.2026). The other
 //! ranges of §5.7 are not itemised yet and read 0, as gaps do.
 //!
 //! # Platform contract
 //!
 //! - [`Coordinator::new`] with the configuration the NVM holds.
-//! - [`Coordinator::advance`] once a second, with the uptime.
+//! - [`Coordinator::advance`] once a second, with the uptime and the ports'
+//!   pollers; [`Coordinator::set_condition`] for a save that failed, and
+//!   [`Coordinator::bus_error`] for a malformed frame from the parent.
 //! - Each request from the parent goes through
 //!   [`heatbus_protocol::slave::serve`] with [`Coordinator::bank`], given
 //!   the ports' pollers (port `p` at index `p − 1`) and the time; then
@@ -59,6 +64,7 @@ use heatbus_registers::enums::{Command, DeviceType, SelectorStatus};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::config::{Config, House, ZONES, Zone};
+use crate::errors::{Condition, Errors};
 use crate::poll::RoomUnitPoller;
 use crate::request;
 use crate::stored::Set;
@@ -78,6 +84,7 @@ pub struct Coordinator {
     /// Each port's place in the inventory as the parent last saw it.
     listed: [Listing; MAX_PORTS],
     inventory_version: u16,
+    errors: Errors,
     /// Ports to read out of turn, bit `i` for port `i + 1`.
     refresh: u16,
 }
@@ -175,6 +182,7 @@ impl Coordinator {
             listed: [Listing::Absent; MAX_PORTS],
             inventory_version: 0,
             refresh: 0,
+            errors: Errors::NONE,
         }
     }
 
@@ -189,9 +197,25 @@ impl Coordinator {
         core::mem::replace(&mut self.changes, Changes::NONE)
     }
 
-    /// Once a second, with the seconds since boot.
-    pub const fn advance(&mut self, uptime_s: u32) {
+    /// Once a second, with the seconds since boot and the ports' pollers
+    /// (port `p` at index `p − 1`), whose devices' state the error
+    /// registers show.
+    pub fn advance(&mut self, uptime_s: u32, ports: &[RoomUnitPoller]) {
         self.uptime_s = uptime_s;
+        self.errors.advance(uptime_s);
+        self.errors.set(Condition::PortLink, ports.iter().any(RoomUnitPoller::is_stale));
+        self.errors.set(Condition::PortIncompatible, ports.iter().any(RoomUnitPoller::is_incompatible));
+    }
+
+    /// Raise or clear a condition of the coordinator's own, such as
+    /// [`Condition::NvmFault`] while a save fails.
+    pub const fn set_condition(&mut self, condition: Condition, active: bool) {
+        self.errors.set(condition, active);
+    }
+
+    /// A malformed frame arrived from the parent.
+    pub const fn bus_error(&mut self) {
+        self.errors.bus_error();
     }
 
     /// The path the window shows.
@@ -339,6 +363,9 @@ impl Bank<'_> {
                 Some(Selected::Port(_, poller)) => poller.pending(self.now_ms).bits(),
                 Some(Selected::Itself) | None => 0,
             },
+            a if (co::ERROR_FLAGS.addr..=co::LAST_ERROR_AGE.addr).contains(&a) => {
+                c.errors.words()[usize::from(a - co::ERROR_FLAGS.addr)]
+            }
             a if a == co::INVENTORY_COUNT.addr => u16::try_from(self.held().count()).unwrap_or(u16::MAX),
             a if a == co::INVENTORY_VERSION.addr => c.inventory_version,
             // `cmd` and the gaps.
@@ -519,7 +546,7 @@ mod tests {
     #[test]
     fn the_header_identifies_a_coordinator() {
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        c.advance(70_000);
+        c.advance(70_000, &[]);
         let mut bank = c.bank(&[], 0);
         assert_eq!(
             read(&mut bank, 0, 5).unwrap(),
@@ -582,6 +609,34 @@ mod tests {
         assert_eq!(read(&mut bank, ENTRIES + ENTRY_LEN + 3, 1).unwrap(), [8]);
         let last = co::RANGE_INVENTORY.last;
         assert_eq!(read(&mut bank, last, 1).unwrap(), [0], "past the count, entries read 0");
+    }
+
+    #[test]
+    fn a_stale_port_raises_port_link_and_counts_one_error_event() {
+        use heatbus_registers::bits::error_flags;
+        use heatbus_registers::enums::ErrorCode;
+        let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut one = bench();
+        one.run_until(1_500);
+        c.advance(1, core::slice::from_ref(&one.poller));
+        let errors = |c: &mut Coordinator, ports: &[RoomUnitPoller]| read(&mut c.bank(ports, 0), 0x0050, 4).unwrap();
+        assert_eq!(errors(&mut c, &[]), [0, 0, 0, 0xFFFF], "a fresh unit: no error");
+
+        one.line = crate::poll::tests::Line::Drop;
+        one.run_until(5_500);
+        c.advance(5, core::slice::from_ref(&one.poller));
+        c.advance(9, core::slice::from_ref(&one.poller));
+        assert_eq!(errors(&mut c, &[]), [error_flags::PORT_LINK, 1, ErrorCode::PortLink.raw(), 4]);
+
+        one.line = crate::poll::tests::Line::Good;
+        one.run_until(12_000);
+        c.advance(12, core::slice::from_ref(&one.poller));
+        assert_eq!(errors(&mut c, &[])[..2], [0, 1], "answering again clears it; the count stays");
+
+        c.set_condition(Condition::NvmFault, true);
+        c.bus_error();
+        let words = errors(&mut c, &[]);
+        assert_eq!(words[..3], [error_flags::NVM_FAULT | error_flags::BUS_ERRORS, 3, ErrorCode::BusFrame.raw()]);
     }
 
     #[test]

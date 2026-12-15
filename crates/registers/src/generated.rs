@@ -204,6 +204,10 @@ pub mod enums {
         SupplyLow = 3,
         /// A malformed frame arrived (bad CRC, overflow).
         BusFrame = 4,
+        /// A coordinator: a port's device stopped answering (stale, §4.6).
+        PortLink = 5,
+        /// A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit.
+        PortIncompatible = 6,
     }
 
     impl ErrorCode {
@@ -218,6 +222,8 @@ pub mod enums {
                 crate::EnumValue { name: "nvm_fault", value: 2, doc: "NVM could not be read or written; running on defaults." },
                 crate::EnumValue { name: "supply_low", value: 3, doc: "Supply voltage at the node below its threshold." },
                 crate::EnumValue { name: "bus_frame", value: 4, doc: "A malformed frame arrived (bad CRC, overflow)." },
+                crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering (stale, §4.6)." },
+                crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit." },
             ],
         };
 
@@ -229,6 +235,8 @@ pub mod enums {
                 2 => Some(Self::NvmFault),
                 3 => Some(Self::SupplyLow),
                 4 => Some(Self::BusFrame),
+                5 => Some(Self::PortLink),
+                6 => Some(Self::PortIncompatible),
                 _ => None,
             }
         }
@@ -246,6 +254,8 @@ pub mod enums {
                 Self::NvmFault => "nvm_fault",
                 Self::SupplyLow => "supply_low",
                 Self::BusFrame => "bus_frame",
+                Self::PortLink => "port_link",
+                Self::PortIncompatible => "port_incompatible",
             }
         }
     }
@@ -876,6 +886,10 @@ pub mod bits {
         pub const SUPPLY_LOW: u16 = 0x0004; // bit 2
         /// A malformed frame arrived in the last 60 s.
         pub const BUS_ERRORS: u16 = 0x0008; // bit 3
+        /// A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed.
+        pub const PORT_LINK: u16 = 0x0010; // bit 4
+        /// A coordinator: a port's device cannot be used, until a compatible one answers.
+        pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -887,6 +901,8 @@ pub mod bits {
                 crate::Bit { name: "nvm_fault", bit: 1, doc: "NVM unusable; running on defaults." },
                 crate::Bit { name: "supply_low", bit: 2, doc: "Supply voltage below threshold." },
                 crate::Bit { name: "bus_errors", bit: 3, doc: "A malformed frame arrived in the last 60 s." },
+                crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port's device is stale, its last polls failed (§4.6), until it answers again or is removed." },
+                crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
             ],
         };
     }
@@ -2552,6 +2568,90 @@ pub mod coordinator {
         doc: "Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).",
     };
 
+    /// `0x0050` `error_flags`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device.
+    pub const ERROR_FLAGS: crate::Reg = crate::Reg {
+        name: "error_flags",
+        addr: 0x0050,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::error_flags::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device.",
+    };
+
+    /// `0x0051` `error_count`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Error events since boot: each rising edge of a condition, and each malformed frame. Saturates.
+    pub const ERROR_COUNT: crate::Reg = crate::Reg {
+        name: "error_count",
+        addr: 0x0051,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Error events since boot: each rising edge of a condition, and each malformed frame. Saturates.",
+    };
+
+    /// `0x0052` `last_error_code`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Code of the most recent error event.
+    pub const LAST_ERROR_CODE: crate::Reg = crate::Reg {
+        name: "last_error_code",
+        addr: 0x0052,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::ErrorCode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Code of the most recent error event.",
+    };
+
+    /// `0x0053` `last_error_age`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds since the most recent error event. Saturates; 0xFFFF before the first one.
+    pub const LAST_ERROR_AGE: crate::Reg = crate::Reg {
+        name: "last_error_age",
+        addr: 0x0053,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Seconds since the most recent error event. Saturates; 0xFFFF before the first one.",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -2901,6 +3001,10 @@ pub mod coordinator {
         DATE_FORMAT,
         ACCENT,
         HOUSE_SET,
+        ERROR_FLAGS,
+        ERROR_COUNT,
+        LAST_ERROR_CODE,
+        LAST_ERROR_AGE,
         CMD,
         ZONE,
         SETPOINT_MIN,

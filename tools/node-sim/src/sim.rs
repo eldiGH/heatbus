@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use heatbus_control::setpoint::Limit;
-use heatbus_node::room_unit::{Condition, Config, Persistent, RoomUnit};
+use heatbus_node::errors::Condition;
+use heatbus_node::room_unit::{Config, Persistent, RoomUnit};
 use heatbus_protocol::pdu::Request;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU, timing};
 use heatbus_protocol::slave::{Served, serve};
