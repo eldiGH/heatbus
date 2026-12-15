@@ -10,21 +10,30 @@
 //! The base reaches the unit as its baseline (`setpoint_baseline`), sent as
 //! a command ([`crate::poll::commands`]) whenever the base changes: a new
 //! cell, a new mode or manual setpoint, a unit seen for the first time
-//! (after a boot the coordinator's value wins). A baseline the unit changes
-//! on its own, a change for good at the wall, is
+//! (after a boot the coordinator's value wins). With it goes the schedule
+//! ahead ([`ahead`], §8.6), so that the unit knows when the base changes
+//! next: there a change for good at the wall, and the parent's `set`, are
+//! a hold until the next change, which survives a restart of either side.
+//! A baseline the unit changes on its own is
 //!
-//! - in Manual, the new manual setpoint, which the coordinator takes and
-//!   stores;
-//! - in Auto, left to stand until the next change of the base. Slice 2 makes
-//!   it a hold until the next scheduled change on the unit, as §8.3 decides;
-//!   until then a coordinator's restart sends the schedule's value again.
+//! - in Manual, or in Auto with nothing scheduled, the new manual setpoint,
+//!   which the coordinator takes and stores;
+//! - in Auto, left to stand until the next change of the base: the unit
+//!   changes its baseline for good only where no change is within a hold's
+//!   reach, or it does not know the schedule.
+//!
+//! A baseline sent at the same moment as the unit's hold ends is dropped as
+//! if the wall had changed the setpoint meanwhile ([`crate::poll::commands`]
+//! cannot tell which came later), and now that a hold lasts until the next
+//! change, that is the usual case: the keeper sends it again where the
+//! unit's baseline has not moved since.
 //!
 //! The caller's contract: call [`Keeper::step`] once a second for each zone
-//! with a room unit, with the zone's [`Base`]; store the zone when it
-//! returns a manual setpoint.
+//! with a room unit, with the zone's [`Base`], and keep [`ahead`] on the
+//! unit; store the zone when the keeper returns a manual setpoint.
 
 use heatbus_control::DeciCelsius;
-use heatbus_control::schedule::{self, Source, ZoneMode};
+use heatbus_control::schedule::{self, Ahead, Source, ZoneMode};
 use heatbus_control::time::LocalTime;
 use heatbus_registers::enums::{SetpointCommand, SetpointSource};
 use heatbus_registers::room_unit as ru;
@@ -68,6 +77,23 @@ impl Base {
     }
 }
 
+/// The schedule ahead of `zone` at `now` (§8.6): an Auto zone's next
+/// changes of the base, as its limits clamp them; none in Manual, or
+/// without valid time.
+pub fn ahead(zone: &Zone, now: Option<LocalTime>) -> Ahead {
+    match (zone.schedule_mode(), now) {
+        (ZoneMode::Auto, Some(now)) => Ahead::of(&zone.grid, zone.manual_setpoint, |v| zone.policy.clamp(v).0, now),
+        _ => Ahead::NONE,
+    }
+}
+
+/// Whether a change for good to `zone` is its new manual setpoint: in
+/// Manual, and in Auto with nothing scheduled (§8.3), where the manual
+/// setpoint is the base all week.
+pub fn takes_manual(zone: &Zone) -> bool {
+    zone.schedule_mode() == ZoneMode::Manual || zone.grid.is_empty()
+}
+
 /// A setpoint command from the parent for one zone (`setpoint_command`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -96,19 +122,31 @@ impl ZoneCommand {
         })
     }
 
-    /// Carry the command out on `zone` and its `unit`: whether it changed
-    /// the zone's configuration (a manual setpoint, in Manual).
-    pub fn apply(self, zone: &mut Zone, unit: &mut RoomUnitPoller) -> bool {
-        let command = match (self, zone.schedule_mode()) {
-            (ZoneCommand::Set(value), ZoneMode::Manual) => {
+    /// Carry the command out on `zone` and its `unit` at `now` (`None`
+    /// while the time is not valid): whether it changed the zone's
+    /// configuration (its manual setpoint, [`takes_manual`]).
+    ///
+    /// Elsewhere a `set` lasts until the next change of the base (§8.3): a
+    /// hold until then, where it is within a hold's reach; else a baseline,
+    /// which stands until the base changes. A `set` of the base as it is
+    /// ends any hold, as a press at the baseline does at the wall.
+    pub fn apply(self, zone: &mut Zone, unit: &mut RoomUnitPoller, now: Option<LocalTime>) -> bool {
+        let command = match self {
+            ZoneCommand::Set(value) if takes_manual(zone) => {
                 let changed = zone.manual_setpoint != value || !zone.manual_set();
                 zone.set_manual(value);
                 return changed;
             }
-            // Until the next change of the base (§8.3).
-            (ZoneCommand::Set(value), ZoneMode::Auto) => Command::Baseline(value),
-            (ZoneCommand::Hold { value, seconds }, _) => Command::Hold { value, seconds },
-            (ZoneCommand::EndHold, _) => Command::EndHold,
+            ZoneCommand::Set(value) if value == Base::of(zone, now).value => Command::EndHold,
+            ZoneCommand::Set(value) => {
+                let next = now.and_then(|now| ahead(zone, Some(now)).next(now));
+                match next.and_then(|(seconds, _)| u16::try_from(seconds).ok()) {
+                    Some(seconds) => Command::Hold { value, seconds },
+                    None => Command::Baseline(value),
+                }
+            }
+            ZoneCommand::Hold { value, seconds } => Command::Hold { value, seconds },
+            ZoneCommand::EndHold => Command::EndHold,
         };
         // Its value was checked against the absolute range on the way in.
         unit.command(command).ok();
@@ -121,38 +159,50 @@ impl ZoneCommand {
 pub struct Keeper {
     /// The base last sent or taken, while the unit's mirror is held.
     last: Option<DeciCelsius>,
+    /// The unit's baseline when the base was last sent, until the unit
+    /// shows it: while the unit still holds this, a change at the wall did
+    /// not drop the command, and it is sent again.
+    from: Option<DeciCelsius>,
 }
 
 impl Keeper {
     /// None sent yet.
-    pub const NEW: Keeper = Keeper { last: None };
+    pub const NEW: Keeper = Keeper { last: None, from: None };
 
-    /// Keep `base` on `unit` for a zone in `mode`. Returns the unit's
-    /// baseline where it changed it in Manual: the zone's new manual
-    /// setpoint.
-    pub fn step(&mut self, mode: ZoneMode, base: DeciCelsius, unit: &mut RoomUnitPoller) -> Option<DeciCelsius> {
+    /// Keep `base` on `unit`. Returns the unit's baseline where the unit
+    /// changed it and `takes_manual` ([`takes_manual`]): the zone's new
+    /// manual setpoint.
+    pub fn step(&mut self, takes_manual: bool, base: DeciCelsius, unit: &mut RoomUnitPoller) -> Option<DeciCelsius> {
         let Some(held) = unit.word(ru::SETPOINT_BASELINE.addr).map(|w| DeciCelsius(w.cast_signed())) else {
             // Not read in full yet, or removed: send the base once it is.
-            self.last = None;
+            *self = Keeper::NEW;
             return None;
         };
         if self.last != Some(base) {
             self.last = Some(base);
+            self.from = (held != base).then_some(held);
             if held != base {
                 unit.command(Command::Baseline(base)).ok();
             }
             return None;
         }
-        let sending = unit.commands().any(|c| matches!(c, Command::Baseline(_)));
-        if held == base || sending {
+        if held == base {
+            self.from = None;
             return None;
         }
-        match mode {
-            ZoneMode::Manual => {
-                self.last = Some(held);
-                Some(held)
-            }
-            ZoneMode::Auto => None,
+        if unit.commands().any(|c| matches!(c, Command::Baseline(_))) {
+            return None;
         }
+        if self.from == Some(held) {
+            // Dropped, though nothing at the wall moved the baseline.
+            unit.command(Command::Baseline(base)).ok();
+            return None;
+        }
+        self.from = None;
+        if takes_manual {
+            self.last = Some(held);
+            return Some(held);
+        }
+        None
     }
 }

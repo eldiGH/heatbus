@@ -36,7 +36,12 @@
 //!   32-bit register is written whole, both words in one request, or the
 //!   request gets exception 02;
 //! - the appearance (`language`, `clock_show`, `time_format`,
-//!   `date_format`, `accent`) is kept in NVM and moves `change_counter`.
+//!   `date_format`, `accent`) is kept in NVM and moves `change_counter`;
+//! - the schedule ahead (`ahead_1_time`…`ahead_7_value`, §8.6) is held as
+//!   written, neither stored nor counted, and read only while the
+//!   coordinator is heard and the clock set ([`RoomUnit::next_change`],
+//!   [`RoomUnit::base_after`]): a silent coordinator sends no new baseline
+//!   when a change comes, so the list no longer says what will happen.
 //!
 //! The clock counts on from [`RoomUnit::advance`]'s uptime, which the
 //! platform's crystal keeps: tens of ppm, so the coordinator, which sets it
@@ -46,7 +51,9 @@
 //! unit; [`RoomUnit::link_lost`] says when the coordinator has been silent
 //! too long, which the screens show (§9.6).
 
+use heatbus_control::schedule::{AHEAD, Ahead};
 use heatbus_control::setpoint::{Applied, Policy, Setpoint};
+use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
@@ -268,6 +275,8 @@ pub struct RoomUnit {
     heard_at: Option<u32>,
     /// `condensation_floor`, as the coordinator last wrote it.
     condensation_floor: Option<DeciCelsius>,
+    /// `ahead_1_time`…`ahead_7_value`, as the coordinator last wrote them.
+    ahead: [u16; 2 * AHEAD],
 }
 
 impl RoomUnit {
@@ -303,6 +312,7 @@ impl RoomUnit {
             appearance: stored.appearance,
             heard_at: None,
             condensation_floor: None,
+            ahead: Ahead::NONE.words(),
         }
     }
 
@@ -361,6 +371,33 @@ impl RoomUnit {
     /// the first.
     pub fn link_lost(&self) -> bool {
         self.uptime_s.saturating_sub(self.heard_at.unwrap_or(0)) >= LINK_LOST_S
+    }
+
+    /// The schedule ahead and the local time to read it at, while the
+    /// coordinator is heard and has set the clock.
+    fn schedule(&self) -> Option<(Ahead, LocalTime)> {
+        if self.link_lost() {
+            return None;
+        }
+        Some((Ahead::from_words(&self.ahead), LocalTime::of_2000(self.local_s()?)))
+    }
+
+    /// The next scheduled change of the zone's base (§8.6): in how many
+    /// seconds, and to what; `None` where none is known.
+    pub fn next_change(&self) -> Option<(u32, DeciCelsius)> {
+        let (ahead, now) = self.schedule()?;
+        ahead.next(now)
+    }
+
+    /// The zone's base `seconds` from now: what returns when a hold that
+    /// long ends, the baseline or a scheduled change before then (§8.6: the
+    /// glass tells the truth). `None` where the schedule ahead cannot say.
+    pub fn base_after(&self, seconds: u32) -> Option<DeciCelsius> {
+        let baseline = self.setpoint.baseline();
+        match self.schedule() {
+            Some((ahead, now)) => ahead.value_after(now, seconds, baseline),
+            None => Some(baseline),
+        }
     }
 
     /// Which sensors are present and healthy, as `sensor_flags` reads.
@@ -569,6 +606,20 @@ impl RoomUnit {
             date_format: self.appearance.date_format.raw(),
             accent: self.appearance.accent.raw(),
             condensation_floor: self.condensation_floor.map_or(na::I16, |f| f.0),
+            ahead_1_time: self.ahead[0],
+            ahead_1_value: self.ahead[1].cast_signed(),
+            ahead_2_time: self.ahead[2],
+            ahead_2_value: self.ahead[3].cast_signed(),
+            ahead_3_time: self.ahead[4],
+            ahead_3_value: self.ahead[5].cast_signed(),
+            ahead_4_time: self.ahead[6],
+            ahead_4_value: self.ahead[7].cast_signed(),
+            ahead_5_time: self.ahead[8],
+            ahead_5_value: self.ahead[9].cast_signed(),
+            ahead_6_time: self.ahead[10],
+            ahead_6_value: self.ahead[11].cast_signed(),
+            ahead_7_time: self.ahead[12],
+            ahead_7_value: self.ahead[13].cast_signed(),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -595,6 +646,14 @@ impl RoomUnit {
     }
 }
 
+/// The schedule ahead's registers: two an entry.
+#[expect(clippy::cast_possible_truncation, reason = "14 registers")]
+const AHEAD_REGISTERS: u16 = (2 * AHEAD) as u16;
+const _: () = assert!(
+    ru::AHEAD_7_VALUE.addr - ru::AHEAD_1_TIME.addr + 1 == AHEAD_REGISTERS,
+    "the schedule ahead's registers are its entries' pairs, in a run"
+);
+
 /// The values of one write request, by register, before they are applied.
 #[derive(Default)]
 #[expect(
@@ -619,6 +678,8 @@ struct Staged {
     accent: Option<Accent>,
     /// `condensation_floor`: `Some(None)` clears it.
     floor: Option<Option<i16>>,
+    /// The schedule ahead's words, each where the request writes it.
+    ahead: [Option<u16>; 2 * AHEAD],
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
     /// The stored registers it names, as [`Persistent::set`] counts them.
@@ -668,6 +729,9 @@ impl RoomUnit {
                 a if a == ru::ACCENT.addr => staged.accent = Accent::from_raw(v),
                 a if a == ru::CONDENSATION_FLOOR.addr => {
                     staged.floor = Some(Some(v.cast_signed()).filter(|&f| f != na::I16));
+                }
+                a if (ru::AHEAD_1_TIME.addr..=ru::AHEAD_7_VALUE.addr).contains(&a) => {
+                    staged.ahead[usize::from(a - ru::AHEAD_1_TIME.addr)] = Some(v);
                 }
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v.cast_signed()),
@@ -754,6 +818,9 @@ impl RoomUnit {
         // The coordinator's own figure, shown and not counted: it wrote it.
         if let Some(floor) = staged.floor {
             self.condensation_floor = floor.map(DeciCelsius);
+        }
+        for (word, written) in self.ahead.iter_mut().zip(staged.ahead) {
+            *word = written.unwrap_or(*word);
         }
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
@@ -1089,6 +1156,23 @@ mod tests {
         assert_eq!(ru.change_counter(), cc.wrapping_add(2));
         assert!(ru.take_persist_request());
         assert_eq!(RoomUnit::new(CFG, ru.persistent()).appearance(), a, "kept over a restart");
+    }
+
+    #[test]
+    fn the_schedule_ahead_is_held_as_written_and_neither_kept_nor_counted() {
+        let mut ru = unit();
+        let empty = [0xFFFF, 0x8000].repeat(7);
+        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 14).unwrap(), empty, "none at boot");
+        let cc = ru.change_counter();
+        let mut list = empty.clone();
+        list[..2].copy_from_slice(&[1_830, 210]);
+        write(&mut ru, ru::AHEAD_1_TIME.addr, &list).unwrap();
+        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 14).unwrap(), list);
+        assert_eq!(ru.change_counter(), cc);
+        assert!(!ru.take_persist_request());
+        assert_eq!(exception(write(&mut ru, ru::AHEAD_1_TIME.addr, &[10_080])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut ru, ru::AHEAD_1_VALUE.addr, &[49])), Exception::IllegalDataValue);
+        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 2).unwrap(), [1_830, 210], "a refused write changes nothing");
     }
 
     #[test]

@@ -25,6 +25,9 @@ pub struct Words {
     pub until: &'static str,
     /// Before what returns when a hold ends: "POTEM 20,0°" under "DO 05:47".
     pub then: &'static str,
+    /// Before the hour of the next scheduled change, on home outside a
+    /// hold (§8.6): "18,0° OD 22:00".
+    pub from: &'static str,
     /// The hold ends: TIMER turned below its shortest length, and above
     /// ADJUST's candidate where a press ends the running hold.
     pub end: &'static str,
@@ -74,6 +77,8 @@ pub const POLISH: Words = Words {
     // "Until 05:47", "then 20,0°": a hold's end and what returns.
     until: "DO",
     then: "POTEM",
+    // "18,0° from 22:00": the next scheduled change.
+    from: "OD",
     // "End".
     end: "KONIEC",
     // "End [it]": TIMER's button.
@@ -108,6 +113,7 @@ pub const ENGLISH: Words = Words {
     for_: "FOR",
     until: "UNTIL",
     then: "THEN",
+    from: "FROM",
     end: "END",
     end_now: "END NOW",
     heats_to: "HEATS TO",
@@ -149,6 +155,7 @@ mod tests {
                 w.for_,
                 w.until,
                 w.then,
+                w.from,
                 w.end,
                 w.end_now,
                 w.heats_to,
@@ -184,6 +191,8 @@ mod tests {
             for before in [w.for_, w.until, w.then, w.heats_to] {
                 assert!(before.len() + figure.len() <= crate::text::CAPACITY, "{before}");
             }
+            let next = " -19,5° 12:30 PM ";
+            assert!(next.len() + w.from.len() <= crate::text::CAPACITY, "{}", w.from);
         }
     }
 

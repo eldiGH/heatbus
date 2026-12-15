@@ -16,12 +16,15 @@
 //!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
-//!  ├─ press, or 3 s → during a hold, the hold takes it and keeps its end;
-//!  │          else the zone's default: kept for good where override_duration
-//!  │          is 0, else held that long → DISPLAY. The timeout applies
-//!  │          nothing where the candidate is the setpoint as it is
+//!  ├─ press, or 3 s → at the baseline, normally, ending any hold; during
+//!  │          a hold, the hold takes it and keeps its end; else the zone's
+//!  │          default: kept for good where override_duration is 0 (held
+//!  │          until the next scheduled change, where one is within a
+//!  │          hold's reach), else held that long → DISPLAY. The timeout
+//!  │          applies nothing where the candidate is the setpoint as it is
 //!  │ the hold button
-//! DURATION  how long: a hold's length, or ∞ where the policy offers it;
+//! DURATION  how long: a hold's length, or ∞ where the policy offers it and
+//!  │        no scheduled change is ahead;
 //!  │        starts at a running hold's time left, else at
 //!  │        override_duration, or 2 h where that is 0;
 //!  │        3 s → the length shown applies (never ∞ where the default is
@@ -80,9 +83,23 @@
 //!   running hold instead: turning back to the normal temperature means
 //!   going back to normal. A hold of the baseline set otherwise (by HA, or
 //!   a baseline that moved onto a hold's value) stays: it may still matter
-//!   once the baseline moves on. Once the coordinator runs a schedule, the
-//!   hold button at the baseline is to hold where a scheduled change falls
-//!   within the hold (design document §8.6).
+//!   once the baseline moves on. With a schedule, the hold button at the
+//!   baseline leads to DURATION where a scheduled change falls within the
+//!   hold it would start, so the baseline can be kept past the change
+//!   (design document §8.6: "keep 20 °C past the 22:00 setback").
+//!
+//! The schedule ahead (§8.6), which the coordinator writes to the unit,
+//! changes three things, as the design decides:
+//! - a change for good, where `override_duration` is 0, is a hold until
+//!   the next scheduled change, which would otherwise undo it;
+//! - what returns when a hold ends ([`hold_shown_s`],
+//!   [`RoomUnit::base_after`]) is the base then, a scheduled change
+//!   included;
+//! - the hold button at the baseline, above.
+//!
+//! And, a proposal: ∞ is not offered while a scheduled change is ahead. §8.3
+//! decides that ∞ pauses the schedule, which nothing builds yet; a value
+//! kept for good would last only until the change, which ∞ must not hide.
 //!
 //! Where the design is silent, this module chooses, as proposals:
 //! - during a hold, a change at the wall is a change of the hold: it takes
@@ -422,7 +439,7 @@ impl Interaction {
             }
             // Holding the baseline would change nothing until the hold
             // ended: the button does nothing there but keep ADJUST open.
-            (Screen::Adjust { candidate, .. }, Input::Button) if candidate == unit.setpoint().baseline() => self.screen,
+            (Screen::Adjust { candidate, .. }, Input::Button) if !hold_button(unit, candidate) => self.screen,
             (Screen::Adjust { candidate, .. }, Input::Button) => {
                 // During a hold, its time left until the ring turns.
                 let span = if unit.setpoint().hold_active() { None } else { Some(duration_start(policy)) };
@@ -434,7 +451,7 @@ impl Interaction {
             }
             (_, Input::Button) => return,
             (Screen::Duration { value, span }, Input::Rotate(detents)) => {
-                Screen::Duration { value, span: Some(chosen(span, unit).step(detents, SHORTEST, longest(policy))) }
+                Screen::Duration { value, span: Some(chosen(span, unit).step(detents, SHORTEST, longest(unit))) }
             }
             (Screen::Duration { value, span }, Input::Press) => {
                 commit(unit, value, chosen(span, unit));
@@ -442,7 +459,7 @@ impl Interaction {
             }
             (Screen::Timer { span }, Input::Rotate(detents)) => {
                 let from = span.unwrap_or_else(|| Span::For(unit.setpoint().remaining_s()));
-                Screen::Timer { span: Some(from.step(detents, Span::End, longest(policy))) }
+                Screen::Timer { span: Some(from.step(detents, Span::End, longest(unit))) }
             }
             (Screen::Timer { span }, Input::Press) => {
                 if let Some(span) = span {
@@ -479,17 +496,66 @@ fn adjust(from: DeciCelsius, detents: i16, policy: Policy) -> Screen {
     Screen::Adjust { candidate, limit }
 }
 
-/// Whether the ring offers ∞: always where the zone's default is ∞, and
-/// where it is a hold only if `override_permanent` allows it.
-const fn offers_always(policy: Policy) -> bool {
-    policy.override_duration_s == 0 || policy.override_permanent
+/// Whether the ring offers ∞: where the zone's default is ∞, and where it
+/// is a hold only if `override_permanent` allows it; but not while a
+/// scheduled change is ahead (§8.6), which ∞ would have to pause, as §8.3
+/// decides and nothing builds yet: a value kept for good would last only
+/// until the change.
+fn offers_always(unit: &RoomUnit) -> bool {
+    let policy = unit.setpoint().policy();
+    (policy.override_duration_s == 0 || policy.override_permanent) && until_next(unit).is_none()
 }
 
-/// What ADJUST applies outside a hold: the zone's default.
-const fn default_span(policy: Policy) -> Span {
-    match policy.override_duration_s {
-        0 => Span::Always,
+/// How long until the next scheduled change (§8.6), where it is within a
+/// hold's reach.
+fn until_next(unit: &RoomUnit) -> Option<u16> {
+    unit.next_change().and_then(|(seconds, _)| u16::try_from(seconds).ok())
+}
+
+/// Whether a scheduled change falls within `seconds` from now.
+fn change_within(unit: &RoomUnit, seconds: u16) -> bool {
+    unit.next_change().is_some_and(|(at, _)| at <= u32::from(seconds))
+}
+
+/// What ADJUST applies outside a hold: the zone's default, where that is
+/// for good, until the next scheduled change, if one is within reach
+/// (§8.6: the schedule would undo a change of the baseline at its next
+/// step).
+fn default_span(unit: &RoomUnit) -> Span {
+    match unit.setpoint().policy().override_duration_s {
+        0 => until_next(unit).map_or(Span::Always, Span::For),
         seconds => Span::For(seconds),
+    }
+}
+
+/// Whether ADJUST's hold button, at `candidate`, leads to DURATION: away
+/// from the baseline, which is never held, and at it where a scheduled
+/// change falls within the hold it would start, which keeps the baseline
+/// past the change (§8.6: "keep 20 °C past the 22:00 setback").
+pub fn hold_button(unit: &RoomUnit, candidate: DeciCelsius) -> bool {
+    candidate != unit.setpoint().baseline() || matches!(chosen(None, unit), Span::For(s) if change_within(unit, s))
+}
+
+/// How many seconds from now the hold that `screen` shows would end: a
+/// running hold's, on home and in ADJUST; in ADJUST outside one, the hold
+/// until the next change that a press starts; DURATION's and TIMER's
+/// length, 0 for its end. `None` where none would: ∞, or a press that
+/// keeps the value for good or holds it for the zone's default.
+pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
+    let span = match screen {
+        Screen::Off | Screen::Display { .. } => time_left(unit)?,
+        Screen::Adjust { .. } => match (time_left(unit), default_span(unit)) {
+            (Some(left), _) => left,
+            (None, Span::For(seconds)) if unit.setpoint().policy().override_duration_s == 0 => Span::For(seconds),
+            (None, _) => return None,
+        },
+        Screen::Duration { span, .. } => chosen(span, unit),
+        Screen::Timer { span } => span.or_else(|| time_left(unit))?,
+    };
+    match span {
+        Span::For(seconds) => Some(u32::from(seconds)),
+        Span::End => Some(0),
+        Span::Always => None,
     }
 }
 
@@ -515,33 +581,40 @@ fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
     span.or_else(|| time_left(unit)).unwrap_or_else(|| duration_start(unit.setpoint().policy()))
 }
 
-/// The longest the ring offers: ∞ where the policy offers it.
-const fn longest(policy: Policy) -> Span {
-    if offers_always(policy) { Span::Always } else { LONGEST }
+/// The longest the ring offers: ∞ where it is offered.
+fn longest(unit: &RoomUnit) -> Span {
+    if offers_always(unit) { Span::Always } else { LONGEST }
 }
 
-/// Applies ADJUST's `value` as a press does: during a hold, held until the
-/// hold's end; else for the zone's default.
+/// Applies ADJUST's `value` as a press does: at the baseline, normally,
+/// ending any hold; during a hold, held until the hold's end; else for the
+/// zone's default.
 fn confirm(unit: &mut RoomUnit, value: DeciCelsius) {
-    let span = time_left(unit).unwrap_or_else(|| default_span(unit.setpoint().policy()));
+    if value == unit.setpoint().baseline() {
+        _ = unit.cancel_hold();
+        return;
+    }
+    let span = time_left(unit).unwrap_or_else(|| default_span(unit));
     commit(unit, value, span);
 }
 
-/// Applies `value` for `span`: held that long, or kept for good. If the
-/// policy stopped offering ∞ while DURATION was open, the value is held for
-/// the zone's default length instead. A hold of the baseline would change
-/// nothing until it ended, so it ends any hold instead.
+/// Applies `value` for `span`: held that long, or kept for good. If ∞
+/// stopped being offered while DURATION was open, the value is applied
+/// for the zone's default instead. A hold of the baseline with no
+/// scheduled change within it would change nothing until it ended, so it
+/// ends any hold instead.
 fn commit(unit: &mut RoomUnit, value: DeciCelsius, span: Span) {
-    let policy = unit.setpoint().policy();
-    let hold_s = match span {
-        Span::For(seconds) => Some(seconds),
-        Span::Always if offers_always(policy) => None,
-        Span::Always | Span::End => Some(policy.override_duration_s),
+    let span = match span {
+        Span::Always if offers_always(unit) => Span::Always,
+        Span::Always | Span::End => default_span(unit),
+        Span::For(seconds) => Span::For(seconds),
     };
-    match hold_s {
-        None => _ = unit.keep_local(value),
-        Some(_) if value == unit.setpoint().baseline() => _ = unit.cancel_hold(),
-        Some(seconds) => _ = unit.apply_local_hold(value, seconds),
+    match span {
+        Span::For(seconds) if value == unit.setpoint().baseline() && !change_within(unit, seconds) => {
+            _ = unit.cancel_hold();
+        }
+        Span::For(seconds) => _ = unit.apply_local_hold(value, seconds),
+        Span::Always | Span::End => _ = unit.keep_local(value),
     }
 }
 
@@ -551,7 +624,7 @@ fn retime(unit: &mut RoomUnit, span: Span) {
     match span {
         Span::End => _ = unit.cancel_hold(),
         Span::For(seconds) => _ = unit.set_hold_remaining(seconds),
-        Span::Always if offers_always(unit.setpoint().policy()) && unit.setpoint().hold_active() => {
+        Span::Always if offers_always(unit) && unit.setpoint().hold_active() => {
             _ = unit.keep_local(unit.setpoint().hold());
         }
         Span::Always => {}
@@ -562,6 +635,7 @@ fn retime(unit: &mut RoomUnit, span: Span) {
 mod tests {
     use super::*;
     use crate::room_unit::tests::{read, unit, write};
+    use heatbus_control::time;
     use heatbus_registers::{Reg, room_unit as ru};
 
     /// One register, read over the wire as the coordinator reads it.
@@ -583,6 +657,20 @@ mod tests {
         write(&mut u, ru::OVERRIDE_PERMANENT.addr, &[u16::from(permanent)]).unwrap();
         write(&mut u, ru::SETPOINT_OVERRIDE.addr, &[230]).unwrap();
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 7_200);
+        u
+    }
+
+    /// A unit whose coordinator has said that it is Tuesday 05:10, and that
+    /// the zone's base changes to 21.0 °C at 06:30, in 80 minutes, and back
+    /// to 20.0 °C at 08:00 (§8.6).
+    fn scheduled_unit() -> RoomUnit {
+        let mut u = unit();
+        let days = u32::try_from(time::days_from_civil(2026, 12, 15) - time::DAYS_1970_TO_2000).unwrap();
+        write(&mut u, ru::LOCAL_TIME.addr, &heatbus_registers::words_of(days * 86_400 + 5 * 3600 + 600)).unwrap();
+        let mut ahead = [0xFFFF, 0x8000].repeat(7);
+        ahead[..4].copy_from_slice(&[1_440 + 390, 210, 1_440 + 480, 200]);
+        write(&mut u, ru::AHEAD_1_TIME.addr, &ahead).unwrap();
+        assert_eq!(u.next_change(), Some((4_800, DeciCelsius(210))));
         u
     }
 
@@ -1225,5 +1313,70 @@ mod tests {
         assert_eq!(always.step(5, end, always), always);
         assert_eq!(always.step(-1, end, always), LONGEST);
         assert!(end < Span::For(1) && Span::For(u16::MAX) < always, "ordered shortest to longest");
+    }
+
+    #[test]
+    fn a_change_for_good_in_a_scheduled_zone_holds_until_the_next_change() {
+        let mut u = scheduled_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(2), 1_000, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(4_800), "ADJUST shows the hold a press starts");
+        ui.input(Input::Press, 2_000, &mut u);
+        let held = |u: &mut RoomUnit| (reg(u, ru::SETPOINT_EFFECTIVE), reg(u, ru::OVERRIDE_REMAINING));
+        assert_eq!(held(&mut u), (205, 4_800), "20.5 °C until 06:30");
+        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200, "the schedule's baseline stands");
+        assert_eq!(u.base_after(4_800), Some(DeciCelsius(210)), "POTEM: 06:30's 21.0 °C, not now's 20.0 °C");
+
+        // Where the zone's default is a hold, a press holds that long.
+        let mut u = scheduled_unit();
+        write(&mut u, ru::OVERRIDE_DURATION.addr, &[3_600]).unwrap();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(2), 1_000, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), None, "NA 1h instead");
+        ui.input(Input::Press, 2_000, &mut u);
+        assert_eq!(held(&mut u), (205, 3_600));
+    }
+
+    #[test]
+    fn a_silent_coordinators_schedule_says_nothing() {
+        let mut u = scheduled_unit();
+        u.advance(10);
+        assert_eq!((u.next_change(), u.base_after(3_600)), (None, Some(DeciCelsius(200))), "the baseline stays");
+        u.heard();
+        assert_eq!(u.next_change(), Some((4_790, DeciCelsius(210))));
+    }
+
+    #[test]
+    fn the_hold_button_lights_at_the_baseline_where_a_change_falls_within_its_hold() {
+        let mut u = scheduled_unit();
+        assert!(hold_button(&u, DeciCelsius(200)), "a 2 h hold would keep 20.0 °C past 06:30");
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(1), 1_000, &mut u);
+        assert_eq!(ui.screen(), adjusting(200));
+        ui.input(Input::Button, 1_500, &mut u);
+        assert!(matches!(ui.screen(), Screen::Duration { .. }), "{:?}", ui.screen());
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(u32::from(HOLD_START_S)));
+        ui.input(Input::Press, 2_000, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_OVERRIDE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 7_200));
+
+        // A press at the baseline still applies normally: the hold ends.
+        let mut ui = awake(&mut u, 3_000);
+        ui.input(Input::Rotate(1), 4_000, &mut u);
+        ui.input(Input::Press, 5_000, &mut u);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
+
+        assert!(!hold_button(&unit(), DeciCelsius(200)), "without a schedule the baseline is never held");
+        write(&mut u, ru::AHEAD_1_TIME.addr, &[1_440 + 9 * 60, 210]).unwrap();
+        assert!(!hold_button(&u, DeciCelsius(200)), "09:00 is past a 2 h hold");
+    }
+
+    #[test]
+    fn infinity_is_not_offered_while_a_change_is_ahead() {
+        let mut u = scheduled_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(2), 1_000, &mut u);
+        ui.input(Input::Button, 1_500, &mut u);
+        ui.input(Input::Rotate(100), 2_000, &mut u);
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(205), span: Some(LONGEST) });
     }
 }

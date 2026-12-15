@@ -204,6 +204,7 @@ bits = [
   { name = "condensation_floor", bit = 2, doc = "The condensation guard's floor." },
   { name = "clock", bit = 3, doc = "The local date and time." },
   { name = "setpoint", bit = 4, doc = "A setpoint command (§9.4), sent once rather than kept." },
+  { name = "schedule_ahead", bit = 5, doc = "The schedule ahead (§8.6)." },
 ]
 
 [[bitfield]]
@@ -803,7 +804,175 @@ doc = "Hot block: alias of `override_remaining`."
 first = 0x0061
 last = 0x006F
 name = "schedule_ahead"
-doc = "Reserved for the schedule ahead (§8.6), which the coordinator will write so the glass can show the next change and the setpoint when a hold ends: up to 7 changes in one request, each its time (local minute of the week, 0xFFFF ending the list) and its setpoint, 0x0061–0x006E; 0x006F spare. Not itemised yet; reads 0."
+doc = "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare."
+
+[[block.register]]
+addr = 0x0061
+name = "ahead_1_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x0062
+name = "ahead_1_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 1 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x0063
+name = "ahead_2_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x0064
+name = "ahead_2_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 2 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x0065
+name = "ahead_3_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x0066
+name = "ahead_3_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 3 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x0067
+name = "ahead_4_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x0068
+name = "ahead_4_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 4 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x0069
+name = "ahead_5_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x006A
+name = "ahead_5_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 5 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x006B
+name = "ahead_6_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x006C
+name = "ahead_6_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 6 of the schedule ahead: the base from that minute."
+
+[[block.register]]
+addr = 0x006D
+name = "ahead_7_time"
+type = "u16"
+access = "rw"
+range = [0, 10079]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
+
+[[block.register]]
+addr = 0x006E
+name = "ahead_7_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "Change 7 of the schedule ahead: the base from that minute."
 
 [[block.range]]
 first = 0x0070

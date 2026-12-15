@@ -10,7 +10,11 @@
 //!   setpoint below it in amber, and during a hold two lines that read on
 //!   from it (§9.6; owner, 2026-12-10: three temperatures must say which is
 //!   which): when it ends, "◷ DO 05:30" (until), or the time left, "◷ 2h50",
-//!   without a clock; and dimmer, what returns then, "POTEM 20,0°" (then).
+//!   without a clock; and dimmer, what returns then, "POTEM 20,0°" (then):
+//!   the base when the hold ends, a scheduled change before then included
+//!   (§8.6: the glass tells the truth), left out where the schedule ahead
+//!   cannot say. Outside a hold, the next scheduled change within 12 h, as
+//!   one dim line in the same place: "18,0° OD 22:00" (from).
 //!   A ring of the policy's range runs
 //!   round the edge, with a white dot at the room's temperature and a
 //!   smaller amber one at the setpoint, which shows inside the white one
@@ -29,9 +33,11 @@
 //!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
 //!   "NA 2h" where a press holds for the zone's default, or during a hold
 //!   its end as on home (a press keeps it), or `KONIEC` where a press ends
-//!   it; and the hold button at the bottom, a clock, where a tap is the
-//!   button (`gesture`). At the baseline, which is never held, the button
-//!   is grey and "NA 2h" gone. Once the candidate differs from the setpoint
+//!   it, or where a press holds until the next scheduled change, its end as
+//!   on home; and the hold button at the bottom, a clock, where a tap is
+//!   the button (`gesture`). At the baseline, which is held only past a
+//!   scheduled change, the button is grey where none falls within its
+//!   hold, and "NA 2h" gone. Once the candidate differs from the setpoint
 //!   in effect, that setpoint shows under the figure in grey and struck
 //!   through, as a price tag strikes out the old price (owner, 2026-12-11:
 //!   "TERAZ", now, read as the room's temperature), and as a grey dot just inside the ring where it lies (owner,
@@ -72,7 +78,7 @@ use core::fmt::Write;
 
 use heatbus_control::setpoint::Limit;
 use heatbus_node::room_unit::gesture;
-use heatbus_node::room_unit::interaction::{DURATIONS_S, Interaction, Page, Screen, Span};
+use heatbus_node::room_unit::interaction::{self, DURATIONS_S, Interaction, Page, Screen, Span};
 use heatbus_node::room_unit::{Appearance, RoomUnit};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::enums::ClockShow;
@@ -98,6 +104,8 @@ const TRACK_PX: i32 = 4;
 const FILL_PX: i32 = 8;
 /// The panel's middle across, on which every line is centred, in pixels.
 const MIDDLE_PX: i32 = SIZE as i32 / 2;
+/// How far ahead home shows the next scheduled change: 12 h (§8.6).
+pub const NEXT_SHOWN_S: u32 = 12 * 3600;
 /// The large figures' centre lines: home's room, a reading, ADJUST's
 /// candidate; in pixels.
 const ROOM_Y: i32 = 200;
@@ -277,8 +285,22 @@ pub struct View {
     pub temp_air: Option<CentiCelsius>,
     /// The effective setpoint.
     pub setpoint: DeciCelsius,
-    /// The baseline: what returns when a hold ends.
+    /// The baseline, the setpoint without a hold.
     pub baseline: DeciCelsius,
+    /// What returns when the hold the screen shows ends
+    /// ([`RoomUnit::base_after`]); `None` where it cannot be known, or no
+    /// hold is shown.
+    pub then: Option<DeciCelsius>,
+    /// In ADJUST outside a hold, when the hold a press starts ends, where
+    /// it lasts until the next scheduled change (§8.6), in minutes since
+    /// local midnight.
+    pub press_ends_min: Option<u16>,
+    /// The next scheduled change outside a hold, within [`NEXT_SHOWN_S`]:
+    /// when, in minutes since local midnight, and to what.
+    pub next: Option<(u16, DeciCelsius)>,
+    /// Whether ADJUST's hold button leads anywhere
+    /// ([`interaction::hold_button`]).
+    pub hold_button: bool,
     /// A hold's time left in whole minutes, rounded up as the screen shows
     /// it, so a view changes once a minute during a hold; 0 without one.
     pub hold_remaining_min: u16,
@@ -330,11 +352,25 @@ impl View {
         let minutes = |s: u32| (s / 60 % MINUTES_A_DAY) as u16;
         let now_s = unit.local_time_s();
         let link_lost = unit.link_lost();
+        let screen = ui.screen();
+        let shown_s = interaction::hold_shown_s(screen, unit);
+        let held = img.override_remaining > 0;
         View {
-            screen: ui.screen(),
+            screen,
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
             setpoint: DeciCelsius(img.setpoint_effective),
             baseline: DeciCelsius(img.setpoint_baseline),
+            then: shown_s.and_then(|s| unit.base_after(s)),
+            press_ends_min: match screen {
+                Screen::Adjust { .. } if !held => shown_s.zip(now_s).map(|(s, now)| minutes(now + s)),
+                _ => None,
+            },
+            next: unit
+                .next_change()
+                .filter(|&(s, _)| s <= NEXT_SHOWN_S && !held)
+                .zip(now_s)
+                .map(|((s, value), now)| (minutes(now + s), value)),
+            hold_button: matches!(screen, Screen::Adjust { candidate, .. } if interaction::hold_button(unit, candidate)),
             hold_remaining_min: img.override_remaining.div_ceil(60),
             // The clock and the countdown run off the same uptime, so the
             // end stays put while the hold runs.
@@ -613,6 +649,16 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     }
     if view.hold_remaining_min > 0 {
         hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), HOME_HOLD_Y, words);
+    } else if let Some((at, value)) = view.next {
+        // "18,0° OD 22:00": what the schedule sets, and from when.
+        text.clear();
+        text.degrees(i32::from(value.0), words.decimal);
+        text.push(" ");
+        text.push(words.from);
+        text.push(" ");
+        text.time(at, view.appearance.time_format, words);
+        let style = font::fitted(text.as_str(), &THEN, HOLD_LINE_MAX_PX * SUB);
+        s.text(text.as_str(), middle(HOME_HOLD_Y), &style);
     }
 }
 
@@ -630,7 +676,8 @@ fn struck(s: &mut Scene, text: &str, at: Point, style: &Style, width_px: i32) {
 /// A hold's end, in two lines that read on from the held value above them
 /// ("23,0°, until 05:47, then 20,0°"): "◷ DO 05:47" centred on `y_px`, when
 /// it ends (`end`, minutes since midnight), or "◷ 2h50", the time left,
-/// without a clock (`left_min`), or neither; then "POTEM 20,0°", what returns.
+/// without a clock (`left_min`), or neither; then "POTEM 20,0°", what
+/// returns ([`View::then`]), where it is known.
 fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>, y_px: i32, words: &Words) {
     let mut text = Text::new();
     match (end, left_min) {
@@ -647,10 +694,11 @@ fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>,
         iconned(s, Icon::Clock, text.as_str(), middle(y), &HOLD, HOLD_LINE_MAX_PX);
         y += THEN_STEP_PX;
     }
+    let Some(then) = view.then else { return };
     text.clear();
     text.push(words.then);
     text.push(" ");
-    text.degrees(i32::from(view.baseline.0), words.decimal);
+    text.degrees(i32::from(then.0), words.decimal);
     let style = font::fitted(text.as_str(), &THEN, HOLD_LINE_MAX_PX * SUB);
     s.text(text.as_str(), middle(y), &style);
 }
@@ -769,8 +817,8 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
     if let Some(floor) = view.floor {
         floor_mark(s, floor, view);
     }
-    // The baseline is never held: a press there ends any hold, and the
-    // hold button does nothing (`interaction`).
+    // A press at the baseline applies normally and ends any hold
+    // (`interaction`).
     let holds = candidate != view.baseline;
     match (below_floor(candidate, view), limit) {
         (Some(floor), _) => caution(s, floor, words),
@@ -780,6 +828,9 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
             hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), ABOVE_TWO_Y, words);
         }
         (None, None) if view.hold_remaining_min > 0 => s.text(words.end, middle(ABOVE_Y), &HOLD),
+        (None, None) if holds && view.press_ends_min.is_some() => {
+            hold_end(s, view, view.press_ends_min, None, ABOVE_TWO_Y, words);
+        }
         (None, None) if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
@@ -796,7 +847,7 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
         text.degrees(i32::from(view.setpoint.0), words.decimal);
         struck(s, text.as_str(), middle(NOW_Y), &NOW, NOW_STRIKE_PX);
     }
-    hold_button(s, holds);
+    hold_button(s, view.hold_button);
 }
 
 /// ADJUST's warning where its candidate lies below the condensation
@@ -1069,7 +1120,9 @@ mod tests {
         };
         // Accent pixels on the button, and on the line above the figure.
         let accent = |v: &View| (lit_in(v, 360..404).1, lit_in(v, 104..132).1);
-        let (at, off) = (adjust(200), adjust(215));
+        // At the baseline, with no scheduled change within its hold, the
+        // button leads nowhere (`interaction::hold_button`).
+        let (at, off) = (View { hold_button: false, ..adjust(200) }, adjust(215));
         assert_eq!(at.baseline, DeciCelsius(200));
         let (button, label) = accent(&off);
         assert!(button > 200 && label > 100, "amber, NA 2h: {button}, {label}");
@@ -1106,6 +1159,56 @@ mod tests {
         assert_eq!(drawn(&changed), alone(&end), "until 00:37, then 20,0°; not NA 2h");
         assert_eq!(drawn(&back), alone(&|s| s.text(words.end, middle(118), &HOLD)), "KONIEC at the baseline");
         assert!(drawn(&changed).iter().any(|&p| p != 0));
+    }
+
+    /// The pixels of `rows` across the middle of `v` drawn, and of `put`
+    /// drawn alone.
+    fn rows_of(v: Option<&View>, put: Option<&dyn Fn(&mut Scene)>, rows: core::ops::Range<u16>) -> Vec<u8> {
+        let mut f = Frame::new();
+        if let Some(v) = v {
+            draw(&mut f, v);
+        }
+        if let Some(put) = put {
+            let mut s = Scene::new();
+            put(&mut s);
+            s.render(&mut f);
+        }
+        rows.flat_map(|y| (130..336).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
+    }
+
+    #[test]
+    fn home_shows_the_next_scheduled_change_outside_a_hold() {
+        let words = words::of(view(Screen::Off).appearance.language);
+        let home = View { next: Some((22 * 60, DeciCelsius(180))), ..view(Screen::Display { page: Page::Home }) };
+        // Below the setpoint's comma.
+        let rows = || u16::try_from(HOME_HOLD_Y - 15).unwrap()..u16::try_from(HOME_HOLD_Y + 20).unwrap();
+        let line = |s: &mut Scene| s.text("18,0° OD 22:00", middle(HOME_HOLD_Y), &THEN);
+        assert_eq!(rows_of(Some(&home), None, rows()), rows_of(None, Some(&line), rows()));
+        assert!(rows_of(Some(&home), None, rows()).iter().any(|&p| p != 0));
+        assert!(words.from == "OD");
+    }
+
+    #[test]
+    fn adjust_shows_the_hold_a_press_starts_until_the_next_change() {
+        let words = words::of(view(Screen::Off).appearance.language);
+        let adjust = View {
+            press_ends_min: Some(6 * 60 + 30),
+            then: Some(DeciCelsius(210)),
+            setpoint: DeciCelsius(205),
+            ..view(Screen::Adjust { candidate: DeciCelsius(205), limit: None })
+        };
+        let rows = || 84..152;
+        let lines = |s: &mut Scene| hold_end(s, &adjust, Some(6 * 60 + 30), None, ABOVE_TWO_Y, words);
+        assert_eq!(
+            rows_of(Some(&adjust), None, rows()),
+            rows_of(None, Some(&lines), rows()),
+            "◷ DO 06:30, POTEM 21,0°"
+        );
+
+        // Where the schedule ahead cannot say what follows, POTEM is left out.
+        let unknown = View { then: None, ..adjust };
+        let until = |s: &mut Scene| iconned(s, Icon::Clock, "DO 06:30", middle(ABOVE_TWO_Y), &HOLD, HOLD_LINE_MAX_PX);
+        assert_eq!(rows_of(Some(&unknown), None, rows()), rows_of(None, Some(&until), rows()));
     }
 
     #[test]
@@ -1393,6 +1496,10 @@ mod tests {
             temp_air: Some(CentiCelsius(2_143)),
             setpoint: DeciCelsius(215),
             baseline: DeciCelsius(200),
+            then: Some(DeciCelsius(200)),
+            press_ends_min: None,
+            next: None,
+            hold_button: true,
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),

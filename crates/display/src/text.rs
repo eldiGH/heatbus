@@ -76,7 +76,7 @@ impl Text {
     /// A date in days since 2000-01-01, as `format` (resolved by `words`
     /// where it is by language) writes it: "CZ 10 GRU", "10.12.2026", …
     pub(crate) fn date(&mut self, days: u16, format: DateFormat, words: &Words) {
-        let days = i32::from(days) + DAYS_1970_TO_2000;
+        let days = i32::from(days) + time::DAYS_1970_TO_2000;
         let (year, month, day) = time::civil_from_days(days);
         let weekday = words.weekdays[usize::from(time::weekday(days))];
         let month_name = words.months[(month as usize + 11) % 12];
@@ -100,10 +100,6 @@ impl Text {
         };
     }
 }
-
-/// Days from 1970-01-01, where `heatbus_control::time` counts from, to
-/// 2000-01-01, where `local_time` does.
-const DAYS_1970_TO_2000: i32 = time::days_from_civil(2000, 1, 1);
 
 /// `format`, or the language's where it is by language.
 fn resolve_time(format: TimeFormat, words: &Words) -> TimeFormat {
@@ -174,7 +170,7 @@ mod tests {
     #[test]
     fn dates_in_every_format() {
         // Thursday 10 December 2026.
-        let day = u16::try_from(time::days_from_civil(2026, 12, 10) - DAYS_1970_TO_2000).unwrap();
+        let day = u16::try_from(time::days_from_civil(2026, 12, 10) - time::DAYS_1970_TO_2000).unwrap();
         let pl = |format| text(|t| t.date(day, format, &POLISH));
         assert_eq!(pl(DateFormat::ByLanguage), "CZ 10 GRU");
         assert_eq!(pl(DateFormat::WeekdayDayMonth), "CZ 10.12");
@@ -185,7 +181,7 @@ mod tests {
         assert_eq!(text(|t| t.date(day, DateFormat::ByLanguage, &ENGLISH)), "THU 10 DEC");
         assert_eq!(text(|t| t.date(0, DateFormat::Iso, &ENGLISH)), "2000-01-01");
         assert_eq!(text(|t| t.date(0, DateFormat::ByLanguage, &ENGLISH)), "SAT 1 JAN");
-        let march = u16::try_from(time::days_from_civil(2027, 3, 1) - DAYS_1970_TO_2000).unwrap();
+        let march = u16::try_from(time::days_from_civil(2027, 3, 1) - time::DAYS_1970_TO_2000).unwrap();
         assert_eq!(text(|t| t.date(march, DateFormat::WeekdayDayMonth, &POLISH)), "PN 1.03");
         let wednesday = day - 1;
         assert_eq!(text(|t| t.date(wednesday, DateFormat::WeekdayDayMonth, &POLISH)), "ŚR 9.12");

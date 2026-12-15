@@ -67,6 +67,20 @@ Base `0x0000`, 125 registers.
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
 | `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
+| `0x0061` | `ahead_1_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0062` | `ahead_1_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 1 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0063` | `ahead_2_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0064` | `ahead_2_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 2 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0065` | `ahead_3_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0066` | `ahead_3_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 3 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0067` | `ahead_4_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0068` | `ahead_4_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 4 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0069` | `ahead_5_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006a` | `ahead_5_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 5 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006b` | `ahead_6_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006c` | `ahead_6_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 6 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006d` | `ahead_7_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006e` | `ahead_7_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 7 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of `change_counter`. |
 | `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of `setpoint_effective`. |
 | `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of `temp_air`. Not available: `0x8000`. |
@@ -76,7 +90,7 @@ Base `0x0000`, 125 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0061–0x006f` | `schedule_ahead` | Reserved for the schedule ahead (§8.6), which the coordinator will write so the glass can show the next change and the setpoint when a hold ends: up to 7 changes in one request, each its time (local minute of the week, 0xFFFF ending the list) and its setpoint, 0x0061–0x006E; 0x006F spare. Not itemised yet; reads 0. |
+| `0x0061–0x006f` | `schedule_ahead` | The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare. |
 | `0x0070–0x0075` | `hot` | Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s. |
 
 Reading it with mbpoll (`-1` polls once; without it mbpoll polls every second):
@@ -429,6 +443,7 @@ What the coordinator has written to the selected device and not yet seen it hold
 | 2 | `0x0004` | `condensation_floor` | The condensation guard's floor. |
 | 3 | `0x0008` | `clock` | The local date and time. |
 | 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
+| 5 | `0x0020` | `schedule_ahead` | The schedule ahead (§8.6). |
 
 ### `InventoryStatus` *(provisional)*
 
@@ -493,6 +508,20 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `room_unit.date_format` (`0x0046`): How the date on home is written.
 - `room_unit.accent` (`0x0047`): The primary colour of the screens.
 - `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
+- `room_unit.ahead_1_time` (`0x0061`): Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_1_value` (`0x0062`): Change 1 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_2_time` (`0x0063`): Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_2_value` (`0x0064`): Change 2 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_3_time` (`0x0065`): Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_3_value` (`0x0066`): Change 3 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_4_time` (`0x0067`): Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_4_value` (`0x0068`): Change 4 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_5_time` (`0x0069`): Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_5_value` (`0x006a`): Change 5 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_6_time` (`0x006b`): Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_6_value` (`0x006c`): Change 6 of the schedule ahead: the base from that minute.
+- `room_unit.ahead_7_time` (`0x006d`): Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
+- `room_unit.ahead_7_value` (`0x006e`): Change 7 of the schedule ahead: the base from that minute.
 - `coordinator.config_version` (`0x0005`): Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.
 - `coordinator.uplink_port` (`0x0006`): The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.
 - `coordinator.port_count` (`0x0010`): How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).

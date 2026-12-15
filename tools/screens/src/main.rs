@@ -53,6 +53,10 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         temp_air: Some(CentiCelsius(2_143)),
         setpoint: DeciCelsius(215),
         baseline: DeciCelsius(215),
+        then: None,
+        press_ends_min: None,
+        next: None,
+        hold_button: true,
         hold_remaining_min: 0,
         hold_end_min: None,
         clock_min: Some(21 * 60 + 47),
@@ -84,6 +88,7 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
     let held = View {
         setpoint: DeciCelsius(230),
         baseline: DeciCelsius(200),
+        then: Some(DeciCelsius(200)),
         hold_remaining_min: 170,
         hold_end_min: Some(37),
         ..base
@@ -113,6 +118,9 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
     let english = Appearance { language: Language::English, ..default };
     let dated = |date_format| look(Appearance { date_format, ..default }, base);
     let accent = |accent| look(Appearance { accent, ..default }, held);
+    let scheduled = View { next: Some((22 * 60, DeciCelsius(180))), ..base };
+    let adjust_at =
+        |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..scheduled };
     [
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
@@ -127,14 +135,17 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("09-co2-stuffy", View { co2: Some(1_200), ..page(Page::Co2) }),
         ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: None }, ..base }),
         // The first detent shows the baseline, which is never held.
-        ("10-adjust-baseline", View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..base }),
+        (
+            "10-adjust-baseline",
+            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, hold_button: false, ..base },
+        ),
         ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         (
             "11-adjust-hold-baseline",
-            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..child },
+            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, hold_button: false, ..child },
         ),
         ("11-adjust-in-hold", in_hold(240)),
-        ("11-adjust-in-hold-baseline", in_hold(200)),
+        ("11-adjust-in-hold-baseline", View { hold_button: false, ..in_hold(200) }),
         ("11-adjust-in-hold-no-clock", View { clock_min: None, hold_end_min: None, ..in_hold(240) }),
         (
             "12-adjust-max",
@@ -201,6 +212,18 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("25-accent-green", accent(Accent::Green)),
         ("25-accent-rose", accent(Accent::Rose)),
         ("25-accent-violet", accent(Accent::Violet)),
+        // The schedule ahead (§8.6): 18,0° from 22:00.
+        ("28-home-next-change", scheduled),
+        ("28-home-next-change-english", look(english, scheduled)),
+        // A press holds until the change, and what follows is the schedule's.
+        (
+            "28-adjust-until-next-change",
+            View { press_ends_min: Some(22 * 60), then: Some(DeciCelsius(180)), ..adjust_at(225) },
+        ),
+        // The baseline, held past the change.
+        ("28-adjust-baseline-past-next-change", adjust_at(215)),
+        ("28-home-hold-then-scheduled", View { then: Some(DeciCelsius(180)), ..held }),
+        ("28-home-hold-then-unknown", View { then: None, ..held }),
         (
             "25-accent-violet-adjust",
             look(

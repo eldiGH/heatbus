@@ -66,7 +66,7 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
-use crate::baseline::{Base, Keeper, ZoneCommand};
+use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::clock::Clock;
 use crate::config::{Config, House, Ports, ZONES, Zone, port_zone, zone_port};
 use crate::errors::{Condition, Errors};
@@ -296,9 +296,10 @@ impl Coordinator {
             else {
                 continue;
             };
-            let mut changed = self.zone_commands[k].take().is_some_and(|command| command.apply(zone, unit));
+            let mut changed = self.zone_commands[k].take().is_some_and(|command| command.apply(zone, unit, local));
             let base = Base::of(zone, local);
-            if let Some(manual) = keeper.step(zone.schedule_mode(), base.value, unit) {
+            unit.want_ahead(Some(baseline::ahead(zone, local)));
+            if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
                 zone.set_manual(manual);
                 changed = true;
             }
@@ -1250,6 +1251,118 @@ mod tests {
         with_port(&mut b, |ports| c.advance(17_000, ports));
         b.run_until(20_000);
         assert_eq!(baseline(&b), 190);
+    }
+
+    /// A coordinator at Tuesday 15.12.2026 12:00 CET, its zone 0 in Auto at
+    /// the manual setpoint 20.0 °C, 21.0 °C scheduled for 12:30–13:00 only,
+    /// and its unit read in full with the base and the schedule ahead on it.
+    fn scheduled() -> (Coordinator, Bench<RoomUnit>) {
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 1_500);
+        write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
+        write(&mut bank, GRID + 36, &[0xFFA0]).unwrap();
+        with_port(&mut b, |ports| c.advance(1_500, ports));
+        b.run_until(4_000);
+        (c, b)
+    }
+
+    /// The unit's baseline, effective setpoint and hold's time left, as
+    /// the mirror shows them.
+    fn setpoint(b: &Bench<RoomUnit>) -> (u16, u16, u16) {
+        let word = |r: &heatbus_registers::Reg| b.poller.word(r.addr).unwrap();
+        (word(&ru::SETPOINT_BASELINE), word(&ru::SETPOINT_EFFECTIVE), word(&ru::OVERRIDE_REMAINING))
+    }
+
+    #[test]
+    fn the_unit_is_told_the_schedule_ahead_and_a_set_in_auto_holds_until_the_next_change() {
+        let (mut c, mut b) = scheduled();
+        let ahead: Vec<u16> = (0..14).map(|i| b.poller.word(ru::AHEAD_1_TIME.addr + i).unwrap()).collect();
+        let mut expected = [0xFFFF, 0x8000].repeat(7);
+        expected[..4].copy_from_slice(&[1_440 + 750, 210, 1_440 + 780, 200]);
+        assert_eq!(ahead, expected, "12:30 21.0 °C, 13:00 back to 20.0 °C");
+        assert_eq!(setpoint(&b), (200, 200, 0));
+
+        with_port(&mut b, |ports| {
+            write(&mut c.bank(ports, 4_000), co::COMMAND_ZONE.addr, &[0, SetpointCommand::Set.raw(), 225]).unwrap();
+            c.advance(4_000, ports);
+        });
+        b.run_until(6_000);
+        let (baseline, effective, left) = setpoint(&b);
+        assert_eq!((baseline, effective), (200, 225), "held, the schedule's baseline kept");
+        assert!((1_790..=1_798).contains(&left), "until 12:30: {left} s");
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(200), "the manual setpoint is not touched");
+
+        // A set of the base as it is ends the hold.
+        with_port(&mut b, |ports| {
+            write(&mut c.bank(ports, 6_000), co::COMMAND_ZONE.addr, &[0, SetpointCommand::Set.raw(), 200]).unwrap();
+            c.advance(6_000, ports);
+        });
+        b.run_until(8_000);
+        assert_eq!(setpoint(&b), (200, 200, 0));
+    }
+
+    #[test]
+    fn a_base_that_waited_while_the_units_hold_ended_is_sent_again() {
+        use crate::poll::tests::Line;
+        let (mut c, mut b) = scheduled();
+        b.device.write(ru::SETPOINT_OVERRIDE.addr, &[230, 600]).unwrap();
+        b.run_until(6_000);
+        assert_eq!(setpoint(&b), (200, 230, 598));
+        // The unit cannot be reached as the base changes, and its hold ends
+        // meanwhile: once it is reached, the version has moved, and the
+        // command that waited is dropped, as a change at the wall would
+        // drop it.
+        b.line = Line::Drop;
+        b.run_until(12_000);
+        write(&mut c.bank(&[], 12_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        with_port(&mut b, |ports| c.advance(12_000, ports));
+        b.device.write(ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
+        b.line = Line::Good;
+        b.run_until(14_000);
+        let dropped = crate::poll::Event::Superseded(crate::poll::commands::Command::Baseline(DeciCelsius(215)));
+        assert!(b.events().contains(&dropped), "{:?}", b.events());
+        for t in [14_000, 15_000, 16_000] {
+            with_port(&mut b, |ports| c.advance(t, ports));
+            b.run_until(t + 1_000);
+        }
+        assert_eq!(
+            setpoint(&b),
+            (215, 215, 0),
+            "the base arrives all the same: nothing at the wall moved the baseline"
+        );
+    }
+
+    #[test]
+    fn a_change_at_the_wall_while_the_base_waited_stands_in_auto() {
+        use crate::poll::tests::Line;
+        let (mut c, mut b) = scheduled();
+        b.line = Line::Drop;
+        b.run_until(10_000);
+        write(&mut c.bank(&[], 10_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        with_port(&mut b, |ports| c.advance(10_000, ports));
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        b.line = Line::Good;
+        for t in [12_000, 13_000, 14_000, 15_000] {
+            b.run_until(t);
+            with_port(&mut b, |ports| c.advance(t, ports));
+        }
+        b.run_until(16_000);
+        assert_eq!(setpoint(&b), (225, 225, 0), "the unit holds the authority: its change may have come later");
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215), "and is no manual setpoint in Auto");
+    }
+
+    #[test]
+    fn a_change_at_the_wall_is_the_manual_setpoint_where_nothing_is_scheduled() {
+        let (mut c, mut b) = scheduled();
+        write(&mut c.bank(&[], 4_000), GRID + 36, &[0xFFFF]).unwrap();
+        with_port(&mut b, |ports| c.advance(4_000, ports));
+        b.run_until(6_000);
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        b.run_until(8_000);
+        with_port(&mut b, |ports| c.advance(8_000, ports));
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(225), "an empty week in Auto");
     }
 
     #[test]

@@ -7,6 +7,10 @@ pub const MINUTES_PER_DAY: u16 = 1440;
 /// Minutes in a week.
 pub const MINUTES_PER_WEEK: u32 = 7 * MINUTES_PER_DAY as u32;
 const SECONDS_PER_DAY: i64 = 86_400;
+/// The same, for the room unit's unsigned clock.
+const SECONDS_PER_DAY_U32: u32 = 86_400;
+/// Day number of 2000-01-01, where the room unit's clock counts from.
+pub const DAYS_1970_TO_2000: i32 = days_from_civil(2000, 1, 1);
 /// Day numbers are kept within this many days of 1970 (5 million years), so
 /// that no clock, however wrong, overflows the calendar maths.
 const DAY_LIMIT: i64 = 2_000_000_000;
@@ -101,12 +105,17 @@ impl TimeZone {
         i32::from(self.std_offset_min) + if self.dst_active(utc_s) { 60 } else { 0 }
     }
 
-    /// Local weekday and minute of day at `utc_s` (Unix seconds).
+    /// Local weekday and time of day at `utc_s` (Unix seconds).
     pub fn local(&self, utc_s: i64) -> LocalTime {
         let local_s = utc_s.saturating_add(i64::from(self.offset_min(utc_s)) * 60);
-        #[expect(clippy::cast_possible_truncation, reason = "0 to 1439")]
-        let minute = (local_s.rem_euclid(SECONDS_PER_DAY) / 60) as u16;
-        LocalTime { weekday: weekday(day_of(local_s)), minute }
+        let of_day = local_s.rem_euclid(SECONDS_PER_DAY);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "rem_euclid gives 0 to 86 399: 0 to 1439, and 0 to 59"
+        )]
+        let (minute, second) = ((of_day / 60) as u16, (of_day % 60) as u8);
+        LocalTime { weekday: weekday(day_of(local_s)), minute, second }
     }
 }
 
@@ -118,17 +127,34 @@ pub struct LocalTime {
     pub weekday: u8,
     /// 0–1439.
     pub minute: u16,
+    /// 0–59, into the minute.
+    pub second: u8,
 }
 
 impl LocalTime {
     /// `hour:minute` on `weekday` (0 = Monday).
     pub const fn new(weekday: u8, hour: u8, minute: u8) -> LocalTime {
-        LocalTime { weekday, minute: hour as u16 * 60 + minute as u16 }
+        LocalTime { weekday, minute: hour as u16 * 60 + minute as u16, second: 0 }
+    }
+
+    /// At `local_s` seconds since 2000-01-01 00:00 local time, as the room
+    /// unit's clock counts (`local_time`).
+    pub const fn of_2000(local_s: u32) -> LocalTime {
+        // At most 49 710 days: no wrap.
+        let days = (local_s / SECONDS_PER_DAY_U32).cast_signed() + DAYS_1970_TO_2000;
+        let of_day = local_s % SECONDS_PER_DAY_U32;
+        let (minute, second) = ((of_day / 60) as u16, (of_day % 60) as u8);
+        LocalTime { weekday: weekday(days), minute, second }
     }
 
     /// Minutes since Monday 00:00.
     pub const fn week_minute(self) -> u32 {
         self.weekday as u32 * MINUTES_PER_DAY as u32 + self.minute as u32
+    }
+
+    /// Seconds since Monday 00:00.
+    pub const fn week_second(self) -> u32 {
+        self.week_minute() * 60 + self.second as u32
     }
 }
 
@@ -165,6 +191,9 @@ mod tests {
         assert_eq!(weekday(0), 3, "1970-01-01 was a Thursday");
         assert_eq!(weekday(days_from_civil(2026, 12, 3)), 3, "2026-12-03 is a Thursday");
         assert_eq!(weekday(days_from_civil(2027, 3, 28)), 6, "2027-03-28 is a Sunday");
+        let tuesday = u32::try_from(days_from_civil(2026, 12, 15) - DAYS_1970_TO_2000).unwrap() * 86_400;
+        let t = LocalTime::of_2000(tuesday + 13 * 3600 + 39 * 60 + 7);
+        assert_eq!((t, t.week_second()), (LocalTime { weekday: 1, minute: 13 * 60 + 39, second: 7 }, 86_400 + 49_147));
     }
 
     #[test]
