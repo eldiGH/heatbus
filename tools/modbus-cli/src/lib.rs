@@ -29,6 +29,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_node::config::ZONES;
 use heatbus_node::coordinator;
+use heatbus_node::name::{NAME_BYTES, NAME_REGISTERS, Name};
 use heatbus_node::poll::changes::{self, Change};
 use heatbus_node::poll::child::{self, ChildPoller};
 use heatbus_node::poll::commands::Command;
@@ -528,6 +529,26 @@ pub fn write_grid(master: &mut Master, zone: u16, grid: &Grid) -> Result<()> {
     let half = usize::from(coordinator::GRID_LEN / 2);
     write_words(master, coordinator::GRID, &words[..half]).context("writing the grid's first half")?;
     write_words(master, coordinator::GRID + u16::try_from(half)?, &words[half..]).context("writing its second half")
+}
+
+/// Zone `zone`'s name on the coordinator at the port (§5.7), empty for
+/// none.
+pub fn read_name(master: &mut Master, zone: u16) -> Result<String> {
+    write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
+    let words = read(master, coordinator::NAME, u16::try_from(NAME_REGISTERS)?)?;
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let name = Name::from_bytes(&bytes).ok_or_else(|| anyhow!("zone {zone}'s name is not valid"))?;
+    Ok(name.as_str().to_owned())
+}
+
+/// Name zone `zone` on the coordinator at the port `name`; an empty one
+/// clears it.
+pub fn write_name(master: &mut Master, zone: u16, name: &str) -> Result<()> {
+    let name = Name::of(name)
+        .ok_or_else(|| anyhow!("a name is up to {NAME_BYTES} bytes of UTF-8, without control characters"))?;
+    write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
+    let words: Vec<u16> = (0..NAME_REGISTERS).map(|i| name.word(i)).collect();
+    write_words(master, coordinator::NAME, &words).with_context(|| format!("naming zone {zone}"))
 }
 
 /// Write `words` from `start`: one with function 06, more with function 16.

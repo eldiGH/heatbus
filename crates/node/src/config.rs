@@ -36,6 +36,7 @@ use heatbus_registers::enums::{PortMode, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::name::Name;
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
@@ -192,6 +193,9 @@ pub struct Zone {
     /// Its week (§8.2). Stored where it holds a value; not a setting with a
     /// bit in `set`.
     pub grid: Grid,
+    /// Its name. Stored where it has one; not a setting with a bit in
+    /// `set`.
+    pub name: Name,
     /// Which of [`Zone::SETTINGS`] were set. Only those are stored; the
     /// others are at their defaults.
     pub set: Set,
@@ -349,6 +353,7 @@ impl Zone {
         mode: ZoneMode::Auto,
         manual_setpoint: Persistent::DEFAULT.baseline,
         grid: Grid::EMPTY,
+        name: Name::EMPTY,
         set: Set::NONE,
     };
 
@@ -383,9 +388,9 @@ impl Zone {
         [min, max, duration, permanent, guard, margin, self.mode.raw(), manual]
     }
 
-    /// The zone of its settings' words and `grid`, if its policy is valid as
-    /// a whole. Each word is one its register takes.
-    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set, grid: Grid) -> Option<Zone> {
+    /// The zone of its settings' words, `grid` and `name`, if its policy is
+    /// valid as a whole. Each word is one its register takes.
+    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set, grid: Grid, name: Name) -> Option<Zone> {
         let [min, max, duration, permanent, guard, margin, mode, manual] = words;
         let policy = policy_of([min, max, duration, permanent]);
         policy.validate().ok()?;
@@ -396,6 +401,7 @@ impl Zone {
             mode: ZoneMode::from_raw(mode)?,
             manual_setpoint: DeciCelsius(manual.cast_signed()),
             grid,
+            name,
             set,
         })
     }
@@ -440,7 +446,10 @@ impl Settings for Zone {
         stored::put_registers(w, ROOM_UNIT, &POLICY, &words[..POLICY.len()], self.set)?;
         let items = Zone::ITEMS.into_iter().filter(|&(i, _)| self.set.contains(i));
         items.into_iter().try_for_each(|(i, tag)| w.put(tag, &words[i].to_be_bytes()))?;
-        if self.grid.is_empty() { Ok(()) } else { w.put(stored::GRID, &self.grid.0) }
+        if !self.grid.is_empty() {
+            w.put(stored::GRID, &self.grid.0)?;
+        }
+        if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
     fn from_payload(payload: &[u8]) -> Zone {
@@ -453,10 +462,12 @@ impl Settings for Zone {
             }
         }
         let grid = entries.get(stored::GRID).and_then(grid).unwrap_or(Grid::EMPTY);
-        Zone::from_words(words, set, grid).unwrap_or_else(|| {
+        let name = entries.get(stored::NAME).and_then(Name::from_bytes).unwrap_or(Name::EMPTY);
+        Zone::from_words(words, set, grid, name).unwrap_or_else(|| {
             // A policy not valid as a whole: the default's, unset.
             words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
-            Zone::from_words(words, set.without(Set::first(POLICY.len())), grid).expect("the default policy is valid")
+            let set = set.without(Set::first(POLICY.len()));
+            Zone::from_words(words, set, grid, name).expect("the default policy is valid")
         })
     }
 
@@ -464,6 +475,7 @@ impl Settings for Zone {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
             || (tag == stored::GRID && grid(value).is_some())
+            || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
     }
 }
 
@@ -572,7 +584,7 @@ mod tests {
             set: Set::first(ZONE_SETTINGS),
             ..narrow()
         };
-        let off = Zone { condensation_guard: false, ..limits };
+        let off = Zone { condensation_guard: false, name: Name::of("Salon").unwrap(), ..limits };
         for house in [House::DEFAULT, english(), sydney()] {
             assert_eq!(House::from_payload(&payload(|w| house.encode(w))), house);
         }
@@ -629,6 +641,8 @@ mod tests {
         assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");
         assert!(Zone::takes(stored::MANUAL_SETPOINT, &215i16.to_be_bytes()));
         assert!(Zone::takes(stored::GRID, &[schedule::EMPTY; schedule::CELLS]));
+        assert!(Zone::takes(stored::NAME, Name::of("Salon").unwrap().bytes()));
+        assert!(!Zone::takes(stored::NAME, Name::EMPTY.bytes()), "no name is never stored");
         let mut reserved = [schedule::EMPTY; schedule::CELLS];
         reserved[7] = 251;
         assert!(!Zone::takes(stored::GRID, &reserved), "a reserved cell");

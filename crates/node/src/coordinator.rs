@@ -69,6 +69,7 @@ use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::clock::Clock;
 use crate::config::{Config, House, Ports, ZONES, Zone, port_zone, zone_port};
 use crate::errors::{Condition, Errors};
+use crate::name::{NAME_REGISTERS, Name};
 use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{Reading, Regulator};
@@ -504,6 +505,10 @@ impl Bank<'_> {
         if co::RANGE_ZONE_STATE.contains(addr) {
             return Ok(self.coordinator.regulator.word(addr));
         }
+        if let Some(n) = name_offset(addr) {
+            let zone = self.coordinator.config.zones.get(self.coordinator.zone);
+            return Ok(zone.ok_or(Exception::ServerDeviceFailure)?.name.word(n));
+        }
         if let Some(n) = grid_offset(addr) {
             let grid =
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
@@ -613,8 +618,8 @@ impl RegisterBank for Bank<'_> {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        if grid_offset(start).is_some() {
-            return self.write_grid(start, values);
+        if let Some(written) = self.write_text_or_grid(start, values) {
+            return written;
         }
         let c = &*self.coordinator;
         let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
@@ -684,9 +689,9 @@ impl RegisterBank for Bank<'_> {
         }
         let house = House::from_words(house.0, house.1).ok_or(Exception::IllegalDataValue)?;
         let ports = Ports::from_words(ports.0, ports.1).ok_or(Exception::IllegalDataValue)?;
-        let grid = c.config.zones.get(k).map_or(Grid::EMPTY, |z| z.grid);
+        let (grid, name) = c.config.zones.get(k).map_or((Grid::EMPTY, Name::EMPTY), |z| (z.grid, z.name));
         let zone = zone
-            .map(|(words, set)| Zone::from_words(words, set, grid).ok_or(Exception::IllegalDataValue))
+            .map(|(words, set)| Zone::from_words(words, set, grid, name).ok_or(Exception::IllegalDataValue))
             .transpose()?;
         let zone_command = self.zone_command(zone_command)?;
 
@@ -734,6 +739,22 @@ const _: () = assert!(
     "the grid lies past the zone page, inside the schedule's range"
 );
 
+/// Where the selected zone's name starts (§5.7), at the zone page's end.
+pub const NAME: u16 = co::ZONE_SET.addr - NAME_REGISTERS_U16;
+#[expect(clippy::cast_possible_truncation, reason = "12 registers")]
+const NAME_REGISTERS_U16: u16 = NAME_REGISTERS as u16;
+
+const _: () = assert!(
+    NAME > co::SCHEDULE_VERSION.addr + 8 && co::RANGE_SCHEDULE.contains(NAME),
+    "the name lies at the zone page's end, past its settings and those reserved"
+);
+
+/// The name register `addr` is, counted from the name's first.
+fn name_offset(addr: u16) -> Option<usize> {
+    let n = addr.checked_sub(NAME)?;
+    (n < NAME_REGISTERS_U16).then_some(usize::from(n))
+}
+
 /// The grid register `addr` is, counted from the grid's first.
 fn grid_offset(addr: u16) -> Option<usize> {
     let n = addr.checked_sub(GRID)?;
@@ -757,6 +778,37 @@ impl Bank<'_> {
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
         self.ports.get(zone_port(zone) - 1).and_then(Port::room_unit).ok_or(Exception::GatewayPathUnavailable)?;
         Ok(Some((zone, command)))
+    }
+
+    /// A write to the selected zone's name or grid, which take bytes rather
+    /// than registers of the map; `None` for a write elsewhere.
+    fn write_text_or_grid(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        if grid_offset(start).is_some() {
+            Some(self.write_grid(start, values))
+        } else if name_offset(start).is_some() {
+            Some(self.write_name(start, values))
+        } else {
+            None
+        }
+    }
+
+    /// Write the selected zone's name from `start`: wholly inside it (else
+    /// 02), leaving a valid name (else 03).
+    fn write_name(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+        let n = name_offset(start).ok_or(Exception::IllegalDataAddress)?;
+        if n + values.len() > NAME_REGISTERS {
+            return Err(Exception::IllegalDataAddress);
+        }
+        let c = &mut *self.coordinator;
+        let k = c.zone;
+        let zone = c.config.zones.get_mut(k).ok_or(Exception::ServerDeviceFailure)?;
+        let name = zone.name.written(n, values).ok_or(Exception::IllegalDataValue)?;
+        if name != zone.name {
+            zone.name = name;
+            c.config_version = c.config_version.wrapping_add(1);
+            c.changes = c.changes.union(Changes { zones: 1 << k, ..Changes::NONE });
+        }
+        Ok(())
     }
 
     /// Write the selected zone's grid from `start`: wholly inside it (else
@@ -1540,6 +1592,27 @@ mod tests {
         let local = c.clock().local(0, &c.config().house.time_zone()).unwrap();
         assert_eq!(local, LocalTime::new(1, 23, 0), "Tuesday 23:00 AEDT");
         assert!(c.take_changes().house());
+    }
+
+    #[test]
+    fn a_zones_name_is_written_and_read_on_its_page_and_kept_valid() {
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        let salon = Name::of("Łazienka").unwrap();
+        let words: Vec<u16> = (0..NAME_REGISTERS).map(|i| salon.word(i)).collect();
+        write(&mut bank, co::ZONE.addr, &[2]).unwrap();
+        write(&mut bank, NAME, &words).unwrap();
+        assert_eq!(read(&mut bank, NAME, 12).unwrap(), words);
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [1], "choosing a zone changes nothing");
+        write(&mut bank, co::ZONE.addr, &[3]).unwrap();
+        assert_eq!(read(&mut bank, NAME, 12).unwrap(), [0; 12], "another zone: none");
+        write(&mut bank, co::ZONE.addr, &[2]).unwrap();
+        let cut = u16::from_be_bytes([0xC5, 0x41]);
+        assert_eq!(exception(write(&mut bank, NAME, &[cut])), Exception::IllegalDataValue, "not UTF-8");
+        assert_eq!(exception(write(&mut bank, NAME + 11, &[0, 0])), Exception::IllegalDataAddress, "past it");
+        write(&mut bank, NAME + 2, &[0; 10]).unwrap();
+        assert_eq!(c.config().zones[2].name.as_str(), "Łaz", "its first 2 registers");
+        assert!(c.take_changes().zone(2));
     }
 
     #[test]

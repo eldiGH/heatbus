@@ -1478,7 +1478,7 @@ access = "r"
 bitfield = "ZoneSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bits of 0x0111–0x011D. 0x0107–0x011D are reserved for settings to come (mode, the default setpoint while the clock is unset, `preheat_lead`, deadbands, the TPI cycle, where the zone's unit and channels are) and read 0 meanwhile."
+doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name."
 
 [[block.register]]
 addr = 0x0101
@@ -1723,7 +1723,7 @@ doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x00
 first = 0x0100
 last = 0x03FF
 name = "schedule"
-doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x011D, with `zone_set` at 0x011E. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
+doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
 
 [[block.range]]
 first = 0x0400

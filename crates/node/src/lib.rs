@@ -42,6 +42,7 @@ pub mod config;
 pub mod coordinator;
 pub mod errors;
 pub mod led;
+pub mod name;
 pub mod poll;
 pub mod regulate;
 pub mod request;

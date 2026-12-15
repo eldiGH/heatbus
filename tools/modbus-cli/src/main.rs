@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Image, Master, Session, Target, baseline, clock_offset, fw_version, hold, inventory, read,
-    read_all, read_grid, refresh, set_clock, update, wall, wanted, week, write, write_grid, zones,
+    read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid, write_name,
+    zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -68,6 +69,9 @@ enum Command {
     /// range covers are empty, the zone's manual setpoint; an empty file
     /// empties the grid.
     Schedule { zone: u16, file: Option<std::path::PathBuf> },
+    /// Show zone ZONE's name on the coordinator at the port, or set it to
+    /// NAME (up to 24 bytes of UTF-8; "" clears it).
+    Name { zone: u16, name: Option<String> },
     /// Show the zones the coordinator at the port regulates (§10.3, §10.4):
     /// open or closed, the target, the temperature, the duty and any
     /// failsafe level.
@@ -180,34 +184,13 @@ fn main() -> Result<()> {
             write(&mut master, &device, &assignments)?;
             println!("ok");
         }
-        Command::Inventory => {
-            anyhow::ensure!(args.path.is_none(), "the inventory is the coordinator's at the port");
-            let (version, entries) = inventory(&mut master)?;
-            println!("inventory_version {version}, {} devices", entries.len());
-            for e in entries {
-                let stale = if e.status & inventory_status::STALE != 0 { "stale" } else { "" };
-                let age = e.age_s.map_or_else(|| "n/a".to_owned(), |s| format!("{s} s"));
-                println!("{:<12} {:<6} {age}", e.path.to_string(), stale);
-            }
-        }
-        Command::Schedule { zone, file } => {
-            anyhow::ensure!(args.path.is_none(), "the schedule is the coordinator's at the port");
-            if let Some(file) = file {
-                let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-                write_grid(&mut master, zone, &week::parse(&text)?)?;
-            }
-            let grid = read_grid(&mut master, zone)?;
-            let text = week::format(&grid);
-            print!("{}", if text.is_empty() { "empty: the zone follows its manual setpoint\n" } else { &text });
-        }
-        Command::Zones => {
-            anyhow::ensure!(args.path.is_none(), "the zone state is the coordinator's at the port");
-            print_zones(&mut master)?;
-        }
-        Command::Refresh { target } => {
-            anyhow::ensure!(args.path.is_none(), "refresh asks the coordinator at the port");
-            refresh(&mut master, target)?;
-            println!("ok");
+        command @ (Command::Inventory
+        | Command::Schedule { .. }
+        | Command::Name { .. }
+        | Command::Zones
+        | Command::Refresh { .. }) => {
+            anyhow::ensure!(args.path.is_none(), "this is the coordinator's at the port, not through --path");
+            coordinator_command(&mut master, command)?;
         }
         Command::Update { image, fw_version: version } => {
             anyhow::ensure!(args.path.is_none(), "an update goes to the device at the port");
@@ -440,6 +423,47 @@ fn describe_event(event: Event) -> String {
     }
 }
 
+/// A command about the coordinator at the port itself: its inventory, a
+/// zone's week or name, the zones it regulates, a refresh.
+fn coordinator_command(master: &mut Master, command: Command) -> Result<()> {
+    match command {
+        Command::Inventory => {
+            let (version, entries) = inventory(master)?;
+            println!("inventory_version {version}, {} devices", entries.len());
+            for e in entries {
+                let stale = if e.status & inventory_status::STALE != 0 { "stale" } else { "" };
+                let age = e.age_s.map_or_else(|| "n/a".to_owned(), |s| format!("{s} s"));
+                println!("{:<12} {:<6} {age}", e.path.to_string(), stale);
+            }
+        }
+        Command::Schedule { zone, file } => {
+            if let Some(file) = file {
+                let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+                write_grid(master, zone, &week::parse(&text)?)?;
+            }
+            let grid = read_grid(master, zone)?;
+            let text = week::format(&grid);
+            print!("{}", if text.is_empty() { "empty: the zone follows its manual setpoint\n" } else { &text });
+        }
+        Command::Name { zone, name } => {
+            if let Some(name) = name {
+                write_name(master, zone, &name)?;
+            }
+            let name = read_name(master, zone)?;
+            println!("zone {zone}: {}", if name.is_empty() { "no name" } else { &name });
+        }
+        Command::Zones => {
+            print_zones(master)?;
+        }
+        Command::Refresh { target } => {
+            refresh(master, target)?;
+            println!("ok");
+        }
+        _ => anyhow::bail!("not a command about the coordinator itself"),
+    }
+    Ok(())
+}
+
 fn stamp(ms: u64) -> String {
     format!("{:>5}.{:03}", ms / 1000, ms % 1000)
 }
@@ -470,7 +494,11 @@ fn print_zones(master: &mut Master) -> Result<()> {
             Some(SetpointSource::NoClock) => "manual (no clock)",
             None => "?",
         };
-        println!("zone {k:<3} {flags:<24} target {target:<9} room {temp:<9} duty {:>3} %  from {source}", z.duty_pct);
+        let name = read_name(master, u16::try_from(k)?)?;
+        println!(
+            "zone {k:<3} {name:<24} {flags:<24} target {target:<9} room {temp:<9} duty {:>3} %  from {source}",
+            z.duty_pct
+        );
     }
     Ok(())
 }

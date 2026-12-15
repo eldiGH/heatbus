@@ -41,6 +41,9 @@ pub const MANUAL_SETPOINT: u16 = ITEMS + 3;
 /// carry them; stored only where a cell holds a value. A coordinator's zone
 /// region.
 pub const GRID: u16 = ITEMS + 4;
+/// A zone's name ([`crate::name::Name`]), its bytes padding included;
+/// stored only where it has one. A coordinator's zone region.
+pub const NAME: u16 = ITEMS + 5;
 
 /// The tag of `reg` in `space`.
 pub const fn tag(space: u16, reg: &Reg) -> u16 {
