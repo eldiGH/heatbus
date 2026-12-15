@@ -610,6 +610,12 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                 poll::Port::Off => (None, None),
             };
             let confirmed = s.update.state() != UpdateState::Trial;
+            let failed_polls = match &s.ports[0] {
+                poll::Port::RoomUnit(unit) => unit.counters().failed_polls,
+                poll::Port::Coordinator(child) => child.counters().failed_polls,
+                poll::Port::Off => 0,
+            };
+            rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
             (due, s.save.due(), rollout.offer(now.as_millis(), confirmed, running))
         });
         if sender.is_none() && offer && !ROOM_UNIT_IMAGE.is_empty() {

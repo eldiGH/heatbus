@@ -4,8 +4,13 @@
 //! A device is offered the image when
 //! - its `fw_version` differs from the image's, older or newer, so that a
 //!   root rolled back rolls the house back the same way;
-//! - the coordinator has run its own release for [`STABLE_MS`] and
-//!   confirmed it: it passes on only what runs well on itself;
+//! - the coordinator has confirmed its own release and run it healthily
+//!   for [`STABLE_MS`]: no restart, no poll of its ports failed, no error
+//!   condition raised ([`Rollout::watch`]); it passes on only what runs
+//!   well on itself. A release that resets the board, hangs a task or
+//!   loses its bus shows within a minute or two; longer would not catch
+//!   the slow faults either (owner, 15.12.2026: 3 minutes and health,
+//!   rather than 10 minutes of uptime);
 //! - the device has not failed this image before: one that returned to its
 //!   old image, or refused it, is not offered it again until the
 //!   coordinator restarts (with a new release, say).
@@ -20,9 +25,9 @@
 
 use super::sender::Outcome;
 
-/// How long a coordinator runs its own release before it passes it on: a
-/// proposal (15.12.2026), §12.7's "after it has run it stably itself".
-pub const STABLE_MS: u64 = 10 * 60 * 1000;
+/// How long a coordinator runs its own release healthily before it passes
+/// it on (§12.7's "after it has run it stably itself"; owner, 15.12.2026).
+pub const STABLE_MS: u64 = 3 * 60 * 1000;
 
 /// How long after an offer ends before the device is offered the image
 /// again: the mirror's `fw_version` is the version before the update until
@@ -39,12 +44,39 @@ pub struct Rollout {
     failed: bool,
     /// When the last offer ended, in ms since the coordinator's boot.
     ended_ms: Option<u64>,
+    /// When the coordinator was last seen unhealthy: since then it counts
+    /// as stable. 0 at boot, so a restart starts the period again.
+    unhealthy_ms: u64,
+    /// The ports' failed polls when last watched.
+    failed_polls: Option<u32>,
 }
 
 impl Rollout {
     /// The rollout of an image of `fw_version` `version`.
     pub const fn new(version: u16) -> Rollout {
-        Rollout { version, failed: false, ended_ms: None }
+        Rollout { version, failed: false, ended_ms: None, unhealthy_ms: 0, failed_polls: None }
+    }
+
+    /// The coordinator's health at `now_ms`: `failed_polls`, how many polls
+    /// of its ports have failed since boot, after their retries (a retry
+    /// alone, as a debugger's attach causes, is no failure), and whether a
+    /// `fault` is raised (`error_flags`). A new failure or a fault starts
+    /// [`STABLE_MS`] again. Call it at least once a second.
+    pub const fn watch(&mut self, now_ms: u64, failed_polls: u32, fault: bool) {
+        let failed = match self.failed_polls {
+            Some(seen) => failed_polls != seen,
+            None => false,
+        };
+        self.failed_polls = Some(failed_polls);
+        if failed || fault {
+            self.unhealthy_ms = now_ms;
+        }
+    }
+
+    /// How long until the coordinator has been healthy for [`STABLE_MS`],
+    /// at `now_ms`; 0 once it has.
+    pub const fn stable_in_ms(&self, now_ms: u64) -> u64 {
+        (self.unhealthy_ms + STABLE_MS).saturating_sub(now_ms)
     }
 
     /// Whether to send the image now, at `now_ms` since the coordinator's
@@ -56,7 +88,9 @@ impl Rollout {
             None => true,
         };
         match running {
-            Some(running) => running != self.version && !self.failed && confirmed && now_ms >= STABLE_MS && settled,
+            Some(running) => {
+                running != self.version && !self.failed && confirmed && self.stable_in_ms(now_ms) == 0 && settled
+            }
             None => false,
         }
     }
@@ -89,6 +123,21 @@ mod tests {
         assert!(!r.offer(STABLE_MS, true, None), "not known yet");
         assert!(!r.offer(STABLE_MS - 1, true, Some(0x0101)), "the coordinator not stable yet");
         assert!(!r.offer(STABLE_MS, false, Some(0x0101)), "the coordinator on trial");
+    }
+
+    #[test]
+    fn a_failed_poll_or_a_fault_starts_the_stable_period_again() {
+        let mut r = Rollout::new(0x0102);
+        r.watch(1_000, 4, false);
+        r.watch(60_000, 4, false);
+        assert_eq!(r.stable_in_ms(60_000), STABLE_MS - 60_000, "failures before the first watch count for nothing");
+        r.watch(90_000, 5, false);
+        assert_eq!(r.stable_in_ms(90_000), STABLE_MS, "a poll failed");
+        assert!(!r.offer(90_000 + STABLE_MS - 1, true, Some(0x0101)));
+        assert!(r.offer(90_000 + STABLE_MS, true, Some(0x0101)));
+        r.watch(400_000, 5, true);
+        assert!(!r.offer(400_000 + STABLE_MS - 1, true, Some(0x0101)), "a fault raised");
+        assert!(r.offer(400_000 + STABLE_MS, true, Some(0x0101)));
     }
 
     #[test]

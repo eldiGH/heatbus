@@ -321,6 +321,11 @@ impl Coordinator {
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
     }
 
+    /// `error_flags` (§13.7): the conditions raised now.
+    pub const fn error_flags(&self) -> u16 {
+        self.errors.flags()
+    }
+
     /// Raise or clear a condition of the coordinator's own, such as
     /// [`Condition::NvmFault`] while a save fails.
     pub const fn set_condition(&mut self, condition: Condition, active: bool) {
