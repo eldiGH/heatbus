@@ -29,6 +29,10 @@ panic-probe.workspace = true
 pio.workspace = true
 static_cell.workspace = true
 
+[build-dependencies]
+heatbus-node.workspace = true
+sha2.workspace = true
+
 [lints]
 workspace = true
 

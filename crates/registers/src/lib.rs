@@ -619,7 +619,7 @@ mod tests {
         assert!(r.present_on(0x0101));
         assert!(r.present_on(0x0102));
         assert!(room_unit::SETPOINT_BASELINE.present_on(0x0100), "the first registers are everywhere");
-        for block in [&room_unit::BLOCK, &coordinator::BLOCK] {
+        for block in [&room_unit::BLOCK, &coordinator::BLOCK, &update::BLOCK] {
             for r in block.registers {
                 assert!(r.present_on(PROTOCOL_VERSION), "{}: added after this build's minor", r.name);
             }
@@ -655,6 +655,32 @@ mod tests {
         assert_eq!(Command::Bootloader.raw(), 2);
         assert_eq!(Command::Baud115200.raw(), 4);
         assert_eq!(Command::Baud9600.raw(), 5);
+    }
+
+    /// Every device is updated through these, whatever it runs (§12.7):
+    /// once released, they never move. If this test fails, undo the change.
+    #[test]
+    fn the_update_registers_never_move() {
+        use enums::{UpdateControl, UpdateState};
+        let at = |name| update::BLOCK.by_name(name).map(|r| (r.addr, r.ty, r.access));
+        assert_eq!((update::BASE, update::LEN), (0x0F00, 0x0100));
+        assert_eq!(at("update_state"), Some((0x0F00, Type::U16, Access::Read)));
+        assert_eq!(at("update_error"), Some((0x0F01, Type::U16, Access::Read)));
+        assert_eq!(at("update_capacity"), Some((0x0F02, Type::U32, Access::Read)));
+        assert_eq!(at("update_received"), Some((0x0F04, Type::U32, Access::Read)));
+        assert_eq!(at("update_size"), Some((0x0F06, Type::U32, Access::ReadWrite)));
+        assert_eq!(at("update_version"), Some((0x0F08, Type::U16, Access::ReadWrite)));
+        assert_eq!(at("update_control"), Some((0x0F19, Type::U16, Access::Write)));
+        assert_eq!(at("update_offset"), Some((0x0F20, Type::U32, Access::Write)));
+        let range = |name| update::BLOCK.range(name).map(|r| (r.first, r.last));
+        assert_eq!(range("update_sha256"), Some((0x0F09, 0x0F18)));
+        assert_eq!(range("update_data"), Some((0x0F22, 0x0F99)));
+        assert_eq!(UpdateControl::Begin.raw(), 1);
+        assert_eq!(UpdateControl::Apply.raw(), 2);
+        assert_eq!(UpdateControl::Abort.raw(), 3);
+        assert_eq!(UpdateState::Idle.raw(), 0);
+        assert_eq!(UpdateState::Ready.raw(), 2);
+        assert_eq!(UpdateState::Trial.raw(), 4);
     }
 
     #[test]

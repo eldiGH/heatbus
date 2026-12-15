@@ -212,6 +212,35 @@ bits = [
   { name = "condensation_margin", bit = 5, doc = "`condensation_margin`." },
 ]
 
+[[enum]]
+name = "UpdateState"
+doc = "Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026)."
+values = [
+  { name = "idle", value = 0, doc = "No image is being received, and the running one is confirmed." },
+  { name = "receiving", value = 1, doc = "`update_begin` was written: chunks are taken from `update_received` on." },
+  { name = "ready", value = 2, doc = "The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it." },
+  { name = "failed", value = 3, doc = "The transfer failed; `update_error` says why. A new `update_begin` starts again." },
+  { name = "trial", value = 4, doc = "The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile." },
+]
+
+[[enum]]
+name = "UpdateError"
+doc = "Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026)."
+values = [
+  { name = "none", value = 0, doc = "No failure since the last `update_begin`." },
+  { name = "flash", value = 1, doc = "The flash refused an erase or a program, or what was programmed did not read back." },
+  { name = "hash", value = 2, doc = "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
+]
+
+[[enum]]
+name = "UpdateControl"
+doc = "Values for the write-only `update_control` (§12.7). A proposal (15.12.2026)."
+values = [
+  { name = "begin", value = 1, doc = "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial." },
+  { name = "apply", value = 2, doc = "Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`." },
+  { name = "abort", value = 3, doc = "Drop the transfer under way: back to `idle`." },
+]
+
 # ---------------------------------------------------------------- room unit
 
 [[block]]
@@ -1019,3 +1048,104 @@ first = 0x0700
 last = 0x07FF
 name = "inventory"
 doc = "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries."
+
+# ---------------------------------------------------------------- firmware update
+
+[[block]]
+name = "update"
+title = "Firmware update"
+doc = "Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below."
+base = 0x0F00
+len = 0x0100
+
+[[block.register]]
+addr = 0x0F00
+name = "update_state"
+type = "u16"
+access = "r"
+enum = "UpdateState"
+since_minor = 1
+provisional = true
+doc = "Where the update stands."
+
+[[block.register]]
+addr = 0x0F01
+name = "update_error"
+type = "u16"
+access = "r"
+enum = "UpdateError"
+since_minor = 1
+provisional = true
+doc = "Why the last transfer failed, while `update_state` is `failed`."
+
+[[block.register]]
+addr = 0x0F02
+name = "update_capacity"
+type = "u32"
+access = "r"
+unit = "B"
+since_minor = 1
+provisional = true
+doc = "The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table)."
+
+[[block.register]]
+addr = 0x0F04
+name = "update_received"
+type = "u32"
+access = "r"
+unit = "B"
+since_minor = 1
+provisional = true
+doc = "Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there."
+
+[[block.register]]
+addr = 0x0F06
+name = "update_size"
+type = "u32"
+access = "rw"
+unit = "B"
+since_minor = 1
+provisional = true
+doc = "The image's size in bytes, even. Written before `update_begin`, or in the same request."
+
+[[block.register]]
+addr = 0x0F08
+name = "update_version"
+type = "u16"
+access = "rw"
+version = true
+since_minor = 1
+provisional = true
+doc = "The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again."
+
+[[block.register]]
+addr = 0x0F19
+name = "update_control"
+type = "u16"
+access = "w"
+enum = "UpdateControl"
+since_minor = 1
+provisional = true
+doc = "Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it."
+
+[[block.register]]
+addr = 0x0F20
+name = "update_offset"
+type = "u32"
+access = "w"
+unit = "B"
+since_minor = 1
+provisional = true
+doc = "A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`."
+
+[[block.range]]
+first = 0x0F09
+last = 0x0F18
+name = "update_sha256"
+doc = "The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`."
+
+[[block.range]]
+first = 0x0F22
+last = 0x0F99
+name = "update_data"
+doc = "A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0."

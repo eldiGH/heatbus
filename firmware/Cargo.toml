@@ -27,6 +27,8 @@ heatbus-amoled-board = { path = "amoled-board" }
 
 cortex-m = { version = "0.7.7", features = ["inline-asm"] }
 cortex-m-rt = "0.7.7"
+# SHA-256 of a firmware image (§12.7), in the coordinator's build script.
+sha2 = { version = "0.11", default-features = false }
 critical-section = "1.2"
 defmt = "1.2"
 # Never blocking: a probe that drops must not hang the firmware (CLAUDE.md,

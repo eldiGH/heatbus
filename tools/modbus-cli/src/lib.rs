@@ -11,21 +11,27 @@
 //!   `heatbus-node-sim` or a real room unit before the coordinator firmware
 //!   exists; [`wanted`] and [`wall`] give it what a coordinator keeps on the
 //!   unit, and the PC's local time for the unit's clock.
+//! - [`Image`] and [`update`]: a firmware image sent to the device at the
+//!   port, as a parent does (§12.7, `heatbus_node::update::sender`).
 
 use std::time::{Duration, Instant};
+
+use sha2::Digest;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_node::poll::changes::{self, Change};
 use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
+use heatbus_node::update::image;
+use heatbus_node::update::sender::{Outcome, Sender};
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::MAX_READ;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{DeviceType, SelectorStatus};
-use heatbus_registers::{Block, Reg, coordinator as co, room_unit as ru};
+use heatbus_registers::{Block, Reg, coordinator as co, room_unit as ru, update as up};
 use heatbus_serial::Port;
 
 /// Silence inside a reply that ends it early. A reply ends by its length;
@@ -174,9 +180,11 @@ pub enum Target {
 }
 
 impl Target {
-    /// The register of `block` named `text`, or at the address `text`.
+    /// The register of `block`, or of the firmware update's block that
+    /// every device has beside its own (§12.7), named `text`, or at the
+    /// address `text`.
     pub fn parse(block: &'static Block, text: &str) -> Result<Target> {
-        if let Some(reg) = block.by_name(text) {
+        if let Some(reg) = block.by_name(text).or_else(|| up::BLOCK.by_name(text)) {
             return Ok(Target::Reg(reg));
         }
         let addr = match text.strip_prefix("0x") {
@@ -184,7 +192,7 @@ impl Target {
             None => text.parse().ok(),
         }
         .ok_or_else(|| anyhow!("{text:?} is not a {} register or an address", block.name))?;
-        Ok(match block.at(addr) {
+        Ok(match block.at(addr).or_else(|| up::BLOCK.at(addr)) {
             Some(reg) => Target::Reg(reg),
             None => Target::Addr(addr),
         })
@@ -271,6 +279,68 @@ pub fn inventory(master: &mut Master) -> Result<(u16, Vec<Entry>)> {
 /// once (`refresh_now`, §4.6).
 pub fn refresh(master: &mut Master, path: Path) -> Result<()> {
     write_words(master, co::REFRESH_NOW.addr, &path.to_words()).with_context(|| format!("refreshing {path}"))
+}
+
+/// A firmware image, as it is sent: a binary from the flash's start (as
+/// `rust-objcopy -O binary` makes from the firmware's ELF), padded to an
+/// even length, flagged for try before you buy.
+pub struct Image {
+    /// The bytes sent.
+    pub bytes: Vec<u8>,
+    /// Their SHA-256.
+    pub sha256: [u8; 32],
+}
+
+impl Image {
+    /// The image `bytes`, a binary, made ready to send.
+    pub fn new(mut bytes: Vec<u8>) -> Result<Image> {
+        ensure!(!bytes.starts_with(b"\x7fELF"), "an ELF file: convert it with `rust-objcopy -O binary ELF BIN`");
+        if bytes.len() % 2 == 1 {
+            bytes.push(0xFF);
+        }
+        image::try_before_you_buy(&mut bytes)?;
+        let sha256 = sha2::Sha256::digest(&bytes).into();
+        Ok(Image { bytes, sha256 })
+    }
+}
+
+/// `fw_version` from `major.minor`: `0.2`.
+pub fn fw_version(text: &str) -> Result<u16> {
+    let (major, minor) = text.split_once('.').with_context(|| format!("{text:?}: a version is major.minor"))?;
+    let part = |p: &str| p.parse::<u8>().with_context(|| format!("{text:?}: a version is major.minor, each 0-255"));
+    Ok(u16::from(part(major)?) << 8 | u16::from(part(minor)?))
+}
+
+/// Send `image`, whose `fw_version` is `version`, to the device at the port,
+/// have it boot the image on trial, and wait for the verdict. `progress`
+/// is told of every step and every chunk.
+pub fn update(
+    master: &mut Master,
+    image: &Image,
+    version: u16,
+    mut progress: impl FnMut(&Sender<'_>),
+) -> Result<Outcome> {
+    let mut sender = Sender::new(master.unit(), &image.bytes, version, image.sha256);
+    let started = Instant::now();
+    let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut out = [0u8; MAX_ADU];
+    let mut last = (sender.step(), sender.offset());
+    loop {
+        if let Some(outcome) = sender.outcome() {
+            return Ok(outcome);
+        }
+        let Some(n) = sender.request(now_ms(), &mut out) else {
+            let wait = sender.due_ms().saturating_sub(now_ms());
+            std::thread::sleep(Duration::from_millis(wait.max(1)));
+            continue;
+        };
+        let outcome = master.transact(&out[..n])?;
+        sender.reply(now_ms(), outcome);
+        if (sender.step(), sender.offset()) != last {
+            last = (sender.step(), sender.offset());
+            progress(&sender);
+        }
+    }
 }
 
 /// `regs`, in address order, as runs that one read each covers.

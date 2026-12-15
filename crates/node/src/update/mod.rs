@@ -1,0 +1,624 @@
+//! Firmware updates over the bus (§12.7): the device's side, which takes an
+//! image into the partition it does not run from while it goes on working;
+//! the parent's, [`sender`], which sends one; [`rollout`], when a parent
+//! offers the image it carries; and [`image`], the boot ROM's view of one.
+//!
+//! The registers are the `update` block of the spec (0x0F00–0x0FFF), the
+//! same on every device type and never moved. A parent:
+//!
+//! 1. writes `update_size`, `update_version`, `update_sha256` and
+//!    `update_control = begin` in one request;
+//! 2. writes the image in chunks of up to 240 bytes, each `update_offset`
+//!    and its data in one request, from offset 0 on;
+//! 3. reads `update_state`: `ready` once the last chunk is in and the
+//!    image's SHA-256 matches;
+//! 4. writes `update_control = apply`: the device boots the image on trial
+//!    (the RP2350 boot ROM's try before you buy), and confirms it once it
+//!    works, or returns to the image it ran before.
+//!
+//! The model is sans-I/O but for the flash, which a chunk's write must have
+//! programmed before its reply says so: the platform passes the partition
+//! in as a [`Partition`], and erases and programs it synchronously, inside
+//! the request. A sector is erased just before the first chunk that reaches
+//! it, so a request may stall the device for one erase (about 34 ms on the
+//! RP2350, while its parent waits for the reply).
+//!
+//! The platform's contract:
+//! - serve the device's requests through [`WithUpdate`], which routes the
+//!   `update` block here and every other address to the device's own bank;
+//! - after the reply to a request is out, [`Receiver::take_apply`]: when it
+//!   says so, reboot into the received image;
+//! - at boot, [`Receiver::set_trial`] while the running image is on trial,
+//!   and clear it once the image has confirmed itself.
+
+pub mod image;
+pub mod rollout;
+pub mod sender;
+
+use core::fmt;
+
+use heatbus_protocol::Exception;
+use heatbus_protocol::slave::RegisterBank;
+use heatbus_registers::enums::{UpdateControl, UpdateError, UpdateState};
+use heatbus_registers::update as up;
+use sha2::{Digest, Sha256};
+
+/// The flash's erase unit: a partition is erased a sector at a time.
+pub const SECTOR: u32 = 4096;
+/// A chunk's data, at most: 120 registers.
+pub const MAX_CHUNK: usize = 240;
+/// Registers of `update_sha256`.
+pub const HASH_WORDS: usize = 16;
+
+/// The first register of `update_sha256`, after `update_version`.
+pub(crate) const HASH: u16 = up::UPDATE_VERSION.addr + 1;
+/// The first register of a chunk's data, after `update_offset`.
+const DATA: u16 = up::UPDATE_OFFSET.addr + 2;
+/// Registers of a request that describes an image and begins it.
+pub const BEGIN_WORDS: usize = 20;
+
+#[expect(clippy::cast_possible_truncation, reason = "20 and 120")]
+const _: () = {
+    assert!(HASH + 16 == up::UPDATE_CONTROL.addr, "the SHA-256 lies between the version and the control");
+    assert!(up::UPDATE_CONTROL.addr - up::UPDATE_SIZE.addr + 1 == BEGIN_WORDS as u16, "one request begins");
+    assert!(MAX_CHUNK / 2 + 2 <= heatbus_protocol::pdu::MAX_WRITE as usize, "a chunk is one request");
+    assert!(DATA + (MAX_CHUNK / 2) as u16 <= up::BASE + up::LEN, "the data lies in the block");
+};
+
+/// The partition an image is received into: the one the device does not
+/// run from. Offsets are from its start.
+pub trait Partition {
+    /// Its size in bytes; 0 where the device cannot be updated.
+    fn capacity(&self) -> u32;
+    /// Erase the [`SECTOR`] at `offset`, a multiple of it.
+    fn erase(&mut self, offset: u32) -> Result<(), PartitionError>;
+    /// Program `bytes` at `offset`, into erased flash, and check that they
+    /// read back.
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), PartitionError>;
+}
+
+/// Why the partition failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PartitionError {
+    /// The flash refused to erase.
+    Erase,
+    /// The flash refused to program.
+    Program,
+    /// What was programmed does not read back.
+    Verify,
+}
+
+impl fmt::Display for PartitionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PartitionError::Erase => "the flash refused to erase",
+            PartitionError::Program => "the flash refused to program",
+            PartitionError::Verify => "what was programmed does not read back",
+        })
+    }
+}
+
+impl core::error::Error for PartitionError {}
+
+/// An image, as `update_begin` announces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Announced {
+    /// Its size in bytes.
+    pub size: u32,
+    /// Its `fw_version`.
+    pub version: u16,
+    /// Its SHA-256.
+    pub sha256: [u8; 32],
+}
+
+impl Announced {
+    /// Nothing announced yet: every register 0.
+    pub const NONE: Announced = Announced { size: 0, version: 0, sha256: [0; 32] };
+
+    /// `update_sha256`'s registers, the first byte in the high half.
+    pub fn hash_words(&self) -> [u16; HASH_WORDS] {
+        core::array::from_fn(|i| u16::from_be_bytes([self.sha256[2 * i], self.sha256[2 * i + 1]]))
+    }
+
+    /// The registers from `update_size` to `update_control`, which begin
+    /// the transfer of this image.
+    pub fn begin_words(&self) -> [u16; BEGIN_WORDS] {
+        let mut words = [0; BEGIN_WORDS];
+        let size = self.size.to_be_bytes();
+        words[0] = u16::from_be_bytes([size[0], size[1]]);
+        words[1] = u16::from_be_bytes([size[2], size[3]]);
+        words[2] = self.version;
+        words[3..3 + HASH_WORDS].copy_from_slice(&self.hash_words());
+        words[BEGIN_WORDS - 1] = UpdateControl::Begin.raw();
+        words
+    }
+}
+
+/// The device's side of an update: the `update` block's registers, and
+/// the transfer under way.
+#[derive(Clone, Debug)]
+pub struct Receiver {
+    /// The image the registers describe, as last written.
+    announced: Announced,
+    /// The image being received, as announced when it began.
+    transfer: Announced,
+    state: UpdateState,
+    error: UpdateError,
+    /// Bytes received and programmed.
+    received: u32,
+    /// Bytes from the partition's start erased since the transfer began.
+    erased: u32,
+    hasher: Sha256,
+    trial: bool,
+    apply: bool,
+}
+
+impl Default for Receiver {
+    fn default() -> Receiver {
+        Receiver::new()
+    }
+}
+
+impl Receiver {
+    /// No transfer, the running image confirmed.
+    pub fn new() -> Receiver {
+        Receiver {
+            announced: Announced::NONE,
+            transfer: Announced::NONE,
+            state: UpdateState::Idle,
+            error: UpdateError::None,
+            received: 0,
+            erased: 0,
+            hasher: Sha256::new(),
+            trial: false,
+            apply: false,
+        }
+    }
+
+    /// Where the update stands, as `update_state` reads.
+    pub const fn state(&self) -> UpdateState {
+        if self.trial { UpdateState::Trial } else { self.state }
+    }
+
+    /// Why the last transfer failed.
+    pub const fn error(&self) -> UpdateError {
+        self.error
+    }
+
+    /// Bytes received so far.
+    pub const fn received(&self) -> u32 {
+        self.received
+    }
+
+    /// The image being received, or received.
+    pub const fn transfer(&self) -> &Announced {
+        &self.transfer
+    }
+
+    /// The running image is on trial (`true`), or has confirmed itself.
+    pub const fn set_trial(&mut self, trial: bool) {
+        self.trial = trial;
+    }
+
+    /// Whether the parent asked to boot the received image: once, after the
+    /// reply that accepted `update_control = apply`.
+    pub const fn take_apply(&mut self) -> bool {
+        core::mem::replace(&mut self.apply, false)
+    }
+
+    /// The register at `addr` of the `update` block; gaps and write-only
+    /// registers read 0.
+    pub fn word(&self, addr: u16, capacity: u32) -> u16 {
+        let high = |v: u32| (v >> 16) as u16;
+        #[expect(clippy::cast_possible_truncation, reason = "the low word")]
+        let low = |v: u32| v as u16;
+        match addr {
+            a if a == up::UPDATE_STATE.addr => self.state().raw(),
+            a if a == up::UPDATE_ERROR.addr => self.error.raw(),
+            a if a == up::UPDATE_CAPACITY.addr => high(capacity),
+            a if a == up::UPDATE_CAPACITY.addr + 1 => low(capacity),
+            a if a == up::UPDATE_RECEIVED.addr => high(self.received),
+            a if a == up::UPDATE_RECEIVED.addr + 1 => low(self.received),
+            a if a == up::UPDATE_SIZE.addr => high(self.announced.size),
+            a if a == up::UPDATE_SIZE.addr + 1 => low(self.announced.size),
+            a if a == up::UPDATE_VERSION.addr => self.announced.version,
+            a if (HASH..HASH + 16).contains(&a) => self.announced.hash_words()[usize::from(a - HASH)],
+            _ => 0,
+        }
+    }
+
+    /// Write `values` from `start`, an address in the `update` block: all
+    /// of them or, on error, none. A chunk is programmed into `partition`.
+    pub fn write(&mut self, start: u16, values: &[u16], partition: &mut impl Partition) -> Result<(), Exception> {
+        if start == up::UPDATE_OFFSET.addr {
+            return self.chunk(values, partition);
+        }
+        let mut announced = self.announced;
+        let mut control = None;
+        for (addr, &word) in (start..).zip(values) {
+            match addr {
+                a if a == up::UPDATE_SIZE.addr => {
+                    // Both words of the size, high first.
+                    let &low = values.get(usize::from(a - start) + 1).ok_or(Exception::IllegalDataAddress)?;
+                    announced.size = (u32::from(word) << 16) | u32::from(low);
+                }
+                a if a == up::UPDATE_SIZE.addr + 1 && a != start => {}
+                a if a == up::UPDATE_VERSION.addr => announced.version = word,
+                a if (HASH..HASH + 16).contains(&a) => {
+                    let i = 2 * usize::from(a - HASH);
+                    announced.sha256[i..i + 2].copy_from_slice(&word.to_be_bytes());
+                }
+                a if a == up::UPDATE_CONTROL.addr => {
+                    control = Some(UpdateControl::from_raw(word).ok_or(Exception::IllegalDataValue)?);
+                }
+                _ => return Err(Exception::IllegalDataAddress),
+            }
+        }
+        match control {
+            Some(UpdateControl::Begin) => {
+                let size = announced.size;
+                let fits = size > 0 && size.is_multiple_of(2) && size <= partition.capacity();
+                if !fits || self.trial {
+                    return Err(Exception::IllegalDataValue);
+                }
+                self.begin(announced);
+            }
+            Some(UpdateControl::Apply) => {
+                if self.state() != UpdateState::Ready {
+                    return Err(Exception::IllegalDataValue);
+                }
+                self.apply = true;
+            }
+            Some(UpdateControl::Abort) => self.state = UpdateState::Idle,
+            None => {}
+        }
+        self.announced = announced;
+        Ok(())
+    }
+
+    /// Start receiving `image` from offset 0.
+    fn begin(&mut self, image: Announced) {
+        self.transfer = image;
+        self.state = UpdateState::Receiving;
+        self.error = UpdateError::None;
+        self.received = 0;
+        self.erased = 0;
+        self.hasher = Sha256::new();
+    }
+
+    /// A chunk: its offset, then its data.
+    fn chunk(&mut self, values: &[u16], partition: &mut impl Partition) -> Result<(), Exception> {
+        let [high, low, data @ ..] = values else {
+            return Err(Exception::IllegalDataAddress);
+        };
+        if data.is_empty() || data.len() > MAX_CHUNK / 2 {
+            return Err(Exception::IllegalDataAddress);
+        }
+        if self.state() != UpdateState::Receiving {
+            return Err(Exception::IllegalDataValue);
+        }
+        let offset = (u32::from(*high) << 16) | u32::from(*low);
+        let len = u32::try_from(2 * data.len()).expect("at most 240 bytes");
+        let end = offset.checked_add(len).filter(|&end| end <= self.transfer.size);
+        let end = end.ok_or(Exception::IllegalDataValue)?;
+        if end <= self.received {
+            // Programmed already: the reply to it was lost.
+            return Ok(());
+        }
+        if offset != self.received {
+            return Err(Exception::IllegalDataValue);
+        }
+        let mut bytes = [0; MAX_CHUNK];
+        for (pair, word) in bytes.chunks_exact_mut(2).zip(data) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        let bytes = &bytes[..2 * data.len()];
+        if self.program(offset, end, bytes, partition).is_err() {
+            self.state = UpdateState::Failed;
+            self.error = UpdateError::Flash;
+            return Err(Exception::ServerDeviceFailure);
+        }
+        self.hasher.update(bytes);
+        self.received = end;
+        if end == self.transfer.size {
+            let sha256: [u8; 32] = self.hasher.clone().finalize().into();
+            if sha256 == self.transfer.sha256 {
+                self.state = UpdateState::Ready;
+            } else {
+                self.state = UpdateState::Failed;
+                self.error = UpdateError::Hash;
+            }
+        }
+        Ok(())
+    }
+
+    /// Erase what `[offset, end)` reaches that is not erased yet, and
+    /// program `bytes` there.
+    fn program(
+        &mut self,
+        offset: u32,
+        end: u32,
+        bytes: &[u8],
+        partition: &mut impl Partition,
+    ) -> Result<(), PartitionError> {
+        while self.erased < end {
+            partition.erase(self.erased)?;
+            self.erased += SECTOR;
+        }
+        partition.program(offset, bytes)
+    }
+}
+
+/// A device's own register bank with the `update` block beside it, as its
+/// parent sees them.
+pub struct WithUpdate<'a, B, P> {
+    /// The device's own registers.
+    pub device: &'a mut B,
+    /// The update's.
+    pub update: &'a mut Receiver,
+    /// The partition an image goes to.
+    pub partition: &'a mut P,
+}
+
+impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
+    fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+        if !up::BLOCK.contains(start) {
+            return self.device.read(start, out);
+        }
+        let capacity = self.partition.capacity();
+        for (addr, w) in (start..).zip(out.iter_mut()) {
+            if !up::BLOCK.contains(addr) {
+                return Err(Exception::IllegalDataAddress);
+            }
+            *w = self.update.word(addr, capacity);
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+        if up::BLOCK.contains(start) {
+            self.update.write(start, values, self.partition)
+        } else {
+            self.device.write(start, values)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use heatbus_protocol::master;
+    use heatbus_protocol::rtu::{Adu, MAX_ADU};
+    use heatbus_protocol::slave::serve;
+
+    /// A partition in RAM, which can be told to fail.
+    pub(crate) struct Ram {
+        pub(crate) bytes: Vec<u8>,
+        pub(crate) erased: Vec<u32>,
+        pub(crate) fail: Option<PartitionError>,
+    }
+
+    impl Ram {
+        pub(crate) fn new(capacity: usize) -> Ram {
+            Ram { bytes: vec![0; capacity], erased: Vec::new(), fail: None }
+        }
+    }
+
+    impl Partition for Ram {
+        fn capacity(&self) -> u32 {
+            u32::try_from(self.bytes.len()).unwrap()
+        }
+
+        fn erase(&mut self, offset: u32) -> Result<(), PartitionError> {
+            if self.fail == Some(PartitionError::Erase) {
+                return Err(PartitionError::Erase);
+            }
+            assert!(offset.is_multiple_of(SECTOR));
+            let at = offset as usize;
+            self.bytes[at..at + SECTOR as usize].fill(0xFF);
+            self.erased.push(offset);
+            Ok(())
+        }
+
+        fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), PartitionError> {
+            if let Some(e) = self.fail {
+                return Err(e);
+            }
+            let at = offset as usize;
+            for (cell, b) in self.bytes[at..at + bytes.len()].iter_mut().zip(bytes) {
+                assert_eq!(*cell, 0xFF, "programmed into erased flash only");
+                *cell = *b;
+            }
+            Ok(())
+        }
+    }
+
+    /// A device with nothing but its header besides the update block:
+    /// `protocol_version`, `device_type`, `fw_version`. Writes are refused.
+    pub(crate) struct Header {
+        pub(crate) fw_version: u16,
+    }
+
+    impl RegisterBank for Header {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            let header = [heatbus_registers::PROTOCOL_VERSION, 2, self.fw_version];
+            for (addr, w) in (start..).zip(out) {
+                *w = *header.get(usize::from(addr)).ok_or(Exception::IllegalDataAddress)?;
+            }
+            Ok(())
+        }
+
+        fn write(&mut self, _: u16, _: &[u16]) -> Result<(), Exception> {
+            Err(Exception::IllegalDataAddress)
+        }
+    }
+
+    /// A device on the wire: frames in, frames out.
+    pub(crate) struct Device {
+        pub(crate) header: Header,
+        pub(crate) update: Receiver,
+        pub(crate) partition: Ram,
+    }
+
+    impl Device {
+        pub(crate) fn new(capacity: usize) -> Device {
+            Device { header: Header { fw_version: 0x0001 }, update: Receiver::new(), partition: Ram::new(capacity) }
+        }
+
+        /// Answer the request `frame`, through `serve`.
+        pub(crate) fn serve(&mut self, frame: &[u8]) -> Vec<u8> {
+            let mut bank =
+                WithUpdate { device: &mut self.header, update: &mut self.update, partition: &mut self.partition };
+            let mut out = [0; MAX_ADU];
+            let served = serve(1, adu(frame), &mut bank, &mut out);
+            out[..served.reply.unwrap()].to_vec()
+        }
+
+        pub(crate) fn write(&mut self, start: u16, values: &[u16]) -> Result<(), master::MasterError> {
+            let mut out = [0; MAX_ADU];
+            let n = master::write_multiple(1, start, values, &mut out).unwrap();
+            let reply = self.serve(&out[..n]);
+            master::write_multiple_response(adu(&reply), 1, start, u16::try_from(values.len()).unwrap())
+        }
+
+        fn read(&mut self, start: u16, count: u16) -> Result<Vec<u16>, master::MasterError> {
+            let mut out = [0; MAX_ADU];
+            let n = master::read_holding(1, start, count, &mut out);
+            let reply = self.serve(&out[..n]);
+            master::read_response(adu(&reply), 1, count).map(|w| w.iter().collect())
+        }
+
+        fn chunk(&mut self, offset: u32, data: &[u8]) -> Result<(), master::MasterError> {
+            let [a, b, c, e] = offset.to_be_bytes();
+            let mut values = vec![u16::from_be_bytes([a, b]), u16::from_be_bytes([c, e])];
+            values.extend(data.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])));
+            self.write(up::UPDATE_OFFSET.addr, &values)
+        }
+    }
+
+    /// A frame as an ADU, its CRC dropped unchecked.
+    pub(crate) fn adu(frame: &[u8]) -> Adu<'_> {
+        Adu { unit: frame[0], pdu: &frame[1..frame.len() - 2] }
+    }
+
+    fn image(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 + i / 256).to_le_bytes()[0]).collect()
+    }
+
+    fn announce(image: &[u8], version: u16) -> Announced {
+        Announced { size: u32::try_from(image.len()).unwrap(), version, sha256: Sha256::digest(image).into() }
+    }
+
+    fn exception(e: Exception) -> Result<(), master::MasterError> {
+        Err(master::MasterError::Exception(e.code()))
+    }
+
+    fn state(d: &mut Device) -> UpdateState {
+        UpdateState::from_raw(d.read(up::UPDATE_STATE.addr, 1).unwrap()[0]).unwrap()
+    }
+
+    #[test]
+    fn an_image_sent_in_chunks_is_ready_once_its_hash_matches_and_applies_once() {
+        let mut d = Device::new(64 * 1024);
+        let img = image(10_000);
+        let announced = announce(&img, 0x0102);
+        assert_eq!(d.read(up::UPDATE_CAPACITY.addr, 2).unwrap(), [1, 0], "64 KiB");
+        d.write(up::UPDATE_SIZE.addr, &announced.begin_words()).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Receiving);
+        assert_eq!(d.read(HASH, 16).unwrap(), announced.hash_words(), "the hash reads back");
+        for (i, chunk) in img.chunks(MAX_CHUNK).enumerate() {
+            assert_ne!(state(&mut d), UpdateState::Ready);
+            d.chunk(u32::try_from(i * MAX_CHUNK).unwrap(), chunk).unwrap();
+        }
+        assert_eq!(d.read(up::UPDATE_RECEIVED.addr, 2).unwrap(), [0, 10_000]);
+        assert_eq!(state(&mut d), UpdateState::Ready);
+        assert_eq!(&d.partition.bytes[..10_000], &img[..]);
+        assert_eq!(d.partition.erased, [0, 4096, 8192], "each sector once, as the chunks reach it");
+        assert!(!d.update.take_apply());
+        d.write(up::UPDATE_CONTROL.addr, &[UpdateControl::Apply.raw()]).unwrap();
+        assert!(d.update.take_apply());
+        assert!(!d.update.take_apply(), "once");
+    }
+
+    #[test]
+    fn a_chunk_out_of_order_is_refused_and_a_repeated_one_changes_nothing() {
+        let mut d = Device::new(64 * 1024);
+        let img = image(1000);
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        assert_eq!(d.chunk(240, &img[240..480]), exception(Exception::IllegalDataValue), "a gap");
+        d.chunk(0, &img[..240]).unwrap();
+        d.chunk(0, &img[..240]).unwrap();
+        assert_eq!(d.update.received(), 240, "the lost reply's chunk, again");
+        assert_eq!(d.chunk(960, &img[960..]), exception(Exception::IllegalDataValue), "a gap");
+        assert_eq!(d.chunk(990, &[0; 20]), exception(Exception::IllegalDataValue), "past the image's end");
+        for at in (240..1000).step_by(240) {
+            d.chunk(at, &img[at as usize..(at as usize + 240).min(1000)]).unwrap();
+        }
+        assert_eq!(state(&mut d), UpdateState::Ready);
+    }
+
+    #[test]
+    fn a_wrong_hash_or_a_flash_failure_fails_the_transfer_until_it_begins_again() {
+        let mut d = Device::new(64 * 1024);
+        let img = image(480);
+        let mut wrong = announce(&img, 1);
+        wrong.sha256[31] ^= 1;
+        d.write(up::UPDATE_SIZE.addr, &wrong.begin_words()).unwrap();
+        d.chunk(0, &img[..240]).unwrap();
+        d.chunk(240, &img[240..]).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Failed);
+        assert_eq!(d.update.error(), UpdateError::Hash);
+        assert_eq!(d.write(up::UPDATE_CONTROL.addr, &[2]), exception(Exception::IllegalDataValue), "no apply");
+
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        assert_eq!(d.update.error(), UpdateError::None);
+        d.partition.fail = Some(PartitionError::Verify);
+        assert_eq!(d.chunk(0, &img[..240]), exception(Exception::ServerDeviceFailure));
+        assert_eq!((state(&mut d), d.update.error()), (UpdateState::Failed, UpdateError::Flash));
+        assert_eq!(d.chunk(0, &img[..240]), exception(Exception::IllegalDataValue), "nothing taken now");
+        d.partition.fail = None;
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        d.chunk(0, &img[..240]).unwrap();
+        d.chunk(240, &img[240..]).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Ready, "the sector erased again after the new begin");
+    }
+
+    #[test]
+    fn begin_is_refused_for_an_image_that_does_not_fit_and_during_a_trial() {
+        let mut d = Device::new(8192);
+        let refuse = exception(Exception::IllegalDataValue);
+        for size in [0, 1001, 8194] {
+            let a = Announced { size, ..Announced::NONE };
+            assert_eq!(d.write(up::UPDATE_SIZE.addr, &a.begin_words()), refuse, "{size}");
+        }
+        assert_eq!(state(&mut d), UpdateState::Idle, "nothing changed");
+        assert_eq!(d.read(up::UPDATE_SIZE.addr, 2).unwrap(), [0, 0], "not even the size");
+        d.update.set_trial(true);
+        assert_eq!(state(&mut d), UpdateState::Trial);
+        assert_eq!(d.write(up::UPDATE_SIZE.addr, &announce(&[0; 2], 1).begin_words()), refuse);
+        d.update.set_trial(false);
+        d.write(up::UPDATE_SIZE.addr, &announce(&[0; 2], 1).begin_words()).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Receiving);
+        d.write(up::UPDATE_CONTROL.addr, &[UpdateControl::Abort.raw()]).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Idle);
+    }
+
+    #[test]
+    fn the_block_takes_only_whole_registers_and_reads_0_where_nothing_is() {
+        let mut d = Device::new(8192);
+        let refuse = exception(Exception::IllegalDataAddress);
+        assert_eq!(d.write(up::UPDATE_STATE.addr, &[1]), refuse, "read only");
+        assert_eq!(d.write(up::UPDATE_SIZE.addr + 1, &[1]), refuse, "half the size");
+        assert_eq!(d.write(up::UPDATE_SIZE.addr, &[1]), refuse, "the other half");
+        assert_eq!(d.write(up::UPDATE_CONTROL.addr, &[9]), exception(Exception::IllegalDataValue));
+        assert_eq!(d.write(up::UPDATE_OFFSET.addr, &[0, 0]), refuse, "a chunk without data");
+        assert_eq!(d.write(DATA, &[0]), refuse, "data without its offset");
+        d.write(up::UPDATE_VERSION.addr, &[0x0103]).unwrap();
+        assert_eq!(d.read(up::UPDATE_VERSION.addr, 1).unwrap(), [0x0103]);
+        assert_eq!(d.read(DATA, 120).unwrap(), [0; 120]);
+        assert_eq!(d.read(up::BASE + up::LEN - 1, 2), Err(master::MasterError::Exception(2)), "past the block");
+        assert_eq!(d.read(2, 1).unwrap(), [0x0001], "the device's own bank: its fw_version");
+    }
+}

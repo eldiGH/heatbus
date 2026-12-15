@@ -1,16 +1,19 @@
 //! `heatbus-modbus-cli`: a room unit's or a coordinator's registers by
 //! name, and the coordinator's poll loop, from the host.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
-    Device, Master, Session, Target, baseline, hold, inventory, read, read_all, refresh, wall, wanted, write,
+    Device, Image, Master, Session, Target, baseline, fw_version, hold, inventory, read, read_all, refresh, update,
+    wall, wanted, write,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
+use heatbus_node::update::sender::{Outcome, Step};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::inventory_status;
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
@@ -60,6 +63,19 @@ enum Command {
     /// Ask the coordinator at the port to read the device at PATH in full
     /// at once (`refresh_now`, §4.6), as 1 or 3,1.
     Refresh { target: Path },
+    /// Send a firmware image to the device at the port, as its parent does
+    /// (§12.7): into the partition it does not run from, while it goes on
+    /// working; then have it boot the image on trial, and wait until it
+    /// confirms the image or returns to the old one. A transfer of the same
+    /// image cut short goes on where it stopped.
+    Update {
+        /// The image: a binary from the flash's start, as
+        /// `rust-objcopy -O binary` makes from the firmware's ELF.
+        image: std::path::PathBuf,
+        /// The image's `fw_version`, major.minor: 0.2.
+        #[arg(long, value_name = "MAJOR.MINOR")]
+        fw_version: String,
+    },
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
     /// change counter moves, or every 30 s; then write what it keeps on the
@@ -143,6 +159,24 @@ fn main() -> Result<()> {
             refresh(&mut master, target)?;
             println!("ok");
         }
+        Command::Update { image, fw_version: version } => {
+            anyhow::ensure!(args.path.is_none(), "an update goes to the device at the port");
+            let version = fw_version(&version)?;
+            let bytes = std::fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
+            let image = Image::new(bytes)?;
+            println!("{} bytes, SHA-256 {}", image.bytes.len(), hex(&image.sha256));
+            let outcome = update(&mut master, &image, version, |s| match s.step() {
+                Step::Chunk => {
+                    if s.offset() % (16 * 240) == 0 {
+                        println!("  {:>7} / {} bytes", s.offset(), s.size());
+                    }
+                }
+                Step::Identify => {}
+                step => println!("{step:?} (the device ran {}.{})", s.previous() >> 8, s.previous() & 0xFF),
+            })?;
+            println!("{outcome}");
+            anyhow::ensure!(matches!(outcome, Outcome::Confirmed | Outcome::Current), "the update did not take");
+        }
         Command::Poll { set, clock, setpoint, hold: held, end_hold, seconds, stats, verbose } => {
             anyhow::ensure!(args.path.is_none(), "poll polls the room unit at the port, as a coordinator does");
             let mut commands = Vec::new();
@@ -153,6 +187,14 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `bytes` in hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 fn print_reg(reg: &Reg, bits: u32) {

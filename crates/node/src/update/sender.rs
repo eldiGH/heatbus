@@ -1,0 +1,629 @@
+//! The parent's side of an update (§12.7): send one image to one device,
+//! have it boot the image on trial, and wait for the verdict.
+//!
+//! Sans-I/O, as the poller is: the platform asks [`Sender::request`] for
+//! the next request, sends it, and hands the reply, or why none came, to
+//! [`Sender::reply`]; [`Sender::due_ms`] says when to ask next. A request
+//! whose reply is lost is sent again, up to [`RETRIES`] times in a row; a
+//! chunk sent twice is harmless (the device answers a chunk it has without
+//! effect). A transfer that the device lost (a restart) or failed is begun
+//! again, up to [`RESTARTS`] times. A transfer of the same image found
+//! under way, by its size, version and SHA-256, goes on where it stands.
+//!
+//! After `apply`, the device reboots into the image on trial. The sender
+//! reads its `fw_version` and `update_state` once a second: the new
+//! version, no longer on trial, means [`Outcome::Confirmed`]; the old one
+//! means the device returned to it, [`Outcome::RolledBack`].
+
+use core::fmt;
+
+use heatbus_protocol::master::{self, MasterError};
+use heatbus_protocol::rtu::{Adu, MAX_ADU};
+use heatbus_registers::enums::{UpdateControl, UpdateError, UpdateState};
+use heatbus_registers::{room_unit as ru, update as up};
+
+use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK};
+use crate::poll::Failure;
+
+/// Requests whose replies may be lost in a row before the sender gives up.
+pub const RETRIES: u8 = 5;
+/// Transfers begun again, at most, after the device lost or failed one.
+pub const RESTARTS: u8 = 3;
+/// How long to leave a device that was told to apply before reading it:
+/// it reboots 100 ms after its reply, and its boot takes a moment more.
+pub const REBOOT_MS: u64 = 3_000;
+/// How often to read a rebooted device for the verdict.
+pub const CONFIRM_POLL_MS: u64 = 1_000;
+/// How long a device has, from `apply`, to confirm the image or return to
+/// the old one: its trial lasts a minute at most (§12.7).
+pub const CONFIRM_MS: u64 = 120_000;
+
+/// A chunk's registers: its offset, then its data.
+const CHUNK_WORDS: usize = 2 + MAX_CHUNK / 2;
+/// The registers that begin a transfer.
+#[expect(clippy::cast_possible_truncation, reason = "20")]
+const BEGIN: u16 = BEGIN_WORDS as u16;
+
+/// The registers read for the transfer's state: `update_state` to
+/// `update_sha256`'s last.
+const STATUS_LEN: u16 = up::UPDATE_CONTROL.addr - up::BASE;
+
+/// How an update ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Outcome {
+    /// The device runs the new image and confirmed it.
+    Confirmed,
+    /// The device already ran the image's version: nothing was sent.
+    Current,
+    /// The device returned to the image it ran before: the new one failed
+    /// its trial, or did not boot.
+    RolledBack,
+    /// The update stopped before the device ran the image.
+    Failed(SendError),
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Confirmed => f.write_str("the device runs the new image and confirmed it"),
+            Outcome::Current => f.write_str("the device already runs this version"),
+            Outcome::RolledBack => f.write_str("the device returned to its previous image"),
+            Outcome::Failed(e) => write!(f, "failed: {e}"),
+        }
+    }
+}
+
+/// Why an update stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SendError {
+    /// The device cannot be updated over the bus (`update_capacity` 0).
+    NotUpdatable,
+    /// The image is larger than the device's partition, of this many bytes.
+    TooLarge(u32),
+    /// The device runs an image on trial, and takes no transfer meanwhile.
+    OnTrial,
+    /// The device refused a request.
+    Refused(MasterError),
+    /// No usable reply, [`RETRIES`] times in a row.
+    Unreachable(Failure),
+    /// The device failed the transfer [`RESTARTS`] times; the last time,
+    /// for this reason.
+    Failed(UpdateError),
+    /// The device neither confirmed the image nor returned to the old one
+    /// within [`CONFIRM_MS`].
+    Unconfirmed,
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SendError::NotUpdatable => f.write_str("the device cannot be updated over the bus"),
+            SendError::TooLarge(capacity) => write!(f, "the image is larger than the device's {capacity} bytes"),
+            SendError::OnTrial => f.write_str("the device runs an image on trial"),
+            SendError::Refused(e) => write!(f, "the device refused: {e}"),
+            SendError::Unreachable(e) => write!(f, "{RETRIES} requests in a row failed, the last: {e}"),
+            SendError::Failed(e) => write!(f, "the device failed the transfer {RESTARTS} times: {}", e.name()),
+            SendError::Unconfirmed => {
+                write!(f, "the device neither confirmed the image nor returned to the old one in {CONFIRM_MS} ms")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SendError {}
+
+/// Where the sender stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Step {
+    /// Reading the device's `fw_version`.
+    Identify,
+    /// Reading the transfer's state.
+    Status,
+    /// Describing the image and beginning its transfer.
+    Begin,
+    /// Sending the chunk at [`Sender::offset`].
+    Chunk,
+    /// Reading whether the whole image arrived intact.
+    Check,
+    /// Telling the device to boot it.
+    Apply,
+    /// Leaving the device to reboot.
+    Rebooting,
+    /// Reading the rebooted device's `fw_version`.
+    Version,
+    /// Reading whether it still runs the image on trial.
+    Trial,
+    /// Finished.
+    Done(Outcome),
+}
+
+/// One update of one device.
+#[derive(Clone, Debug)]
+pub struct Sender<'a> {
+    unit: u8,
+    image: &'a [u8],
+    announced: Announced,
+    step: Step,
+    /// The next chunk's offset.
+    offset: u32,
+    /// Replies lost in a row.
+    lost: u8,
+    restarts: u8,
+    /// The `fw_version` the device ran before.
+    previous: u16,
+    /// The `fw_version` read last, while confirming.
+    running: u16,
+    /// When `apply` was accepted.
+    applied_ms: u64,
+    /// When to ask for the next request.
+    due_ms: u64,
+}
+
+impl<'a> Sender<'a> {
+    /// Send `image`, whose `fw_version` is `version` and SHA-256 `sha256`,
+    /// to the device at `unit`. `image` is even in length and flagged for
+    /// try before you buy ([`super::image`]).
+    pub fn new(unit: u8, image: &'a [u8], version: u16, sha256: [u8; 32]) -> Sender<'a> {
+        let size = u32::try_from(image.len()).unwrap_or(u32::MAX);
+        Sender {
+            unit,
+            image,
+            announced: Announced { size, version, sha256 },
+            step: Step::Identify,
+            offset: 0,
+            lost: 0,
+            restarts: 0,
+            previous: 0,
+            running: 0,
+            applied_ms: 0,
+            due_ms: 0,
+        }
+    }
+
+    /// Where it stands.
+    pub const fn step(&self) -> Step {
+        self.step
+    }
+
+    /// How it ended, once it has.
+    pub const fn outcome(&self) -> Option<Outcome> {
+        match self.step {
+            Step::Done(outcome) => Some(outcome),
+            _ => None,
+        }
+    }
+
+    /// Bytes the device has of the image.
+    pub const fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// The image's size.
+    pub const fn size(&self) -> u32 {
+        self.announced.size
+    }
+
+    /// The `fw_version` the device ran before the update.
+    pub const fn previous(&self) -> u16 {
+        self.previous
+    }
+
+    /// When to ask for the next request, in ms on the caller's clock.
+    pub const fn due_ms(&self) -> u64 {
+        self.due_ms
+    }
+
+    /// The next request, into `out`, and its length; `None` before
+    /// [`Sender::due_ms`] and once done.
+    pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<usize> {
+        if now_ms < self.due_ms {
+            return None;
+        }
+        let unit = self.unit;
+        Some(match self.step {
+            Step::Identify | Step::Version => master::read_holding(unit, ru::FW_VERSION.addr, 1, out),
+            Step::Status => master::read_holding(unit, up::BASE, STATUS_LEN, out),
+            Step::Check | Step::Trial => master::read_holding(unit, up::UPDATE_STATE.addr, 2, out),
+            Step::Begin => master::write_multiple(unit, up::UPDATE_SIZE.addr, &self.announced.begin_words(), out)?,
+            Step::Chunk => {
+                let mut words = [0; CHUNK_WORDS];
+                let n = self.chunk(&mut words);
+                master::write_multiple(unit, up::UPDATE_OFFSET.addr, &words[..n], out)?
+            }
+            Step::Apply => master::write_single(unit, up::UPDATE_CONTROL.addr, UpdateControl::Apply.raw(), out),
+            Step::Rebooting => {
+                self.step = Step::Version;
+                return self.request(now_ms, out);
+            }
+            Step::Done(_) => return None,
+        })
+    }
+
+    /// The image's bytes in the chunk at the offset.
+    fn data(&self) -> &[u8] {
+        let start = usize::try_from(self.offset).unwrap_or(usize::MAX).min(self.image.len());
+        &self.image[start..(start + MAX_CHUNK).min(self.image.len())]
+    }
+
+    /// The chunk at the offset as registers, into `words`: the offset, then
+    /// its data, the first byte in the high half. Returns how many.
+    fn chunk(&self, words: &mut [u16; CHUNK_WORDS]) -> usize {
+        let [a, b, c, d] = self.offset.to_be_bytes();
+        words[0] = u16::from_be_bytes([a, b]);
+        words[1] = u16::from_be_bytes([c, d]);
+        let data = self.data();
+        for (w, pair) in words[2..].iter_mut().zip(data.chunks(2)) {
+            *w = u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0xFF)]);
+        }
+        2 + data.len().div_ceil(2)
+    }
+
+    /// The reply to the last request, or why none came, at `now_ms`.
+    pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) {
+        self.due_ms = now_ms;
+        let adu = match outcome {
+            Ok(adu) => adu,
+            Err(failure) => return self.lost(now_ms, failure),
+        };
+        let checked = match self.step {
+            Step::Identify | Step::Version => master::read_response(adu, self.unit, 1).map(|w| self.version(&w)),
+            Step::Status => master::read_response(adu, self.unit, STATUS_LEN).map(|w| self.status(&w)),
+            Step::Check | Step::Trial => master::read_response(adu, self.unit, 2).map(|w| self.state(now_ms, &w)),
+            Step::Begin => master::write_multiple_response(adu, self.unit, up::UPDATE_SIZE.addr, BEGIN).map(|()| {
+                self.offset = 0;
+                self.step = Step::Chunk;
+            }),
+            Step::Chunk => {
+                let len = u16::try_from(2 + self.data().len().div_ceil(2)).unwrap_or(0);
+                master::write_multiple_response(adu, self.unit, up::UPDATE_OFFSET.addr, len).map(|()| self.sent())
+            }
+            Step::Apply => {
+                let apply = UpdateControl::Apply.raw();
+                master::write_single_response(adu, self.unit, up::UPDATE_CONTROL.addr, apply)
+                    .map(|()| self.applied(now_ms))
+            }
+            Step::Rebooting | Step::Done(_) => Ok(()),
+        };
+        match checked {
+            Ok(()) => self.lost = 0,
+            Err(e) => self.refused(now_ms, e),
+        }
+    }
+
+    /// No usable reply.
+    const fn lost(&mut self, now_ms: u64, failure: Failure) {
+        match self.step {
+            // A rebooting device does not answer for a while.
+            Step::Version | Step::Trial => self.confirm_later(now_ms),
+            // The reply to `apply` may be lost to the reboot it started.
+            Step::Apply => self.applied(now_ms),
+            _ => {
+                self.lost += 1;
+                if self.lost >= RETRIES {
+                    self.step = Step::Done(Outcome::Failed(SendError::Unreachable(failure)));
+                }
+            }
+        }
+    }
+
+    /// A reply that refuses, or does not answer, the request.
+    const fn refused(&mut self, now_ms: u64, e: MasterError) {
+        match self.step {
+            // Sent ahead of the device's state: read it, and go on from there.
+            Step::Chunk | Step::Apply if e.exception().is_some() => self.restart(Step::Status),
+            Step::Version | Step::Trial => self.confirm_later(now_ms),
+            _ => self.step = Step::Done(Outcome::Failed(SendError::Refused(e))),
+        }
+    }
+
+    /// Go to `step`, counting the restart.
+    const fn restart(&mut self, step: Step) {
+        self.restarts += 1;
+        self.step = if self.restarts > RESTARTS {
+            Step::Done(Outcome::Failed(SendError::Failed(UpdateError::None)))
+        } else {
+            step
+        };
+    }
+
+    /// `fw_version`, read.
+    fn version(&mut self, words: &heatbus_protocol::pdu::Words<'_>) {
+        let version = words.get(0).unwrap_or(0);
+        if self.step == Step::Identify {
+            self.previous = version;
+            self.step = if version == self.announced.version { Step::Done(Outcome::Current) } else { Step::Status };
+        } else {
+            self.running = version;
+            self.step = Step::Trial;
+        }
+    }
+
+    /// The transfer's state, read from `update_state` on.
+    fn status(&mut self, words: &heatbus_protocol::pdu::Words<'_>) {
+        let word = |addr: u16| words.get(usize::from(addr - up::BASE)).unwrap_or(0);
+        let long = |addr: u16| (u32::from(word(addr)) << 16) | u32::from(word(addr + 1));
+        let capacity = long(up::UPDATE_CAPACITY.addr);
+        let received = long(up::UPDATE_RECEIVED.addr);
+        let mut sha256 = [0; 32];
+        for (pair, addr) in sha256.chunks_exact_mut(2).zip(HASH..) {
+            pair.copy_from_slice(&word(addr).to_be_bytes());
+        }
+        let announced = Announced { size: long(up::UPDATE_SIZE.addr), version: word(up::UPDATE_VERSION.addr), sha256 };
+        let same = announced == self.announced;
+        self.step = match UpdateState::from_raw(word(up::UPDATE_STATE.addr)) {
+            _ if capacity == 0 => Step::Done(Outcome::Failed(SendError::NotUpdatable)),
+            _ if capacity < self.announced.size => Step::Done(Outcome::Failed(SendError::TooLarge(capacity))),
+            Some(UpdateState::Trial) => Step::Done(Outcome::Failed(SendError::OnTrial)),
+            Some(UpdateState::Receiving) if same && received <= self.announced.size => {
+                self.offset = received;
+                if received == self.announced.size { Step::Check } else { Step::Chunk }
+            }
+            Some(UpdateState::Ready) if same => Step::Apply,
+            _ => Step::Begin,
+        };
+    }
+
+    /// A chunk was accepted.
+    fn sent(&mut self) {
+        let len = u32::try_from(self.data().len()).unwrap_or(0);
+        self.offset = (self.offset + len).min(self.announced.size);
+        if self.offset == self.announced.size {
+            self.step = Step::Check;
+        }
+    }
+
+    /// `update_state` and `update_error`, read.
+    fn state(&mut self, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
+        let state = UpdateState::from_raw(words.get(0).unwrap_or(0));
+        let error = UpdateError::from_raw(words.get(1).unwrap_or(0)).unwrap_or(UpdateError::None);
+        if self.step == Step::Check {
+            match state {
+                Some(UpdateState::Ready) => self.step = Step::Apply,
+                Some(UpdateState::Failed) if self.restarts >= RESTARTS => {
+                    self.step = Step::Done(Outcome::Failed(SendError::Failed(error)));
+                }
+                _ => self.restart(Step::Status),
+            }
+            return;
+        }
+        // Confirming: the version read just before, and now the state.
+        let new = self.running == self.announced.version;
+        let old = self.running == self.previous && !new;
+        match state {
+            Some(UpdateState::Trial) => self.confirm_later(now_ms),
+            // `apply` never arrived: the device still holds the image.
+            Some(UpdateState::Ready) if old => self.step = Step::Apply,
+            Some(_) if new => self.step = Step::Done(Outcome::Confirmed),
+            Some(_) if old => self.step = Step::Done(Outcome::RolledBack),
+            _ => self.confirm_later(now_ms),
+        }
+    }
+
+    /// `apply` was accepted, or its reply lost.
+    const fn applied(&mut self, now_ms: u64) {
+        self.applied_ms = now_ms;
+        self.step = Step::Rebooting;
+        self.due_ms = now_ms + REBOOT_MS;
+    }
+
+    /// Read the rebooted device again in a while, until [`CONFIRM_MS`].
+    const fn confirm_later(&mut self, now_ms: u64) {
+        if now_ms >= self.applied_ms + CONFIRM_MS {
+            self.step = Step::Done(Outcome::Failed(SendError::Unconfirmed));
+        } else {
+            self.step = Step::Version;
+            self.due_ms = now_ms + CONFIRM_POLL_MS;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::Receiver;
+    use crate::update::tests::{Device, adu};
+    use sha2::{Digest, Sha256};
+
+    const NEW: u16 = 0x0002;
+
+    /// What a device does with an image it is told to apply.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Boot {
+        /// It boots it, and confirms it after this many requests.
+        Confirms(u32),
+        /// It returns to the old image.
+        RollsBack,
+    }
+
+    /// The device and the bus between it and a sender.
+    struct Bench {
+        device: Device,
+        boot: Boot,
+        /// Requests the device answers, and whose replies then get lost,
+        /// by their number.
+        lose: fn(u32) -> bool,
+        /// Requests the device never sees, by their number.
+        drop: fn(u32) -> bool,
+        requests: u32,
+        chunks: u32,
+        /// Requests left before the device on trial confirms itself.
+        trial_left: Option<u32>,
+    }
+
+    impl Bench {
+        fn new(boot: Boot) -> Bench {
+            Bench {
+                device: Device::new(64 * 1024),
+                boot,
+                lose: |_| false,
+                drop: |_| false,
+                requests: 0,
+                chunks: 0,
+                trial_left: None,
+            }
+        }
+
+        /// Run `sender` to its end, at most an hour of its clock.
+        fn run(&mut self, sender: &mut Sender<'_>) -> Outcome {
+            let mut now = 0;
+            let mut out = [0; MAX_ADU];
+            while now < 3_600_000 {
+                if let Some(outcome) = sender.outcome() {
+                    return outcome;
+                }
+                let Some(n) = sender.request(now, &mut out) else {
+                    now = sender.due_ms().max(now + 1);
+                    continue;
+                };
+                self.requests += 1;
+                now += 300;
+                if out[1] == 0x10 && u16::from_be_bytes([out[2], out[3]]) == up::UPDATE_OFFSET.addr {
+                    self.chunks += 1;
+                }
+                if (self.drop)(self.requests) {
+                    sender.reply(now, Err(Failure::Timeout));
+                    continue;
+                }
+                let reply = self.device.serve(&out[..n]);
+                self.after_request();
+                if (self.lose)(self.requests) {
+                    sender.reply(now, Err(Failure::Timeout));
+                } else {
+                    sender.reply(now, Ok(adu(&reply)));
+                }
+            }
+            panic!("the sender never finished");
+        }
+
+        /// What the device does between requests: reboot when told to
+        /// apply, and confirm a trial.
+        fn after_request(&mut self) {
+            if self.device.update.take_apply() {
+                self.device.update = Receiver::new();
+                if let Boot::Confirms(after) = self.boot {
+                    self.device.header.fw_version = NEW;
+                    self.device.update.set_trial(true);
+                    self.trial_left = Some(after);
+                }
+            }
+            if let Some(left) = self.trial_left {
+                if left == 0 {
+                    self.device.update.set_trial(false);
+                    self.trial_left = None;
+                } else {
+                    self.trial_left = Some(left - 1);
+                }
+            }
+        }
+    }
+
+    fn image(len: usize) -> Vec<u8> {
+        (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+    }
+
+    fn sender(image: &[u8]) -> Sender<'_> {
+        Sender::new(1, image, NEW, Sha256::digest(image).into())
+    }
+
+    #[test]
+    fn an_image_is_sent_applied_and_confirmed() {
+        let img = image(5_000);
+        let mut bench = Bench::new(Boot::Confirms(3));
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(s.previous(), 0x0001);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+        assert_eq!(bench.chunks, 21, "5000 bytes in chunks of 240");
+    }
+
+    #[test]
+    fn a_device_that_runs_the_version_already_is_sent_nothing() {
+        let img = image(5_000);
+        let mut bench = Bench::new(Boot::Confirms(3));
+        bench.device.header.fw_version = NEW;
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::Current);
+        assert_eq!(bench.requests, 1, "only the version read");
+    }
+
+    #[test]
+    fn a_device_that_returns_to_its_old_image_rolled_back() {
+        let img = image(1_000);
+        let mut bench = Bench::new(Boot::RollsBack);
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::RolledBack);
+    }
+
+    #[test]
+    fn lost_requests_and_lost_replies_are_sent_again() {
+        let img = image(5_000);
+        let mut bench = Bench::new(Boot::Confirms(2));
+        bench.lose = |n| n % 3 == 0;
+        bench.drop = |n| n % 7 == 0;
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::Confirmed);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_transfer_of_the_same_image_goes_on_where_it_stands() {
+        let img = image(5_000);
+        let mut bench = Bench::new(Boot::Confirms(0));
+        let mut first = sender(&img);
+        bench.drop = |n| n > 10;
+        assert!(matches!(bench.run(&mut first), Outcome::Failed(SendError::Unreachable(Failure::Timeout))));
+        let had = bench.device.update.received();
+        assert!(had > 0);
+        bench.drop = |_| false;
+        bench.chunks = 0;
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::Confirmed);
+        assert_eq!(bench.chunks, 21 - had / 240, "only the chunks it lacked");
+
+        let mut other = image(5_000);
+        other[0] ^= 1;
+        bench.device.update.set_trial(false);
+        bench.device.header.fw_version = 0x0001;
+        bench.chunks = 0;
+        bench.drop = |n| n > 1000;
+        let mut third = Sender::new(1, &other, NEW, Sha256::digest(&other).into());
+        assert_eq!(bench.run(&mut third), Outcome::Confirmed);
+        assert_eq!(bench.chunks, 21, "another image begins from 0");
+    }
+
+    #[test]
+    fn a_device_that_lost_the_transfer_is_sent_it_again() {
+        let img = image(2_400);
+        let mut bench = Bench::new(Boot::Confirms(0));
+        // Six requests in, the device restarts: the transfer is gone.
+        let mut s = sender(&img);
+        let mut out = [0; MAX_ADU];
+        let mut now = 0;
+        for _ in 0..6 {
+            let n = s.request(now, &mut out).unwrap();
+            let reply = bench.device.serve(&out[..n]);
+            now += 300;
+            s.reply(now, Ok(adu(&reply)));
+        }
+        bench.device.update = Receiver::new();
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(&bench.device.partition.bytes[..2_400], &img[..]);
+    }
+
+    #[test]
+    fn an_image_that_does_not_fit_or_a_device_that_cannot_take_one_is_not_sent() {
+        let img = image(70_000);
+        let mut bench = Bench::new(Boot::Confirms(0));
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::Failed(SendError::TooLarge(65_536)));
+        bench.device.partition.bytes.clear();
+        assert_eq!(bench.run(&mut sender(&img[..100])), Outcome::Failed(SendError::NotUpdatable));
+        assert_eq!(bench.chunks, 0);
+    }
+
+    #[test]
+    fn a_device_on_trial_takes_no_image() {
+        let img = image(100);
+        let mut bench = Bench::new(Boot::Confirms(0));
+        bench.device.update.set_trial(true);
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::Failed(SendError::OnTrial));
+    }
+}

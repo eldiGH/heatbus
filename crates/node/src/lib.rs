@@ -23,6 +23,8 @@
 //! - [`request`]: what a write request names, as every register bank
 //!   checks it.
 //! - [`led`]: the status LED's blink code, the same on every board.
+//! - [`update`]: firmware updates over the bus (§12.7), the device's side
+//!   and the parent's.
 #![cfg_attr(not(test), no_std)]
 
 pub mod config;
@@ -32,6 +34,7 @@ pub mod poll;
 pub mod request;
 pub mod room_unit;
 pub mod stored;
+pub mod update;
 
 /// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
 /// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.

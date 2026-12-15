@@ -23,6 +23,13 @@
 //! | GP15 | bench knob | a push button to GND: +0.5 °C per press |
 //! | GP25 | LED       | status: one flash every 2 s when well, else blinks (`heatbus_node::led`) |
 //!
+//! Its coordinator can update the firmware (§12.7, `heatbus_node::update`,
+//! `heatbus_rp::update`): the image goes into the partition the unit does
+//! not run from while it goes on working, and boots on trial. A new image
+//! confirms itself once it has answered its coordinator; otherwise the
+//! watchdog returns the unit to the old image after
+//! [`heatbus_rp::update::TRIAL`].
+//!
 //! The bench knob stands in for the encoder until step 2: each press raises
 //! the setpoint by 0.5 °C, as a turn of the knob would, and wraps from
 //! `setpoint_max` back to `setpoint_min`. It lets a coordinator on the bench
@@ -47,6 +54,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::led::Fault;
 use heatbus_node::room_unit::{Condition, Config, Persistent, Readings, RoomUnit, nvm};
+use heatbus_node::update::{Receiver as Update, WithUpdate};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
@@ -54,6 +62,7 @@ use heatbus_registers::enums::Command;
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
 use heatbus_rp::store::{Region, Store};
+use heatbus_rp::update::{Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
 use heatbus_store::entries::Settings;
 use static_cell::StaticCell;
@@ -148,6 +157,13 @@ async fn main_task(spawner: Spawner) {
     let mut watchdog = Watchdog::new(p.WATCHDOG);
     watchdog.pause_on_debug(true);
     watchdog.start(WATCHDOG);
+    let boot = heatbus_rp::update::boot();
+    info!("boot: {}", boot);
+    let slot = Slot::find(&boot);
+    let mut trial = Trial::new(&boot);
+    let mut update = Update::new();
+    update.set_trial(trial.is_on());
+    let mut answered = false;
 
     // Receive mode before the UART is enabled: until RSE is driven low, the
     // transceiver's RO may float and the UART would read a stray byte.
@@ -182,13 +198,14 @@ async fn main_task(spawner: Spawner) {
                 for &byte in &buf[..n] {
                     let reply = match rx.push(byte) {
                         None => continue,
-                        Some(frame) => handle(frame, &mut unit, &mut out),
+                        Some(frame) => handle(frame, &mut unit, &mut update, &mut Other::new(&mut nvm, slot), &mut out),
                     };
                     if let Some(len) = reply {
+                        answered = true;
                         port.transmit(&out[..len]).await;
                         rx.clear();
                     }
-                    after_reply(&mut unit).await;
+                    after_reply(&mut unit, &mut update, slot).await;
                 }
             }
             Either3::First(Err(e)) => {
@@ -198,34 +215,31 @@ async fn main_task(spawner: Spawner) {
                 unit.bus_error();
                 rx.clear();
             }
-            Either3::Third(()) => {
-                let img = unit.image();
-                let up = img.setpoint_effective + KNOB_STEP;
-                let next = if up > img.setpoint_max { img.setpoint_min } else { up };
-                let applied = unit.apply_local(DeciCelsius(next));
-                info!(
-                    "bench knob: {} ({=str})",
-                    Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0.cast_unsigned()))),
-                    if applied.hold { "hold" } else { "baseline" }
-                );
-            }
+            Either3::Third(()) => knob_pressed(&mut unit),
             Either3::Second(()) => {
                 let now = Instant::now();
                 if rx.in_frame() && now >= last_rx + RESYNC {
                     // Silence closes a frame of unknown length or drops a truncated one.
-                    let reply = rx.idle().and_then(|frame| handle(frame, &mut unit, &mut out));
+                    let partition = &mut Other::new(&mut nvm, slot);
+                    let reply = rx.idle().and_then(|frame| handle(frame, &mut unit, &mut update, partition, &mut out));
                     if let Some(len) = reply {
                         port.transmit(&out[..len]).await;
                     }
                     rx.clear();
-                    after_reply(&mut unit).await;
+                    after_reply(&mut unit, &mut update, slot).await;
                 }
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
                     persist(&mut nvm, &mut settings, &mut unit);
                 }
                 if now >= next_tick {
                     next_tick += TICK;
-                    watchdog.feed(WATCHDOG);
+                    // A new image works once it has answered its coordinator;
+                    // it confirms itself while the bus is quiet, as the boot
+                    // ROM stalls the chip as an erase does.
+                    if trial.tick(now, answered && now >= last_rx + QUIET) {
+                        watchdog.feed(WATCHDOG);
+                    }
+                    update.set_trial(trial.is_on());
                     unit.advance(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
                     heatbus_rp::led::set(Fault::Link, unit.link_lost());
                     let temp_mcu =
@@ -239,6 +253,20 @@ async fn main_task(spawner: Spawner) {
             save.changed(Instant::now().as_millis());
         }
     }
+}
+
+/// A press of the bench knob: the setpoint up by [`KNOB_STEP`], from
+/// `setpoint_max` back to `setpoint_min`.
+fn knob_pressed(unit: &mut RoomUnit) {
+    let img = unit.image();
+    let up = img.setpoint_effective + KNOB_STEP;
+    let next = if up > img.setpoint_max { img.setpoint_min } else { up };
+    let applied = unit.apply_local(DeciCelsius(next));
+    info!(
+        "bench knob: {} ({=str})",
+        Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0.cast_unsigned()))),
+        if applied.hold { "hold" } else { "baseline" }
+    );
 }
 
 /// The bench knob: a push button from GP15 to GND. Debounced; one signal
@@ -256,11 +284,19 @@ async fn bench_knob(mut pin: Input<'static>) {
     }
 }
 
-/// Serve one frame, or count why it was dropped. Returns the reply length.
-fn handle(frame: Result<Adu<'_>, FrameError>, unit: &mut RoomUnit, out: &mut [u8; MAX_ADU]) -> Option<usize> {
+/// Serve one frame from the unit's registers and the firmware update's,
+/// whose image goes to `partition`, or count why it was dropped. Returns
+/// the reply length.
+fn handle(
+    frame: Result<Adu<'_>, FrameError>,
+    unit: &mut RoomUnit,
+    update: &mut Update,
+    partition: &mut Other<'_, FLASH_SIZE>,
+    out: &mut [u8; MAX_ADU],
+) -> Option<usize> {
     match frame {
         Ok(adu) => {
-            let served = serve(DEFAULT_UNIT_ID, adu, unit, out);
+            let served = serve(DEFAULT_UNIT_ID, adu, &mut WithUpdate { device: unit, update, partition }, out);
             if !served.ignored {
                 unit.heard();
                 match served.exception {
@@ -314,10 +350,13 @@ fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
 }
 
 /// Act on what the last request asked for, now that its reply is out.
-async fn after_reply(unit: &mut RoomUnit) {
+async fn after_reply(unit: &mut RoomUnit, update: &mut Update, slot: Slot) {
     match unit.take_command() {
         Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
         Some(other) => warn!("command {} not supported", other),
         None => {}
+    }
+    if update.take_apply() {
+        heatbus_rp::update::reboot_into(slot);
     }
 }

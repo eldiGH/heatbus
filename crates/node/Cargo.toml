@@ -15,6 +15,7 @@ heatbus-registers.workspace = true
 heatbus-protocol.workspace = true
 heatbus-control.workspace = true
 heatbus-store.workspace = true
+sha2.workspace = true
 defmt = { workspace = true, optional = true }
 
 [lints]

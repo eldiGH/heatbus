@@ -11,3 +11,4 @@ pub mod executor;
 pub mod led;
 pub mod reset;
 pub mod store;
+pub mod update;

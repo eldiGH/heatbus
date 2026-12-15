@@ -132,6 +132,28 @@ Base `0x0000`, 2048 registers.
 | `0x0600–0x067c` | `window` | Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
 
+## Firmware update (`update`)
+
+Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.
+
+Base `0x0f00`, 256 registers.
+
+| Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
+|---|---|---|---|---|---|---|---|---|
+| `0x0f00` | `update_state` | u16 | R |  |  |  |  | Where the update stands. Enum [`UpdateState`](#updatestate). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f01` | `update_error` | u16 | R |  |  |  |  | Why the last transfer failed, while `update_state` is `failed`. Enum [`UpdateError`](#updateerror). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f02–0x0f03` | `update_capacity` | u32 | R | B |  |  |  | The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f04–0x0f05` | `update_received` | u32 | R | B |  |  |  | Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f06–0x0f07` | `update_size` | u32 | R/W | B |  |  |  | The image's size in bytes, even. Written before `update_begin`, or in the same request. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f08` | `update_version` | u16 | R/W |  |  |  |  | The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again. Read as major.minor: `major << 8 | minor`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f19` | `update_control` | u16 | W |  |  |  |  | Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it. Enum [`UpdateControl`](#updatecontrol). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0f20–0x0f21` | `update_offset` | u32 | W | B |  |  |  | A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+
+| Range | Name | Contents |
+|---|---|---|
+| `0x0f09–0x0f18` | `update_sha256` | The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`. |
+| `0x0f22–0x0f99` | `update_data` | A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0. |
+
 ## Enums
 
 ### `DeviceType`
@@ -239,6 +261,38 @@ Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502)
 |---|---|---|
 | 0 | `unknown_path` | No device at that path: the window reads as exception 0A. |
 | 1 | `ready` | The window shows the device's block, as old as `data_age` says. |
+
+### `UpdateState`
+
+Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `idle` | No image is being received, and the running one is confirmed. |
+| 1 | `receiving` | `update_begin` was written: chunks are taken from `update_received` on. |
+| 2 | `ready` | The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it. |
+| 3 | `failed` | The transfer failed; `update_error` says why. A new `update_begin` starts again. |
+| 4 | `trial` | The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile. |
+
+### `UpdateError`
+
+Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `none` | No failure since the last `update_begin`. |
+| 1 | `flash` | The flash refused an erase or a program, or what was programmed did not read back. |
+| 2 | `hash` | The whole image arrived, but its SHA-256 is not the one `update_begin` announced. |
+
+### `UpdateControl`
+
+Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 1 | `begin` | Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial. |
+| 2 | `apply` | Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`. |
+| 3 | `abort` | Drop the transfer under way: back to `idle`. |
 
 ## Bitfields
 
@@ -349,6 +403,14 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.pending_flags` (`0x0506`): What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.
 - `coordinator.inventory_count` (`0x0700`): How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
 - `coordinator.inventory_version` (`0x0701`): Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.
+- `update.update_state` (`0x0f00`): Where the update stands.
+- `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
+- `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
+- `update.update_received` (`0x0f04`): Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there.
+- `update.update_size` (`0x0f06`): The image's size in bytes, even. Written before `update_begin`, or in the same request.
+- `update.update_version` (`0x0f08`): The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again.
+- `update.update_control` (`0x0f19`): Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it.
+- `update.update_offset` (`0x0f20`): A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`.
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.

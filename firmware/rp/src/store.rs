@@ -13,6 +13,12 @@
 //! can read survive a rollback. It refuses to write over a record of a
 //! newer format.
 //!
+//! Reads go through the XIP window that bypasses the boot ROM's address
+//! translation ([`UNTRANSLATED`]): a board booted from an A/B partition
+//! (§12.7) sees only that partition at `0x1000_0000`, and a read of the NVM
+//! area there would fault. The window is uncached, so a read after an erase
+//! or a program sees the flash itself.
+//!
 //! Erasing and programming run from RAM, with interrupts held off and the
 //! other core paused (embassy-rp's `Flash`), so the chip stalls while they
 //! last: under 1 ms for a slot of up to 512 bytes, about 34 ms for a
@@ -36,6 +42,28 @@ const REGION: usize = 2 * SECTOR;
 pub const AREA: usize = 512 * 1024;
 /// The regions the area holds.
 pub const REGIONS: usize = AREA / REGION;
+
+/// The XIP window onto the flash as stored, uncached and untranslated
+/// (RP2350 datasheet §4.4, the XIP address map).
+const UNTRANSLATED: usize = 0x1C00_0000;
+
+/// Read `out.len()` bytes of the flash at `offset` from its start, through
+/// [`UNTRANSLATED`]. `offset` and the length lie within a flash of
+/// `FLASH_SIZE` bytes, which the caller checks.
+fn read<const FLASH_SIZE: usize>(offset: u32, out: &mut [u8]) {
+    let start = offset as usize;
+    assert!(start + out.len() <= FLASH_SIZE, "a read lies within the flash");
+    let base = (UNTRANSLATED + start) as *const u8;
+    for (i, byte) in out.iter_mut().enumerate() {
+        // SAFETY: the XIP window maps the whole flash for reading, and
+        // `start + i` lies within it (asserted above). Volatile, because an
+        // erase or a program through the boot ROM changes what it reads.
+        #[expect(unsafe_code, reason = "the flash is read through a memory-mapped window")]
+        unsafe {
+            *byte = base.add(i).read_volatile();
+        }
+    }
+}
 
 /// A region of the NVM area, by its index from the flash's end, in slots of
 /// `SLOT` bytes.
@@ -91,7 +119,7 @@ pub enum SaveError {
     /// The newest record is of a newer format, a newer firmware's: it is
     /// not written over.
     Newer,
-    /// The flash refused to read, erase or program.
+    /// The flash refused to erase or program.
     Flash(flash::Error),
     /// What was programmed does not read back: the flash is worn or failing.
     Verify,
@@ -132,7 +160,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
     /// Read `region`'s journal: the store, and the newest record it holds.
     pub fn open<const SLOT: usize>(&mut self, region: Region<SLOT>) -> (Store<SLOT>, Recovered<SLOT>) {
         let mut bytes = [0; REGION];
-        self.flash.blocking_read(Self::base(region), &mut bytes).expect("the region lies within the flash");
+        read::<FLASH_SIZE>(Self::base(region), &mut bytes);
         let (journal, found) = Journal::recover(&bytes).expect("the region read is two sectors");
         (Store { region, journal, newest: found.offset }, found)
     }
@@ -149,7 +177,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         let mut previous = [0; SLOT];
         let previous = match store.newest {
             Some(at) => {
-                self.flash.blocking_read(base + at, &mut previous)?;
+                read::<FLASH_SIZE>(base + at, &mut previous);
                 journal::record(&previous).map(|(_, payload)| payload)
             }
             None => None,
@@ -172,12 +200,42 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         let at = base + append.offset;
         self.flash.blocking_write(at, &append.bytes)?;
         let mut back = [0; SLOT];
-        self.flash.blocking_read(at, &mut back)?;
+        read::<FLASH_SIZE>(at, &mut back);
         if back != append.bytes {
             return Err(SaveError::Verify);
         }
         store.newest = Some(append.offset);
         Ok(Saved { seq: store.journal.seq(), erased: append.erase.is_some(), len, dropped })
+    }
+
+    /// The bytes below the NVM area, where images lie: erasing or
+    /// programming there is refused past it.
+    #[expect(clippy::cast_possible_truncation, reason = "the flash fits u32 offsets (`LAYOUT`)")]
+    pub const IMAGES: u32 = (FLASH_SIZE - AREA) as u32;
+
+    /// Erase the sector at `offset` from the flash's start, below the NVM
+    /// area: for the partition a firmware update writes (§12.7).
+    pub fn erase_sector(&mut self, offset: u32) -> Result<(), flash::Error> {
+        #[expect(clippy::cast_possible_truncation, reason = "4096")]
+        let end = offset.checked_add(SECTOR as u32).filter(|&end| end <= Self::IMAGES);
+        let end = end.ok_or(flash::Error::OutOfBounds)?;
+        self.flash.blocking_erase(offset, end)
+    }
+
+    /// Program `bytes` at `offset` from the flash's start, into erased
+    /// flash below the NVM area, and read them back: whether they hold.
+    pub fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<bool, flash::Error> {
+        let len = u32::try_from(bytes.len()).map_err(|_| flash::Error::OutOfBounds)?;
+        if offset.checked_add(len).is_none_or(|end| end > Self::IMAGES) {
+            return Err(flash::Error::OutOfBounds);
+        }
+        self.flash.blocking_write(offset, bytes)?;
+        let mut back = [0; 256];
+        Ok(bytes.chunks(back.len()).zip((offset..).step_by(back.len())).all(|(chunk, at)| {
+            let back = &mut back[..chunk.len()];
+            read::<FLASH_SIZE>(at, back);
+            back == chunk
+        }))
     }
 
     /// Where `region` starts, from the flash's start.

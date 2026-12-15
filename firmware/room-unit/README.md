@@ -179,6 +179,10 @@ INFO  settings saved: record 17, 7 bytes, a sector erased first, 34342 us
 
 Not tested on the bench: a power cut during a save. `heatbus-store`'s host tests cut the power at every byte through three rounds of both sectors. On the board it needs the supply pulled by hand, many times, while a build saves continuously.
 
+## Firmware updates
+
+The room unit takes a new image from its coordinator over the bus, keeps answering meanwhile, and boots it on trial (§12.7). It confirms the image once it has answered its coordinator; otherwise its watchdog returns it to the old image after 60 s. It must boot from the partition table, put on with its probe as [`../coordinator/README.md`](../coordinator/README.md#firmware-updates-over-the-bus) shows. A coordinator whose release carries the room unit's image sends it when the unit runs another version.
+
 ## When it does not answer
 
 - **Timeout and nothing in the log:**

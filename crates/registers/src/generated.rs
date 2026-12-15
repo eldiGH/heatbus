@@ -631,6 +631,193 @@ pub mod enums {
             Self::from_raw(raw).ok_or(raw)
         }
     }
+
+    /// Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum UpdateState {
+        /// No image is being received, and the running one is confirmed.
+        Idle = 0,
+        /// `update_begin` was written: chunks are taken from `update_received` on.
+        Receiving = 1,
+        /// The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it.
+        Ready = 2,
+        /// The transfer failed; `update_error` says why. A new `update_begin` starts again.
+        Failed = 3,
+        /// The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile.
+        Trial = 4,
+    }
+
+    impl UpdateState {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "UpdateState",
+            doc: "Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026).",
+            provisional: false,
+            values: &[
+                crate::EnumValue { name: "idle", value: 0, doc: "No image is being received, and the running one is confirmed." },
+                crate::EnumValue { name: "receiving", value: 1, doc: "`update_begin` was written: chunks are taken from `update_received` on." },
+                crate::EnumValue { name: "ready", value: 2, doc: "The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it." },
+                crate::EnumValue { name: "failed", value: 3, doc: "The transfer failed; `update_error` says why. A new `update_begin` starts again." },
+                crate::EnumValue { name: "trial", value: 4, doc: "The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Idle),
+                1 => Some(Self::Receiving),
+                2 => Some(Self::Ready),
+                3 => Some(Self::Failed),
+                4 => Some(Self::Trial),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Idle => "idle",
+                Self::Receiving => "receiving",
+                Self::Ready => "ready",
+                Self::Failed => "failed",
+                Self::Trial => "trial",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for UpdateState {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum UpdateError {
+        /// No failure since the last `update_begin`.
+        None = 0,
+        /// The flash refused an erase or a program, or what was programmed did not read back.
+        Flash = 1,
+        /// The whole image arrived, but its SHA-256 is not the one `update_begin` announced.
+        Hash = 2,
+    }
+
+    impl UpdateError {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "UpdateError",
+            doc: "Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).",
+            provisional: false,
+            values: &[
+                crate::EnumValue { name: "none", value: 0, doc: "No failure since the last `update_begin`." },
+                crate::EnumValue { name: "flash", value: 1, doc: "The flash refused an erase or a program, or what was programmed did not read back." },
+                crate::EnumValue { name: "hash", value: 2, doc: "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::None),
+                1 => Some(Self::Flash),
+                2 => Some(Self::Hash),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Flash => "flash",
+                Self::Hash => "hash",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for UpdateError {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum UpdateControl {
+        /// Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial.
+        Begin = 1,
+        /// Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`.
+        Apply = 2,
+        /// Drop the transfer under way: back to `idle`.
+        Abort = 3,
+    }
+
+    impl UpdateControl {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "UpdateControl",
+            doc: "Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).",
+            provisional: false,
+            values: &[
+                crate::EnumValue { name: "begin", value: 1, doc: "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial." },
+                crate::EnumValue { name: "apply", value: 2, doc: "Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`." },
+                crate::EnumValue { name: "abort", value: 3, doc: "Drop the transfer under way: back to `idle`." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                1 => Some(Self::Begin),
+                2 => Some(Self::Apply),
+                3 => Some(Self::Abort),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Begin => "begin",
+                Self::Apply => "apply",
+                Self::Abort => "abort",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for UpdateControl {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
 }
 
 /// One module of masks per `[[bitfield]]` of the spec.
@@ -2795,6 +2982,227 @@ pub mod coordinator {
         name: "coordinator",
         title: "Coordinator",
         doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Only the shared header and the selector are itemised; the rest is laid out with the coordinator firmware (order of work, step 3).",
+        base: BASE,
+        len: LEN,
+        registers: REGISTERS,
+        ranges: RANGES,
+    };
+}
+
+/// Firmware update: Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.
+pub mod update {
+    /// The block's first address.
+    pub const BASE: u16 = 0x0f00;
+    /// The block's length, in registers.
+    pub const LEN: u16 = 0x0100;
+
+    /// `0x0f00` `update_state`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the update stands.
+    pub const UPDATE_STATE: crate::Reg = crate::Reg {
+        name: "update_state",
+        addr: 0x0f00,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::UpdateState::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the update stands.",
+    };
+
+    /// `0x0f01` `update_error`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Why the last transfer failed, while `update_state` is `failed`.
+    pub const UPDATE_ERROR: crate::Reg = crate::Reg {
+        name: "update_error",
+        addr: 0x0f01,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::UpdateError::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Why the last transfer failed, while `update_state` is `failed`.",
+    };
+
+    /// `0x0f02` `update_capacity`: u32, R, B, since protocol 1.1, provisional.
+    ///
+    /// The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
+    pub const UPDATE_CAPACITY: crate::Reg = crate::Reg {
+        name: "update_capacity",
+        addr: 0x0f02,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "B",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).",
+    };
+
+    /// `0x0f04` `update_received`: u32, R, B, since protocol 1.1, provisional.
+    ///
+    /// Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there.
+    pub const UPDATE_RECEIVED: crate::Reg = crate::Reg {
+        name: "update_received",
+        addr: 0x0f04,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "B",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there.",
+    };
+
+    /// `0x0f06` `update_size`: u32, R/W, B, since protocol 1.1, provisional.
+    ///
+    /// The image's size in bytes, even. Written before `update_begin`, or in the same request.
+    pub const UPDATE_SIZE: crate::Reg = crate::Reg {
+        name: "update_size",
+        addr: 0x0f06,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "B",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The image's size in bytes, even. Written before `update_begin`, or in the same request.",
+    };
+
+    /// `0x0f08` `update_version`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again.
+    pub const UPDATE_VERSION: crate::Reg = crate::Reg {
+        name: "update_version",
+        addr: 0x0f08,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Version,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again.",
+    };
+
+    /// `0x0f19` `update_control`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it.
+    pub const UPDATE_CONTROL: crate::Reg = crate::Reg {
+        name: "update_control",
+        addr: 0x0f19,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::UpdateControl::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it.",
+    };
+
+    /// `0x0f20` `update_offset`: u32, W, B, since protocol 1.1, provisional.
+    ///
+    /// A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`.
+    pub const UPDATE_OFFSET: crate::Reg = crate::Reg {
+        name: "update_offset",
+        addr: 0x0f20,
+        ty: crate::Type::U32,
+        access: crate::Access::Write,
+        unit: "B",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`.",
+    };
+
+    /// Every register of the block, by address.
+    pub const REGISTERS: &[crate::Reg] = &[
+        UPDATE_STATE,
+        UPDATE_ERROR,
+        UPDATE_CAPACITY,
+        UPDATE_RECEIVED,
+        UPDATE_SIZE,
+        UPDATE_VERSION,
+        UPDATE_CONTROL,
+        UPDATE_OFFSET,
+    ];
+
+    /// `0x0f09–0x0f18`: The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`.
+    pub const RANGE_UPDATE_SHA256: crate::RangeDef = crate::RangeDef {
+        name: "update_sha256",
+        first: 0x0f09,
+        last: 0x0f18,
+        doc: "The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`.",
+    };
+
+    /// `0x0f22–0x0f99`: A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0.
+    pub const RANGE_UPDATE_DATA: crate::RangeDef = crate::RangeDef {
+        name: "update_data",
+        first: 0x0f22,
+        last: 0x0f99,
+        doc: "A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0.",
+    };
+
+    /// Every named range of the block, by address.
+    pub const RANGES: &[crate::RangeDef] = &[
+        RANGE_UPDATE_SHA256,
+        RANGE_UPDATE_DATA,
+    ];
+
+    /// The block as a whole, for tools that walk it.
+    pub const BLOCK: crate::Block = crate::Block {
+        name: "update",
+        title: "Firmware update",
+        doc: "Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-rp"
-description = "heatbus firmware support for the RP2350, shared by every firmware: an executor under which the core sleeps, the die's temperature, settings in flash, and the reboot"
+description = "heatbus firmware support for the RP2350, shared by every firmware: an executor under which the core sleeps, the die's temperature, settings in flash, the reboot, the status LED and firmware updates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ heatbus-node.workspace = true
 heatbus-protocol.workspace = true
 heatbus-store.workspace = true
 cortex-m.workspace = true
+critical-section.workspace = true
 defmt.workspace = true
 embassy-executor.workspace = true
 embassy-rp.workspace = true

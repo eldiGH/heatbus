@@ -26,6 +26,7 @@ Early: on the bench, nothing installed yet.
 - **Step 3, done on the bench:** coordinator firmware that polls a room unit over RS-485 from a PIO UART, once a second. Overnight, 24,720 polls needed one retry, caused by attaching the debugger. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, with its sensors and its ring (an EC11) wired to it: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
 - **B2, length done:** the same two boards on 30 m of unshielded cable. 352,021 polls in 97.8 h, none failed. The cable was coiled, so the 230 V part of the test is still to do. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
+- **Firmware updates over the bus, on the bench:** both boards take a new image over Modbus while they keep working, boot it on trial through the RP2350's boot ROM, and return to the old one unless it confirms itself. A coordinator passes its release on to its room unit. Older releases install too, so the house can be rolled back. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Next:**
   - sensors, the knob, and the display in the room unit firmware;
   - actuator outputs and the hardware failsafe.
@@ -45,7 +46,7 @@ crates/
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port,
                       its register bank as its parent sees it (selector, window, configuration) and its configuration;
-                      what each board stores; the status LED's blink code
+                      what each board stores; the status LED's blink code; firmware updates over the bus
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
@@ -58,14 +59,16 @@ tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
-  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, and the coordinator's poll loop
+  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, the coordinator's poll loop, and firmware updates
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          RP2350 room unit firmware
-  coordinator/        RP2350 coordinator firmware (so far: polls one room unit, serves its parent, keeps its configuration)
+  coordinator/        RP2350 coordinator firmware (so far: polls one room unit, serves its parent, keeps its configuration,
+                      passes its release on to its unit)
+  partition-table.json  the A/B partitions both boards boot from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
-                      the NVM area of its flash, the reboot, the status LED
+                      the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)
@@ -138,6 +141,8 @@ cargo run --release -p heatbus-coordinator   # the same for the coordinator
 ```
 
 With two probes attached, choose one with `PROBE_RS_PROBE=VID:PID:serial` (see `probe-rs list`).
+
+To take updates over the bus, a board boots from the partition table in `firmware/partition-table.json`; `cargo run` writes over it. Putting a board on it, building a release, and sending it: [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 
 The AMOLED board has no SWD: `heatbus-display-bench` and `heatbus-ui-bench` are flashed with picotool and log over USB. Their READMEs have the commands.
 

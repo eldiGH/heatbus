@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-modbus-cli"
-description = "A Modbus RTU master for heatbus on the host: registers by name, and the coordinator's poll loop"
+description = "A Modbus RTU master for heatbus on the host: registers by name, the coordinator's poll loop, and firmware updates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,7 @@ heatbus-serial.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 heatbus-node-sim.workspace = true

@@ -307,6 +307,56 @@ Built 2026-12-14 and run on the bench the same evening: all eight steps pass, th
 
 A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is erased first. The coordinator saves between its port's transactions, and only once the upstream line has been quiet for 200 ms, so a request that comes during an erase is rare; one that does may be lost, and the parent retries.
 
+## Firmware updates over the bus
+
+Both boards take a new image over Modbus while they keep working, through the RP2350's boot ROM (§12.7, `heatbus_node::update`, `heatbus_rp::update`). The board must have been booted from the partition table in [`../partition-table.json`](../partition-table.json): partitions A and B of 1788 KiB each, the NVM area outside them. A board flashed with `cargo run` (the image at the flash's start, over the table) runs as before but takes no image: `update_capacity` reads 0.
+
+**Put a board on the partition table**, once, with its probe (`PROBE` as `probe-rs list` shows it). Its settings in the NVM area stay.
+
+```sh
+cd firmware
+picotool partition create partition-table.json /tmp/pt.bin
+head -c 4096 /dev/zero | tr '\0' '\377' > /tmp/ff4k.bin     # slot 1, kept erased
+T=target/thumbv8m.main-none-eabihf/release
+cargo build --release && rust-objcopy -O binary $T/heatbus-coordinator /tmp/coordinator.bin
+P="--chip RP235x --probe $PROBE"
+probe-rs download $P --binary-format bin --base-address 0x10000000 /tmp/pt.bin
+probe-rs download $P --binary-format bin --base-address 0x10001000 /tmp/ff4k.bin
+probe-rs download $P --binary-format bin --base-address 0x10002000 /tmp/coordinator.bin   # partition A
+probe-rs reset $P
+probe-rs attach $P --no-catch-reset $T/heatbus-coordinator   # the log: "running from partition 0"
+```
+
+The same for the room unit, with its image and its probe.
+
+**A release** is the coordinator's image with the room unit's of the same version inside it (`build.rs`). Bump the version in `firmware/Cargo.toml` first: every release bumps `fw_version`.
+
+```sh
+cd firmware
+T=target/thumbv8m.main-none-eabihf/release
+cargo build --release -p heatbus-room-unit
+rust-objcopy -O binary $T/heatbus-room-unit /tmp/room-unit.bin
+HEATBUS_ROOM_UNIT_BIN=/tmp/room-unit.bin cargo build --release -p heatbus-coordinator
+rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
+```
+
+**Send it** to the coordinator from the PC, on the upstream port's adapter:
+
+```sh
+cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update /tmp/release.bin --fw-version 0.2
+```
+
+It prints each step, ends with the verdict, and fails unless the coordinator confirmed the image. The coordinator then runs the release for 10 minutes and passes the room unit's image on to its unit, between its polls; its log shows `update:` lines. A transfer cut short goes on where it stopped when the same command is run again.
+
+### Results, 2026-12-15
+
+At 9600 baud, both boards on the partition table:
+
+- **From the PC to the coordinator:** a 92 KB image in 111 s; the new image confirmed itself 3 s after its reboot. A 157 KB release, with the room unit's image inside, took 194 s.
+- **A downgrade left unconfirmed** (the sender stopped after `apply`): the board booted the old version on trial, warned at 60 s, and its watchdog returned it to the newer image 64 s after the reboot. A confirmed downgrade stayed through a reset.
+- **Settings** in the NVM area read back unchanged through every reboot.
+- **From the coordinator to its room unit:** 10 minutes after the coordinator confirmed release 0.2, it sent the unit its 62 KB image in 77 s, between its polls, and the unit confirmed. The first run then offered the image again at once, because the mirror still showed the old version: fixed (a minute's wait after an offer, and nothing sent to a unit already at the version). Release 0.3 then went down once; the coordinator's counters show 0 failed polls, and one timeout, retried, as the unit rebooted.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**

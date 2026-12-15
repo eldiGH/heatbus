@@ -38,6 +38,8 @@ heatbus-node-sim = { path = "tools/node-sim" }
 
 defmt = "1.2"
 libm = "0.2.16"
+# SHA-256 of a firmware image (§12.7); no_std, without its `alloc` and `oid` defaults.
+sha2 = { version = "0.11", default-features = false }
 
 anyhow = "1.0.105"
 clap = { version = "4.6", features = ["derive"] }

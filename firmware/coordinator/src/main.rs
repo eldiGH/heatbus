@@ -20,6 +20,21 @@
 //! maps its ports (§12.8). No clock yet (§8.1: the DS3231 and SNTP come
 //! later), so the unit shows none. No control loop, outputs or uplink yet.
 //!
+//! The parent can update the firmware through the upstream port (§12.7,
+//! `heatbus_node::update`, `heatbus_rp::update`): the image goes into the
+//! partition the coordinator does not run from while it goes on polling,
+//! and boots on trial. A sector's erase, before every 17th chunk, stalls
+//! the chip for about 34 ms, which can cost the room-unit port a reply and
+//! a retry. A new image confirms itself once its
+//! room-unit port runs and its parent has been answered; otherwise the
+//! watchdog returns the board to the old image after
+//! [`heatbus_rp::update::TRIAL`].
+//!
+//! It carries the room unit's image of its release (`build.rs`,
+//! [`ROOM_UNIT_IMAGE`]), and sends it to its unit when the unit runs another
+//! version (`heatbus_node::update::rollout`): between the poller's
+//! transactions, so the unit is polled throughout.
+//!
 //! Bench wiring (Pico 2 + two Waveshare 4777s): the room-unit port on the
 //! room unit's pins, the upstream port on the next three. These are bench
 //! defaults; the coordinator's board will decide the real pins. UART0
@@ -62,11 +77,16 @@ use heatbus_node::coordinator::{Changes, Coordinator};
 use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{Event, Request, RoomUnitPoller};
+use heatbus_node::update::rollout::Rollout;
+use heatbus_node::update::sender::{Sender, Step};
+use heatbus_node::update::{Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::serve;
 use heatbus_registers::DEFAULT_UNIT_ID;
-use heatbus_registers::enums::Command;
+use heatbus_registers::enums::{Command, UpdateState};
+use heatbus_registers::room_unit as ru;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
+use heatbus_rp::update::{Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
 use heatbus_store::entries::Settings;
 use static_cell::StaticCell;
@@ -114,6 +134,16 @@ const UNIT: u8 = DEFAULT_UNIT_ID;
 const FW_VERSION: u16 = heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
 /// What `cmd` can ask of this coordinator.
 const COMMANDS: &[Command] = &[Command::Reboot];
+/// The room unit's image of this release, which the coordinator passes
+/// down (§12.7), flagged for try before you buy: empty unless the build was
+/// given one (`build.rs`). Its `fw_version` is the release's, [`FW_VERSION`].
+static ROOM_UNIT_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/room-unit.bin"));
+
+/// What `build.rs` worked out about [`ROOM_UNIT_IMAGE`].
+mod room_unit_image {
+    include!(concat!(env!("OUT_DIR"), "/room_unit_image.rs"));
+}
+
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
 /// The house's configuration, which the root replicates down (§8.4):
@@ -151,13 +181,22 @@ const WATCHDOG: Duration = Duration::from_secs(5);
 static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 
 /// What the port task and the upstream task share: the coordinator's
-/// registers, the port's poller, whose mirror they show, and the save the
-/// parent's changes wait for.
+/// registers, the port's poller, whose mirror they show, the save the
+/// parent's changes wait for, and the flash, which both the save and a
+/// firmware update write.
 struct Shared {
     coordinator: Coordinator,
     ports: [RoomUnitPoller; 1],
     save: Debounce,
     unsaved: Changes,
+    nvm: Nvm,
+    stores: Stores,
+    /// The firmware update's registers, and where an image goes.
+    update: Receiver,
+    slot: Slot,
+    /// Whether the parent has been answered since boot: a new image's
+    /// trial asks for it.
+    answered: bool,
 }
 
 /// [`Shared`], for tasks of the thread-mode executor. Each holds it only
@@ -201,6 +240,9 @@ async fn main_task(spawner: Spawner) {
     let mut watchdog = Watchdog::new(p.WATCHDOG);
     watchdog.pause_on_debug(true);
     watchdog.start(WATCHDOG);
+    let boot = heatbus_rp::update::boot();
+    info!("boot: {}", boot);
+    let slot = Slot::find(&boot);
 
     // Receive mode before the PIOs start, so neither transceiver drives its
     // bus by accident.
@@ -216,13 +258,20 @@ async fn main_task(spawner: Spawner) {
     let (stores, config) = load(&mut nvm);
     let mut poller = RoomUnitPoller::new(UNIT);
     poller.want(config.zones[PORT_ZONE].wanted(&config.house)).expect("a zone's policy is checked when it is read");
+    let mut update = Receiver::new();
+    update.set_trial(boot.trial);
     let shared = SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator: Coordinator::new(FW_VERSION, COMMANDS, config),
         ports: [poller],
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
+        nvm,
+        stores,
+        update,
+        slot,
+        answered: false,
     })));
-    spawner.spawn(room_unit_port(Port::new(line, BAUD), nvm, stores, shared).expect("spawned once"));
+    spawner.spawn(room_unit_port(Port::new(line, BAUD), shared).expect("spawned once"));
     spawner.spawn(heatbus_rp::led::run(led).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line, BAUD), shared).expect("spawned once"));
 
@@ -230,15 +279,23 @@ async fn main_task(spawner: Spawner) {
     // (§12.4: only when every task has reported alive; the upstream task
     // only waits for its parent). The PIOs' `Common`s, which own the loaded
     // programs, stay alive here: main never returns.
+    let mut trial = Trial::new(&boot);
     loop {
         Timer::after_secs(1).await;
         let now = Instant::now();
         shared.lock(|s| s.borrow_mut().coordinator.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX)));
         let since = low_ms(now).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
-        if u64::from(since) <= ALIVE_WITHIN.as_millis() {
-            watchdog.feed(WATCHDOG);
-        } else {
+        let alive = u64::from(since) <= ALIVE_WITHIN.as_millis();
+        // A new image works once its room-unit port runs and its parent has
+        // been answered; it confirms itself while the upstream line is
+        // quiet, as the boot ROM stalls the chip as an erase does.
+        let works = alive && shared.lock(|s| s.borrow().answered) && upstream::quiet(now, QUIET);
+        let trial_ok = trial.tick(now, works);
+        shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
+        if !alive {
             warn!("the port task stopped; the watchdog will reset");
+        } else if trial_ok {
+            watchdog.feed(WATCHDOG);
         }
     }
 }
@@ -329,8 +386,14 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             Ok(frame) => shared.lock(|s| {
                 let s = &mut *s.borrow_mut();
                 let now = Instant::now();
-                let served = serve(UNIT, frame, &mut s.coordinator.bank(&s.ports, now.as_millis()), &mut out);
+                let mut bank = WithUpdate {
+                    device: &mut s.coordinator.bank(&s.ports, now.as_millis()),
+                    update: &mut s.update,
+                    partition: &mut Other::new(&mut s.nvm, s.slot),
+                };
+                let served = serve(UNIT, frame, &mut bank, &mut out);
                 if !served.ignored {
+                    s.answered = true;
                     match served.exception {
                         None => debug!(
                             "up: fn {=u8:#04x} {=u16:#06x}+{=u16} ok",
@@ -365,6 +428,12 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
             Some(other) => warn!("command {} not supported", other),
             None => {}
+        }
+        if let Some(slot) = shared.lock(|s| {
+            let s = &mut *s.borrow_mut();
+            s.update.take_apply().then_some(s.slot)
+        }) {
+            heatbus_rp::update::reboot_into(slot);
         }
     }
 }
@@ -402,10 +471,19 @@ impl Shared {
 /// configuration on it, save the configuration between its transactions,
 /// and log what happens.
 #[embassy_executor::task]
-async fn room_unit_port(mut port: Port, mut nvm: Nvm, mut stores: Stores, shared: &'static SharedCell) {
+async fn room_unit_port(mut port: Port, shared: &'static SharedCell) {
     let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
+    let mut rollout = Rollout::new(FW_VERSION);
+    let mut sender: Option<Sender<'static>> = None;
+    if !ROOM_UNIT_IMAGE.is_empty() {
+        info!(
+            "update: carrying the room unit's image of {=u16:#06x}, {=usize} bytes",
+            FW_VERSION,
+            ROOM_UNIT_IMAGE.len()
+        );
+    }
     loop {
         let now = Instant::now();
         PORT_ALIVE_MS.store(low_ms(now), Ordering::Relaxed);
@@ -426,17 +504,36 @@ async fn room_unit_port(mut port: Port, mut nvm: Nvm, mut stores: Stores, shared
             shared.lock(|s| {
                 let s = &mut *s.borrow_mut();
                 if let Some(changes) = s.take_save(now) {
-                    save(&mut nvm, &mut stores, s.coordinator.config(), changes);
+                    save(&mut s.nvm, &mut s.stores, s.coordinator.config(), changes);
                 }
             });
         }
-        let (due, save_due) = shared.lock(|s| {
+        let (due, save_due, offer) = shared.lock(|s| {
             let s = s.borrow();
-            (s.ports[0].due_ms(), s.save.due())
+            let running = s.ports[0].mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)]);
+            let confirmed = s.update.state() != UpdateState::Trial;
+            (s.ports[0].due_ms(), s.save.due(), rollout.offer(now.as_millis(), confirmed, running))
         });
+        if sender.is_none() && offer && !ROOM_UNIT_IMAGE.is_empty() {
+            info!("update: sending the room unit the image of {=u16:#06x}", FW_VERSION);
+            sender = Some(Sender::new(UNIT, ROOM_UNIT_IMAGE, FW_VERSION, room_unit_image::SHA256));
+        }
         if due > now.as_millis() {
+            // Between the poller's transactions, the update's.
+            if let Some(update) = sender.as_mut()
+                && update.due_ms() <= now.as_millis()
+            {
+                send(&mut port, update, &mut req).await;
+                if let Some(outcome) = update.outcome() {
+                    info!("update: the room unit: {}", outcome);
+                    rollout.ended(Instant::now().as_millis(), outcome);
+                    sender = None;
+                }
+                continue;
+            }
             let save_at = save_due.map(|at| Instant::from_millis(at).max(now + SAVE_RETRY));
-            let at = Instant::from_millis(due).min(next_stats).min(save_at.unwrap_or(Instant::MAX));
+            let update_at = sender.as_ref().map_or(Instant::MAX, |u| Instant::from_millis(u.due_ms()));
+            let at = Instant::from_millis(due).min(next_stats).min(save_at.unwrap_or(Instant::MAX)).min(update_at);
             select(Timer::at(at), PORT_WAKE.wait()).await;
             continue;
         }
@@ -452,6 +549,25 @@ async fn room_unit_port(mut port: Port, mut nvm: Nvm, mut stores: Stores, shared
             poller.want_floor(Some(poller.condensation_floor(margin)));
             log_transaction(poller, request, event, &mut full_reads);
         });
+    }
+}
+
+/// One transaction of the room unit's update, and its progress in the log.
+async fn send(port: &mut Port, update: &mut Sender<'static>, req: &mut [u8; MAX_ADU]) {
+    let before = (update.step(), update.offset());
+    let Some(n) = update.request(Instant::now().as_millis(), req) else {
+        return;
+    };
+    let outcome = port.transact(&req[..n]).await;
+    update.reply(Instant::now().as_millis(), outcome);
+    match update.step() {
+        Step::Chunk if update.offset() != before.1 && update.offset() % (16 * 240) == 0 => {
+            info!("update: {=u32} of {=u32} bytes", update.offset(), update.size());
+        }
+        // While it waits for the unit to confirm, it reads the unit once a second: log only the start.
+        Step::Trial | Step::Version if matches!(before.0, Step::Trial | Step::Version) => {}
+        step if step != before.0 => info!("update: {}", step),
+        _ => {}
     }
 }
 
