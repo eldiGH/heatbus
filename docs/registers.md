@@ -104,9 +104,9 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int16 -r 7 /dev/ttyUSB0 215     # 
 
 ## Coordinator (`coordinator`)
 
-The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.
+The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.
 
-Base `0x0000`, 2048 registers.
+Base `0x0000`, 2304 registers.
 
 | Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -202,6 +202,13 @@ Base `0x0000`, 2048 registers.
 | `0x050b` | `command_length` | u16 | W | s |  |  | 1 … 65535 | How long a `hold` command holds. Reads 0. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0700` | `inventory_count` | u16 | R |  |  |  |  | How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0701` | `inventory_version` | u16 | R |  |  |  |  | Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0800` | `rollout_state` | u16 | R |  |  |  |  | Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time. Enum [`RolloutState`](#rolloutstate). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0801` | `rollout_version` | u16 | R |  |  |  |  | The `fw_version` of the image it passes down: its own release's; 0 where it carries none. Read as major.minor: `major << 8 | minor`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0802` | `rollout_stable_in` | u16 | R | s |  |  |  | Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0803` | `rollout_outcome` | u16 | R |  |  |  |  | How its last offer ended, to `rollout_device`. Enum [`RolloutOutcome`](#rolloutoutcome). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0804–0x0805` | `rollout_device` | u32 | R |  |  |  |  | The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0806` | `rollout_progress` | u16 | R | % |  |  |  | How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0807` | `rollout_pause` | u16 | R/W |  |  | 0 | 0 … 1 | 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -211,6 +218,7 @@ Base `0x0000`, 2048 registers.
 | `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). |
 | `0x0600–0x067c` | `window` | Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
+| `0x0800–0x08ff` | `rollout` | The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout). |
 
 ## Firmware update (`update`)
 
@@ -384,6 +392,32 @@ Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502)
 |---|---|---|
 | 0 | `unknown_path` | No device at that path: the window reads as exception 0A. |
 | 1 | `ready` | The window shows the device's block, as old as `data_age` says. |
+
+### `RolloutState` *(provisional)*
+
+Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `none` | It carries no image for the devices below it. |
+| 1 | `done` | Every device it could update runs the image's version, or was offered it and failed it. |
+| 2 | `unconfirmed` | It runs its own release on trial: it passes on nothing until it confirms it. |
+| 3 | `stabilising` | It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`). |
+| 4 | `settling` | It waits a minute after the last offer, until its mirror shows what the device now runs. |
+| 5 | `sending` | It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`). |
+| 6 | `paused` | `rollout_pause` holds it: no offer starts. One under way goes on to its end. |
+
+### `RolloutOutcome` *(provisional)*
+
+How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `none` | No offer has ended since it started. |
+| 1 | `confirmed` | The device runs the new image and confirmed it. |
+| 2 | `current` | The device already ran the image's version: nothing was sent. |
+| 3 | `rolled_back` | The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts. |
+| 4 | `failed` | The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts. |
 
 ### `ZoneMode` *(provisional)*
 
@@ -672,6 +706,13 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.command_length` (`0x050b`): How long a `hold` command holds. Reads 0.
 - `coordinator.inventory_count` (`0x0700`): How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
 - `coordinator.inventory_version` (`0x0701`): Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.
+- `coordinator.rollout_state` (`0x0800`): Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time.
+- `coordinator.rollout_version` (`0x0801`): The `fw_version` of the image it passes down: its own release's; 0 where it carries none.
+- `coordinator.rollout_stable_in` (`0x0802`): Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535.
+- `coordinator.rollout_outcome` (`0x0803`): How its last offer ended, to `rollout_device`.
+- `coordinator.rollout_device` (`0x0804`): The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer.
+- `coordinator.rollout_progress` (`0x0806`): How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise.
+- `coordinator.rollout_pause` (`0x0807`): 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.
 - `update.update_state` (`0x0f00`): Where the update stands.
 - `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
 - `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
@@ -689,6 +730,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.
 - enum `DateFormat`: How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
+- enum `RolloutState`: Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
+- enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
 - enum `SetpointCommand`: A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.

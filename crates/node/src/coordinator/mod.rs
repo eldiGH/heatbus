@@ -74,6 +74,7 @@ use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Reading, Regulator};
 use crate::request;
+use crate::update::rollout;
 use crate::uplink::Uplink;
 use settings::Staged;
 
@@ -142,6 +143,10 @@ pub struct Coordinator {
     errors: Errors,
     /// Ports to read out of turn, bit `i` for port `i + 1`.
     refresh: u16,
+    /// Where the rollout of its release stands, as the firmware last told.
+    rollout: rollout::View,
+    /// `rollout_pause`.
+    rollout_paused: bool,
 }
 
 /// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
@@ -257,6 +262,8 @@ impl Coordinator {
             inventory_version: 0,
             refresh: 0,
             errors: Errors::NONE,
+            rollout: rollout::View::NONE,
+            rollout_paused: false,
         }
     }
 
@@ -352,6 +359,17 @@ impl Coordinator {
         self.errors.advance(uptime_s);
         self.errors.set(Condition::PortLink, ports.iter().any(Port::is_unreachable));
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
+    }
+
+    /// Where the rollout of the release it carries stands, for its rollout
+    /// page (§5.7 0x0800, [`rollout::Rollout::view`]).
+    pub const fn set_rollout(&mut self, view: rollout::View) {
+        self.rollout = view;
+    }
+
+    /// Whether the parent paused the rollout (`rollout_pause`, §12.7).
+    pub const fn rollout_paused(&self) -> bool {
+        self.rollout_paused
     }
 
     /// `error_flags` (§13.7): the conditions raised now.
@@ -608,6 +626,14 @@ impl Bank<'_> {
             a if a == co::CHANNEL.addr => u16::try_from(c.channel).unwrap_or(na::U16),
             a if a == co::CHANNEL_COUNT.addr => u16::try_from(c.board.channels).unwrap_or(u16::MAX),
             a if a == co::CHANNEL_SET.addr => request::low(channel.set.bits()),
+            a if a == co::ROLLOUT_STATE.addr => c.rollout.state.raw(),
+            a if a == co::ROLLOUT_VERSION.addr => c.rollout.version,
+            a if a == co::ROLLOUT_STABLE_IN.addr => c.rollout.stable_in_s,
+            a if a == co::ROLLOUT_OUTCOME.addr => c.rollout.outcome.raw(),
+            a if a == co::ROLLOUT_DEVICE.addr => c.rollout.device.to_words()[0],
+            a if a == co::ROLLOUT_DEVICE.addr + 1 => c.rollout.device.to_words()[1],
+            a if a == co::ROLLOUT_PROGRESS.addr => c.rollout.progress_pct.unwrap_or(na::U16),
+            a if a == co::ROLLOUT_PAUSE.addr => u16::from(c.rollout_paused),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_versions.get(c.zone).copied().unwrap_or(0),
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
@@ -661,6 +687,7 @@ impl RegisterBank for Bank<'_> {
         }
         let c = &*self.coordinator;
         let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
+        let mut pause = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -694,6 +721,8 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::UTC_TIME.addr => {
                     utc = Some(bits).filter(|&b| b != na::U32).ok_or(Exception::IllegalDataValue).map(Some)?;
                 }
+                // Within its range, 0–1.
+                a if a == co::ROLLOUT_PAUSE.addr => pause = Some(word != 0),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -716,6 +745,7 @@ impl RegisterBank for Bank<'_> {
             c.clock.set(self.now_ms, utc);
         }
         c.refresh |= refresh;
+        c.rollout_paused = pause.unwrap_or(c.rollout_paused);
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)
         {
@@ -1363,6 +1393,32 @@ mod tests {
         let changes = c.take_changes();
         assert!(changes.own() && !changes.house());
         assert_eq!(c.config().ports.set, Set::NONE.with(0).with(2).with(3), "set, even to the default");
+    }
+
+    #[test]
+    fn the_rollout_page_shows_what_the_rollout_waits_for_and_the_parent_can_pause_it() {
+        use crate::update::rollout::View;
+        use heatbus_registers::enums::{RolloutOutcome, RolloutState};
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(read(&mut bank, co::ROLLOUT_STATE.addr, 8).unwrap(), [0, 0, 0, 0, 0, 0, na::U16, 0], "none carried");
+        let device = Path::from_hops(&[1]).unwrap();
+        c.set_rollout(View {
+            state: RolloutState::Sending,
+            version: 0x0102,
+            stable_in_s: 0,
+            outcome: RolloutOutcome::Confirmed,
+            device,
+            progress_pct: Some(40),
+        });
+        let mut bank = c.bank(&[], 0);
+        let page = read(&mut bank, co::ROLLOUT_STATE.addr, 7).unwrap();
+        assert_eq!(page, [RolloutState::Sending.raw(), 0x0102, 0, RolloutOutcome::Confirmed.raw(), 0, 1, 40]);
+        write(&mut bank, co::ROLLOUT_PAUSE.addr, &[1]).unwrap();
+        assert_eq!(exception(write(&mut bank, co::ROLLOUT_PAUSE.addr, &[2])), Exception::IllegalDataValue);
+        assert_eq!(read(&mut bank, co::ROLLOUT_PAUSE.addr, 1).unwrap(), [1]);
+        assert!(c.rollout_paused());
+        assert!(c.take_changes().is_empty(), "not configuration: not stored");
     }
 
     #[test]

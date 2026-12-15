@@ -883,6 +883,154 @@ pub mod enums {
         }
     }
 
+    /// Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum RolloutState {
+        /// It carries no image for the devices below it.
+        None = 0,
+        /// Every device it could update runs the image's version, or was offered it and failed it.
+        Done = 1,
+        /// It runs its own release on trial: it passes on nothing until it confirms it.
+        Unconfirmed = 2,
+        /// It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`).
+        Stabilising = 3,
+        /// It waits a minute after the last offer, until its mirror shows what the device now runs.
+        Settling = 4,
+        /// It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`).
+        Sending = 5,
+        /// `rollout_pause` holds it: no offer starts. One under way goes on to its end.
+        Paused = 6,
+    }
+
+    impl RolloutState {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "RolloutState",
+            doc: "Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "none", value: 0, doc: "It carries no image for the devices below it." },
+                crate::EnumValue { name: "done", value: 1, doc: "Every device it could update runs the image's version, or was offered it and failed it." },
+                crate::EnumValue { name: "unconfirmed", value: 2, doc: "It runs its own release on trial: it passes on nothing until it confirms it." },
+                crate::EnumValue { name: "stabilising", value: 3, doc: "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`)." },
+                crate::EnumValue { name: "settling", value: 4, doc: "It waits a minute after the last offer, until its mirror shows what the device now runs." },
+                crate::EnumValue { name: "sending", value: 5, doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
+                crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts. One under way goes on to its end." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::None),
+                1 => Some(Self::Done),
+                2 => Some(Self::Unconfirmed),
+                3 => Some(Self::Stabilising),
+                4 => Some(Self::Settling),
+                5 => Some(Self::Sending),
+                6 => Some(Self::Paused),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Done => "done",
+                Self::Unconfirmed => "unconfirmed",
+                Self::Stabilising => "stabilising",
+                Self::Settling => "settling",
+                Self::Sending => "sending",
+                Self::Paused => "paused",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for RolloutState {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum RolloutOutcome {
+        /// No offer has ended since it started.
+        None = 0,
+        /// The device runs the new image and confirmed it.
+        Confirmed = 1,
+        /// The device already ran the image's version: nothing was sent.
+        Current = 2,
+        /// The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts.
+        RolledBack = 3,
+        /// The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts.
+        Failed = 4,
+    }
+
+    impl RolloutOutcome {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "RolloutOutcome",
+            doc: "How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "none", value: 0, doc: "No offer has ended since it started." },
+                crate::EnumValue { name: "confirmed", value: 1, doc: "The device runs the new image and confirmed it." },
+                crate::EnumValue { name: "current", value: 2, doc: "The device already ran the image's version: nothing was sent." },
+                crate::EnumValue { name: "rolled_back", value: 3, doc: "The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts." },
+                crate::EnumValue { name: "failed", value: 4, doc: "The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::None),
+                1 => Some(Self::Confirmed),
+                2 => Some(Self::Current),
+                3 => Some(Self::RolledBack),
+                4 => Some(Self::Failed),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Confirmed => "confirmed",
+                Self::Current => "current",
+                Self::RolledBack => "rolled_back",
+                Self::Failed => "failed",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for RolloutOutcome {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -3210,12 +3358,12 @@ pub mod room_unit {
     }
 }
 
-/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.
+/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.
 pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
     /// The block's length, in registers.
-    pub const LEN: u16 = 0x0800;
+    pub const LEN: u16 = 0x0900;
 
     /// `0x0000` `protocol_version`: u16, R.
     ///
@@ -5149,6 +5297,153 @@ pub mod coordinator {
         doc: "Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.",
     };
 
+    /// `0x0800` `rollout_state`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time.
+    pub const ROLLOUT_STATE: crate::Reg = crate::Reg {
+        name: "rollout_state",
+        addr: 0x0800,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::RolloutState::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time.",
+    };
+
+    /// `0x0801` `rollout_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The `fw_version` of the image it passes down: its own release's; 0 where it carries none.
+    pub const ROLLOUT_VERSION: crate::Reg = crate::Reg {
+        name: "rollout_version",
+        addr: 0x0801,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Version,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The `fw_version` of the image it passes down: its own release's; 0 where it carries none.",
+    };
+
+    /// `0x0802` `rollout_stable_in`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535.
+    pub const ROLLOUT_STABLE_IN: crate::Reg = crate::Reg {
+        name: "rollout_stable_in",
+        addr: 0x0802,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535.",
+    };
+
+    /// `0x0803` `rollout_outcome`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How its last offer ended, to `rollout_device`.
+    pub const ROLLOUT_OUTCOME: crate::Reg = crate::Reg {
+        name: "rollout_outcome",
+        addr: 0x0803,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::RolloutOutcome::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How its last offer ended, to `rollout_device`.",
+    };
+
+    /// `0x0804` `rollout_device`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer.
+    pub const ROLLOUT_DEVICE: crate::Reg = crate::Reg {
+        name: "rollout_device",
+        addr: 0x0804,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer.",
+    };
+
+    /// `0x0806` `rollout_progress`: u16, R, %, since protocol 1.1, provisional.
+    ///
+    /// How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise.
+    pub const ROLLOUT_PROGRESS: crate::Reg = crate::Reg {
+        name: "rollout_progress",
+        addr: 0x0806,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "%",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise.",
+    };
+
+    /// `0x0807` `rollout_pause`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.
+    pub const ROLLOUT_PAUSE: crate::Reg = crate::Reg {
+        name: "rollout_pause",
+        addr: 0x0807,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: Some((0, 1)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -5243,6 +5538,13 @@ pub mod coordinator {
         COMMAND_LENGTH,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
+        ROLLOUT_STATE,
+        ROLLOUT_VERSION,
+        ROLLOUT_STABLE_IN,
+        ROLLOUT_OUTCOME,
+        ROLLOUT_DEVICE,
+        ROLLOUT_PROGRESS,
+        ROLLOUT_PAUSE,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
@@ -5293,6 +5595,14 @@ pub mod coordinator {
         doc: "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.",
     };
 
+    /// `0x0800–0x08ff`: The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout).
+    pub const RANGE_ROLLOUT: crate::RangeDef = crate::RangeDef {
+        name: "rollout",
+        first: 0x0800,
+        last: 0x08ff,
+        doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout).",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
@@ -5301,13 +5611,14 @@ pub mod coordinator {
         RANGE_SELECTION,
         RANGE_WINDOW,
         RANGE_INVENTORY,
+        RANGE_ROLLOUT,
     ];
 
     /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",
-        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out.",
+        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

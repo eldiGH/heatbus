@@ -86,6 +86,7 @@ use heatbus_node::stored::Set;
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
+use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
@@ -152,6 +153,9 @@ static BOARD: Board = Board {
 };
 /// The master line's port number.
 const MASTER_PORT: usize = 1;
+/// The master line's port as a path's hop.
+#[expect(clippy::cast_possible_truncation, reason = "port 1")]
+const MASTER_PORT_HOP: u8 = MASTER_PORT as u8;
 /// The upstream line's port number.
 const UPSTREAM_PORT: usize = 2;
 /// The room unit's image of this release, which the coordinator passes
@@ -564,6 +568,35 @@ impl Shared {
     }
 }
 
+/// The master port's next transaction and the next save, when due; and
+/// whether to offer the room unit the image now. Shows where the rollout
+/// stands on the coordinator's rollout page.
+fn watch_rollout(
+    s: &mut Shared,
+    rollout: &mut Rollout,
+    sender: Option<&Sender<'static>>,
+    now: Instant,
+) -> (Option<u64>, Option<u64>, bool) {
+    let (due, running) = match &s.ports[0] {
+        poll::Port::RoomUnit(unit) => (Some(unit.due_ms()), unit.mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)])),
+        poll::Port::Coordinator(child) => (Some(child.due_ms()), None),
+        poll::Port::Off => (None, None),
+    };
+    let confirmed = s.update.state() != UpdateState::Trial;
+    let failed_polls = match &s.ports[0] {
+        poll::Port::RoomUnit(unit) => unit.counters().failed_polls,
+        poll::Port::Coordinator(child) => child.counters().failed_polls,
+        poll::Port::Off => 0,
+    };
+    rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
+    let paused = s.coordinator.rollout_paused();
+    if !ROOM_UNIT_IMAGE.is_empty() {
+        let sending = sender.map(|u| (u.offset(), u.size()));
+        s.coordinator.set_rollout(rollout.view(now.as_millis(), confirmed, running, paused, sending));
+    }
+    (due, s.save.due(), rollout.offer(now.as_millis(), confirmed, running, paused))
+}
+
 /// What the master port's poller asked for.
 enum Asked {
     Unit(Request),
@@ -606,27 +639,12 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                 }
             });
         }
-        let (due, save_due, offer) = shared.lock(|s| {
-            let s = s.borrow();
-            let (due, running) = match &s.ports[0] {
-                poll::Port::RoomUnit(unit) => {
-                    (Some(unit.due_ms()), unit.mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)]))
-                }
-                poll::Port::Coordinator(child) => (Some(child.due_ms()), None),
-                poll::Port::Off => (None, None),
-            };
-            let confirmed = s.update.state() != UpdateState::Trial;
-            let failed_polls = match &s.ports[0] {
-                poll::Port::RoomUnit(unit) => unit.counters().failed_polls,
-                poll::Port::Coordinator(child) => child.counters().failed_polls,
-                poll::Port::Off => 0,
-            };
-            rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
-            (due, s.save.due(), rollout.offer(now.as_millis(), confirmed, running))
-        });
+        let (due, save_due, offer) =
+            shared.lock(|s| watch_rollout(&mut s.borrow_mut(), &mut rollout, sender.as_ref(), now));
         if sender.is_none() && offer && !ROOM_UNIT_IMAGE.is_empty() {
             info!("update: sending the room unit the image of {=u16:#06x}", FW_VERSION);
             sender = Some(Sender::new(UNIT, ROOM_UNIT_IMAGE, FW_VERSION, room_unit_image::SHA256));
+            rollout.started(Path::from_hops(&[MASTER_PORT_HOP]).expect("one hop is a path"));
         }
         if due.is_none_or(|due| due > now.as_millis()) {
             // Between the poller's transactions, the update's, while the

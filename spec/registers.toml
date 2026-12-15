@@ -184,6 +184,32 @@ values = [
   { name = "ready", value = 1, doc = "The window shows the device's block, as old as `data_age` says." },
 ]
 
+[[enum]]
+name = "RolloutState"
+doc = "Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for."
+provisional = true
+values = [
+  { name = "none", value = 0, doc = "It carries no image for the devices below it." },
+  { name = "done", value = 1, doc = "Every device it could update runs the image's version, or was offered it and failed it." },
+  { name = "unconfirmed", value = 2, doc = "It runs its own release on trial: it passes on nothing until it confirms it." },
+  { name = "stabilising", value = 3, doc = "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`)." },
+  { name = "settling", value = 4, doc = "It waits a minute after the last offer, until its mirror shows what the device now runs." },
+  { name = "sending", value = 5, doc = "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
+  { name = "paused", value = 6, doc = "`rollout_pause` holds it: no offer starts. One under way goes on to its end." },
+]
+
+[[enum]]
+name = "RolloutOutcome"
+doc = "How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803)."
+provisional = true
+values = [
+  { name = "none", value = 0, doc = "No offer has ended since it started." },
+  { name = "confirmed", value = 1, doc = "The device runs the new image and confirmed it." },
+  { name = "current", value = 2, doc = "The device already ran the image's version: nothing was sent." },
+  { name = "rolled_back", value = 3, doc = "The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts." },
+  { name = "failed", value = 4, doc = "The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts." },
+]
+
 # ---------------------------------------------------------------- bitfields
 
 [[bitfield]]
@@ -1020,9 +1046,9 @@ doc = "Short block for 1 Hz polling (§5.4): read these 6 registers every second
 [[block]]
 name = "coordinator"
 title = "Coordinator"
-doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, selection, window and inventory; the schedule's grid and the zone state are still to lay out."
+doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout."
 base = 0x0000
-len = 0x0800
+len = 0x0900
 
 [[block.register]]
 addr = 0x0000
@@ -1982,6 +2008,77 @@ since_minor = 1
 provisional = true
 doc = "Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it."
 
+[[block.register]]
+addr = 0x0800
+name = "rollout_state"
+type = "u16"
+access = "r"
+enum = "RolloutState"
+since_minor = 1
+provisional = true
+doc = "Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time."
+
+[[block.register]]
+addr = 0x0801
+name = "rollout_version"
+type = "u16"
+access = "r"
+version = true
+since_minor = 1
+provisional = true
+doc = "The `fw_version` of the image it passes down: its own release's; 0 where it carries none."
+
+[[block.register]]
+addr = 0x0802
+name = "rollout_stable_in"
+type = "u16"
+access = "r"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535."
+
+[[block.register]]
+addr = 0x0803
+name = "rollout_outcome"
+type = "u16"
+access = "r"
+enum = "RolloutOutcome"
+since_minor = 1
+provisional = true
+doc = "How its last offer ended, to `rollout_device`."
+
+[[block.register]]
+addr = 0x0804
+name = "rollout_device"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer."
+
+[[block.register]]
+addr = 0x0806
+name = "rollout_progress"
+type = "u16"
+access = "r"
+unit = "%"
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise."
+
+[[block.register]]
+addr = 0x0807
+name = "rollout_pause"
+type = "u16"
+access = "rw"
+default = 0
+range = [0, 1]
+since_minor = 1
+provisional = true
+doc = "1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators."
+
 [[block.range]]
 first = 0x0000
 last = 0x00FF
@@ -2017,6 +2114,12 @@ first = 0x0700
 last = 0x07FF
 name = "inventory"
 doc = "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries."
+
+[[block.range]]
+first = 0x0800
+last = 0x08FF
+name = "rollout"
+doc = "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout)."
 
 # ---------------------------------------------------------------- firmware update
 
