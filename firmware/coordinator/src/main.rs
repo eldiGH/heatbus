@@ -85,7 +85,6 @@ use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
-use heatbus_node::uplink::Uplink;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
@@ -218,8 +217,6 @@ struct Shared {
     coordinator: Coordinator,
     /// What the master line polls, as port 1's mode says (§4.2).
     ports: [poll::Port; 1],
-    /// Which port answers the parent (§4.8).
-    uplink: Uplink,
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
@@ -300,7 +297,6 @@ async fn main_task(spawner: Spawner) {
     if let Some(unit) = port.room_unit_mut() {
         unit.want(config.zones[PORT_ZONE].wanted(&config.house)).expect("a zone's policy is checked when it is read");
     }
-    let uplink = Uplink::new(&config.ports, 0);
     let mut update = Receiver::new();
     update.set_trial(boot.trial);
     #[expect(
@@ -310,7 +306,6 @@ async fn main_task(spawner: Spawner) {
     let shared = SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator: Coordinator::new(&BOARD, config),
         ports: [port],
-        uplink,
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
         nvm,
@@ -459,7 +454,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 let s = &mut *s.borrow_mut();
                 let now = Instant::now();
                 let ours = frame.unit == UNIT || frame.unit == BROADCAST;
-                if ours && !s.uplink.heard(&s.coordinator.config().ports, UPSTREAM_PORT, now.as_millis()) {
+                if ours && !s.coordinator.heard(UPSTREAM_PORT, now.as_millis()) {
                     debug!("up: not the uplink; frame dropped");
                     return None;
                 }

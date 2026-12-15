@@ -1082,7 +1082,7 @@ pub mod bits {
         };
     }
 
-    /// `HouseSet`: Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.
+    /// `HouseSet`: Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults.
     pub mod house_set {
         /// `language`.
         pub const LANGUAGE: u16 = 0x0001; // bit 0
@@ -1098,7 +1098,7 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "HouseSet",
-            doc: "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults.",
+            doc: "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults.",
             provisional: false,
             bits: &[
                 crate::Bit { name: "language", bit: 0, doc: "`language`." },
@@ -1110,7 +1110,7 @@ pub mod bits {
         };
     }
 
-    /// `ZoneSet`: Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults.
+    /// `ZoneSet`: Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x011E); the others are at the firmware's defaults.
     pub mod zone_set {
         /// `setpoint_min`.
         pub const SETPOINT_MIN: u16 = 0x0001; // bit 0
@@ -1128,7 +1128,7 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ZoneSet",
-            doc: "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults.",
+            doc: "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x011E); the others are at the firmware's defaults.",
             provisional: false,
             bits: &[
                 crate::Bit { name: "setpoint_min", bit: 0, doc: "`setpoint_min`." },
@@ -2231,6 +2231,14 @@ pub mod room_unit {
         HOT_OVERRIDE_REMAINING,
     ];
 
+    /// `0x0061–0x006f`: Reserved for the schedule ahead (§8.6), which the coordinator will write so the glass can show the next change and the setpoint when a hold ends: up to 7 changes in one request, each its time (local minute of the week, 0xFFFF ending the list) and its setpoint, 0x0061–0x006E; 0x006F spare. Not itemised yet; reads 0.
+    pub const RANGE_SCHEDULE_AHEAD: crate::RangeDef = crate::RangeDef {
+        name: "schedule_ahead",
+        first: 0x0061,
+        last: 0x006f,
+        doc: "Reserved for the schedule ahead (§8.6), which the coordinator will write so the glass can show the next change and the setpoint when a hold ends: up to 7 changes in one request, each its time (local minute of the week, 0xFFFF ending the list) and its setpoint, 0x0061–0x006E; 0x006F spare. Not itemised yet; reads 0.",
+    };
+
     /// `0x0070–0x0075`: Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.
     pub const RANGE_HOT: crate::RangeDef = crate::RangeDef {
         name: "hot",
@@ -2241,6 +2249,7 @@ pub mod room_unit {
 
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
+        RANGE_SCHEDULE_AHEAD,
         RANGE_HOT,
     ];
 
@@ -2568,6 +2577,27 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.",
+    };
+
+    /// `0x0006` `uplink_port`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.
+    pub const UPLINK_PORT: crate::Reg = crate::Reg {
+        name: "uplink_port",
+        addr: 0x0006,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.",
     };
 
     /// `0x0010` `port_count`: u16, R, since protocol 1.1, provisional.
@@ -3053,12 +3083,12 @@ pub mod coordinator {
         doc: "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
-    /// `0x0045` `house_set`: u16, R, since protocol 1.1, provisional.
+    /// `0x004f` `house_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).
+    /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile.
     pub const HOUSE_SET: crate::Reg = crate::Reg {
         name: "house_set",
-        addr: 0x0045,
+        addr: 0x004f,
         ty: crate::Type::U16,
         access: crate::Access::Read,
         unit: "",
@@ -3071,7 +3101,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8).",
+        doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile.",
     };
 
     /// `0x0050` `error_flags`: u16, R, since protocol 1.1, provisional.
@@ -3177,6 +3207,111 @@ pub mod coordinator {
         since_minor: 0,
         provisional: false,
         doc: "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.",
+    };
+
+    /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `config_version`.
+    pub const HOT_CONFIG_VERSION: crate::Reg = crate::Reg {
+        name: "hot_config_version",
+        addr: 0x0070,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&CONFIG_VERSION),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `config_version`.",
+    };
+
+    /// `0x0071` `hot_inventory_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `inventory_version`.
+    pub const HOT_INVENTORY_VERSION: crate::Reg = crate::Reg {
+        name: "hot_inventory_version",
+        addr: 0x0071,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&INVENTORY_VERSION),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `inventory_version`.",
+    };
+
+    /// `0x0072` `hot_zone_state_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `zone_state_version`.
+    pub const HOT_ZONE_STATE_VERSION: crate::Reg = crate::Reg {
+        name: "hot_zone_state_version",
+        addr: 0x0072,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&ZONE_STATE_VERSION),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `zone_state_version`.",
+    };
+
+    /// `0x0073` `hot_error_flags`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `error_flags`.
+    pub const HOT_ERROR_FLAGS: crate::Reg = crate::Reg {
+        name: "hot_error_flags",
+        addr: 0x0073,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::error_flags::DEF),
+        alias_of: Some(&ERROR_FLAGS),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `error_flags`.",
+    };
+
+    /// `0x0074` `hot_clock_status`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `clock_status`.
+    pub const HOT_CLOCK_STATUS: crate::Reg = crate::Reg {
+        name: "hot_clock_status",
+        addr: 0x0074,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::ClockStatus::DEF),
+        alias_of: Some(&CLOCK_STATUS),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `clock_status`.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
@@ -3326,12 +3461,12 @@ pub mod coordinator {
         doc: "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
-    /// `0x0107` `zone_set`: u16, R, since protocol 1.1, provisional.
+    /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).
+    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bits of 0x0111–0x011D. 0x0107–0x011D are reserved for settings to come (mode, the default setpoint while the clock is unset, `preheat_lead`, deadbands, the TPI cycle, where the zone's unit and channels are) and read 0 meanwhile.
     pub const ZONE_SET: crate::Reg = crate::Reg {
         name: "zone_set",
-        addr: 0x0107,
+        addr: 0x011e,
         ty: crate::Type::U16,
         access: crate::Access::Read,
         unit: "",
@@ -3344,7 +3479,28 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8).",
+        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bits of 0x0111–0x011D. 0x0107–0x011D are reserved for settings to come (mode, the default setpoint while the clock is unset, `preheat_lead`, deadbands, the TPI cycle, where the zone's unit and channels are) and read 0 meanwhile.",
+    };
+
+    /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet.
+    pub const ZONE_STATE_VERSION: crate::Reg = crate::Reg {
+        name: "zone_state_version",
+        addr: 0x0400,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet.",
     };
 
     /// `0x0500` `selector`: u32, R/W.
@@ -3452,6 +3608,27 @@ pub mod coordinator {
         doc: "What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.",
     };
 
+    /// `0x0507` `window_base`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot.
+    pub const WINDOW_BASE: crate::Reg = crate::Reg {
+        name: "window_base",
+        addr: 0x0507,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot.",
+    };
+
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
@@ -3501,6 +3678,7 @@ pub mod coordinator {
         FW_VERSION,
         UPTIME,
         CONFIG_VERSION,
+        UPLINK_PORT,
         PORT_COUNT,
         PORT_1_MODE,
         PORT_2_MODE,
@@ -3530,6 +3708,11 @@ pub mod coordinator {
         LAST_ERROR_CODE,
         LAST_ERROR_AGE,
         CMD,
+        HOT_CONFIG_VERSION,
+        HOT_INVENTORY_VERSION,
+        HOT_ZONE_STATE_VERSION,
+        HOT_ERROR_FLAGS,
+        HOT_CLOCK_STATUS,
         ZONE,
         SETPOINT_MIN,
         SETPOINT_MAX,
@@ -3538,21 +3721,23 @@ pub mod coordinator {
         CONDENSATION_GUARD,
         CONDENSATION_MARGIN,
         ZONE_SET,
+        ZONE_STATE_VERSION,
         SELECTOR,
         SELECTOR_STATUS,
         DATA_AGE,
         REFRESH_NOW,
         PENDING_FLAGS,
+        WINDOW_BASE,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
     ];
 
-    /// `0x0000–0x00ff`: Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest.
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest.",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).
@@ -3571,20 +3756,20 @@ pub mod coordinator {
         doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).",
     };
 
-    /// `0x0600–0x067c`: Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).
+    /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).
     pub const RANGE_WINDOW: crate::RangeDef = crate::RangeDef {
         name: "window",
         first: 0x0600,
         last: 0x067c,
-        doc: "Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).",
+        doc: "Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).",
     };
 
     /// `0x0700–0x07ff`: Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.

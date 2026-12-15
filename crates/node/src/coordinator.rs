@@ -70,6 +70,16 @@ use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
 use crate::request;
 use crate::stored::Set;
+use crate::uplink::Uplink;
+
+/// The hot block's registers (§5.4), each a copy of another.
+const HOT: [&Reg; 5] = [
+    &co::HOT_CONFIG_VERSION,
+    &co::HOT_INVENTORY_VERSION,
+    &co::HOT_ZONE_STATE_VERSION,
+    &co::HOT_ERROR_FLAGS,
+    &co::HOT_CLOCK_STATUS,
+];
 
 /// What a coordinator's board is and can do.
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +101,13 @@ pub struct Coordinator {
     uptime_s: u32,
     clock: Clock,
     selector: Path,
+    /// The selected device's register the window starts at.
+    window_base: u16,
+    /// Which port answers the parent.
+    uplink: Uplink,
+    /// Moves when any zone's state changes; the zone state is not laid out
+    /// yet.
+    zone_state_version: u16,
     command: Option<Command>,
     config: Config,
     config_version: u16,
@@ -198,6 +215,9 @@ impl Coordinator {
             uptime_s: 0,
             clock: Clock::NEW,
             selector: Path::HERE,
+            window_base: 0,
+            uplink: Uplink::new(&config.ports, 0),
+            zone_state_version: 0,
             command: None,
             config,
             config_version: 0,
@@ -208,6 +228,13 @@ impl Coordinator {
             refresh: 0,
             errors: Errors::NONE,
         }
+    }
+
+    /// A frame addressed to this coordinator came in on `port`, numbered
+    /// from 1, at `now_ms`: whether to serve it there (§4.8,
+    /// [`Uplink::heard`]).
+    pub fn heard(&mut self, port: usize, now_ms: u64) -> bool {
+        self.uplink.heard(&self.config.ports, port, now_ms)
     }
 
     /// The coordinator's clock (§8.1).
@@ -403,17 +430,18 @@ impl Bank<'_> {
     /// The register at `addr`.
     fn word(&self, addr: u16) -> Result<u16, Exception> {
         if co::RANGE_WINDOW.contains(addr) {
-            let n = addr - co::RANGE_WINDOW.first;
+            // What this coordinator holds no copy of reads as unavailable.
+            let unheld = Exception::GatewayPathUnavailable;
+            let n = (addr - co::RANGE_WINDOW.first).checked_add(self.coordinator.window_base).ok_or(unheld)?;
             return match self.selected() {
-                // `n` lies below the window, so this does not recurse again.
-                Some(Selected::Itself) => self.word(n),
-                // Past the device's block, the window reads 0, as a gap.
-                Some(Selected::Port(_, poller)) => Ok(poller.word(n).unwrap_or(0)),
+                // Outside the window, so this does not recurse again.
+                Some(Selected::Itself) if co::BLOCK.contains(n) && !co::RANGE_WINDOW.contains(n) => self.word(n),
+                Some(Selected::Port(_, poller)) => poller.word(n).ok_or(unheld),
                 Some(Selected::Child(_, poller)) => {
-                    Ok(poller.own().and_then(|own| own.get(usize::from(n))).copied().unwrap_or(0))
+                    poller.own().and_then(|own| own.get(usize::from(n))).copied().ok_or(unheld)
                 }
-                Some(Selected::Below(_, device)) => Ok(device.word(n).unwrap_or(0)),
-                None => Err(Exception::GatewayPathUnavailable),
+                Some(Selected::Below(_, device)) => device.word(n).ok_or(unheld),
+                Some(Selected::Itself) | None => Err(unheld),
             };
         }
         if addr >= ENTRIES && co::RANGE_INVENTORY.contains(addr) {
@@ -433,6 +461,9 @@ impl Bank<'_> {
         if let Some(i) = setting(&Zone::SETTINGS, addr) {
             return Ok(zone.words()[i]);
         }
+        if let Some(original) = HOT.iter().find(|r| r.addr == addr).and_then(|r| r.alias_of) {
+            return self.word(original.addr);
+        }
         let [uptime_hi, uptime_lo] = split(c.uptime_s);
         let [utc_hi, utc_lo] = split(c.clock.utc_time(self.now_ms));
         let [selector_hi, selector_lo] = c.selector.to_words();
@@ -448,6 +479,11 @@ impl Bank<'_> {
             a if a == co::UTC_TIME.addr + 1 => utc_lo,
             a if a == co::CLOCK_STATUS.addr => c.clock.status().raw(),
             a if a == co::CONFIG_VERSION.addr => c.config_version,
+            a if a == co::UPLINK_PORT.addr => {
+                c.uplink.holder(self.now_ms).map_or(0, |p| u16::try_from(p).unwrap_or(u16::MAX))
+            }
+            a if a == co::ZONE_STATE_VERSION.addr => c.zone_state_version,
+            a if a == co::WINDOW_BASE.addr => c.window_base,
             a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
             a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
             a if a == co::ZONE_SET.addr => request::low(zone.set.bits()),
@@ -517,6 +553,7 @@ impl RegisterBank for Bank<'_> {
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         let c = &*self.coordinator;
         let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
+        let mut window_base = None;
         let mut house = (c.config.house.words(), c.config.house.set);
         let mut ports = (c.config.ports.words(), c.config.ports.set);
         let mut k = c.zone;
@@ -552,6 +589,7 @@ impl RegisterBank for Bank<'_> {
             match reg.addr {
                 // Inside `zone`'s range, which is ZONES long.
                 a if a == co::ZONE.addr => k = usize::from(word),
+                a if a == co::WINDOW_BASE.addr => window_base = Some(word),
                 a if a == co::SELECTOR.addr => {
                     selector = Some(Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?);
                 }
@@ -595,6 +633,7 @@ impl RegisterBank for Bank<'_> {
         }
         c.zone = k;
         c.selector = selector.unwrap_or(c.selector);
+        c.window_base = window_base.unwrap_or(c.window_base);
         c.command = command.or(c.command);
         if let Some(utc) = utc {
             c.clock.set(self.now_ms, utc);
@@ -708,6 +747,44 @@ mod tests {
     }
 
     #[test]
+    fn the_window_starts_at_window_base_and_what_is_not_held_is_unavailable() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let mut bank = c.bank(&ports, 1_500);
+        select(&mut bank, &[1]);
+        let whole = read(&mut bank, co::RANGE_WINDOW.first, 125).unwrap();
+        write(&mut bank, co::WINDOW_BASE.addr, &[ru::RANGE_HOT.first]).unwrap();
+        let hot = read(&mut bank, co::RANGE_WINDOW.first, 6).unwrap();
+        assert_eq!(&hot[..], &whole[usize::from(ru::RANGE_HOT.first)..][..6], "the unit's hot block");
+        let past = read(&mut bank, co::RANGE_WINDOW.first, 125);
+        assert_eq!(exception(past), Exception::GatewayPathUnavailable, "past the unit's block: no copy");
+        // The coordinator itself, from its clock on; never the window itself.
+        select(&mut bank, &[]);
+        write(&mut bank, co::WINDOW_BASE.addr, &[co::UTC_TIME.addr]).unwrap();
+        assert_eq!(read(&mut bank, co::RANGE_WINDOW.first, 3).unwrap(), read(&mut bank, co::UTC_TIME.addr, 3).unwrap());
+        write(&mut bank, co::WINDOW_BASE.addr, &[co::RANGE_WINDOW.first]).unwrap();
+        assert_eq!(exception(read(&mut bank, co::RANGE_WINDOW.first, 1)), Exception::GatewayPathUnavailable);
+    }
+
+    #[test]
+    fn the_hot_block_copies_the_versions_the_flags_and_the_clock_and_shows_the_uplink() {
+        use heatbus_registers::bits::error_flags;
+        use heatbus_registers::enums::ClockStatus;
+        let mut ports = Config::DEFAULT.ports;
+        ports.modes[2] = PortMode::UplinkSlave;
+        let mut c = Coordinator::new(&BOARD, Config { ports, ..Config::DEFAULT });
+        assert!(!c.heard(2, 1_000) && c.heard(3, 1_000), "port 3 is the configured uplink");
+        let mut bank = c.bank(&[], 1_000);
+        write(&mut bank, co::LANGUAGE.addr, &[1]).unwrap();
+        bank.coordinator.bus_error();
+        let hot = read(&mut bank, co::HOT_CONFIG_VERSION.addr, 5).unwrap();
+        assert_eq!(hot, [1, 0, 0, error_flags::BUS_ERRORS, ClockStatus::Unset.raw()]);
+        assert_eq!(read(&mut bank, co::UPLINK_PORT.addr, 1).unwrap(), [3]);
+    }
+
+    #[test]
     fn the_window_shows_the_room_unit_on_a_port_as_mirrored() {
         let mut b = bench();
         b.run_until(1_500);
@@ -813,8 +890,11 @@ mod tests {
         let unit = *b.poller.mirror().unwrap();
         let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
         let k2_ports = vec![Port::RoomUnit(b.poller)];
+        // Someone left K2's window elsewhere: K1, its master, sets it back.
+        write(&mut k2.bank(&k2_ports, 0), co::WINDOW_BASE.addr, &[ru::RANGE_HOT.first]).unwrap();
         let mut child = ChildPoller::new(1);
         run_child(&mut child, &mut k2, &k2_ports, (0, 1_200), false);
+        assert_eq!(read(&mut k2.bank(&k2_ports, 1_200), co::WINDOW_BASE.addr, 1).unwrap(), [0]);
 
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut k1_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1)), Port::Coordinator(child)];
@@ -1025,12 +1105,16 @@ mod tests {
 
     /// The house's settings and `house_set`.
     fn house(bank: &mut Bank<'_>) -> Vec<u16> {
-        read(bank, co::LANGUAGE.addr, 6).unwrap()
+        let mut words = read(bank, co::LANGUAGE.addr, 5).unwrap();
+        words.extend(read(bank, co::HOUSE_SET.addr, 1).unwrap());
+        words
     }
 
     /// `zone`, the selected zone's settings and `zone_set`.
     fn zone(bank: &mut Bank<'_>) -> Vec<u16> {
-        read(bank, co::ZONE.addr, 8).unwrap()
+        let mut words = read(bank, co::ZONE.addr, 7).unwrap();
+        words.extend(read(bank, co::ZONE_SET.addr, 1).unwrap());
+        words
     }
 
     #[test]

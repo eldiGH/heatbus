@@ -5,18 +5,21 @@
 //!
 //! Each cycle, once a second:
 //! - read the header first while the child is not identified: it must be a
-//!   coordinator of this map's major;
-//! - read the child's inventory count and version (`0x0700`, 2 registers);
-//!   when the version moved, read its entries again, up to 31 a request;
+//!   coordinator of this map's major; then set its `window_base` to 0, as
+//!   its one master, so its window starts at each device's first register;
+//! - read the child's hot block (`0x0070`, 5 registers: its configuration's,
+//!   inventory's and zone state's versions, error flags, clock status);
+//!   when the inventory's version moved, read its count and entries again,
+//!   up to 31 entries a request;
 //! - every [`SWEEP_MS`], and at once when there is no mirror yet or the
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
 //!   the selector, read `selector_status` and `data_age`, and read the
 //!   window.
 //!
-//! Proposals (15.12.2026), where §4.5's rates leave room: the inventory
-//! every second stands in for the zone-state block, which is not itemised
-//! yet; a sweep is the "iterate subtree measurements" row, every 10 s. A
+//! The owner's choices (15.12.2026), where §4.5's rates leave room: the hot
+//! block every second, as a room unit's (the zone state it announces is not
+//! laid out yet); a sweep is the "iterate subtree measurements" row, every 10 s. A
 //! device's age is absolute (§4.5): the child's `data_age` when its window
 //! was read, plus the time since. A device the child holds as stale is
 //! stale here too, and so is every device below a child that is stale.
@@ -61,9 +64,14 @@ const _: () = assert!(
     co::INVENTORY_VERSION.addr == co::INVENTORY_COUNT.addr + 1
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
+        && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
+        && co::HOT_CLOCK_STATUS.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
         && LEN <= 125,
-    "the inventory's head, the selector's status and age, and the window, each one read"
+    "the hot block, the inventory's head, the selector's status and age, and the window, each one read"
 );
+
+/// Registers in the child's hot block.
+const HOT_LEN: u16 = 5;
 
 /// What a request reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +79,10 @@ const _: () = assert!(
 pub enum Request {
     /// Read the header, 3 registers.
     Header,
+    /// Write `window_base` 0, once the child is identified.
+    Base,
+    /// Read the hot block, every second.
+    Hot,
     /// Read the inventory's count and version.
     Inventory,
     /// Read inventory entries, from the `n`th.
@@ -89,6 +101,8 @@ impl fmt::Display for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Request::Header => f.write_str("header"),
+            Request::Base => f.write_str("window base"),
+            Request::Hot => f.write_str("hot block"),
             Request::Inventory => f.write_str("inventory"),
             Request::Entries(n) => write!(f, "inventory entries from {n}"),
             Request::Own => f.write_str("own block"),
@@ -177,6 +191,8 @@ pub struct ChildPoller {
     own_ms: Option<u64>,
     /// The child's `inventory_version` its entries were read at.
     listed_version: Option<u16>,
+    /// The inventory's version as the last hot block showed it.
+    hot_inventory_version: u16,
     /// The count the entries now being read were announced with.
     announced: u16,
     /// The inventory's version moved: its entries are to be read.
@@ -207,6 +223,7 @@ impl ChildPoller {
             own: [0; LEN],
             own_ms: None,
             listed_version: None,
+            hot_inventory_version: 0,
             announced: 0,
             relist: false,
             devices: [Device::NONE; MAX_DEVICES],
@@ -240,12 +257,14 @@ impl ChildPoller {
                     now_ms + CYCLE_MS
                 };
                 self.link.start_cycle();
-                if self.identified { Request::Inventory } else { Request::Header }
+                if self.identified { Request::Hot } else { Request::Header }
             }
         };
         self.step = Step::Sent(request);
         let n = match request {
             Request::Header => master::read_holding(self.unit, co::PROTOCOL_VERSION.addr, 3, out),
+            Request::Base => master::write_single(self.unit, co::WINDOW_BASE.addr, 0, out),
+            Request::Hot => master::read_holding(self.unit, co::HOT_CONFIG_VERSION.addr, HOT_LEN, out),
             Request::Inventory => master::read_holding(self.unit, co::INVENTORY_COUNT.addr, 2, out),
             Request::Entries(first) => {
                 let count = self.announced.saturating_sub(first).min(ENTRIES_PER_READ);
@@ -267,6 +286,11 @@ impl ChildPoller {
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(request) = self.step else { return None };
         let answer = outcome.map_err(Problem::from).and_then(|adu| {
+            if let Request::Base = request {
+                return master::write_single_response(adu, self.unit, co::WINDOW_BASE.addr, 0)
+                    .map(|()| [0; 3])
+                    .map_err(problem);
+            }
             if let Request::Select(_) = request {
                 return master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2)
                     .map(|()| [0; 3])
@@ -309,7 +333,7 @@ impl ChildPoller {
                 bump(&mut self.link.counters.header_reads);
                 self.identified = true;
                 self.compatible = true;
-                self.step = Step::Send(Request::Inventory);
+                self.step = Step::Send(Request::Base);
                 None
             }
             Request::Own => {
@@ -320,7 +344,13 @@ impl ChildPoller {
                 self.step = self.next_device(0);
                 self.link.online()
             }
-            Request::Inventory | Request::Entries(_) | Request::Select(_) | Request::Status(_) | Request::Window(_) => {
+            Request::Base
+            | Request::Hot
+            | Request::Inventory
+            | Request::Entries(_)
+            | Request::Select(_)
+            | Request::Status(_)
+            | Request::Window(_) => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -331,10 +361,11 @@ impl ChildPoller {
     fn expected(&self, request: Request) -> u16 {
         match request {
             Request::Header => 3,
+            Request::Hot => HOT_LEN,
             Request::Inventory | Request::Status(_) => 2,
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
-            Request::Select(_) => 0,
+            Request::Base | Request::Select(_) => 0,
         }
     }
 
@@ -342,9 +373,12 @@ impl ChildPoller {
     fn take(&mut self, request: Request, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
         let word = |i: usize| words.get(i).unwrap_or(0);
         match request {
-            Request::Header | Request::Select(_) => {}
-            Request::Inventory => {
+            Request::Header | Request::Base | Request::Select(_) => {}
+            Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
+                self.hot_inventory_version = word(1);
+            }
+            Request::Inventory => {
                 self.announced = word(0).min(MAX_LISTED);
                 if self.listed_version != Some(word(1)) {
                     self.listed_version = Some(word(1));
@@ -396,6 +430,9 @@ impl ChildPoller {
     /// What follows a good reply to `request`.
     fn after(&mut self, request: Request, now_ms: u64) -> Step {
         match request {
+            Request::Base => Step::Send(Request::Inventory),
+            Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
+            Request::Hot => self.sweep_or_wait(now_ms),
             Request::Inventory if self.relist && self.announced > 0 => Step::Send(Request::Entries(0)),
             Request::Inventory | Request::Entries(_) => {
                 if let Request::Entries(first) = request

@@ -217,7 +217,7 @@ bits = [
 
 [[bitfield]]
 name = "HouseSet"
-doc = "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x0045); the others are at the firmware's defaults."
+doc = "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults."
 bits = [
   { name = "language", bit = 0, doc = "`language`." },
   { name = "clock_show", bit = 1, doc = "`clock_show`." },
@@ -228,7 +228,7 @@ bits = [
 
 [[bitfield]]
 name = "ZoneSet"
-doc = "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x0107); the others are at the firmware's defaults."
+doc = "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x011E); the others are at the firmware's defaults."
 bits = [
   { name = "setpoint_min", bit = 0, doc = "`setpoint_min`." },
   { name = "setpoint_max", bit = 1, doc = "`setpoint_max`." },
@@ -753,6 +753,12 @@ unit = "s"
 doc = "Hot block: alias of `override_remaining`."
 
 [[block.range]]
+first = 0x0061
+last = 0x006F
+name = "schedule_ahead"
+doc = "Reserved for the schedule ahead (§8.6), which the coordinator will write so the glass can show the next change and the setpoint when a hold ends: up to 7 changes in one request, each its time (local minute of the week, 0xFFFF ending the list) and its setpoint, 0x0061–0x006E; 0x006F spare. Not itemised yet; reads 0."
+
+[[block.range]]
 first = 0x0070
 last = 0x0075
 name = "hot"
@@ -809,14 +815,23 @@ provisional = true
 doc = "Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot."
 
 [[block.register]]
-addr = 0x0045
+addr = 0x004F
 name = "house_set"
 type = "u16"
 access = "r"
 bitfield = "HouseSet"
 since_minor = 1
 provisional = true
-doc = "Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8)."
+doc = "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile."
+
+[[block.register]]
+addr = 0x0006
+name = "uplink_port"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes."
 
 [[block.register]]
 addr = 0x0010
@@ -1102,6 +1117,58 @@ enum = "Command"
 doc = "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves."
 
 [[block.register]]
+addr = 0x0070
+name = "hot_config_version"
+type = "u16"
+access = "r"
+alias_of = "config_version"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `config_version`."
+
+[[block.register]]
+addr = 0x0071
+name = "hot_inventory_version"
+type = "u16"
+access = "r"
+alias_of = "inventory_version"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `inventory_version`."
+
+[[block.register]]
+addr = 0x0072
+name = "hot_zone_state_version"
+type = "u16"
+access = "r"
+alias_of = "zone_state_version"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `zone_state_version`."
+
+[[block.register]]
+addr = 0x0073
+name = "hot_error_flags"
+type = "u16"
+access = "r"
+alias_of = "error_flags"
+bitfield = "ErrorFlags"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `error_flags`."
+
+[[block.register]]
+addr = 0x0074
+name = "hot_clock_status"
+type = "u16"
+access = "r"
+alias_of = "clock_status"
+enum = "ClockStatus"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `clock_status`."
+
+[[block.register]]
 addr = 0x0100
 name = "zone"
 type = "u16"
@@ -1112,14 +1179,14 @@ provisional = true
 doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
 
 [[block.register]]
-addr = 0x0107
+addr = 0x011E
 name = "zone_set"
 type = "u16"
 access = "r"
 bitfield = "ZoneSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's settings (0x0101–0x0106) were set; the others are at the firmware's defaults (§12.8)."
+doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bits of 0x0111–0x011D. 0x0107–0x011D are reserved for settings to come (mode, the default setpoint while the clock is unset, `preheat_lead`, deadbands, the TPI cycle, where the zone's unit and channels are) and read 0 meanwhile."
 
 [[block.register]]
 addr = 0x0101
@@ -1195,6 +1262,15 @@ provisional = true
 doc = "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
 
 [[block.register]]
+addr = 0x0400
+name = "zone_state_version"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet."
+
+[[block.register]]
 addr = 0x0500
 name = "selector"
 type = "u32"
@@ -1242,6 +1318,15 @@ provisional = true
 doc = "Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request."
 
 [[block.register]]
+addr = 0x0507
+name = "window_base"
+type = "u16"
+access = "rw"
+since_minor = 1
+provisional = true
+doc = "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot."
+
+[[block.register]]
 addr = 0x0700
 name = "inventory_count"
 type = "u16"
@@ -1263,7 +1348,7 @@ doc = "Moves, wrapping, when a device joins or leaves the inventory or turns sta
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity, state, port modes, RTC status, uplink status, error registers, `config_version`, the house's settings (0x0040–0x0045). TODO: itemise the rest."
+doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF)."
 
 [[block.range]]
 first = 0x0100
@@ -1281,13 +1366,13 @@ doc = "Zone state: effective setpoint, current, duty, output, stale flag, last-c
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506 (§4.4, §4.6, §5.7)."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7)."
 
 [[block.range]]
 first = 0x0600
 last = 0x067C
 name = "window"
-doc = "Window onto the selected device's block, ≤125 registers: 0x0600 + n reads the device's register n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable)."
+doc = "Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable)."
 
 [[block.range]]
 first = 0x0700

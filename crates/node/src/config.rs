@@ -458,7 +458,8 @@ mod tests {
                 assert_eq!(bit, Some(i), "{}'s bit in {}", reg.name, mask.name);
                 assert!(on_the_unit.get(i).is_none_or(|unit| unit.name == reg.name), "{} as on the unit", reg.name);
             }
-            assert_eq!(mask.addr, settings[settings.len() - 1].addr + 1, "{} after the values", mask.name);
+            assert!(mask.addr > settings[settings.len() - 1].addr, "{} after the values", mask.name);
+            assert!(settings.len() <= 16, "{} has a bit for each", mask.name);
         }
         assert_eq!(
             (Zone::SETTINGS[GUARD].name, Zone::SETTINGS[MARGIN].name),

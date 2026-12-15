@@ -157,6 +157,8 @@ impl Device {
         let base = match path {
             None => 0,
             Some(path) => {
+                // The window from the device's first register, whatever was left there.
+                write_words(master, co::WINDOW_BASE.addr, &[0]).context("setting window_base")?;
                 write_words(master, co::SELECTOR.addr, &path.to_words())
                     .with_context(|| format!("selecting {path}: is a coordinator at the port?"))?;
                 let status = read(master, co::SELECTOR_STATUS.addr, 1)?[0];

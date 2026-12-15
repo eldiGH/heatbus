@@ -35,10 +35,19 @@ pub struct Uplink {
 impl Uplink {
     /// At boot, at `now_ms`: the port configured `uplink_slave` holds the
     /// uplink, if there is one.
-    pub fn new(ports: &Ports, now_ms: u64) -> Uplink {
-        let configured = ports.modes.iter().position(|&m| m == PortMode::UplinkSlave);
-        Uplink { holder: configured.map(|i| (i + 1, now_ms)) }
+    pub const fn new(ports: &Ports, now_ms: u64) -> Uplink {
+        let mut i = 0;
+        while i < ports.modes.len() {
+            if matches!(ports.modes[i], PortMode::UplinkSlave) {
+                return Uplink { holder: Some((i + 1, now_ms)) };
+            }
+            i += 1;
+        }
+        Uplink::NONE
     }
+
+    /// No port holds the uplink.
+    const NONE: Uplink = Uplink { holder: None };
 
     /// A frame addressed to this coordinator came in on `port`, numbered
     /// from 1, at `now_ms`: whether to serve it there.
