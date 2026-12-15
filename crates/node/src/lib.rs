@@ -22,10 +22,12 @@
 //!   boards (§12.8), with the room unit's in [`room_unit::nvm`].
 //! - [`request`]: what a write request names, as every register bank
 //!   checks it.
+//! - [`led`]: the status LED's blink code, the same on every board.
 #![cfg_attr(not(test), no_std)]
 
 pub mod config;
 pub mod coordinator;
+pub mod led;
 pub mod poll;
 pub mod request;
 pub mod room_unit;

@@ -33,7 +33,7 @@
 //! | GP11 | PIO1 SM2, upstream TX          | DI (the second 4777) |
 //! | GP12 | PIO1 SM3, upstream RX          | RO          |
 //! | GP13 | upstream direction             | RSE         |
-//! | GP25 | LED                            | toggles on every good reply from the room unit |
+//! | GP25 | LED                            | status: one flash every 2 s when well, else blinks (`heatbus_node::led`) |
 
 #![no_std]
 #![no_main]
@@ -59,6 +59,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::config::{Config, House, ZONES, Zone};
 use heatbus_node::coordinator::{Changes, Coordinator};
+use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{Event, Request, RoomUnitPoller};
 use heatbus_protocol::rtu::MAX_ADU;
@@ -221,7 +222,8 @@ async fn main_task(spawner: Spawner) {
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
     })));
-    spawner.spawn(room_unit_port(Port::new(line, BAUD), led, nvm, stores, shared).expect("spawned once"));
+    spawner.spawn(room_unit_port(Port::new(line, BAUD), nvm, stores, shared).expect("spawned once"));
+    spawner.spawn(heatbus_rp::led::run(led).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line, BAUD), shared).expect("spawned once"));
 
     // Feed the watchdog only while the room-unit port's task is alive
@@ -297,7 +299,7 @@ fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) {
 
 /// Log a save's outcome.
 fn report(record: Record, result: Result<Saved, SaveError>) {
-    match result {
+    match &result {
         Ok(saved) => {
             let erased = if saved.erased { ", a sector erased first" } else { "" };
             info!("{} saved: record {=u32}, {=usize} bytes{=str}", record, saved.seq, saved.len, erased);
@@ -307,6 +309,7 @@ fn report(record: Record, result: Result<Saved, SaveError>) {
         }
         Err(e) => warn!("{} not saved: {}", record, e),
     }
+    heatbus_rp::led::set(Fault::Storage, result.is_err());
 }
 
 /// The low 32 bits of `t` in milliseconds, for timestamps in atomics: it
@@ -399,13 +402,7 @@ impl Shared {
 /// configuration on it, save the configuration between its transactions,
 /// and log what happens.
 #[embassy_executor::task]
-async fn room_unit_port(
-    mut port: Port,
-    mut led: Output<'static>,
-    mut nvm: Nvm,
-    mut stores: Stores,
-    shared: &'static SharedCell,
-) {
+async fn room_unit_port(mut port: Port, mut nvm: Nvm, mut stores: Stores, shared: &'static SharedCell) {
     let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
@@ -453,28 +450,18 @@ async fn room_unit_port(
             let poller = &mut s.ports[0];
             let event = poller.reply(Instant::now().as_millis(), outcome);
             poller.want_floor(Some(poller.condensation_floor(margin)));
-            log_transaction(poller, request, event, &mut led, &mut full_reads);
+            log_transaction(poller, request, event, &mut full_reads);
         });
     }
 }
 
 /// Log a transaction of the room-unit port, and what it changed.
-fn log_transaction(
-    poller: &RoomUnitPoller,
-    request: Request,
-    event: Option<Event>,
-    led: &mut Output<'_>,
-    full_reads: &mut FullReadLog,
-) {
+fn log_transaction(poller: &RoomUnitPoller, request: Request, event: Option<Event>, full_reads: &mut FullReadLog) {
+    heatbus_rp::led::set(Fault::Link, poller.mirror().is_none() || poller.is_stale());
+    heatbus_rp::led::set(Fault::Incompatible, poller.is_incompatible());
     match poller.last_problem() {
-        None if matches!(request, Request::Write(_)) => {
-            led.toggle();
-            info!("{}", Display2Format(&request));
-        }
-        None => {
-            led.toggle();
-            debug!("{=str} ok", request.name());
-        }
+        None if matches!(request, Request::Write(_)) => info!("{}", Display2Format(&request)),
+        None => debug!("{=str} ok", request.name()),
         Some(problem) => warn!("{=str}: {}", request.name(), problem),
     }
     match event {

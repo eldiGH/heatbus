@@ -45,7 +45,7 @@ crates/
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port,
                       its register bank as its parent sees it (selector, window, configuration) and its configuration;
-                      what each board stores
+                      what each board stores; the status LED's blink code
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
@@ -65,7 +65,7 @@ firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls one room unit, serves its parent, keeps its configuration)
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
-                      the NVM area of its flash, the reboot
+                      the NVM area of its flash, the reboot, the status LED
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)

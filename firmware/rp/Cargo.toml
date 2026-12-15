@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+heatbus-node.workspace = true
 heatbus-protocol.workspace = true
 heatbus-store.workspace = true
 cortex-m.workspace = true

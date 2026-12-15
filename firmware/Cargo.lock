@@ -866,6 +866,7 @@ dependencies = [
  "embassy-executor",
  "embassy-rp",
  "embassy-time",
+ "heatbus-node",
  "heatbus-protocol",
  "heatbus-store",
  "static_cell",

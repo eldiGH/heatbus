@@ -9,14 +9,14 @@
 //!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
 //!  │  TIMER     the hold's time left; rotate to change it, down to END and up
-//!  │            to ∞ where the policy allows; press, or 4 s → applied
+//!  │            to ∞ where the policy allows; press, or 3 s → applied
 //!  │            (never ∞ by the timeout where the default is a hold),
 //!  │            DISPLAY; untouched, nothing changes; its end button →
 //!  │            the hold ends, DISPLAY
 //!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
-//!  ├─ press, or 4 s → during a hold, the hold takes it and keeps its end;
+//!  ├─ press, or 3 s → during a hold, the hold takes it and keeps its end;
 //!  │          else the zone's default: kept for good where override_duration
 //!  │          is 0, else held that long → DISPLAY. The timeout applies
 //!  │          nothing where the candidate is the setpoint as it is
@@ -24,7 +24,7 @@
 //! DURATION  how long: a hold's length, or ∞ where the policy offers it;
 //!  │        starts at a running hold's time left, else at
 //!  │        override_duration, or 2 h where that is 0;
-//!  │        4 s → the length shown applies (never ∞ where the default is
+//!  │        3 s → the length shown applies (never ∞ where the default is
 //!  │        a hold: the default instead), DISPLAY
 //!  │ press
 //!  └─ held for the chosen length, or kept for good (∞) → DISPLAY
@@ -65,7 +65,7 @@
 //!   setpoint as from DISPLAY, and a tap wakes to the home page (owner,
 //!   2026-12-11, with the real ring: two detents of waking and showing
 //!   before the first change were one too many);
-//! - left alone for 4 s, a screen applies what it was turned to, as a press
+//! - left alone for 3 s, a screen applies what it was turned to, as a press
 //!   would (§9.5 dropped ADJUST's and TIMER's): someone who turns the ring
 //!   and walks away gets what they turned to. The first detent only shows
 //!   the setpoint, so a bump changes nothing; turning back, or a long
@@ -118,8 +118,8 @@ use super::RoomUnit;
 pub const DISPLAY_TIMEOUT_MS: u64 = 10_000;
 /// ADJUST, DURATION and TIMER end after this long without input, counted
 /// from the last detent or touch (owner, 2026-12-14: 8 s was too long, and
-/// 5 s still a tad).
-pub const EDIT_TIMEOUT_MS: u64 = 4_000;
+/// 5 s still a tad; 2026-12-15: 3 s rather than 4).
+pub const EDIT_TIMEOUT_MS: u64 = 3_000;
 /// How long a press lasts before it is an [`Input::LongPress`].
 pub const LONG_PRESS_MS: u64 = 2_000;
 /// One detent: 0.5 °C.

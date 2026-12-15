@@ -21,7 +21,7 @@
 //! | GP9  | UART1 RX  | RO          |
 //! | GP10 | direction | RSE (DE and /RE; high = transmit) |
 //! | GP15 | bench knob | a push button to GND: +0.5 °C per press |
-//! | GP25 | LED       | toggles on every reply |
+//! | GP25 | LED       | status: one flash every 2 s when well, else blinks (`heatbus_node::led`) |
 //!
 //! The bench knob stands in for the encoder until step 2: each press raises
 //! the setpoint by 0.5 °C, as a turn of the knob would, and wraps from
@@ -45,6 +45,7 @@ use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
+use heatbus_node::led::Fault;
 use heatbus_node::room_unit::{Condition, Config, Persistent, Readings, RoomUnit, nvm};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
@@ -157,7 +158,7 @@ async fn main_task(spawner: Spawner) {
         BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
     let mut port = Port::new(uart, rse, RX_GPIO, BAUD).await;
 
-    let mut led = Output::new(p.PIN_25, Level::Low);
+    spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("the LED task is spawned once"));
     spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
@@ -185,7 +186,6 @@ async fn main_task(spawner: Spawner) {
                     };
                     if let Some(len) = reply {
                         port.transmit(&out[..len]).await;
-                        led.toggle();
                         rx.clear();
                     }
                     after_reply(&mut unit).await;
@@ -216,7 +216,6 @@ async fn main_task(spawner: Spawner) {
                     let reply = rx.idle().and_then(|frame| handle(frame, &mut unit, &mut out));
                     if let Some(len) = reply {
                         port.transmit(&out[..len]).await;
-                        led.toggle();
                     }
                     rx.clear();
                     after_reply(&mut unit).await;
@@ -228,6 +227,7 @@ async fn main_task(spawner: Spawner) {
                     next_tick += TICK;
                     watchdog.feed(WATCHDOG);
                     unit.advance(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
+                    heatbus_rp::led::set(Fault::Link, unit.link_lost());
                     let temp_mcu =
                         adc.read(&mut temp_sensor).await.ok().and_then(|raw| die::temperature(&[raw])).map(|t| t.0);
                     unit.update_readings(Readings { temp_mcu, ..Readings::default() });
@@ -310,6 +310,7 @@ fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
         Err(e) => warn!("settings not saved: {}", e),
     }
     unit.set_condition(Condition::NvmFault, result.is_err());
+    heatbus_rp::led::set(Fault::Storage, result.is_err());
 }
 
 /// Act on what the last request asked for, now that its reply is out.

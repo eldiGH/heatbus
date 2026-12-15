@@ -596,6 +596,12 @@ impl RoomUnitPoller {
         self.stale_since_ms.is_some()
     }
 
+    /// Whether the device answers with a header this map cannot use
+    /// ([`Event::Incompatible`]), until a compatible one is seen again.
+    pub const fn is_incompatible(&self) -> bool {
+        !self.compatible
+    }
+
     /// What went wrong with the last request; `None` if its reply was good.
     pub const fn last_problem(&self) -> Option<Problem> {
         self.last_problem
