@@ -24,6 +24,8 @@
 //!   checks it.
 //! - [`errors`]: the error registers (§13.7), the same on every device.
 //! - [`led`]: the status LED's blink code, the same on every board.
+//! - [`uplink`]: which of a coordinator's ports answers its parent, and a
+//!   listening port promoting itself (§4.8).
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
 //!   and the parent's.
 #![cfg_attr(not(test), no_std)]
@@ -37,6 +39,7 @@ pub mod request;
 pub mod room_unit;
 pub mod stored;
 pub mod update;
+pub mod uplink;
 
 /// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
 /// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.

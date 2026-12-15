@@ -66,8 +66,8 @@ tools/
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          RP2350 room unit firmware
-  coordinator/        RP2350 coordinator firmware (so far: polls one room unit, serves its parent, keeps its configuration,
-                      passes its release on to its unit)
+  coordinator/        RP2350 coordinator firmware (so far: polls a room unit or a child coordinator as its port's mode says,
+                      serves its parent, keeps its configuration, passes its release on to its unit)
   partition-table.json  the A/B partitions both boards boot from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
                       the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM

@@ -55,7 +55,7 @@ use core::fmt;
 
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
-use heatbus_registers::enums::DeviceType;
+use heatbus_registers::enums::{DeviceType, PortMode};
 use heatbus_registers::room_unit as ru;
 
 use commands::{Command, Commands};
@@ -670,8 +670,8 @@ const fn problem(e: MasterError) -> Problem {
     }
 }
 
-/// What a coordinator's port polls (§4.2): a room unit, or a coordinator
-/// below it.
+/// What a coordinator's port polls (§4.2): a room unit, a coordinator below
+/// it, or nothing.
 #[expect(
     clippy::large_enum_variant,
     reason = "a coordinator's mirrors of its subtree are the point; without a heap, each port holds its own"
@@ -681,14 +681,40 @@ pub enum Port {
     RoomUnit(RoomUnitPoller),
     /// `uplink_master` mode.
     Coordinator(child::ChildPoller),
+    /// Nothing: `unconfigured`, `uplink_slave` or `actuator_out`.
+    Off,
 }
 
 impl Port {
+    /// What a port in `mode` polls, at `unit`, a device not seen yet.
+    pub const fn of(mode: PortMode, unit: u8) -> Port {
+        match mode {
+            PortMode::RoomUnit => Port::RoomUnit(RoomUnitPoller::new(unit)),
+            PortMode::UplinkMaster => Port::Coordinator(child::ChildPoller::new(unit)),
+            PortMode::Unconfigured | PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
+        }
+    }
+
+    /// Follow `mode`: a new poller where it polls another kind of device,
+    /// or none; the same where the kind is the same. Whether it changed.
+    pub const fn follow(&mut self, mode: PortMode, unit: u8) -> bool {
+        let same = matches!(
+            (&*self, mode),
+            (Port::RoomUnit(_), PortMode::RoomUnit)
+                | (Port::Coordinator(_), PortMode::UplinkMaster)
+                | (Port::Off, PortMode::Unconfigured | PortMode::UplinkSlave | PortMode::ActuatorOut)
+        );
+        if !same {
+            *self = Port::of(mode, unit);
+        }
+        !same
+    }
+
     /// The room unit's poller, if this port has one.
     pub const fn room_unit(&self) -> Option<&RoomUnitPoller> {
         match self {
             Port::RoomUnit(poller) => Some(poller),
-            Port::Coordinator(_) => None,
+            Port::Coordinator(_) | Port::Off => None,
         }
     }
 
@@ -696,7 +722,7 @@ impl Port {
     pub const fn room_unit_mut(&mut self) -> Option<&mut RoomUnitPoller> {
         match self {
             Port::RoomUnit(poller) => Some(poller),
-            Port::Coordinator(_) => None,
+            Port::Coordinator(_) | Port::Off => None,
         }
     }
 
@@ -705,6 +731,17 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.is_stale(),
             Port::Coordinator(poller) => poller.is_stale(),
+            Port::Off => false,
+        }
+    }
+
+    /// Whether the port polls a device that does not answer: never found,
+    /// stale, or removed, for as long as its polls fail.
+    pub const fn is_unreachable(&self) -> bool {
+        match self {
+            Port::RoomUnit(poller) => poller.link.is_unreachable(),
+            Port::Coordinator(poller) => poller.is_unreachable(),
+            Port::Off => false,
         }
     }
 
@@ -713,6 +750,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.is_incompatible(),
             Port::Coordinator(poller) => poller.is_incompatible(),
+            Port::Off => false,
         }
     }
 
@@ -721,6 +759,7 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.refresh(now_ms),
             Port::Coordinator(poller) => poller.refresh(now_ms),
+            Port::Off => {}
         }
     }
 }

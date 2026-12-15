@@ -120,6 +120,12 @@ impl Link {
         self.stale_since_ms.is_some()
     }
 
+    /// Whether the device does not answer: [`STALE_AFTER`] polls in a row
+    /// failed, whether it was ever seen or not, or it is stale.
+    pub(crate) const fn is_unreachable(&self) -> bool {
+        self.failed_in_row >= STALE_AFTER || self.stale_since_ms.is_some()
+    }
+
     /// What went wrong with the last request; `None` if its reply was good.
     pub(crate) const fn last_problem(&self) -> Option<Problem> {
         self.last_problem

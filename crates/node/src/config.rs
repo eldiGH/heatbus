@@ -1,8 +1,10 @@
 //! A coordinator's configuration, and the entries it is stored as (§12.8):
-//! for the house, how every unit's glass looks; for each zone, its setpoint
-//! policy (§9.3) and its condensation guard (§10.5). The platform keeps the
-//! house in one region and each zone in a region of its own, so a change to
-//! one zone rewrites only that zone's record.
+//! for the coordinator itself, what its ports do (§4.2); for the house, how
+//! every unit's glass looks; for each zone, its setpoint policy (§9.3) and
+//! its condensation guard (§10.5). The platform keeps the ports in the
+//! coordinator's own region, the house in one region and each zone in a
+//! region of its own, so a change to one zone rewrites only that zone's
+//! record.
 //!
 //! Each lists its settings in the order the coordinator's registers show
 //! them ([`House::SETTINGS`], [`Zone::SETTINGS`]; §5.7), which is also the
@@ -27,13 +29,14 @@
 
 use heatbus_control::setpoint::Policy;
 use heatbus_protocol::units::DeciCelsius;
+use heatbus_registers::enums::PortMode;
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
-use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, ROOM_UNIT, Set};
+use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, OWN, ROOM_UNIT, Set};
 
 /// How many zones a house can have, numbered from 0: the values of the
 /// coordinator's `zone` register (§5.7), each zone with an NVM region of
@@ -43,9 +46,16 @@ pub const ZONES: usize = match co::ZONE.range {
     _ => panic!("zones are numbered from 0"),
 };
 
-/// A coordinator's configuration: the house, and every zone it can hold.
+/// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
+/// path), each with its `port_N_mode`.
+pub const PORTS: usize = 15;
+
+/// A coordinator's configuration: its ports, the house, and every zone it
+/// can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
+    /// What its ports do.
+    pub ports: Ports,
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -55,7 +65,80 @@ pub struct Config {
 
 impl Config {
     /// Nothing set: every value at the firmware's default.
-    pub const DEFAULT: Config = Config { house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
+    pub const DEFAULT: Config = Config { ports: Ports::DEFAULT, house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
+}
+
+/// What a coordinator's ports do (§4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Ports {
+    /// Each port's mode, port 1 first.
+    pub modes: [PortMode; PORTS],
+    /// Which of [`Ports::SETTINGS`] were set. Only those are stored; the
+    /// others are `unconfigured`.
+    pub set: Set,
+}
+
+impl Ports {
+    /// Every port listening only (§4.8), nothing set.
+    pub const DEFAULT: Ports = Ports { modes: [PortMode::Unconfigured; PORTS], set: Set::NONE };
+
+    /// The coordinator's registers that show the ports' modes, port 1 first.
+    pub const SETTINGS: [&Reg; PORTS] = [
+        &co::PORT_1_MODE,
+        &co::PORT_2_MODE,
+        &co::PORT_3_MODE,
+        &co::PORT_4_MODE,
+        &co::PORT_5_MODE,
+        &co::PORT_6_MODE,
+        &co::PORT_7_MODE,
+        &co::PORT_8_MODE,
+        &co::PORT_9_MODE,
+        &co::PORT_10_MODE,
+        &co::PORT_11_MODE,
+        &co::PORT_12_MODE,
+        &co::PORT_13_MODE,
+        &co::PORT_14_MODE,
+        &co::PORT_15_MODE,
+    ];
+
+    /// The settings' words, as [`Ports::SETTINGS`] show them.
+    pub fn words(&self) -> [u16; PORTS] {
+        self.modes.map(PortMode::raw)
+    }
+
+    /// The ports of their modes' words, if each names a mode and at most
+    /// one is `uplink_slave` (§4.2: the network is a tree).
+    pub fn from_words(words: [u16; PORTS], set: Set) -> Option<Ports> {
+        let mut modes = [PortMode::Unconfigured; PORTS];
+        for (mode, word) in modes.iter_mut().zip(words) {
+            *mode = PortMode::from_raw(word)?;
+        }
+        (modes.iter().filter(|&&m| m == PortMode::UplinkSlave).count() <= 1).then_some(Ports { modes, set })
+    }
+
+    /// Port `port`'s mode, numbered from 1; `unconfigured` past the last.
+    pub fn mode(&self, port: usize) -> PortMode {
+        port.checked_sub(1).and_then(|i| self.modes.get(i)).copied().unwrap_or(PortMode::Unconfigured)
+    }
+}
+
+impl Settings for Ports {
+    fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
+        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.words(), self.set)
+    }
+
+    fn from_payload(payload: &[u8]) -> Ports {
+        let Some(entries) = read(payload).entries() else { return Ports::DEFAULT };
+        let mut words = Ports::DEFAULT.words();
+        let set = stored::registers(entries, OWN, &Ports::SETTINGS, &mut words);
+        // Two uplinks stored can only come from a fault: listen on every port.
+        Ports::from_words(words, set).unwrap_or(Ports::DEFAULT)
+    }
+
+    fn takes(tag: u16, value: &[u8]) -> bool {
+        stored::takes(OWN, &Ports::SETTINGS, tag, value)
+    }
 }
 
 /// What the house's units have in common.
@@ -261,6 +344,23 @@ mod tests {
             set: bits(&POLICY, &[&ru::OVERRIDE_PERMANENT]).with(MARGIN),
             ..Zone::DEFAULT
         }
+    }
+
+    #[test]
+    fn ports_are_stored_as_the_coordinators_registers_and_two_uplinks_are_refused() {
+        let mut words = Ports::DEFAULT.words();
+        words[0] = PortMode::RoomUnit.raw();
+        words[1] = PortMode::UplinkSlave.raw();
+        let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
+        let back = Ports::from_payload(&payload(|w| ports.encode(w)));
+        assert_eq!(back, ports);
+        assert_eq!(back.mode(1), PortMode::RoomUnit);
+        assert_eq!(back.mode(16), PortMode::Unconfigured, "past the last port");
+        assert!(Ports::takes(co::PORT_1_MODE.addr, &[0, 1]));
+        words[2] = PortMode::UplinkSlave.raw();
+        assert_eq!(Ports::from_words(words, Set::NONE), None, "a tree has one uplink");
+        words[2] = 9;
+        assert_eq!(Ports::from_words(words, Set::NONE), None, "no such mode");
     }
 
     #[test]

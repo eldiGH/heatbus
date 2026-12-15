@@ -10,14 +10,14 @@ The polling logic is `heatbus-node::poll`, the same code `heatbus-modbus-cli pol
 
 What the firmware does now:
 
-- polls one room unit at unit id 1, on PIO0, at 9600 8N1;
+- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until it is told: `modbus-cli -d /dev/ttyUSB0 write port_1_mode=room_unit` on the upstream port (port 2);
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
 - answers its parent on a second PIO UART (PIO1), where the parent reads the coordinator's registers, the room unit's through the window, and sets the configuration (see The slave side);
 - a watchdog, fed only while the port task runs.
 
-What it does not do yet: no control loop, no outputs, no uplink, no child coordinators.
+What it does not do yet: no control loop, no outputs, no network uplink, no writes passed down to a child coordinator.
 
 ## What you need
 
@@ -310,6 +310,8 @@ A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is er
 **The error registers** (§13.7, 0x0050–0x0053, as on a room unit): `read error_flags error_count last_error_code last_error_age`. On the bench (2026-12-15), from release 0.4: none at first; a frame with a bad CRC from the PC set `bus_errors`, `bus_frame`, count 1, cleared 60 s later; the room unit held halted by a GDB server (`probe-rs gdb`, then `gdb -batch -ex "target remote :1337"`) went stale and raised `port_link`, count 2, cleared once it ran again (resumed by writing `0xA05F0001` to DHCSR, `0xE000EDF0`, since killing the GDB server leaves the core halted).
 
 **As a child coordinator** (§4.5): `modbus-cli -d /dev/ttyUSB0 mirror` makes the PC this coordinator's parent, running the parent's poller (`heatbus_node::poll::child`): the inventory every second, and every 10 s the coordinator's own block and each device below it through the selector and window. On the bench (2026-12-15), release 0.4: the coordinator and the room unit at `[1]`, its age as the coordinator reported it, 26 polls in 25 s, none failed.
+
+**Port modes** (§4.2, §4.8; `port_count`, `port_1_mode`, `port_2_mode`): on the bench (2026-12-15), release 0.5 sent over the bus. With nothing stored both ports read `unconfigured`, the inventory was empty and no error was raised. `port_3_mode`, `port_2_mode = room_unit` and `port_1_mode = uplink_slave` were refused with 03. `port_1_mode = room_unit` listed the room unit within a second; `uplink_master` with the room unit on the line raised `port_incompatible` (0x0020) and emptied the inventory; each mode came back from a reboot, and `room_unit` again cleared the error.
 
 ## Firmware updates over the bus
 

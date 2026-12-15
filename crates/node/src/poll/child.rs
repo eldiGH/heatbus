@@ -485,6 +485,11 @@ impl ChildPoller {
         self.link.is_stale()
     }
 
+    /// Whether its polls keep failing ([`super::Port::is_unreachable`]).
+    pub(crate) const fn is_unreachable(&self) -> bool {
+        self.link.is_unreachable()
+    }
+
     /// Whether the device on the port is not a coordinator of this major.
     pub const fn is_incompatible(&self) -> bool {
         !self.compatible

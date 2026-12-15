@@ -81,6 +81,18 @@ values = [
 ]
 
 [[enum]]
+name = "PortMode"
+provisional = true
+doc = "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8)."
+values = [
+  { name = "unconfigured", value = 0, doc = "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
+  { name = "room_unit", value = 1, doc = "Master: poll a room unit." },
+  { name = "uplink_slave", value = 2, doc = "The parent coordinator is master here: answer only. At most one port." },
+  { name = "uplink_master", value = 3, doc = "Master: a child coordinator is below; mirror its subtree (§4.5)." },
+  { name = "actuator_out", value = 4, doc = "The port's pins drive actuators (small installations)." },
+]
+
+[[enum]]
 name = "Language"
 provisional = true
 doc = "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator."
@@ -795,6 +807,165 @@ bitfield = "HouseSet"
 since_minor = 1
 provisional = true
 doc = "Which of the house's settings (0x0040–0x0044) were set; the others are at the firmware's defaults (§12.8)."
+
+[[block.register]]
+addr = 0x0010
+name = "port_count"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03)."
+
+[[block.register]]
+addr = 0x0011
+name = "port_1_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0012
+name = "port_2_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0013
+name = "port_3_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 3 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0014
+name = "port_4_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 4 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0015
+name = "port_5_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 5 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0016
+name = "port_6_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 6 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0017
+name = "port_7_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 7 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0018
+name = "port_8_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 8 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0019
+name = "port_9_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 9 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001a
+name = "port_10_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 10 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001b
+name = "port_11_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 11 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001c
+name = "port_12_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 12 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001d
+name = "port_13_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001e
+name = "port_14_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x001f
+name = "port_15_mode"
+type = "u16"
+access = "rw"
+enum = "PortMode"
+since_minor = 1
+provisional = true
+doc = "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
 
 [[block.register]]
 addr = 0x0040

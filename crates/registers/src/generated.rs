@@ -268,6 +268,75 @@ pub mod enums {
         }
     }
 
+    /// What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum PortMode {
+        /// Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion).
+        Unconfigured = 0,
+        /// Master: poll a room unit.
+        RoomUnit = 1,
+        /// The parent coordinator is master here: answer only. At most one port.
+        UplinkSlave = 2,
+        /// Master: a child coordinator is below; mirror its subtree (§4.5).
+        UplinkMaster = 3,
+        /// The port's pins drive actuators (small installations).
+        ActuatorOut = 4,
+    }
+
+    impl PortMode {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "PortMode",
+            doc: "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "unconfigured", value: 0, doc: "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
+                crate::EnumValue { name: "room_unit", value: 1, doc: "Master: poll a room unit." },
+                crate::EnumValue { name: "uplink_slave", value: 2, doc: "The parent coordinator is master here: answer only. At most one port." },
+                crate::EnumValue { name: "uplink_master", value: 3, doc: "Master: a child coordinator is below; mirror its subtree (§4.5)." },
+                crate::EnumValue { name: "actuator_out", value: 4, doc: "The port's pins drive actuators (small installations)." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Unconfigured),
+                1 => Some(Self::RoomUnit),
+                2 => Some(Self::UplinkSlave),
+                3 => Some(Self::UplinkMaster),
+                4 => Some(Self::ActuatorOut),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Unconfigured => "unconfigured",
+                Self::RoomUnit => "room_unit",
+                Self::UplinkSlave => "uplink_slave",
+                Self::UplinkMaster => "uplink_master",
+                Self::ActuatorOut => "actuator_out",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for PortMode {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -2442,6 +2511,342 @@ pub mod coordinator {
         doc: "Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.",
     };
 
+    /// `0x0010` `port_count`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).
+    pub const PORT_COUNT: crate::Reg = crate::Reg {
+        name: "port_count",
+        addr: 0x0010,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).",
+    };
+
+    /// `0x0011` `port_1_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_1_MODE: crate::Reg = crate::Reg {
+        name: "port_1_mode",
+        addr: 0x0011,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0012` `port_2_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_2_MODE: crate::Reg = crate::Reg {
+        name: "port_2_mode",
+        addr: 0x0012,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0013` `port_3_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 3 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_3_MODE: crate::Reg = crate::Reg {
+        name: "port_3_mode",
+        addr: 0x0013,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 3 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0014` `port_4_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 4 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_4_MODE: crate::Reg = crate::Reg {
+        name: "port_4_mode",
+        addr: 0x0014,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 4 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0015` `port_5_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 5 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_5_MODE: crate::Reg = crate::Reg {
+        name: "port_5_mode",
+        addr: 0x0015,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 5 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0016` `port_6_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 6 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_6_MODE: crate::Reg = crate::Reg {
+        name: "port_6_mode",
+        addr: 0x0016,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 6 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0017` `port_7_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 7 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_7_MODE: crate::Reg = crate::Reg {
+        name: "port_7_mode",
+        addr: 0x0017,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 7 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0018` `port_8_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 8 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_8_MODE: crate::Reg = crate::Reg {
+        name: "port_8_mode",
+        addr: 0x0018,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 8 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x0019` `port_9_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 9 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_9_MODE: crate::Reg = crate::Reg {
+        name: "port_9_mode",
+        addr: 0x0019,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 9 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001a` `port_10_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 10 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_10_MODE: crate::Reg = crate::Reg {
+        name: "port_10_mode",
+        addr: 0x001a,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 10 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001b` `port_11_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 11 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_11_MODE: crate::Reg = crate::Reg {
+        name: "port_11_mode",
+        addr: 0x001b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 11 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001c` `port_12_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 12 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_12_MODE: crate::Reg = crate::Reg {
+        name: "port_12_mode",
+        addr: 0x001c,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 12 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001d` `port_13_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_13_MODE: crate::Reg = crate::Reg {
+        name: "port_13_mode",
+        addr: 0x001d,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001e` `port_14_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_14_MODE: crate::Reg = crate::Reg {
+        name: "port_14_mode",
+        addr: 0x001e,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
+    /// `0x001f` `port_15_mode`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+    pub const PORT_15_MODE: crate::Reg = crate::Reg {
+        name: "port_15_mode",
+        addr: 0x001f,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::PortMode::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
+    };
+
     /// `0x0040` `language`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
@@ -2995,6 +3400,22 @@ pub mod coordinator {
         FW_VERSION,
         UPTIME,
         CONFIG_VERSION,
+        PORT_COUNT,
+        PORT_1_MODE,
+        PORT_2_MODE,
+        PORT_3_MODE,
+        PORT_4_MODE,
+        PORT_5_MODE,
+        PORT_6_MODE,
+        PORT_7_MODE,
+        PORT_8_MODE,
+        PORT_9_MODE,
+        PORT_10_MODE,
+        PORT_11_MODE,
+        PORT_12_MODE,
+        PORT_13_MODE,
+        PORT_14_MODE,
+        PORT_15_MODE,
         LANGUAGE,
         CLOCK_SHOW,
         TIME_FORMAT,
