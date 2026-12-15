@@ -75,6 +75,18 @@ The upstream port, for the slave side, on the next three pins and a third 4777:
 
 Its bus: 4777 #3 **A** to the USB adapter's **A**, **B** to **B**, **GND** to **GND**. Unwired, the port only waits: RX has a pull-up, and nothing is heard.
 
+The RTC (§8.1, B6), a DS3231 module (the small Raspberry Pi kind: +, D, C, NC, −), on I2C0 at 100 kHz:
+
+| Pico #2 (physical pin) | Signal | DS3231 module |
+|---|---|---|
+| 3V3 OUT (36) | 3.3 V | + |
+| GP4 (6) | I2C0 SDA, 4.7 kΩ to 3V3 | D |
+| GP5 (7) | I2C0 SCL, 4.7 kΩ to 3V3 | C |
+| — | — | NC |
+| GND (38) | ground | − (the unlabelled fifth pin) |
+
+The Pi modules rely on the Pi's pull-ups, hence the two resistors. The coordinator works without the module: its clock then stays unset until the parent sets it, and is lost at a reboot.
+
 The bench knob: a push button from the room unit's GP15 (pin 20) to GND (pin 18). Each press raises the setpoint by 0.5 °C, as a turn of the knob would, and wraps from 30.0 °C back to 5.0 °C. Touching a jumper wire from GP15 to GND works too; the firmware debounces it.
 
 **Bias.** With the USB adapter gone, nothing may hold the idle bus at a defined level while neither side transmits. Unpowered, measure the resistance between A and B:
@@ -312,6 +324,17 @@ A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is er
 **As a child coordinator** (§4.5): `modbus-cli -d /dev/ttyUSB0 mirror` makes the PC this coordinator's parent, running the parent's poller (`heatbus_node::poll::child`): the inventory every second, and every 10 s the coordinator's own block and each device below it through the selector and window. On the bench (2026-12-15), release 0.4: the coordinator and the room unit at `[1]`, its age as the coordinator reported it, 26 polls in 25 s, none failed.
 
 **Port modes** (§4.2, §4.8; `port_count`, `port_1_mode`, `port_2_mode`): on the bench (2026-12-15), release 0.5 sent over the bus. With nothing stored both ports read `unconfigured`, the inventory was empty and no error was raised. `port_3_mode`, `port_2_mode = room_unit` and `port_1_mode = uplink_slave` were refused with 03. `port_1_mode = room_unit` listed the room unit within a second; `uplink_master` with the room unit on the line raised `port_incompatible` (0x0020) and emptied the inventory; each mode came back from a reboot, and `room_unit` again cleared the error.
+
+## The clock, 2026-12-15
+
+The coordinator reads its DS3231 at start and every 10 minutes, each read just as the chip's second ticks over, and logs it (`rtc: 2026-12-15 09:38:01 UTC, ahead of the count by … ms, die … quarter °C`; `rtc: no valid time` while its oscillator-stop flag is set). `utc_time` and `clock_status` show it to the parent. From the PC:
+
+```sh
+cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 clock --set   # set it to the PC's clock, then measure
+cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 clock         # how far it is from the PC's, at 5 ticks
+```
+
+On the bench (2026-12-15, release 0.6): the module answered with its oscillator-stop flag set (never set, or its cell flat when power went), so `clock_status` read `unset`. A plain `write utc_time=…` set it 345 ms behind the PC; `clock --set` to 0–1 ms (±12 ms a tick). The room unit's `local_time` followed, an hour ahead of UTC.
 
 ## Firmware updates over the bus
 

@@ -73,6 +73,11 @@ impl Master {
         self.unit
     }
 
+    /// How long one character takes on the line.
+    pub const fn char_time(&self) -> Duration {
+        self.char_time
+    }
+
     /// Send `request` and collect its reply. `Err` only for the port itself
     /// failing (an adapter unplugged); a missing or damaged reply is a
     /// [`Failure`].
@@ -283,6 +288,63 @@ pub fn inventory(master: &mut Master) -> Result<(u16, Vec<Entry>)> {
 /// once (`refresh_now`, §4.6).
 pub fn refresh(master: &mut Master, path: Path) -> Result<()> {
     write_words(master, co::REFRESH_NOW.addr, &path.to_words()).with_context(|| format!("refreshing {path}"))
+}
+
+/// Seconds from 1970-01-01 to 2000-01-01, UTC.
+const UNIX_2000_MS: i64 = 946_684_800_000;
+
+/// The PC's clock, UTC, in ms since 2000-01-01 00:00.
+pub fn pc_utc_ms() -> Result<i64> {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).context("the PC's clock")?;
+    Ok(i64::try_from(unix.as_millis())? - UNIX_2000_MS)
+}
+
+/// Set the clock of the coordinator at the port to the PC's (`utc_time`,
+/// §8.1): the request is sent so that its last byte arrives as the PC's
+/// next second begins, when the coordinator takes the time.
+pub fn set_clock(master: &mut Master) -> Result<()> {
+    // Address, function, start, count, byte count, 4 bytes, CRC.
+    let frame = master.char_time() * 13;
+    let now = pc_utc_ms()?;
+    let next_s = now / 1000 + 1;
+    let send_at = Duration::from_millis(u64::try_from(next_s * 1000 - now)?).saturating_sub(frame);
+    std::thread::sleep(send_at);
+    let [a, b, c, d] = u32::try_from(next_s)?.to_be_bytes();
+    let words = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
+    write_words(master, co::UTC_TIME.addr, &words).context("setting the clock")
+}
+
+/// How far the coordinator's clock at the port is ahead of the PC's, in
+/// ms, once for each of `ticks` of its seconds: `utc_time` read every few
+/// ms around each tick, which falls between the arrival of the last read
+/// that saw the old second and the first that saw the new one (±the
+/// interval between reads, about 12 ms at 9600 baud).
+pub fn clock_offset(master: &mut Master, ticks: usize) -> Result<Vec<i64>> {
+    // A read's request: address, function, start, count, CRC.
+    let request = i64::try_from((master.char_time() * 8).as_millis())?;
+    let read_utc = |master: &mut Master| -> Result<(i64, u32)> {
+        let sent = pc_utc_ms()?;
+        let words = read(master, co::UTC_TIME.addr, 2)?;
+        Ok((sent + request, u32::from(words[0]) << 16 | u32::from(words[1])))
+    };
+    let mut offsets = Vec::with_capacity(ticks);
+    let (mut before, mut seen) = read_utc(master)?;
+    ensure!(seen != heatbus_registers::na::U32, "the coordinator's clock is not set");
+    while offsets.len() < ticks {
+        let (at, now) = read_utc(master)?;
+        if now == seen.wrapping_add(1) {
+            let tick = i64::midpoint(before, at);
+            offsets.push(i64::from(now) * 1000 - tick);
+            // Sleep until just before the next tick, by the PC's clock.
+            let next = tick + 1000 - 150;
+            std::thread::sleep(Duration::from_millis(u64::try_from((next - pc_utc_ms()?).max(0))?));
+            (before, seen) = read_utc(master)?;
+            continue;
+        }
+        ensure!(now == seen, "utc_time jumped from {seen} to {now}");
+        (before, seen) = (at, now);
+    }
+    Ok(offsets)
 }
 
 /// A firmware image, as it is sent: a binary from the flash's start (as

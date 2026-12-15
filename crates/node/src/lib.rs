@@ -17,6 +17,8 @@
 //! - [`coordinator::Coordinator`]: the coordinator's register block as its
 //!   parent sees it (§4.4, §5.7): the header, the selector and the window
 //!   onto a device's mirror, and the configuration's registers.
+//! - [`clock`]: a coordinator's clock, from its DS3231 or from whoever set
+//!   it, and the local time its units show (§8.1).
 //! - [`config`]: the coordinator's configuration, for the house and each
 //!   zone, and [`stored`]: what the tags of a stored record mean on both
 //!   boards (§12.8), with the room unit's in [`room_unit::nvm`].
@@ -30,6 +32,7 @@
 //!   and the parent's.
 #![cfg_attr(not(test), no_std)]
 
+pub mod clock;
 pub mod config;
 pub mod coordinator;
 pub mod errors;

@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
-    ChildSession, Device, Image, Master, Session, Target, baseline, fw_version, hold, inventory, read, read_all,
-    refresh, update, wall, wanted, write,
+    ChildSession, Device, Image, Master, Session, Target, baseline, clock_offset, fw_version, hold, inventory, read,
+    read_all, refresh, set_clock, update, wall, wanted, write,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -76,6 +76,17 @@ enum Command {
         /// The image's `fw_version`, major.minor: 0.2.
         #[arg(long, value_name = "MAJOR.MINOR")]
         fw_version: String,
+    },
+    /// The clock of the coordinator at the port (§8.1): how far it is
+    /// ahead of the PC's, measured at its second ticks to about ±12 ms;
+    /// with `--set`, set to the PC's first.
+    Clock {
+        /// First set the coordinator's clock to the PC's, to the PC's second.
+        #[arg(long)]
+        set: bool,
+        /// How many of its second ticks to measure.
+        #[arg(long, default_value_t = 5)]
+        ticks: usize,
     },
     /// Mirror the coordinator at the port as its parent coordinator does
     /// (§4.5): its inventory every second, and every 10 s its own block and
@@ -190,6 +201,17 @@ fn main() -> Result<()> {
             })?;
             println!("{outcome}");
             anyhow::ensure!(matches!(outcome, Outcome::Confirmed | Outcome::Current), "the update did not take");
+        }
+        Command::Clock { set, ticks } => {
+            anyhow::ensure!(args.path.is_none(), "the clock is the coordinator's at the port");
+            if set {
+                set_clock(&mut master)?;
+                println!("set to the PC's clock");
+            }
+            let offsets = clock_offset(&mut master, ticks)?;
+            let mean = offsets.iter().sum::<i64>() / i64::try_from(offsets.len().max(1))?;
+            let spread = offsets.iter().max().zip(offsets.iter().min()).map_or(0, |(max, min)| max - min);
+            println!("ahead of the PC by {mean} ms (spread {spread} ms over {} ticks: {offsets:?})", offsets.len());
         }
         Command::Mirror { seconds, verbose } => {
             anyhow::ensure!(args.path.is_none(), "mirror mirrors the coordinator at the port, as its parent does");

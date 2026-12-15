@@ -81,6 +81,16 @@ values = [
 ]
 
 [[enum]]
+name = "ClockStatus"
+provisional = true
+doc = "How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint."
+values = [
+  { name = "unset", value = 0, doc = "No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot." },
+  { name = "rtc", value = 1, doc = "Kept by the RTC, set and running." },
+  { name = "memory", value = 2, doc = "Set since boot, but no RTC answers: kept only until the next reboot." },
+]
+
+[[enum]]
 name = "PortMode"
 provisional = true
 doc = "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8)."
@@ -966,6 +976,27 @@ enum = "PortMode"
 since_minor = 1
 provisional = true
 doc = "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`."
+
+[[block.register]]
+addr = 0x0020
+name = "utc_time"
+type = "u32"
+access = "rw"
+unit = "s"
+na = 0xFFFFFFFF
+since_minor = 1
+provisional = true
+doc = "The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware."
+
+[[block.register]]
+addr = 0x0022
+name = "clock_status"
+type = "u16"
+access = "r"
+enum = "ClockStatus"
+since_minor = 1
+provisional = true
+doc = "How the coordinator knows the time (§8.1: `rtc_valid`)."
 
 [[block.register]]
 addr = 0x0040

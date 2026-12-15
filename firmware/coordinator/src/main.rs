@@ -55,6 +55,7 @@
 
 mod port;
 mod rs485;
+mod rtc;
 mod upstream;
 
 use core::cell::RefCell;
@@ -65,13 +66,16 @@ use embassy_executor::Spawner;
 use embassy_futures::select::select;
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::{PIO0, PIO1};
+use embassy_rp::i2c::{self, I2c};
+use embassy_rp::peripherals::{I2C0, PIO0, PIO1};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
+use heatbus_control::time::{TimeZone, civil_from_days};
+use heatbus_node::clock::{RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Ports, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
@@ -116,6 +120,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
     PIO1_IRQ_0 => InterruptHandler<PIO1>;
+    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
 const BAUD: u32 = 9600;
@@ -156,6 +161,13 @@ static ROOM_UNIT_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/room-u
 mod room_unit_image {
     include!(concat!(env!("OUT_DIR"), "/room_unit_image.rs"));
 }
+
+/// The house's time zone, for the units' clocks (§8.1): CET with the EU's
+/// summer time, until the house's configuration has a time zone (a
+/// proposal).
+const TIME_ZONE: TimeZone = TimeZone::CET;
+/// After writing the RTC, read it back this soon.
+const READ_BACK: Duration = Duration::from_secs(2);
 
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
@@ -226,6 +238,9 @@ type SharedCell = Mutex<ThreadModeRawMutex, RefCell<Shared>>;
 
 static SHARED: StaticCell<SharedCell> = StaticCell::new();
 
+/// Wakes the RTC's task: the parent set the time, for the RTC to take.
+static RTC_WAKE: Signal<ThreadModeRawMutex, ()> = Signal::new();
+
 /// Wakes the room-unit port's task before its poller's next due time: the
 /// parent asked for a device's full block out of turn (`refresh_now`).
 static PORT_WAKE: Signal<ThreadModeRawMutex, ()> = Signal::new();
@@ -275,6 +290,9 @@ async fn main_task(spawner: Spawner) {
     let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
     let up_line = Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, BAUD);
     let led = Output::new(p.PIN_25, Level::Low);
+    let mut i2c_config = i2c::Config::default();
+    i2c_config.frequency = 100_000;
+    let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
 
     let mut nvm = Nvm::new(p.FLASH);
     let (stores, config) = load(&mut nvm);
@@ -304,6 +322,7 @@ async fn main_task(spawner: Spawner) {
     spawner.spawn(master_port(Port::new(line, BAUD), shared).expect("spawned once"));
     spawner.spawn(heatbus_rp::led::run(led).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line, BAUD), shared).expect("spawned once"));
+    spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
 
     // Feed the watchdog only while the master port's task is alive
     // (§12.4: only when every task has reported alive; the upstream task
@@ -466,6 +485,9 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     }
                 }
                 s.configured(now);
+                if s.coordinator.clock().rtc_write(now.as_millis()).is_some() {
+                    RTC_WAKE.signal(());
+                }
                 for i in s.coordinator.take_refresh() {
                     if let Some(poller) = s.ports.get_mut(i) {
                         poller.refresh(now.as_millis());
@@ -621,13 +643,7 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
             select(Timer::at(at), PORT_WAKE.wait()).await;
             continue;
         }
-        let Some((asked, n)) = shared.lock(|s| match &mut s.borrow_mut().ports[0] {
-            poll::Port::RoomUnit(unit) => unit.request(now.as_millis(), &mut req).map(|(r, n)| (Asked::Unit(r), n)),
-            poll::Port::Coordinator(child) => {
-                child.request(now.as_millis(), &mut req).map(|(r, n)| (Asked::Child(r), n))
-            }
-            poll::Port::Off => None,
-        }) else {
+        let Some((asked, n)) = shared.lock(|s| ask(&mut s.borrow_mut(), now.as_millis(), &mut req)) else {
             continue;
         };
         let outcome = port.transact(&req[..n]).await;
@@ -650,6 +666,21 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                 _ => {}
             }
         });
+    }
+}
+
+/// The master port's poller's next request at `now_ms`, in `req`; the
+/// room unit's after the coordinator's wall clock was passed to it.
+fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, usize)> {
+    match s {
+        Shared { ports: [poll::Port::RoomUnit(unit)], coordinator, .. } => {
+            unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &TIME_ZONE));
+            unit.request(now_ms, req).map(|(r, n)| (Asked::Unit(r), n))
+        }
+        Shared { ports: [poll::Port::Coordinator(child)], .. } => {
+            child.request(now_ms, req).map(|(r, n)| (Asked::Child(r), n))
+        }
+        Shared { ports: [poll::Port::Off], .. } => None,
     }
 }
 
@@ -731,4 +762,67 @@ fn log_child(child: &child::ChildPoller, request: child::Request, event: Option<
         Some(e) => info!("{}", e),
         None => {}
     }
+}
+
+/// The RTC: read it at start and every [`RESYNC_MS`], each read at its
+/// second's tick, and write it when the parent set the time (§8.1).
+#[embassy_executor::task]
+async fn rtc_task(mut bus: rtc::Bus, shared: &'static SharedCell) {
+    let mut next_read = Instant::now();
+    loop {
+        if Instant::now() >= next_read {
+            let (at, read) = rtc::read_at_tick(&mut bus).await;
+            let synced =
+                shared.lock(|s| s.borrow_mut().coordinator.clock_mut().rtc_read(at.as_millis(), read.as_ref()));
+            match (synced, read) {
+                (Synced::Valid(ahead), Some(r)) => {
+                    let utc = shared.lock(|s| s.borrow().coordinator.clock().utc_time(at.as_millis()));
+                    let (y, mo, d, h, mi, sec) = civil(utc);
+                    info!(
+                        "rtc: {=i32}-{=u32:02}-{=u32:02} {=u32:02}:{=u32:02}:{=u32:02} UTC, ahead of the count by {} ms, \
+                         die {=i16} quarter °C",
+                        y,
+                        mo,
+                        d,
+                        h,
+                        mi,
+                        sec,
+                        ahead,
+                        r.quarter_celsius()
+                    );
+                }
+                (Synced::Lost, _) => warn!("rtc: no valid time (its oscillator stopped, or it was never set)"),
+                _ => warn!("rtc: no answer"),
+            }
+            next_read = at + Duration::from_millis(RESYNC_MS);
+        }
+        let write = shared.lock(|s| s.borrow().coordinator.clock().rtc_write(Instant::now().as_millis()));
+        if let Some((time, at_ms)) = write {
+            Timer::at(Instant::from_millis(at_ms)).await;
+            // The parent may have set the time again meanwhile.
+            let still = shared.lock(|s| s.borrow().coordinator.clock().rtc_write(at_ms.saturating_sub(1)));
+            if still.map(|(t, _)| t) != Some(time) {
+                continue;
+            }
+            let ok = rtc::write(&mut bus, time).await;
+            shared.lock(|s| s.borrow_mut().coordinator.clock_mut().rtc_written(ok));
+            if ok {
+                info!("rtc: set");
+            } else {
+                warn!("rtc: not set: no answer");
+            }
+            next_read = Instant::now() + READ_BACK;
+            continue;
+        }
+        select(Timer::at(next_read), RTC_WAKE.wait()).await;
+    }
+}
+
+/// `utc`, seconds since 2000-01-01 00:00, as a date and a time, for the log.
+fn civil(utc: u32) -> (i32, u32, u32, u32, u32, u32) {
+    const DAYS_2000: i32 = 10_957;
+    let days = i32::try_from(utc / 86_400).unwrap_or(i32::MAX - DAYS_2000) + DAYS_2000;
+    let (y, mo, d) = civil_from_days(days);
+    let of_day = utc % 86_400;
+    (y, mo, d, of_day / 3600, of_day / 60 % 60, of_day % 60)
 }

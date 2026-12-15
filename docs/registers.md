@@ -116,6 +116,8 @@ Base `0x0000`, 2048 registers.
 | `0x001d` | `port_13_mode` | u16 | R/W |  |  |  |  | What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`. Enum [`PortMode`](#portmode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x001e` | `port_14_mode` | u16 | R/W |  |  |  |  | What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`. Enum [`PortMode`](#portmode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x001f` | `port_15_mode` | u16 | R/W |  |  |  |  | What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`. Enum [`PortMode`](#portmode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0020–0x0021` | `utc_time` | u32 | R/W | s |  |  |  | The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware. Not available: `0xFFFFFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0022` | `clock_status` | u16 | R |  |  |  |  | How the coordinator knows the time (§8.1: `rtc_valid`). Enum [`ClockStatus`](#clockstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0040` | `language` | u16 | R/W |  |  |  |  | The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`Language`](#language). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0041` | `clock_show` | u16 | R/W |  |  |  |  | The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`ClockShow`](#clockshow). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0042` | `time_format` | u16 | R/W |  |  |  |  | The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Enum [`TimeFormat`](#timeformat). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -219,6 +221,16 @@ Values of `last_error_code` (§5.6 0x0052).
 | 4 | `bus_frame` | A malformed frame arrived (bad CRC, overflow). |
 | 5 | `port_link` | A coordinator: a port's device stopped answering (stale, §4.6). |
 | 6 | `port_incompatible` | A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not a room unit. |
+
+### `ClockStatus` *(provisional)*
+
+How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `unset` | No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot. |
+| 1 | `rtc` | Kept by the RTC, set and running. |
+| 2 | `memory` | Set since boot, but no RTC answers: kept only until the next reboot. |
 
 ### `PortMode` *(provisional)*
 
@@ -435,6 +447,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.port_13_mode` (`0x001d`): What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
 - `coordinator.port_14_mode` (`0x001e`): What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
 - `coordinator.port_15_mode` (`0x001f`): What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
+- `coordinator.utc_time` (`0x0020`): The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware.
+- `coordinator.clock_status` (`0x0022`): How the coordinator knows the time (§8.1: `rtc_valid`).
 - `coordinator.language` (`0x0040`): The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.clock_show` (`0x0041`): The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.time_format` (`0x0042`): The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
@@ -467,6 +481,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `update.update_version` (`0x0f08`): The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again.
 - `update.update_control` (`0x0f19`): Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it.
 - `update.update_offset` (`0x0f20`): A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`.
+- enum `ClockStatus`: How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.
 - enum `PortMode`: What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).

@@ -63,6 +63,7 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
+use crate::clock::Clock;
 use crate::config::{Config, House, Ports, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::poll::child::{ChildPoller, Device};
@@ -88,6 +89,7 @@ pub struct Board {
 pub struct Coordinator {
     board: &'static Board,
     uptime_s: u32,
+    clock: Clock,
     selector: Path,
     command: Option<Command>,
     config: Config,
@@ -194,6 +196,7 @@ impl Coordinator {
         Coordinator {
             board,
             uptime_s: 0,
+            clock: Clock::NEW,
             selector: Path::HERE,
             command: None,
             config,
@@ -205,6 +208,16 @@ impl Coordinator {
             refresh: 0,
             errors: Errors::NONE,
         }
+    }
+
+    /// The coordinator's clock (§8.1).
+    pub const fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// [`Self::clock`], for the platform to keep from its RTC.
+    pub const fn clock_mut(&mut self) -> &mut Clock {
+        &mut self.clock
     }
 
     /// The configuration in effect.
@@ -421,6 +434,7 @@ impl Bank<'_> {
             return Ok(zone.words()[i]);
         }
         let [uptime_hi, uptime_lo] = split(c.uptime_s);
+        let [utc_hi, utc_lo] = split(c.clock.utc_time(self.now_ms));
         let [selector_hi, selector_lo] = c.selector.to_words();
         let selected = self.selected();
         Ok(match addr {
@@ -430,6 +444,9 @@ impl Bank<'_> {
             a if a == co::PORT_COUNT.addr => u16::try_from(c.board.ports.len()).unwrap_or(u16::MAX),
             a if a == co::UPTIME.addr => uptime_hi,
             a if a == co::UPTIME.addr + 1 => uptime_lo,
+            a if a == co::UTC_TIME.addr => utc_hi,
+            a if a == co::UTC_TIME.addr + 1 => utc_lo,
+            a if a == co::CLOCK_STATUS.addr => c.clock.status().raw(),
             a if a == co::CONFIG_VERSION.addr => c.config_version,
             a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
             a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
@@ -499,7 +516,7 @@ impl RegisterBank for Bank<'_> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         let c = &*self.coordinator;
-        let (mut selector, mut command, mut refresh) = (None, None, 0);
+        let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
         let mut house = (c.config.house.words(), c.config.house.set);
         let mut ports = (c.config.ports.words(), c.config.ports.set);
         let mut k = c.zone;
@@ -549,6 +566,9 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::CMD.addr => {
                     command = Some(request::command(request::low(bits), self.coordinator.board.commands)?);
                 }
+                a if a == co::UTC_TIME.addr => {
+                    utc = Some(bits).filter(|&b| b != na::U32).ok_or(Exception::IllegalDataValue).map(Some)?;
+                }
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -576,6 +596,9 @@ impl RegisterBank for Bank<'_> {
         c.zone = k;
         c.selector = selector.unwrap_or(c.selector);
         c.command = command.or(c.command);
+        if let Some(utc) = utc {
+            c.clock.set(self.now_ms, utc);
+        }
         c.refresh |= refresh;
         Ok(())
     }
@@ -890,6 +913,19 @@ mod tests {
         let changes = c.take_changes();
         assert!(changes.ports() && !changes.house());
         assert_eq!(c.config().ports.set, Set::NONE.with(0).with(2).with(3), "set, even to the default");
+    }
+
+    #[test]
+    fn the_parent_sets_the_clock_through_utc_time() {
+        use heatbus_registers::enums::ClockStatus;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 10_000);
+        assert_eq!(read(&mut bank, co::UTC_TIME.addr, 3).unwrap(), [0xFFFF, 0xFFFF, ClockStatus::Unset.raw()]);
+        assert_eq!(exception(write(&mut bank, co::UTC_TIME.addr, &[0xFFFF, 0xFFFF])), Exception::IllegalDataValue);
+        write(&mut bank, co::UTC_TIME.addr, &[0x3000, 0x0000]).unwrap();
+        let mut bank = c.bank(&[], 12_500);
+        assert_eq!(read(&mut bank, co::UTC_TIME.addr, 3).unwrap(), [0x3000, 0x0002, ClockStatus::Memory.raw()]);
+        assert!(c.clock().rtc_write(12_500).is_some(), "the RTC follows, once one answers");
     }
 
     #[test]

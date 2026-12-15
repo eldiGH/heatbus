@@ -268,6 +268,65 @@ pub mod enums {
         }
     }
 
+    /// How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ClockStatus {
+        /// No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot.
+        Unset = 0,
+        /// Kept by the RTC, set and running.
+        Rtc = 1,
+        /// Set since boot, but no RTC answers: kept only until the next reboot.
+        Memory = 2,
+    }
+
+    impl ClockStatus {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ClockStatus",
+            doc: "How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "unset", value: 0, doc: "No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot." },
+                crate::EnumValue { name: "rtc", value: 1, doc: "Kept by the RTC, set and running." },
+                crate::EnumValue { name: "memory", value: 2, doc: "Set since boot, but no RTC answers: kept only until the next reboot." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Unset),
+                1 => Some(Self::Rtc),
+                2 => Some(Self::Memory),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Unset => "unset",
+                Self::Rtc => "rtc",
+                Self::Memory => "memory",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ClockStatus {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -2847,6 +2906,48 @@ pub mod coordinator {
         doc: "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
+    /// `0x0020` `utc_time`: u32, R/W, s, since protocol 1.1, provisional.
+    ///
+    /// The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware.
+    pub const UTC_TIME: crate::Reg = crate::Reg {
+        name: "utc_time",
+        addr: 0x0020,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff_ffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware.",
+    };
+
+    /// `0x0022` `clock_status`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How the coordinator knows the time (§8.1: `rtc_valid`).
+    pub const CLOCK_STATUS: crate::Reg = crate::Reg {
+        name: "clock_status",
+        addr: 0x0022,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::ClockStatus::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How the coordinator knows the time (§8.1: `rtc_valid`).",
+    };
+
     /// `0x0040` `language`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
@@ -3416,6 +3517,8 @@ pub mod coordinator {
         PORT_13_MODE,
         PORT_14_MODE,
         PORT_15_MODE,
+        UTC_TIME,
+        CLOCK_STATUS,
         LANGUAGE,
         CLOCK_SHOW,
         TIME_FORMAT,
