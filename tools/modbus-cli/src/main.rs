@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Image, Master, Session, Target, baseline, clock_offset, fw_version, hold, inventory, read,
-    read_all, refresh, set_clock, update, wall, wanted, write,
+    read_all, refresh, set_clock, update, wall, wanted, write, zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -16,7 +16,7 @@ use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
 use heatbus_node::update::sender::{Outcome, Step};
 use heatbus_protocol::path::Path;
-use heatbus_registers::bits::inventory_status;
+use heatbus_registers::bits::{inventory_status, zone_flags};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, coordinator as co, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -61,6 +61,10 @@ enum Command {
     /// List the devices the coordinator at the port holds (§4.6): path,
     /// whether stale, and seconds since each last answered.
     Inventory,
+    /// Show the zones the coordinator at the port regulates (§10.3, §10.4):
+    /// open or closed, the target, the temperature, the duty and any
+    /// failsafe level.
+    Zones,
     /// Ask the coordinator at the port to read the device at PATH in full
     /// at once (`refresh_now`, §4.6), as 1 or 3,1.
     Refresh { target: Path },
@@ -178,6 +182,10 @@ fn main() -> Result<()> {
                 let age = e.age_s.map_or_else(|| "n/a".to_owned(), |s| format!("{s} s"));
                 println!("{:<12} {:<6} {age}", e.path.to_string(), stale);
             }
+        }
+        Command::Zones => {
+            anyhow::ensure!(args.path.is_none(), "the zone state is the coordinator's at the port");
+            print_zones(&mut master)?;
         }
         Command::Refresh { target } => {
             anyhow::ensure!(args.path.is_none(), "refresh asks the coordinator at the port");
@@ -417,4 +425,26 @@ fn describe_event(event: Event) -> String {
 
 fn stamp(ms: u64) -> String {
     format!("{:>5}.{:03}", ms / 1000, ms % 1000)
+}
+
+/// Print the zones the coordinator at the port regulates.
+fn print_zones(master: &mut Master) -> Result<()> {
+    let (version, zones) = zones(master)?;
+    println!("zone_state_version {version}, {} zones regulated", zones.len());
+    for (k, z) in zones {
+        let names = [
+            (zone_flags::HOLDING, "holding"),
+            (zone_flags::LOST, "lost"),
+            (zone_flags::CONDENSATION, "condensation"),
+            (zone_flags::BOOT, "boot"),
+        ];
+        let open = if z.flags & zone_flags::OPEN != 0 { "open" } else { "closed" };
+        let flags: Vec<_> =
+            core::iter::once(open).chain(names.iter().filter(|(b, _)| z.flags & b != 0).map(|(_, n)| *n)).collect();
+        let flags = flags.join(" ");
+        let target = z.target.map_or_else(|| "n/a".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 10.0));
+        let temp = z.temperature.map_or_else(|| "n/a".to_owned(), |t| format!("{:.2} °C", f32::from(t) / 100.0));
+        println!("zone {k:<3} {flags:<24} target {target:<9} room {temp:<9} duty {} %", z.duty_pct);
+    }
+    Ok(())
 }

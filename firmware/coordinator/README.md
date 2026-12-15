@@ -338,6 +338,10 @@ On the bench (2026-12-15, release 0.6): the module answered with its oscillator-
 
 **The register review** (2026-12-15, release 0.7): `uplink_port` read 2, `house_set` and `zone_set` at their new places (0x004F, 0x011E), the hot block at 0x0070–0x0074 matched the registers it copies, and with `selector` = 1 and `window_base` = 0x0070 the window showed the room unit's hot block, one register past its block answering 0A. `mirror` reads the hot block every second.
 
+## Regulation, 2026-12-15
+
+The coordinator regulates the zone of its port-1 room unit (`heatbus_node::regulate`) and logs the zone's state when it changes; there are no actuators yet. `modbus-cli zones` reads the zone state. Release 0.8: the bench room unit has no sensors, so its temperature reads n/a and zone 0 runs failsafe level 2, `open lost`, duty 30 %: open the first 9 minutes of every 30 from boot (zone 0's phase is 0). With a sensor, `closed` or `open`, the target and the room's temperature, and `holding` 5 minutes after the unit goes silent.
+
 ## Firmware updates over the bus
 
 Both boards take a new image over Modbus while they keep working, through the RP2350's boot ROM (§12.7, `heatbus_node::update`, `heatbus_rp::update`). The board must have been booted from the partition table in [`../partition-table.json`](../partition-table.json): partitions A and B of 1788 KiB each, the NVM area outside them. A board flashed with `cargo run` (the image at the flash's start, over the table) runs as before but takes no image: `update_capacity` reads 0.

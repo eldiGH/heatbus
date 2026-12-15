@@ -158,7 +158,7 @@ Base `0x0000`, 2048 registers.
 |---|---|---|
 | `0x0000–0x00ff` | `identity` | Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Reserved for what is to come: 0x0031–0x003F each port's zone (`port_N_zone`, stored in the coordinator's own region); 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s); 0x00C0–0x00CF one actuator channel's settings, chosen by `channel` at 0x00C0 as `zone` chooses a zone's (its zone, NC or NO, its loop's length; `channel_set` at 0x00CF). |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5). |
-| `0x0400–0x04ff` | `zone_state` | Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise. |
+| `0x0400–0x04ff` | `zone_state` | Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror. |
 | `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). |
 | `0x0600–0x067c` | `window` | Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
@@ -402,6 +402,19 @@ One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third registe
 | 0 | `0x0001` | `stale` | Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6). |
 | 1 | `0x0002` | `coordinator` | A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer. |
 
+### `ZoneFlags` *(provisional)*
+
+One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `regulated` | The zone has a room unit, and the coordinator regulates it. |
+| 1 | `0x0002` | `open` | Its loop is to be open (§6.2 maps this to a coil per actuator type). |
+| 2 | `0x0004` | `holding` | Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one. |
+| 3 | `0x0008` | `lost` | Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty. |
+| 4 | `0x0010` | `condensation` | The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5). |
+| 5 | `0x0020` | `boot` | Failsafe level 5 (§10.4): open until the first poll cycle completes. |
+
 ### `HouseSet`
 
 Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults.
@@ -506,3 +519,4 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `DateFormat`: How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
 - bitfield `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
+- bitfield `ZoneFlags`: One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.

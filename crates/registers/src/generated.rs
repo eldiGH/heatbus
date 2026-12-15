@@ -1082,6 +1082,37 @@ pub mod bits {
         };
     }
 
+    /// `ZoneFlags`: One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.
+    pub mod zone_flags {
+        /// The zone has a room unit, and the coordinator regulates it.
+        pub const REGULATED: u16 = 0x0001; // bit 0
+        /// Its loop is to be open (§6.2 maps this to a coil per actuator type).
+        pub const OPEN: u16 = 0x0002; // bit 1
+        /// Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one.
+        pub const HOLDING: u16 = 0x0004; // bit 2
+        /// Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty.
+        pub const LOST: u16 = 0x0008; // bit 3
+        /// The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5).
+        pub const CONDENSATION: u16 = 0x0010; // bit 4
+        /// Failsafe level 5 (§10.4): open until the first poll cycle completes.
+        pub const BOOT: u16 = 0x0020; // bit 5
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "ZoneFlags",
+            doc: "One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.",
+            provisional: true,
+            bits: &[
+                crate::Bit { name: "regulated", bit: 0, doc: "The zone has a room unit, and the coordinator regulates it." },
+                crate::Bit { name: "open", bit: 1, doc: "Its loop is to be open (§6.2 maps this to a coil per actuator type)." },
+                crate::Bit { name: "holding", bit: 2, doc: "Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one." },
+                crate::Bit { name: "lost", bit: 3, doc: "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
+                crate::Bit { name: "condensation", bit: 4, doc: "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
+                crate::Bit { name: "boot", bit: 5, doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
+            ],
+        };
+    }
+
     /// `HouseSet`: Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults.
     pub mod house_set {
         /// `language`.
@@ -3748,12 +3779,12 @@ pub mod coordinator {
         doc: "Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a proposal: one page, selected by `zone`, rather than a block per zone). TODO: the zone's weekly grid (§8.2), mode, `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
-    /// `0x0400–0x04ff`: Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.
+    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.
     pub const RANGE_ZONE_STATE: crate::RangeDef = crate::RangeDef {
         name: "zone_state",
         first: 0x0400,
         last: 0x04ff,
-        doc: "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise.",
+        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.",
     };
 
     /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).

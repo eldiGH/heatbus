@@ -64,10 +64,11 @@ use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::clock::Clock;
-use crate::config::{Config, House, Ports, ZONES, Zone};
+use crate::config::{Config, House, Ports, ZONES, Zone, port_zone};
 use crate::errors::{Condition, Errors};
 use crate::poll::child::{ChildPoller, Device};
 use crate::poll::{Port, RoomUnitPoller};
+use crate::regulate::{Reading, Regulator};
 use crate::request;
 use crate::stored::Set;
 use crate::uplink::Uplink;
@@ -105,9 +106,8 @@ pub struct Coordinator {
     window_base: u16,
     /// Which port answers the parent.
     uplink: Uplink,
-    /// Moves when any zone's state changes; the zone state is not laid out
-    /// yet.
-    zone_state_version: u16,
+    /// Its zones' regulation, and their state.
+    regulator: Regulator,
     command: Option<Command>,
     config: Config,
     config_version: u16,
@@ -217,7 +217,7 @@ impl Coordinator {
             selector: Path::HERE,
             window_base: 0,
             uplink: Uplink::new(&config.ports, 0),
-            zone_state_version: 0,
+            regulator: Regulator::new(),
             command: None,
             config,
             config_version: 0,
@@ -235,6 +235,11 @@ impl Coordinator {
     /// [`Uplink::heard`]).
     pub fn heard(&mut self, port: usize, now_ms: u64) -> bool {
         self.uplink.heard(&self.config.ports, port, now_ms)
+    }
+
+    /// Its zones' regulation (§10.3).
+    pub const fn regulator(&self) -> &Regulator {
+        &self.regulator
     }
 
     /// The coordinator's clock (§8.1).
@@ -258,11 +263,22 @@ impl Coordinator {
         core::mem::replace(&mut self.changes, Changes::NONE)
     }
 
-    /// Once a second, with the seconds since boot and the ports' pollers
-    /// (port `p` at index `p − 1`), whose devices' state the error
-    /// registers show.
-    pub fn advance(&mut self, uptime_s: u32, ports: &[Port]) {
+    /// Once a second, at `now_ms` since boot, with the ports' pollers
+    /// (port `p` at index `p − 1`): the error registers show their devices'
+    /// state, and the zones are regulated on their room units' readings
+    /// ([`crate::regulate`]).
+    pub fn advance(&mut self, now_ms: u64, ports: &[Port]) {
+        let uptime_s = u32::try_from(now_ms / 1_000).unwrap_or(u32::MAX);
         self.uptime_s = uptime_s;
+        let mut readings = [None; ZONES];
+        for (i, port) in ports.iter().enumerate() {
+            let (Some(unit), Some(reading)) = (port.room_unit(), readings.get_mut(port_zone(i + 1))) else { continue };
+            *reading = Some(Reading::of(unit, now_ms));
+        }
+        // A port's first cycle is done once its device was read in full or
+        // found unreachable; a port with no room unit has none to wait for.
+        let cycle_done = ports.iter().all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable()));
+        self.regulator.step(uptime_s, cycle_done, &readings);
         self.errors.advance(uptime_s);
         self.errors.set(Condition::PortLink, ports.iter().any(Port::is_unreachable));
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
@@ -447,6 +463,9 @@ impl Bank<'_> {
         if addr >= ENTRIES && co::RANGE_INVENTORY.contains(addr) {
             return Ok(self.entry_word(addr - ENTRIES));
         }
+        if co::RANGE_ZONE_STATE.contains(addr) {
+            return Ok(self.coordinator.regulator.word(addr));
+        }
         if !co::BLOCK.contains(addr) {
             return Err(Exception::IllegalDataAddress);
         }
@@ -482,7 +501,6 @@ impl Bank<'_> {
             a if a == co::UPLINK_PORT.addr => {
                 c.uplink.holder(self.now_ms).map_or(0, |p| u16::try_from(p).unwrap_or(u16::MAX))
             }
-            a if a == co::ZONE_STATE_VERSION.addr => c.zone_state_version,
             a if a == co::WINDOW_BASE.addr => c.window_base,
             a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
             a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
@@ -648,6 +666,7 @@ mod tests {
     use super::*;
     use crate::poll::child::ChildPoller;
     use crate::poll::tests::{Bench, bench};
+    use crate::regulate;
     use crate::room_unit::RoomUnit;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
@@ -733,7 +752,7 @@ mod tests {
     #[test]
     fn the_header_identifies_a_coordinator() {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
-        c.advance(70_000, &[]);
+        c.advance(70_000_000, &[]);
         let mut bank = c.bank(&[], 0);
         assert_eq!(
             read(&mut bank, 0, 5).unwrap(),
@@ -741,9 +760,32 @@ mod tests {
             "70,000 s: 1 · 65,536 + 4,464"
         );
         assert_eq!(read(&mut bank, co::CMD.addr, 1).unwrap(), [0], "write-only reads 0");
+        let schedule = co::ZONE_SET.addr + 2;
+        assert_eq!(read(&mut bank, schedule, 125).unwrap(), [0; 125], "a range not itemised yet");
         let zone_state = co::RANGE_ZONE_STATE.first;
-        assert_eq!(read(&mut bank, zone_state, 125).unwrap(), [0; 125], "a range not itemised yet");
+        assert_eq!(read(&mut bank, zone_state, 125).unwrap(), [0; 125], "no zone regulated");
         assert_eq!(exception(read(&mut bank, co::LEN - 1, 2)), Exception::IllegalDataAddress, "past the block");
+    }
+
+    #[test]
+    fn the_zone_of_the_room_unit_on_port_1_is_regulated_and_its_state_served() {
+        use heatbus_registers::bits::zone_flags;
+        let mut b = bench();
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
+        c.advance(0, &ports);
+        let mut bank = c.bank(&ports, 0);
+        let booting = zone_flags::REGULATED | zone_flags::LOST | zone_flags::BOOT | zone_flags::OPEN;
+        assert_eq!(read(&mut bank, regulate::ENTRIES, 5).unwrap()[0], booting, "not read yet: open");
+
+        b.run_until(1_500);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        c.advance(1_500, &ports);
+        let mut bank = c.bank(&ports, 1_500);
+        let entry = read(&mut bank, regulate::ENTRIES, 6).unwrap();
+        assert_eq!(entry, [zone_flags::REGULATED, 200, 2137, 0, 0, 0], "21.37 °C against 20.0 °C: closed; zone 1 none");
+        let hot = read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap();
+        assert_eq!(hot, [2], "moved twice: booting, then regulating");
     }
 
     #[test]
@@ -843,19 +885,19 @@ mod tests {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut one = bench();
         one.run_until(1_500);
-        with_port(&mut one, |ports| c.advance(1, ports));
+        with_port(&mut one, |ports| c.advance(1_000, ports));
         let errors = |c: &mut Coordinator, ports: &[Port]| read(&mut c.bank(ports, 0), 0x0050, 4).unwrap();
         assert_eq!(errors(&mut c, &[]), [0, 0, 0, 0xFFFF], "a fresh unit: no error");
 
         one.line = crate::poll::tests::Line::Drop;
         one.run_until(5_500);
-        with_port(&mut one, |ports| c.advance(5, ports));
-        with_port(&mut one, |ports| c.advance(9, ports));
+        with_port(&mut one, |ports| c.advance(5_000, ports));
+        with_port(&mut one, |ports| c.advance(9_000, ports));
         assert_eq!(errors(&mut c, &[]), [error_flags::PORT_LINK, 1, ErrorCode::PortLink.raw(), 4]);
 
         one.line = crate::poll::tests::Line::Good;
         one.run_until(12_000);
-        with_port(&mut one, |ports| c.advance(12, ports));
+        with_port(&mut one, |ports| c.advance(12_000, ports));
         assert_eq!(errors(&mut c, &[])[..2], [0, 1], "answering again clears it; the count stays");
 
         c.set_condition(Condition::NvmFault, true);
@@ -1015,7 +1057,7 @@ mod tests {
         let mut b = bench();
         b.line = crate::poll::tests::Line::Drop;
         b.run_until(3_500);
-        with_port(&mut b, |ports| c.advance(3, ports));
+        with_port(&mut b, |ports| c.advance(3_000, ports));
         let mut bank = c.bank(&[], 0);
         assert_eq!(read(&mut bank, co::ERROR_FLAGS.addr, 1).unwrap(), [error_flags::PORT_LINK]);
         assert_eq!(read(&mut bank, co::INVENTORY_COUNT.addr, 1).unwrap(), [0], "and it is in no inventory");

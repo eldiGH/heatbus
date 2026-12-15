@@ -38,6 +38,13 @@ use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
 use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, OWN, ROOM_UNIT, Set};
 
+/// The zone of the room unit on `port`, numbered from 1: port `p`'s is
+/// zone `p − 1`, a proposal until the coordinator's own region maps its
+/// ports to zones (`port_N_zone`, reserved at 0x0031–0x003F).
+pub const fn port_zone(port: usize) -> usize {
+    port.saturating_sub(1)
+}
+
 /// How many zones a house can have, numbered from 0: the values of the
 /// coordinator's `zone` register (§5.7), each zone with an NVM region of
 /// its own (§12.8).

@@ -1,0 +1,371 @@
+//! The coordinator's regulation of its zones (§10.3, §10.4, §10.5): what
+//! each zone's loop is to be, open or closed, from its room unit's
+//! temperature and effective setpoint, and the zone state its parent reads
+//! (§5.7, 0x0400).
+//!
+//! - **Phase 1, hysteresis** (§10.3): ±0.3 °C around the target, at least
+//!   15 minutes open ([`HysteresisConfig::DEFAULT`]).
+//! - **The target** is the unit's effective setpoint, or the condensation
+//!   guard's floor where that is higher (§10.5): the floor the coordinator
+//!   keeps on the unit, so the glass and the loop agree.
+//! - **The failsafe ladder** (§10.4): a reading is valid while the unit's
+//!   mirror is under [`VALID_MS`] old and holds both a temperature and a
+//!   setpoint. With none for 5 minutes the zone regulates on its last one
+//!   (level 1, `holding`); for 30 minutes, or none since boot, it runs a
+//!   fixed 30 % duty (level 2, `lost`), time-proportional over a
+//!   30-minute cycle whose phase is staggered by zone.
+//! - **Boot** (§10.4 level 5): every regulated zone is open until the
+//!   first poll cycle completes, which the caller says.
+//!
+//! The outputs are only the zone state for now: the actuators, their types
+//! and the staggered switch-on (§6.2, §10.4 level 5) come with the 74HC595
+//! chain (B3), and the minimum open pipe length (§10.6) with the channels'
+//! loop lengths.
+//!
+//! Proposals (15.12.2026): [`VALID_MS`]; the safe duty's cycle and its
+//! phase of `k · cycle / 48` for zone k; the zone state's layout.
+//!
+//! The caller's contract: call [`Regulator::step`] once a second with the
+//! seconds since boot and each zone's [`Reading`] (`None` for a zone with
+//! no room unit).
+
+use heatbus_control::failsafe::{self, BootGate, Freshness, StalenessConfig};
+use heatbus_control::hysteresis::{Hysteresis, HysteresisConfig};
+use heatbus_control::tpi::{self, TpiConfig};
+use heatbus_control::{CentiCelsius, DeciCelsius};
+use heatbus_registers::bits::zone_flags;
+use heatbus_registers::coordinator as co;
+use heatbus_registers::na;
+use heatbus_registers::room_unit as ru;
+
+use crate::config::ZONES;
+use crate::poll::RoomUnitPoller;
+use crate::poll::writes::Floor;
+
+/// A mirror older than this holds no valid reading: the poller reads the
+/// unit's temperature and setpoint every second, and marks it stale after
+/// 3 failed polls.
+pub const VALID_MS: u64 = 10_000;
+
+/// Registers in a zone's entry of the zone state.
+pub const ENTRY_LEN: u16 = 5;
+/// Where zone 0's entry starts.
+pub const ENTRIES: u16 = co::RANGE_ZONE_STATE.first + 4;
+
+#[expect(clippy::cast_possible_truncation, reason = "48 zones")]
+const _: () = assert!(
+    co::ZONE_STATE_VERSION.addr == co::RANGE_ZONE_STATE.first
+        && ENTRIES + ENTRY_LEN * ZONES as u16 <= co::RANGE_ZONE_STATE.last + 1,
+    "the version, then an entry for each zone"
+);
+
+/// The safe duty's cycle (§10.4 level 2): many times an actuator's travel.
+const SAFE: TpiConfig = TpiConfig { cycle_s: 30 * 60, min_on_s: 5 * 60, phase_s: 0, kp: 0.0 };
+
+/// What a zone's room unit shows now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Reading {
+    /// The room's temperature, if the mirror is fresh and holds one.
+    pub temperature: Option<CentiCelsius>,
+    /// The unit's effective setpoint, if the mirror is fresh and holds one.
+    pub setpoint: Option<DeciCelsius>,
+    /// The condensation guard's floor, where it runs.
+    pub floor: Option<DeciCelsius>,
+}
+
+impl Reading {
+    /// The reading in `unit`'s mirror at `now_ms`, with the floor the
+    /// coordinator keeps on it.
+    pub fn of(unit: &RoomUnitPoller, now_ms: u64) -> Reading {
+        let fresh = unit.age_ms(now_ms).is_some_and(|age| age < VALID_MS);
+        let word = |reg: &heatbus_registers::Reg| {
+            unit.word(reg.addr).filter(|&w| fresh && w != na::I16.cast_unsigned()).map(u16::cast_signed)
+        };
+        let floor = match unit.wanted().floor {
+            Some(Floor::At(floor)) => Some(floor),
+            Some(Floor::Off) | None => None,
+        };
+        Reading {
+            temperature: word(&ru::TEMP_AIR).map(CentiCelsius),
+            setpoint: word(&ru::SETPOINT_EFFECTIVE).map(DeciCelsius),
+            floor,
+        }
+    }
+}
+
+/// One zone's state, as its entry shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ZoneState {
+    /// `zone_flags`.
+    pub flags: u16,
+    /// What the zone regulates to.
+    pub target: Option<DeciCelsius>,
+    /// What it regulates on.
+    pub temperature: Option<CentiCelsius>,
+    /// The duty it runs, %.
+    pub duty_pct: u16,
+}
+
+impl ZoneState {
+    /// A zone not regulated.
+    pub const NONE: ZoneState = ZoneState { flags: 0, target: None, temperature: None, duty_pct: 0 };
+
+    /// Whether the zone's loop is to be open.
+    pub const fn is_open(&self) -> bool {
+        self.flags & zone_flags::OPEN != 0
+    }
+
+    /// The entry's registers: all 0 for a zone not regulated.
+    pub const fn words(&self) -> [u16; ENTRY_LEN as usize] {
+        if self.flags == 0 {
+            return [0; ENTRY_LEN as usize];
+        }
+        let target = match self.target {
+            Some(DeciCelsius(t)) => t.cast_unsigned(),
+            None => na::I16.cast_unsigned(),
+        };
+        let temperature = match self.temperature {
+            Some(CentiCelsius(t)) => t.cast_unsigned(),
+            None => na::I16.cast_unsigned(),
+        };
+        [self.flags, target, temperature, self.duty_pct, 0]
+    }
+}
+
+/// One zone's regulator.
+#[derive(Clone, Copy, Debug)]
+struct Zone {
+    hysteresis: Hysteresis,
+    /// The last valid temperature and target, and when.
+    last: Option<(CentiCelsius, DeciCelsius, bool, u32)>,
+    state: ZoneState,
+}
+
+/// Every zone's regulator.
+#[derive(Clone, Debug)]
+pub struct Regulator {
+    boot: BootGate,
+    zones: [Zone; ZONES],
+    version: u16,
+}
+
+impl Default for Regulator {
+    fn default() -> Regulator {
+        Regulator::new()
+    }
+}
+
+impl Regulator {
+    /// At boot: no zone regulated yet.
+    pub const fn new() -> Regulator {
+        const ZONE: Zone = Zone { hysteresis: Hysteresis::new(), last: None, state: ZoneState::NONE };
+        Regulator { boot: BootGate::new(), zones: [ZONE; ZONES], version: 0 }
+    }
+
+    /// One second's step at `now_s`, the seconds since boot, with each
+    /// zone's reading (`None` where it has no room unit). `cycle_done`:
+    /// every port has completed its first poll cycle (§10.4 level 5); once
+    /// true, it is not asked again.
+    pub fn step(&mut self, now_s: u32, cycle_done: bool, readings: &[Option<Reading>; ZONES]) {
+        if cycle_done {
+            self.boot.release();
+        }
+        let mut moved = false;
+        for (k, (zone, reading)) in self.zones.iter_mut().zip(readings).enumerate() {
+            let state = match reading {
+                Some(reading) => zone.step(k, now_s, self.boot, reading),
+                None => ZoneState::NONE,
+            };
+            moved |= (state.flags, state.target, state.duty_pct)
+                != (zone.state.flags, zone.state.target, zone.state.duty_pct);
+            zone.state = state;
+        }
+        if moved {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
+    /// Zone `k`'s state.
+    pub fn zone(&self, k: usize) -> Option<&ZoneState> {
+        self.zones.get(k).map(|z| &z.state)
+    }
+
+    /// `zone_state_version`.
+    pub const fn version(&self) -> u16 {
+        self.version
+    }
+
+    /// The zone state's register at `addr`, within its range.
+    pub fn word(&self, addr: u16) -> u16 {
+        if addr == co::ZONE_STATE_VERSION.addr {
+            return self.version;
+        }
+        let Some(n) = addr.checked_sub(ENTRIES) else { return 0 };
+        self.zone(usize::from(n / ENTRY_LEN)).map_or(0, |z| z.words()[usize::from(n % ENTRY_LEN)])
+    }
+}
+
+impl Zone {
+    fn step(&mut self, k: usize, now_s: u32, boot: BootGate, reading: &Reading) -> ZoneState {
+        if let (Some(temperature), Some(setpoint)) = (reading.temperature, reading.setpoint) {
+            let guarded = reading.floor.is_some_and(|f| f > setpoint);
+            let target = if guarded { reading.floor.unwrap_or(setpoint) } else { setpoint };
+            self.last = Some((temperature, target, guarded, now_s));
+        }
+        let age_s = self.last.map(|(.., at)| now_s.saturating_sub(at));
+        let freshness = failsafe::freshness(&StalenessConfig::DEFAULT, age_s);
+        let mut flags = zone_flags::REGULATED;
+        let (open, duty_pct, target, temperature) =
+            if let (Freshness::Fresh | Freshness::Holding, Some((temperature, target, guarded, _))) =
+                (freshness, self.last)
+            {
+                if freshness == Freshness::Holding {
+                    flags |= zone_flags::HOLDING;
+                }
+                if guarded {
+                    flags |= zone_flags::CONDENSATION;
+                }
+                let centi = CentiCelsius(target.0.saturating_mul(10));
+                let open = self.hysteresis.step(&HysteresisConfig::DEFAULT, centi, temperature, now_s);
+                (open, if open { 100 } else { 0 }, Some(target), Some(temperature))
+            } else {
+                flags |= zone_flags::LOST;
+                let duty = StalenessConfig::DEFAULT.safe_duty;
+                let cycle = usize::try_from(SAFE.cycle_s).unwrap_or(usize::MAX);
+                let phase_s = u32::try_from(k * cycle / ZONES).unwrap_or(0);
+                let open = tpi::output(&TpiConfig { phase_s, ..SAFE }, duty, now_s);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the safe duty is a fraction between 0 and 1"
+                )]
+                let pct = (duty * 100.0 + 0.5) as u16;
+                (open, pct, self.last.map(|(_, t, ..)| t), self.last.map(|(t, ..)| t))
+            };
+        let open = boot.want_open(open);
+        if !boot.released() {
+            flags |= zone_flags::BOOT;
+        }
+        if open {
+            flags |= zone_flags::OPEN;
+        }
+        ZoneState { flags, target, temperature, duty_pct }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(temp: i16, setpoint: i16) -> Reading {
+        Reading { temperature: Some(CentiCelsius(temp)), setpoint: Some(DeciCelsius(setpoint)), floor: None }
+    }
+
+    fn only_zone_0(r: Option<Reading>) -> [Option<Reading>; ZONES] {
+        let mut readings = [None; ZONES];
+        readings[0] = r;
+        readings
+    }
+
+    #[test]
+    fn every_regulated_zone_is_open_until_the_first_cycle_then_hysteresis_rules() {
+        let mut r = Regulator::new();
+        r.step(0, false, &only_zone_0(Some(reading(2137, 200))));
+        let z = *r.zone(0).unwrap();
+        assert_eq!(z.flags, zone_flags::REGULATED | zone_flags::BOOT | zone_flags::OPEN, "warm, but booting");
+        assert_eq!(r.zone(1).unwrap().flags, 0, "no room unit: not regulated");
+        r.step(1, true, &only_zone_0(Some(reading(2137, 200))));
+        assert_eq!(r.zone(0).unwrap().flags, zone_flags::REGULATED, "21.37 °C, above 20.0 + 0.3: closed");
+        assert_eq!(r.zone(0).unwrap().words(), [zone_flags::REGULATED, 200, 2137, 0, 0]);
+        let v = r.version();
+        r.step(2, true, &only_zone_0(Some(reading(2136, 200))));
+        assert_eq!(r.version(), v, "the temperature alone does not move the version");
+        r.step(3, true, &only_zone_0(Some(reading(1970, 200))));
+        assert!(r.zone(0).unwrap().is_open(), "19.70 °C, at 20.0 − 0.3: open");
+        assert_eq!(r.zone(0).unwrap().duty_pct, 100);
+        assert_ne!(r.version(), v);
+        r.step(60, true, &only_zone_0(Some(reading(2040, 200))));
+        assert!(r.zone(0).unwrap().is_open(), "warm again, but open for 15 minutes at least");
+        r.step(3 + 15 * 60, true, &only_zone_0(Some(reading(2040, 200))));
+        assert!(!r.zone(0).unwrap().is_open());
+    }
+
+    #[test]
+    fn the_condensation_floor_above_the_setpoint_is_the_target() {
+        let mut r = Regulator::new();
+        let floor = Some(Reading { floor: Some(DeciCelsius(195)), ..reading(1900, 170) });
+        r.step(0, true, &only_zone_0(floor));
+        let z = *r.zone(0).unwrap();
+        assert_eq!(z.target, Some(DeciCelsius(195)));
+        assert_eq!(
+            z.flags,
+            zone_flags::REGULATED | zone_flags::CONDENSATION | zone_flags::OPEN,
+            "19.0 °C < 19.5 − 0.3"
+        );
+        let below = Some(Reading { floor: Some(DeciCelsius(150)), ..reading(1900, 170) });
+        r.step(1, true, &only_zone_0(below));
+        assert_eq!(r.zone(0).unwrap().target, Some(DeciCelsius(170)), "a floor below the setpoint does nothing");
+    }
+
+    #[test]
+    fn without_readings_a_zone_holds_for_30_minutes_then_runs_the_safe_duty() {
+        let mut r = Regulator::new();
+        r.step(0, true, &only_zone_0(Some(reading(1900, 200))));
+        assert!(r.zone(0).unwrap().is_open());
+        let silent = only_zone_0(Some(Reading { temperature: None, setpoint: None, floor: None }));
+        r.step(5 * 60 - 1, true, &silent);
+        assert_eq!(r.zone(0).unwrap().flags & zone_flags::HOLDING, 0);
+        r.step(5 * 60, true, &silent);
+        let z = *r.zone(0).unwrap();
+        assert_eq!(
+            z.flags,
+            zone_flags::REGULATED | zone_flags::HOLDING | zone_flags::OPEN,
+            "level 1: the last reading"
+        );
+        assert_eq!(z.temperature, Some(CentiCelsius(1900)));
+        r.step(30 * 60, true, &silent);
+        assert_eq!(r.zone(0).unwrap().flags & zone_flags::LOST, zone_flags::LOST, "level 2");
+        assert_eq!(r.zone(0).unwrap().duty_pct, 30);
+        // Over a whole cycle the zone is open for 30 % of it: 9 of 30 minutes.
+        let open = (0..SAFE.cycle_s)
+            .filter(|&s| {
+                r.step(36_000 + s, true, &silent);
+                r.zone(0).unwrap().is_open()
+            })
+            .count();
+        assert_eq!(open, 9 * 60);
+    }
+
+    #[test]
+    fn a_zone_never_read_runs_the_safe_duty_staggered_by_zone() {
+        let mut r = Regulator::new();
+        let none = [Some(Reading { temperature: None, setpoint: None, floor: None }); ZONES];
+        r.step(0, true, &none);
+        assert_eq!(
+            r.zone(0).unwrap().words(),
+            [
+                zone_flags::REGULATED | zone_flags::LOST | zone_flags::OPEN,
+                na::I16.cast_unsigned(),
+                na::I16.cast_unsigned(),
+                30,
+                0
+            ]
+        );
+        let open = (0..ZONES).filter(|&k| r.zone(k).unwrap().is_open()).count();
+        assert!((14..=15).contains(&open), "30 % of the zones open at any moment, not all at once: {open}");
+    }
+
+    #[test]
+    fn the_entries_are_read_by_address() {
+        let mut r = Regulator::new();
+        let mut readings = [None; ZONES];
+        readings[2] = Some(reading(2137, 200));
+        r.step(0, true, &readings);
+        let at = |n: u16| r.word(ENTRIES + 2 * ENTRY_LEN + n);
+        assert_eq!([at(0), at(1), at(2), at(3), at(4)], [zone_flags::REGULATED, 200, 2137, 0, 0]);
+        assert_eq!(r.word(co::ZONE_STATE_VERSION.addr), r.version());
+        assert_eq!(r.word(ENTRIES - 1), 0, "reserved");
+    }
+}

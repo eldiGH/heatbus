@@ -38,6 +38,7 @@ pub mod coordinator;
 pub mod errors;
 pub mod led;
 pub mod poll;
+pub mod regulate;
 pub mod request;
 pub mod room_unit;
 pub mod stored;

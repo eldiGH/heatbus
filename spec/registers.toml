@@ -216,6 +216,19 @@ bits = [
 ]
 
 [[bitfield]]
+name = "ZoneFlags"
+doc = "One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate."
+provisional = true
+bits = [
+  { name = "regulated", bit = 0, doc = "The zone has a room unit, and the coordinator regulates it." },
+  { name = "open", bit = 1, doc = "Its loop is to be open (§6.2 maps this to a coil per actuator type)." },
+  { name = "holding", bit = 2, doc = "Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one." },
+  { name = "lost", bit = 3, doc = "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
+  { name = "condensation", bit = 4, doc = "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
+  { name = "boot", bit = 5, doc = "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
+]
+
+[[bitfield]]
 name = "HouseSet"
 doc = "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults."
 bits = [
@@ -1360,7 +1373,7 @@ doc = "Schedule and policy. The selected zone's settings at 0x0100–0x0107 (a p
 first = 0x0400
 last = 0x04FF
 name = "zone_state"
-doc = "Zone state: effective setpoint, current, duty, output, stale flag, last-change source. TODO: itemise."
+doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and one reserved. `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror."
 
 [[block.range]]
 first = 0x0500

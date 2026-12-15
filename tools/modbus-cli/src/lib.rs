@@ -22,11 +22,13 @@ use std::time::{Duration, Instant};
 use sha2::Digest;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use heatbus_node::config::ZONES;
 use heatbus_node::poll::changes::{self, Change};
 use heatbus_node::poll::child::{self, ChildPoller};
 use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
+use heatbus_node::regulate;
 use heatbus_node::update::image;
 use heatbus_node::update::sender::{Outcome, Sender};
 use heatbus_protocol::master;
@@ -284,6 +286,42 @@ pub fn inventory(master: &mut Master) -> Result<(u16, Vec<Entry>)> {
         })
         .collect::<Result<_>>()?;
     Ok((version, entries))
+}
+
+/// The zone state of the coordinator at the port (§5.7, 0x0400):
+/// `zone_state_version`, and each regulated zone's number and entry.
+pub fn zones(master: &mut Master) -> Result<(u16, Vec<(usize, ZoneEntry)>)> {
+    let version = read(master, co::ZONE_STATE_VERSION.addr, 1)?[0];
+    let wanted = usize::from(regulate::ENTRY_LEN) * ZONES;
+    let mut raw = Vec::with_capacity(wanted);
+    while raw.len() < wanted {
+        let at = regulate::ENTRIES + u16::try_from(raw.len())?;
+        let n = u16::try_from((wanted - raw.len()).min(usize::from(MAX_READ)))?;
+        raw.extend(read(master, at, n)?);
+    }
+    let entries = raw
+        .chunks_exact(usize::from(regulate::ENTRY_LEN))
+        .enumerate()
+        .filter(|(_, e)| e[0] != 0)
+        .map(|(k, e)| {
+            let na = |w: u16| (w != heatbus_registers::na::I16.cast_unsigned()).then_some(w.cast_signed());
+            (k, ZoneEntry { flags: e[0], target: na(e[1]), temperature: na(e[2]), duty_pct: e[3] })
+        })
+        .collect();
+    Ok((version, entries))
+}
+
+/// A zone's entry in a coordinator's zone state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneEntry {
+    /// `ZoneFlags`.
+    pub flags: u16,
+    /// What it regulates to, 0.1 °C.
+    pub target: Option<i16>,
+    /// What it regulates on, 0.01 °C.
+    pub temperature: Option<i16>,
+    /// The duty it runs, %.
+    pub duty_pct: u16,
 }
 
 /// Ask the coordinator at the port to read the device at `path` in full at

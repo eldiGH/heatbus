@@ -186,7 +186,7 @@ const ZONE_SLOT: usize = 2048;
 const _: () = assert!(FIRST_ZONE + ZONES <= REGIONS, "every zone has a region");
 /// The zone of the room unit on port 1, until the coordinator's own region
 /// maps its ports to zones (§12.8).
-const PORT_ZONE: usize = 0;
+const PORT_ZONE: usize = heatbus_node::config::port_zone(MASTER_PORT);
 /// The configuration is saved this long after the parent last changed it,
 /// so that a run of writes costs one record a region.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
@@ -324,12 +324,19 @@ async fn main_task(spawner: Spawner) {
     // only waits for its parent). The PIOs' `Common`s, which own the loaded
     // programs, stay alive here: main never returns.
     let mut trial = Trial::new(&boot);
+    let mut zone_state_version = None;
     loop {
         Timer::after_secs(1).await;
         let now = Instant::now();
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            s.coordinator.advance(u32::try_from(now.as_secs()).unwrap_or(u32::MAX), &s.ports);
+            s.coordinator.advance(now.as_millis(), &s.ports);
+            // The outputs are only the zone state until the actuators'
+            // chain is fitted (B3): log what they would do.
+            let regulator = s.coordinator.regulator();
+            if zone_state_version.replace(regulator.version()) != Some(regulator.version()) {
+                info!("zone {=usize}: {}", PORT_ZONE, regulator.zone(PORT_ZONE));
+            }
             // The same conditions as `port_link` and `port_incompatible`.
             heatbus_rp::led::set(Fault::Link, s.ports.iter().any(poll::Port::is_unreachable));
             heatbus_rp::led::set(Fault::Incompatible, s.ports.iter().any(poll::Port::is_incompatible));
