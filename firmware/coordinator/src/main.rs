@@ -473,6 +473,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     debug!("up: not the uplink; frame dropped");
                     return None;
                 }
+                let clock_before = *s.coordinator.clock();
                 let mut bank = WithUpdate {
                     device: &mut s.coordinator.bank(&s.ports, now.as_millis()),
                     update: &mut s.update,
@@ -495,6 +496,19 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     }
                 }
                 s.configured(now);
+                let clock = s.coordinator.clock();
+                if *clock != clock_before
+                    && let Some(set) = clock.utc_ms(now.as_millis())
+                {
+                    if let Some(was) = clock_before.utc_ms(now.as_millis()) {
+                        info!(
+                            "clock: set by the parent; it was {=i64} ms ahead",
+                            was.cast_signed() - set.cast_signed()
+                        );
+                    } else {
+                        info!("clock: set by the parent");
+                    }
+                }
                 if s.coordinator.clock().rtc_write(now.as_millis()).is_some() {
                     RTC_WAKE.signal(());
                 }

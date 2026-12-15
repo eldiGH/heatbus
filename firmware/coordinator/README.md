@@ -404,6 +404,14 @@ At 9600 baud, both boards on the partition table:
 
 **Zones by their unit's path** (§4.5, §5.7): on the bench (2026-12-15), release 0.18 sent over the bus. The zone stored under 0.17 on port 1 was gone (`port_1_zone` read n/a), as the port's zone is now the zone's: `heatbus map 1 0` put it back, `port_1_zone` read 0 and zone 0's `zone_set` 0x0200 (its unit set). `map 1 9` moved the unit to zone 9 and `map 1 none` took it out of any zone; `map 3 0` (a board of 2 ports) and `map 2,1 0` (no coordinator at `[2]`) were refused before anything was written; a backup kept `unit = "1"` and restored. Passing units down and learning them from below is tested on the host through two and three coordinators (`a_zones_unit_comes_up_where_the_parent_knew_nothing_and_goes_down_from_then_on`, `the_root_puts_a_unit_in_a_zone_two_coordinators_down_hop_by_hop`).
 
+**Two coordinators** (§4.5, §4.9): on the bench (2026-12-15), the PC → K1 (the Pico 2 W, the root, with the DS3231) → K2 (a Pico 2, no RTC) → 30 m → the room unit. K1's port 1 and K2's upstream port are joined by plain UART, no transceivers (K1 GP8 → K2 GP12, K1 GP9 ← K2 GP11, GND; the direction pins left open): with RS-485 on every hop the chain takes five 4777s. The 4777 at the cable's coordinator end moved to K2's GP8–10. K2 was first put on the partition table with release 0.18 (above), its old settings kept.
+
+- **Discovery:** with K1's port 1 set back to `unconfigured`, K1 found K2 as `uplink_master` 112 ms and 240 ms after the write; `heatbus status` listed `[1]` the coordinator and `[1,1]` the room unit.
+- **The house:** K2's stored blue accent was reset to the root's amber, `house_set` 0, and the room unit followed.
+- **Units by path:** `heatbus map 1,1 0` waited until K2 held it, 4 s, and K2's `port_1_zone` read 0. With zone 0's unit reset on K1, K1 learnt `[1,1]` from K2 within 1.4 s.
+- **Zones down, state up:** a name set on K1 reached K2 within a second (its log shows the write and the save); a manual setpoint of 21.5 °C on K1 reached the room unit's baseline two hops down; `heatbus zones` on K1 showed zone 0 as K2 regulates it.
+- **The clock (release 0.19, K2 flashed by its probe, K1 over the bus):** K2 had no time under 0.18; under 0.19 its `clock_status` read `memory` within seconds of K1's restart, set from K1's. K2 logs each write with how far off it found its clock (`clock: set by the parent; it was N ms ahead`). **Attaching probe-rs to either board spoils the reading:** the halt stops the RP2350's timer, so the first readings, −89 ms on K2 and K1's own RTC 34 ms ahead of its count, were the logs' attaches. Left alone, K1's count was 3 ms off its DS3231 after 10 minutes, and K2's, the 34 ms of K1's correction taken out, about 1 ms off K1's. K2's log fills its 8 KiB ring in under a minute, so read its line within seconds of a write, or not at all.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**

@@ -339,9 +339,10 @@ impl Coordinator {
         let mut zones = 0;
         for (i, port) in ports.iter_mut().enumerate() {
             if let Port::Coordinator(child) = port {
-                // Hop by hop: each coordinator keeps its house, and the zones
-                // below each child, on its children.
+                // Hop by hop: each coordinator keeps its house, its clock,
+                // and the zones below each child, on its children.
                 child.want_house(Some(&self.config.house));
+                child.want_clock(&self.clock, now_ms);
                 if let Ok(hop) = u8::try_from(i + 1) {
                     zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms);
                 }
@@ -1554,6 +1555,58 @@ mod tests {
         let (k3, ports) = &mut chain[2];
         let mut bank = k3.bank(ports, 30_000);
         assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 1).unwrap(), [4]);
+    }
+
+    #[test]
+    fn the_roots_time_travels_down_landing_on_its_seconds_and_is_kept_there() {
+        use crate::poll::child::{CLOCK_LEAD_MS, CLOCK_SYNC_MS};
+        let coordinator = || Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut chain = vec![
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![]),
+        ];
+        // How far each coordinator's clock is ahead of the root's at `now`.
+        let ahead = |chain: &[(Coordinator, Vec<Port>)], now: u64| -> Vec<i64> {
+            let root = i64::try_from(chain[0].0.clock().utc_ms(now).unwrap()).unwrap();
+            chain[1..]
+                .iter()
+                .map(|(k, _)| k.clock().utc_ms(now).map_or(i64::MAX, |ms| i64::try_from(ms).unwrap() - root))
+                .collect()
+        };
+        // The root's clock is set 1.4 s after its boot, as its parent would
+        // set it: its seconds tick 0.4 s into the platform's.
+        write(&mut chain[0].0.bank(&[], 1_400), co::UTC_TIME.addr, &[0x3000, 0x0000]).unwrap();
+        run_chain(&mut chain, 1_400, 5_000);
+        // The simulated wire takes no time, where the real one takes the
+        // lead: each hop is ahead by the lead, which on the wire is the
+        // frame's own time.
+        let lead = i64::try_from(CLOCK_LEAD_MS).unwrap();
+        assert_eq!(ahead(&chain, 5_000), [lead, 2 * lead], "the time lands on the parent's tick, hop by hop");
+
+        // K2's clock wanders (its RTC drifts): corrected at the next sync.
+        let utc_s = u32::try_from(chain[1].0.clock().utc_ms(5_000).unwrap() / 1_000).unwrap();
+        chain[1].0.clock_mut().set(5_000, utc_s + 3);
+        run_chain(&mut chain, 5_000, 60_000);
+        assert!(ahead(&chain, 60_000)[0] > 1_000, "kept until the next sync");
+        run_chain(&mut chain, 60_000, CLOCK_SYNC_MS + 10_000);
+        assert_eq!(ahead(&chain, CLOCK_SYNC_MS + 10_000), [lead, 2 * lead]);
+
+        // The root's clock is set anew: down at once.
+        let t = CLOCK_SYNC_MS + 10_000;
+        chain[0].0.clock_mut().set(t, 0x3100_0000);
+        run_chain(&mut chain, t, t + 5_000);
+        assert_eq!(ahead(&chain, t + 5_000), [lead, 2 * lead], "a jump goes down at once");
+
+        // K3 loses its time (the simulation keeps its uptime, so not as a
+        // restart): its hot block shows the clock unset, and it is written
+        // again once the last write is 30 s old.
+        let t = t + 5_000;
+        chain[2].0 = coordinator();
+        run_chain(&mut chain, t, t + 20_000);
+        assert_eq!(ahead(&chain, t + 20_000)[1], i64::MAX);
+        run_chain(&mut chain, t + 20_000, t + 30_000);
+        assert_eq!(ahead(&chain, t + 30_000), [lead, 2 * lead], "a child that lost its time gets it again");
     }
 
     #[test]

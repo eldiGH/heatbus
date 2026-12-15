@@ -43,6 +43,18 @@
 //! accepts but does not hold is tried again after [`KEEP_RETRY_MS`] at the
 //! soonest ([`Event::ChildNotHeld`]).
 //!
+//! The parent also keeps its clock on the child (§8.1; owner, 15.12.2026:
+//! only the root is trusted for the time, which it may take from SNTP or
+//! its admin page; every coordinator has an RTC, and each takes its
+//! parent's time, so the time travels down hop by hop): `utc_time` is
+//! written when the child is first identified or restarts, when its hot
+//! block shows its clock unset, when the parent's clock jumps, and every
+//! [`CLOCK_SYNC_MS`] (proposals). `utc_time` holds whole seconds, and the
+//! child sets its clock as the request arrives, so the write is started
+//! [`CLOCK_LEAD_MS`] before a second of the parent's clock ticks over, the
+//! frame's time on the wire: it lands on the tick, and each hop adds about
+//! a millisecond of error, not the second a plain write would.
+//!
 //! A failed request is sent once more at once, a cycle whose request still
 //! fails is a failed poll, and staleness and removal follow the same rules
 //! as a room-unit port's ([`super::RoomUnitPoller`]). The platform contract
@@ -52,12 +64,13 @@ use core::fmt;
 
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
-use heatbus_protocol::rtu::{Adu, MAX_ADU};
+use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
 use heatbus_registers::bits::inventory_status;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{DeviceType, SelectorStatus};
+use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
 use heatbus_registers::na;
 
+use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
 use crate::regulate;
 use crate::stored::Set;
@@ -77,6 +90,29 @@ pub const MAX_DEVICES: usize = MAX_LISTED as usize;
 /// this long after, at the soonest.
 pub const KEEP_RETRY_MS: u64 = 30_000;
 
+/// How often the parent writes its clock to the child (§8.1, a proposal):
+/// a DS3231 drifts at most 2 ppm, 1.2 ms in this time.
+pub const CLOCK_SYNC_MS: u64 = 10 * 60 * 1_000;
+
+/// How long before the parent's second ticks over the clock's write starts:
+/// its 13 bytes at 9600 baud 8N1 (13.55 ms), and the bit of idle line the
+/// transmitter puts before them (0.1 ms), rounded to the ms. Every link runs
+/// at 9600 baud (§5.1); a speed per link would make this the link's.
+pub const CLOCK_LEAD_MS: u64 =
+    (13 * timing::char_us(9_600, timing::BITS_8N1) + timing::char_us(9_600, 1)).div_ceil(1_000) as u64;
+
+/// How late the clock's write may start and still be sent, ms; later, it
+/// waits for the next second.
+const CLOCK_SLACK_MS: u64 = 1;
+
+/// A cycle due this little before the clock's write waits for it, ms, so
+/// a cycle that starts as each second ticks over cannot keep it out.
+const CLOCK_HOLD_MS: u64 = 100;
+
+/// The parent's clock moving by more than this, ms, is a jump: it is
+/// written to the child at once.
+const CLOCK_JUMP_MS: u64 = 50;
+
 /// What the parent keeps on a child coordinator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -85,6 +121,8 @@ pub enum Kept {
     House,
     /// A zone's configuration: its number in the house.
     Zone(u8),
+    /// The parent's clock (§8.1).
+    Clock,
 }
 
 impl fmt::Display for Kept {
@@ -92,6 +130,7 @@ impl fmt::Display for Kept {
         match self {
             Kept::House => f.write_str("the house's settings"),
             Kept::Zone(k) => write!(f, "zone {k}'s configuration"),
+            Kept::Clock => f.write_str("the clock"),
         }
     }
 }
@@ -250,6 +289,9 @@ pub enum Request {
     ZonePage(u8),
     /// Write run `i` of the job to the selected zone.
     ZoneWrite(u8, u8),
+    /// Write the parent's time to `utc_time`, landing as its second ticks
+    /// over.
+    Clock,
 }
 
 impl fmt::Display for Request {
@@ -269,6 +311,7 @@ impl fmt::Display for Request {
             Request::ZoneSelect(k) => write!(f, "select zone {k}"),
             Request::ZonePage(k) => write!(f, "zone {k}'s page"),
             Request::ZoneWrite(k, i) => write!(f, "zone {k}: write {i}"),
+            Request::Clock => f.write_str("clock"),
         }
     }
 }
@@ -399,6 +442,13 @@ pub struct ChildPoller {
     sync: [ZoneSync; ZONES],
     /// An event of the parent's side, given with the next reply.
     noted: Option<Event>,
+    /// The parent's clock, while it is set.
+    clock: Option<Clock>,
+    /// When the clock was last written to the child, the platform's ms;
+    /// `None` while it is to be written as soon as it can be.
+    clock_synced_ms: Option<u64>,
+    /// When the next clock write is to start, the platform's ms.
+    clock_at: Option<u64>,
 }
 
 impl ChildPoller {
@@ -440,13 +490,19 @@ impl ChildPoller {
             job: None,
             sync: [ZoneSync::NONE; ZONES],
             noted: None,
+            clock: None,
+            clock_synced_ms: None,
+            clock_at: None,
         }
     }
 
     /// When the next request is due; `u64::MAX` while a reply is awaited.
     pub const fn due_ms(&self) -> u64 {
         match self.step {
-            Step::Wait => self.next_cycle_ms,
+            Step::Wait => match self.clock_at {
+                Some(at) if at <= self.next_cycle_ms + CLOCK_HOLD_MS => at,
+                _ => self.next_cycle_ms,
+            },
             Step::Send(_) => 0,
             Step::Sent(_) => u64::MAX,
         }
@@ -454,9 +510,13 @@ impl ChildPoller {
 
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
+        let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
         let request = match self.step {
             Step::Sent(_) => return None,
             Step::Send(request) => request,
+            Step::Wait if clock_now => Request::Clock,
+            // The clock's write is near: the cycle waits for it.
+            Step::Wait if self.clock_at.is_some_and(|at| at <= self.next_cycle_ms + CLOCK_HOLD_MS) => return None,
             Step::Wait if now_ms < self.next_cycle_ms => return None,
             Step::Wait => {
                 self.next_cycle_ms = if now_ms - self.next_cycle_ms < CYCLE_MS {
@@ -498,6 +558,17 @@ impl ChildPoller {
             Request::ZoneSelect(k) => master::write_single(self.unit, co::ZONE.addr, k.into(), out),
             #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
             Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
+            Request::Clock => {
+                // The second the write lands on, as the parent counts it.
+                let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
+                let second = u32::try_from(lands_ms / 1_000).unwrap_or(na::U32);
+                self.clock_at = None;
+                self.link.next_request();
+                let [a, b, c, d] = second.to_be_bytes();
+                let words = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
+                master::write_multiple(self.unit, co::UTC_TIME.addr, &words, out)
+                    .expect("two registers fit any request")
+            }
             Request::ZoneWrite(_, i) => {
                 let job = self.job.as_ref().expect("a write is asked only while its job is held");
                 let (start, words) = job.run(usize::from(i));
@@ -535,7 +606,9 @@ impl ChildPoller {
             Ok(head) => head,
             // A definite answer from a coordinator that is there: not a
             // failed poll, and not worth asking again.
-            Err(p @ Problem::Exception(code)) if matches!(request, Request::House | Request::ZoneWrite(..)) => {
+            Err(p @ Problem::Exception(code))
+                if matches!(request, Request::House | Request::ZoneWrite(..) | Request::Clock) =>
+            {
                 self.link.problem(p);
                 self.link.next_request();
                 return Some(self.refused(request, code, now_ms));
@@ -543,6 +616,12 @@ impl ChildPoller {
             Err(problem) => {
                 self.link.problem(problem);
                 return match self.link.failed(now_ms) {
+                    // Not at once: at the next tick of the parent's second.
+                    Next::Retry if request == Request::Clock => {
+                        self.step = Step::Wait;
+                        self.schedule_clock(now_ms);
+                        None
+                    }
                     Next::Retry => {
                         self.step = Step::Send(request);
                         None
@@ -569,6 +648,7 @@ impl ChildPoller {
                 bump(&mut self.link.counters.header_reads);
                 self.identified = true;
                 self.compatible = true;
+                self.clock_synced_ms = None;
                 self.step = Step::Send(Request::Base);
                 None
             }
@@ -599,7 +679,8 @@ impl ChildPoller {
             | Request::ZoneState(_)
             | Request::ZoneSelect(_)
             | Request::ZonePage(_)
-            | Request::ZoneWrite(..) => {
+            | Request::ZoneWrite(..)
+            | Request::Clock => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -622,6 +703,7 @@ impl ChildPoller {
                 master::write_multiple_response(adu, self.unit, start, n)
             }
             Request::Select(_) => master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2),
+            Request::Clock => master::write_multiple_response(adu, self.unit, co::UTC_TIME.addr, 2),
             _ => return None,
         })
     }
@@ -630,6 +712,12 @@ impl ChildPoller {
     /// definite answer from a coordinator that is there: not a failed poll,
     /// and not worth asking again until what is wanted changes.
     fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
+        if request == Request::Clock {
+            // Not again before the next sync.
+            self.clock_synced_ms = Some(now_ms);
+            self.step = Step::Wait;
+            return Event::ChildRefused { kept: Kept::Clock, code };
+        }
         if let Request::ZoneWrite(k, _) = request {
             self.job = None;
             let sync = &mut self.sync[usize::from(k)];
@@ -653,7 +741,12 @@ impl ChildPoller {
             Request::ZoneState(half) => zone_state_span(half).1,
             #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
             Request::ZonePage(_) => PAGE_LEN as u16,
-            Request::Base | Request::Select(_) | Request::House | Request::ZoneSelect(_) | Request::ZoneWrite(..) => 0,
+            Request::Base
+            | Request::Select(_)
+            | Request::House
+            | Request::ZoneSelect(_)
+            | Request::ZoneWrite(..)
+            | Request::Clock => 0,
         }
     }
 
@@ -666,7 +759,8 @@ impl ChildPoller {
             | Request::Select(_)
             | Request::House
             | Request::ZoneSelect(_)
-            | Request::ZoneWrite(..) => {}
+            | Request::ZoneWrite(..)
+            | Request::Clock => {}
             Request::ZonePage(k) => {
                 let mut page = [0; PAGE_LEN];
                 let _ = words.copy_to(&mut page);
@@ -683,6 +777,13 @@ impl ChildPoller {
                     self.refresh = true;
                 }
                 self.hot_config_version = Some(word(0));
+                // Its clock unset (it restarted with no RTC, or its RTC lost
+                // the time): written again, if not within the last moments.
+                if word(4) == ClockStatus::Unset.raw()
+                    && self.clock_synced_ms.is_some_and(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
+                {
+                    self.clock_synced_ms = None;
+                }
             }
             Request::ZoneState(half) => {
                 let (start, _) = zone_state_span(half);
@@ -726,6 +827,7 @@ impl ChildPoller {
                     // its zones afresh, as for a new one.
                     self.sync = [ZoneSync::NONE; ZONES];
                     self.round_config_version = None;
+                    self.clock_synced_ms = None;
                 }
             }
             Request::Status(i) => {
@@ -796,6 +898,11 @@ impl ChildPoller {
             Request::Select(i) => Step::Send(Request::Status(i)),
             Request::Status(i) if self.sweep_ready => Step::Send(Request::Window(i)),
             Request::Status(i) | Request::Window(i) => self.next_device(i + 1),
+            Request::Clock => {
+                bump(&mut self.link.counters.writes);
+                self.clock_synced_ms = Some(now_ms);
+                Step::Wait
+            }
             Request::Header | Request::Own | Request::House => Step::Wait,
         }
     }
@@ -807,6 +914,56 @@ impl ChildPoller {
         if house != self.house {
             self.house = house;
             self.house_written_ms = None;
+        }
+    }
+
+    /// Keep `clock` on the child (§8.1), its time as at `now_ms`; once a
+    /// second. Nothing while it is unset. A clock that jumped (set by its
+    /// own parent, or its RTC first read) is written at once.
+    pub fn want_clock(&mut self, clock: &Clock, now_ms: u64) {
+        let Some(utc_ms) = clock.utc_ms(now_ms) else {
+            self.clock = None;
+            self.clock_at = None;
+            return;
+        };
+        let before = self.clock.and_then(|before| before.utc_ms(now_ms));
+        if before.is_none_or(|before| before.abs_diff(utc_ms) > CLOCK_JUMP_MS) {
+            self.clock_synced_ms = None;
+        }
+        self.clock = Some(*clock);
+        self.schedule_clock(now_ms);
+    }
+
+    /// When the clock's next write is to start, from `now_ms` on: the
+    /// moment [`CLOCK_LEAD_MS`] before a second of the parent's clock ticks
+    /// over, once a write is due. None while the child is not identified,
+    /// or lacks `utc_time`.
+    fn schedule_clock(&mut self, now_ms: u64) {
+        self.clock_at = None;
+        let Some(clock) = self.clock else { return };
+        let present = self
+            .own()
+            .is_some_and(|own| co::UTC_TIME.present_on(own[usize::from(co::PROTOCOL_VERSION.addr - co::BASE)]));
+        if !self.identified || !present {
+            return;
+        }
+        let earliest = self.clock_synced_ms.map_or(now_ms, |at| at + CLOCK_SYNC_MS).max(now_ms);
+        let Some(utc_ms) = clock.utc_ms(earliest) else { return };
+        self.clock_at = Some(earliest + (1_000 - (utc_ms + CLOCK_LEAD_MS) % 1_000) % 1_000);
+    }
+
+    /// Whether the clock's write is to start now. One that slipped past its
+    /// moment (the port was busy) waits for the next second.
+    fn clock_now(&mut self, now_ms: u64) -> bool {
+        match self.clock_at {
+            Some(at) if self.identified && now_ms >= at => {
+                if now_ms - at <= CLOCK_SLACK_MS {
+                    return true;
+                }
+                self.schedule_clock(now_ms);
+                false
+            }
+            _ => false,
         }
     }
 
