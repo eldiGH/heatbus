@@ -31,6 +31,7 @@
 use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
+use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{ActuatorType, ChannelActuator, PortMode, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co, na};
@@ -58,7 +59,7 @@ pub const PORTS: usize = 15;
 /// every zone it can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// What its ports do, and their zones.
+    /// What its ports do.
     pub ports: Ports,
     /// Its actuator channels.
     pub channels: [Channel; CHANNELS],
@@ -84,11 +85,25 @@ impl Config {
 }
 
 impl Config {
+    /// The zone whose room unit is the one on `port`, numbered from 1
+    /// ([`Zone::unit`]), if any.
+    pub fn zone_on(&self, port: usize) -> Option<usize> {
+        let here = Path::from_hops(&[u8::try_from(port).ok()?]).ok()?;
+        self.zones.iter().position(|zone| zone.unit == here)
+    }
+
+    /// The port, numbered from 1, of zone `k`'s room unit, if the unit is
+    /// on one of this coordinator's ports rather than further down.
+    pub fn port_of(&self, k: usize) -> Option<usize> {
+        let unit = self.zones.get(k)?.unit;
+        unit.rest().is_here().then_some(usize::from(unit.first()?))
+    }
+
     /// What the coordinator keeps on the room unit on `port`, numbered
     /// from 1, from its configuration: its zone's policy and the house's
     /// appearance; without a zone, the appearance alone ([`Zone::wanted`]).
     pub fn wanted(&self, port: usize) -> Wanted {
-        match self.ports.zone(port).and_then(|k| self.zones.get(k)) {
+        match self.zone_on(port).and_then(|k| self.zones.get(k)) {
             Some(zone) => zone.wanted(&self.house),
             None => Wanted { appearance: Some(self.house.appearance), ..Wanted::default() },
         }
@@ -97,30 +112,25 @@ impl Config {
     /// The condensation guard's margin for the room unit on `port`: its
     /// zone's, where it has one and its guard runs ([`Zone::guard`]).
     pub fn guard(&self, port: usize) -> Option<DeciCelsius> {
-        self.ports.zone(port).and_then(|k| self.zones.get(k)).and_then(Zone::guard)
+        self.zone_on(port).and_then(|k| self.zones.get(k)).and_then(Zone::guard)
     }
 }
 
-/// What a coordinator's ports do (§4.2), and the zone of the room unit on
-/// each (§10.2).
+/// What a coordinator's ports do (§4.2). Which zone each room unit is in
+/// is the zone's ([`Zone::unit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Ports {
     /// Each port's mode, port 1 first.
     pub modes: [PortMode; PORTS],
-    /// Each port's zone, as [`Ports::ZONE_SETTINGS`] show them: a number
-    /// in the house, or "not available" for none.
-    zones: [u16; PORTS],
-    /// Which of [`Ports::SETTINGS`], then [`Ports::ZONE_SETTINGS`], were
-    /// set. Only those are stored; the others are `unconfigured`, or no
-    /// zone.
+    /// Which of [`Ports::SETTINGS`] were set. Only those are stored; the
+    /// others are `unconfigured`.
     pub set: Set,
 }
 
 impl Ports {
-    /// Every port listening only (§4.8), none holding a zone, nothing set.
-    pub const DEFAULT: Ports =
-        Ports { modes: [PortMode::Unconfigured; PORTS], zones: [na::U16; PORTS], set: Set::NONE };
+    /// Every port listening only (§4.8), nothing set.
+    pub const DEFAULT: Ports = Ports { modes: [PortMode::Unconfigured; PORTS], set: Set::NONE };
 
     /// The coordinator's registers that show the ports' modes, port 1 first.
     pub const SETTINGS: [&Reg; PORTS] = [
@@ -141,68 +151,25 @@ impl Ports {
         &co::PORT_15_MODE,
     ];
 
-    /// The coordinator's registers that show the ports' zones, port 1
-    /// first; their bits in [`Ports::set`] follow the modes'.
-    pub const ZONE_SETTINGS: [&Reg; PORTS] = [
-        &co::PORT_1_ZONE,
-        &co::PORT_2_ZONE,
-        &co::PORT_3_ZONE,
-        &co::PORT_4_ZONE,
-        &co::PORT_5_ZONE,
-        &co::PORT_6_ZONE,
-        &co::PORT_7_ZONE,
-        &co::PORT_8_ZONE,
-        &co::PORT_9_ZONE,
-        &co::PORT_10_ZONE,
-        &co::PORT_11_ZONE,
-        &co::PORT_12_ZONE,
-        &co::PORT_13_ZONE,
-        &co::PORT_14_ZONE,
-        &co::PORT_15_ZONE,
-    ];
-
     /// The modes' words, as [`Ports::SETTINGS`] show them.
     pub fn words(&self) -> [u16; PORTS] {
         self.modes.map(PortMode::raw)
     }
 
-    /// The zones' words, as [`Ports::ZONE_SETTINGS`] show them.
-    pub const fn zone_words(&self) -> [u16; PORTS] {
-        self.zones
-    }
-
-    /// The ports of their modes' and zones' words, if each mode is one,
-    /// at most one is `uplink_slave` (§4.2: the network is a tree), and
-    /// each zone is a zone of the house or none, no zone on two ports.
-    pub fn from_words(words: [u16; PORTS], zones: [u16; PORTS], set: Set) -> Option<Ports> {
+    /// The ports of their modes' words, if each is a mode and at most one
+    /// is `uplink_slave` (§4.2: the network is a tree).
+    pub fn from_words(words: [u16; PORTS], set: Set) -> Option<Ports> {
         let mut modes = [PortMode::Unconfigured; PORTS];
         for (mode, word) in modes.iter_mut().zip(words) {
             *mode = PortMode::from_raw(word)?;
         }
-        let held = zones.iter().filter(|&&z| z != na::U16);
-        if held.clone().any(|&z| usize::from(z) >= ZONES) {
-            return None;
-        }
-        let twice = held.clone().enumerate().any(|(i, z)| held.clone().skip(i + 1).any(|other| other == z));
         let uplinks = modes.iter().filter(|&&m| m == PortMode::UplinkSlave).count();
-        (uplinks <= 1 && !twice).then_some(Ports { modes, zones, set })
+        (uplinks <= 1).then_some(Ports { modes, set })
     }
 
     /// Port `port`'s mode, numbered from 1; `unconfigured` past the last.
     pub fn mode(&self, port: usize) -> PortMode {
         port.checked_sub(1).and_then(|i| self.modes.get(i)).copied().unwrap_or(PortMode::Unconfigured)
-    }
-
-    /// The zone of the room unit on port `port`, numbered from 1, if it
-    /// holds one.
-    pub fn zone(&self, port: usize) -> Option<usize> {
-        let word = *port.checked_sub(1).and_then(|i| self.zones.get(i))?;
-        (word != na::U16).then_some(usize::from(word))
-    }
-
-    /// The port, numbered from 1, whose room unit is zone `k`'s, if any.
-    pub fn port_of(&self, k: usize) -> Option<usize> {
-        self.zones.iter().position(|&z| z != na::U16 && usize::from(z) == k).map(|i| i + 1)
     }
 }
 
@@ -270,7 +237,7 @@ impl Channel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Own {
-    /// What its ports do, and their zones.
+    /// What its ports do.
     pub ports: Ports,
     /// Its actuator channels.
     pub channels: [Channel; CHANNELS],
@@ -288,10 +255,7 @@ fn channel_tag(ch: usize, i: usize) -> u16 {
 
 impl Settings for Own {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        let ports = &self.ports;
-        let zone_set = Set::from_bits(ports.set.bits() >> PORTS);
-        stored::put_registers(w, OWN, &Ports::SETTINGS, &ports.words(), ports.set)?;
-        stored::put_registers(w, OWN, &Ports::ZONE_SETTINGS, &ports.zones, zone_set)?;
+        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)?;
         for (ch, channel) in self.channels.iter().enumerate() {
             for (i, word) in channel.words().into_iter().enumerate().filter(|&(i, _)| channel.set.contains(i)) {
                 w.put(channel_tag(ch, i), &word.to_be_bytes())?;
@@ -303,13 +267,10 @@ impl Settings for Own {
     fn from_payload(payload: &[u8]) -> Own {
         let Some(entries) = read(payload).entries() else { return Own::DEFAULT };
         let mut words = Ports::DEFAULT.words();
-        let mut zones = Ports::DEFAULT.zones;
         let set = stored::registers(entries, OWN, &Ports::SETTINGS, &mut words);
-        let zone_set = stored::registers(entries, OWN, &Ports::ZONE_SETTINGS, &mut zones);
-        let set = set.union(Set::from_bits(zone_set.bits() << PORTS));
-        // Two uplinks or a zone twice stored can only come from a fault:
-        // listen on every port.
-        let ports = Ports::from_words(words, zones, set).unwrap_or(Ports::DEFAULT);
+        // Two uplinks stored can only come from a fault: listen on every
+        // port.
+        let ports = Ports::from_words(words, set).unwrap_or(Ports::DEFAULT);
         let mut channels = [Channel::DEFAULT; CHANNELS];
         for (ch, channel) in channels.iter_mut().enumerate() {
             let mut words = Channel::DEFAULT.words();
@@ -327,7 +288,6 @@ impl Settings for Own {
     fn takes(tag: u16, value: &[u8]) -> bool {
         let channel = tag.checked_sub(stored::CHANNEL).map(usize::from).filter(|&n| n < 4 * CHANNELS);
         stored::takes(OWN, &Ports::SETTINGS, tag, value)
-            || (stored::takes(OWN, &Ports::ZONE_SETTINGS, tag, value) && item(&co::PORT_1_ZONE, value).is_some())
             || channel.is_some_and(|n| Channel::SETTINGS.get(n % 4).is_some_and(|reg| item(reg, value).is_some()))
     }
 }
@@ -367,10 +327,23 @@ pub struct Zone {
     /// Its name. Stored where it has one; not a setting with a bit in
     /// `set`.
     pub name: Name,
-    /// Which of [`Zone::SETTINGS`] were set. Only those are stored; the
-    /// others are at their defaults.
+    /// Where its room unit is: the path from this coordinator, its last hop
+    /// the unit's port; [`Path::HERE`] for none (§10.2). A setting, bit
+    /// [`UNIT`] in `set`, shown by `zone_unit` rather than in
+    /// [`Zone::SETTINGS`], as it is two registers.
+    pub unit: Path,
+    /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
+    /// stored; the others are at their defaults.
     pub set: Set,
 }
+
+/// The unit's bit in [`Zone::set`]: `zone_unit`'s place on the zone's page,
+/// as `zone_set` counts it.
+pub const UNIT: usize = (co::ZONE_UNIT.addr - co::ZONE.addr - 1) as usize;
+const _: () = assert!(
+    UNIT >= ZONE_SETTINGS && 1 << UNIT == heatbus_registers::bits::zone_set::ZONE_UNIT,
+    "the unit's bit follows the settings' in zone_set"
+);
 
 /// How many settings a zone has.
 const ZONE_SETTINGS: usize = POLICY.len() + 4;
@@ -547,6 +520,7 @@ impl Zone {
         manual_setpoint: Persistent::DEFAULT.baseline,
         grid: Grid::EMPTY,
         name: Name::EMPTY,
+        unit: Path::HERE,
         set: Set::NONE,
     };
 
@@ -595,8 +569,20 @@ impl Zone {
             manual_setpoint: DeciCelsius(manual.cast_signed()),
             grid,
             name,
+            unit: Path::HERE,
             set,
         })
+    }
+
+    /// Set where its room unit is, as a parent or the tool does.
+    pub const fn set_unit(&mut self, unit: Path) {
+        self.unit = unit;
+        self.set = self.set.with(UNIT);
+    }
+
+    /// Whether where its room unit is was set.
+    pub const fn unit_set(&self) -> bool {
+        self.set.contains(UNIT)
     }
 
     /// Set the manual setpoint, as the parent or a change at the wall does.
@@ -642,6 +628,9 @@ impl Settings for Zone {
         if !self.grid.is_empty() {
             w.put(stored::GRID, &self.grid.0)?;
         }
+        if self.unit_set() {
+            w.put(stored::ZONE_UNIT, &self.unit.raw().to_be_bytes())?;
+        }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
@@ -656,12 +645,17 @@ impl Settings for Zone {
         }
         let grid = entries.get(stored::GRID).and_then(grid).unwrap_or(Grid::EMPTY);
         let name = entries.get(stored::NAME).and_then(Name::from_bytes).unwrap_or(Name::EMPTY);
-        Zone::from_words(words, set, grid, name).unwrap_or_else(|| {
+        let unit = entries.get(stored::ZONE_UNIT).and_then(unit);
+        let mut zone = Zone::from_words(words, set, grid, name).unwrap_or_else(|| {
             // A policy not valid as a whole: the default's, unset.
             words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
             let set = set.without(Set::first(POLICY.len()));
             Zone::from_words(words, set, grid, name).expect("the default policy is valid")
-        })
+        });
+        if let Some(unit) = unit {
+            zone.set_unit(unit);
+        }
+        zone
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
@@ -669,7 +663,13 @@ impl Settings for Zone {
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
             || (tag == stored::GRID && grid(value).is_some())
             || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
+            || (tag == stored::ZONE_UNIT && unit(value).is_some())
     }
+}
+
+/// A stored unit's path, if it is one.
+fn unit(value: &[u8]) -> Option<Path> {
+    Path::from_raw(u32::from_be_bytes(value.try_into().ok()?)).ok()
 }
 
 /// A stored grid, if it is whole and every cell one the grid takes.
@@ -759,41 +759,24 @@ mod tests {
         let mut words = Ports::DEFAULT.words();
         words[0] = PortMode::RoomUnit.raw();
         words[1] = PortMode::UplinkSlave.raw();
-        let mut zones = Ports::DEFAULT.zone_words();
-        zones[0] = 7;
-        let set = Set::NONE.with(0).with(1).with(PORTS);
-        let ports = Ports::from_words(words, zones, set).unwrap();
+        let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
         let own = Own { ports, ..Own::DEFAULT };
         let back = Own::from_payload(&payload(|w| own.encode(w))).ports;
         assert_eq!(back, ports);
-        assert_eq!(
-            (back.mode(1), back.zone(1), back.zone(2), back.port_of(7)),
-            (PortMode::RoomUnit, Some(7), None, Some(1))
-        );
-        assert_eq!(back.mode(16), PortMode::Unconfigured, "past the last port");
+        assert_eq!((back.mode(1), back.mode(16)), (PortMode::RoomUnit, PortMode::Unconfigured), "past the last port");
         assert!(Own::takes(co::PORT_1_MODE.addr, &[0, 1]));
-        assert!(Own::takes(co::PORT_1_ZONE.addr, &[0, 47]) && !Own::takes(co::PORT_1_ZONE.addr, &[0, 48]));
-        zones[1] = 7;
-        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "one zone on two ports");
-        zones[1] = 48;
-        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "no such zone");
-        zones[1] = na::U16;
+        assert!(!Own::takes(co::PORT_1_ZONE.addr, &[0, 7]), "a port's zone is the zone's, not stored here");
         words[2] = PortMode::UplinkSlave.raw();
-        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "a tree has one uplink");
+        assert_eq!(Ports::from_words(words, Set::NONE), None, "a tree has one uplink");
         words[2] = 9;
-        assert_eq!(Ports::from_words(words, zones, Set::NONE), None, "no such mode");
+        assert_eq!(Ports::from_words(words, Set::NONE), None, "no such mode");
     }
 
     #[test]
     fn everything_set_in_the_coordinators_own_region_fits_its_1_kib_slot() {
         use heatbus_store::journal::Journal;
         let mut own = Own::DEFAULT;
-        own.ports = Ports::from_words(
-            Ports::DEFAULT.words(),
-            core::array::from_fn(|i| u16::try_from(i).unwrap()),
-            Set::first(2 * PORTS),
-        )
-        .unwrap();
+        own.ports = Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap();
         own.channels =
             [Channel { zone: Some(47), loop_length_dm: Some(5000), set: Set::first(3), ..Channel::DEFAULT }; CHANNELS];
         let mut buf = [0; 4096];
@@ -828,12 +811,15 @@ mod tests {
             set: Set::first(ZONE_SETTINGS),
             ..narrow()
         };
-        let off = Zone { condensation_guard: false, name: Name::of("Salon").unwrap(), ..limits };
+        let mut off = Zone { condensation_guard: false, name: Name::of("Salon").unwrap(), ..limits };
+        off.set_unit(Path::from_hops(&[2, 1]).unwrap());
+        let mut nowhere = Zone::DEFAULT;
+        nowhere.set_unit(Path::HERE);
         for house in [House::DEFAULT, english(), sydney()] {
             assert_eq!(House::from_payload(&payload(|w| house.encode(w))), house);
         }
         assert_eq!(tags(&payload(|w| sydney().encode(w))), [0x1043, 0x1047, 0x0045, 0x0047, 0x0049]);
-        for zone in [Zone::DEFAULT, narrow(), limits, off] {
+        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }

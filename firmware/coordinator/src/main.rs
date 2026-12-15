@@ -16,7 +16,7 @@
 //! [`SAVE_AFTER`] after the last one, between the room-unit port's
 //! transactions and once the upstream line has been quiet for [`QUIET`],
 //! so that the stall of an erase falls where neither line expects a byte.
-//! The room unit on port 1 is the zone `port_1_zone` names; with none, the
+//! The room unit on port 1 is in the zone whose `zone_unit` is `[1]`; with none, the
 //! unit is polled and shown the house's appearance, and no zone regulates
 //! on it. No outputs yet.
 //!
@@ -335,7 +335,7 @@ async fn main_task(spawner: Spawner) {
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
             if zone_state_version.replace(regulator.version()) != Some(regulator.version())
-                && let Some(k) = s.coordinator.config().ports.zone(MASTER_PORT)
+                && let Some(k) = s.coordinator.config().zone_on(MASTER_PORT)
             {
                 info!("zone {=usize}: {}", k, regulator.zone(k));
             }
@@ -551,7 +551,7 @@ impl Shared {
                 PORT_WAKE.signal(());
             }
         }
-        let zone = config.ports.zone(MASTER_PORT);
+        let zone = config.zone_on(MASTER_PORT);
         if changes.own() || changes.house() || zone.is_some_and(|k| changes.zone(k)) {
             let wanted = config.wanted(MASTER_PORT);
             if let Some(unit) = self.ports[0].room_unit_mut() {

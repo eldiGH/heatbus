@@ -1649,6 +1649,8 @@ pub mod bits {
         pub const ZONE_MODE: u16 = 0x0040; // bit 6
         /// `manual_setpoint`.
         pub const MANUAL_SETPOINT: u16 = 0x0080; // bit 7
+        /// `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it.
+        pub const ZONE_UNIT: u16 = 0x0200; // bit 9
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1664,6 +1666,7 @@ pub mod bits {
                 crate::Bit { name: "condensation_margin", bit: 5, doc: "`condensation_margin`." },
                 crate::Bit { name: "zone_mode", bit: 6, doc: "`zone_mode`." },
                 crate::Bit { name: "manual_setpoint", bit: 7, doc: "`manual_setpoint`." },
+                crate::Bit { name: "zone_unit", bit: 9, doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
             ],
         };
     }
@@ -3869,319 +3872,319 @@ pub mod coordinator {
         doc: "How the coordinator knows the time (§8.1: `rtc_valid`).",
     };
 
-    /// `0x0031` `port_1_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0031` `port_1_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 1's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_1_ZONE: crate::Reg = crate::Reg {
         name: "port_1_zone",
         addr: 0x0031,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 1's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0032` `port_2_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0032` `port_2_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 2's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_2_ZONE: crate::Reg = crate::Reg {
         name: "port_2_zone",
         addr: 0x0032,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 2's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0033` `port_3_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0033` `port_3_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 3's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_3_ZONE: crate::Reg = crate::Reg {
         name: "port_3_zone",
         addr: 0x0033,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 3's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0034` `port_4_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0034` `port_4_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 4's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_4_ZONE: crate::Reg = crate::Reg {
         name: "port_4_zone",
         addr: 0x0034,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 4's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0035` `port_5_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0035` `port_5_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 5's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_5_ZONE: crate::Reg = crate::Reg {
         name: "port_5_zone",
         addr: 0x0035,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 5's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0036` `port_6_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0036` `port_6_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 6's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_6_ZONE: crate::Reg = crate::Reg {
         name: "port_6_zone",
         addr: 0x0036,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 6's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0037` `port_7_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0037` `port_7_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 7's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_7_ZONE: crate::Reg = crate::Reg {
         name: "port_7_zone",
         addr: 0x0037,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 7's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0038` `port_8_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0038` `port_8_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 8's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_8_ZONE: crate::Reg = crate::Reg {
         name: "port_8_zone",
         addr: 0x0038,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 8's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x0039` `port_9_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x0039` `port_9_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 9's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_9_ZONE: crate::Reg = crate::Reg {
         name: "port_9_zone",
         addr: 0x0039,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 9's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003a` `port_10_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003a` `port_10_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 10's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_10_ZONE: crate::Reg = crate::Reg {
         name: "port_10_zone",
         addr: 0x003a,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 10's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003b` `port_11_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003b` `port_11_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 11's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_11_ZONE: crate::Reg = crate::Reg {
         name: "port_11_zone",
         addr: 0x003b,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 11's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003c` `port_12_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003c` `port_12_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 12's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_12_ZONE: crate::Reg = crate::Reg {
         name: "port_12_zone",
         addr: 0x003c,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 12's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003d` `port_13_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003d` `port_13_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 13's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_13_ZONE: crate::Reg = crate::Reg {
         name: "port_13_zone",
         addr: 0x003d,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 13's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003e` `port_14_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003e` `port_14_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 14's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_14_ZONE: crate::Reg = crate::Reg {
         name: "port_14_zone",
         addr: 0x003e,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 14's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
-    /// `0x003f` `port_15_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x003f` `port_15_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; "not available", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house (0–47), whose `zone_unit` is port 15's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
     pub const PORT_15_ZONE: crate::Reg = crate::Reg {
         name: "port_15_zone",
         addr: 0x003f,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 47)),
+        range: None,
         na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 15's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
     /// `0x0040` `language`: u16, R/W, since protocol 1.1, provisional.
@@ -5003,9 +5006,30 @@ pub mod coordinator {
         doc: "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot.",
     };
 
+    /// `0x010a` `zone_unit`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it.
+    pub const ZONE_UNIT: crate::Reg = crate::Reg {
+        name: "zone_unit",
+        addr: 0x010a,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff_ffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it.",
+    };
+
     /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
+    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
     pub const ZONE_SET: crate::Reg = crate::Reg {
         name: "zone_set",
         addr: 0x011e,
@@ -5021,7 +5045,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
+        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
     };
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
@@ -5524,6 +5548,7 @@ pub mod coordinator {
         ZONE_MODE,
         MANUAL_SETPOINT,
         SCHEDULE_VERSION,
+        ZONE_UNIT,
         ZONE_SET,
         ZONE_STATE_VERSION,
         SELECTOR,

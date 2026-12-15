@@ -5,12 +5,14 @@
 //! Every write goes to the coordinator at the port (the root, when the PC
 //! is plugged in there), which holds the whole house's configuration and
 //! passes it down hop by hop; the devices below it are read through its
-//! window.
+//! window. Which zone a room unit is in is the zone's: its unit's path
+//! (`zone_unit`), set on the coordinator at the port whatever coordinator
+//! below has the unit's port.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
-use heatbus_node::config::ZONES;
+use heatbus_node::config::{UNIT, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_protocol::path::Path;
@@ -24,7 +26,7 @@ pub struct Network {
     master: Master,
 }
 
-/// A zone's page: its settings, name and week's version.
+/// A zone's page: its settings, name, room unit and week's version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZonePage {
     /// Its number in the house.
@@ -33,8 +35,12 @@ pub struct ZonePage {
     pub name: String,
     /// Each of [`setting::ZONE`]'s words, in effect.
     pub words: [u16; setting::ZONE.len()],
-    /// Which of them were set (`zone_set`), bit n for the n-th.
+    /// Which of them were set (`zone_set`), bit n for the n-th, and
+    /// [`UNIT`] for the unit.
     pub set: u16,
+    /// Where its room unit is, from the coordinator at the port;
+    /// [`Path::HERE`] for none.
+    pub unit: Path,
     /// `schedule_version`.
     pub schedule_version: u16,
 }
@@ -43,6 +49,12 @@ impl ZonePage {
     /// Whether anything about the zone was set: a setting or a name.
     pub const fn is_used(&self) -> bool {
         self.set != 0 || !self.name.is_empty()
+    }
+
+    /// Whether where its unit is was set, rather than left to be taken
+    /// from below.
+    pub const fn unit_set(&self) -> bool {
+        self.set & 1 << UNIT != 0
     }
 
     /// Its name, or `zone N` without one.
@@ -66,14 +78,14 @@ pub struct HousePage {
     pub set: u16,
 }
 
-/// One of the coordinator's ports.
+/// One of a coordinator's ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortInfo {
     /// Its number, from 1.
     pub number: u16,
     /// What it does.
     pub mode: Option<PortMode>,
-    /// The zone of the room unit on it.
+    /// The zone its room unit is in, as that coordinator shows it.
     pub zone: Option<u16>,
 }
 
@@ -155,6 +167,7 @@ impl Network {
             name: name.as_str().to_owned(),
             words: core::array::from_fn(|i| words[i]),
             set: at(co::ZONE_SET.addr),
+            unit: Path::from_raw(u32::from(at(co::ZONE_UNIT.addr)) << 16 | u32::from(at(co::ZONE_UNIT.addr + 1)))?,
             schedule_version: at(co::SCHEDULE_VERSION.addr),
         })
     }
@@ -170,8 +183,9 @@ impl Network {
             .collect()
     }
 
-    /// The zones in use: those a port maps or the zone state shows, then
-    /// any other with a name or a setting when `all`.
+    /// The zones in use: those on the coordinator's ports or in its zone
+    /// state (regulated here or below), then any other with a unit, a name
+    /// or a setting when `all`.
     pub fn zones_in_use(&mut self, all: bool) -> Result<Vec<ZonePage>> {
         let mut numbers: Vec<u16> = self.ports()?.iter().filter_map(|p| p.zone).collect();
         numbers.extend(self.zone_state()?.iter().filter_map(|(k, _)| u16::try_from(*k).ok()));
@@ -253,13 +267,41 @@ impl Network {
 
     /// The coordinator's ports.
     pub fn ports(&mut self) -> Result<Vec<PortInfo>> {
+        Self::ports_at(&mut self.master, 0)
+    }
+
+    /// The ports of the coordinator at `coordinator`: this one's, or as
+    /// this one last read one below through its window.
+    pub fn ports_of(&mut self, coordinator: Path) -> Result<Vec<PortInfo>> {
+        if coordinator.is_here() {
+            return self.ports();
+        }
         let m = &mut self.master;
-        let count = read(m, co::PORT_COUNT.addr, 1)?[0];
+        write_words(m, co::WINDOW_BASE.addr, &[0]).context("setting window_base")?;
+        write_words(m, co::SELECTOR.addr, &coordinator.to_words())?;
+        let ready = read(m, co::SELECTOR_STATUS.addr, 1)?[0] == SelectorStatus::Ready.raw();
+        let kind = if ready {
+            DeviceType::from_raw(read(m, co::RANGE_WINDOW.first + co::DEVICE_TYPE.addr, 1)?[0])
+        } else {
+            None
+        };
+        let ports = match kind {
+            Some(DeviceType::Coordinator) => Self::ports_at(m, co::RANGE_WINDOW.first),
+            _ => Err(anyhow!("no coordinator at {coordinator}: `heatbus status` lists the devices")),
+        };
+        write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
+        ports
+    }
+
+    /// The ports a coordinator's block shows from `base`: 0 for this
+    /// one's, the window's start for the selected one's.
+    fn ports_at(m: &mut Master, base: u16) -> Result<Vec<PortInfo>> {
+        let count = read(m, base + co::PORT_COUNT.addr, 1)?[0];
         if count == 0 {
             return Ok(Vec::new());
         }
-        let modes = read(m, co::PORT_1_MODE.addr, count)?;
-        let zones = read(m, co::PORT_1_ZONE.addr, count)?;
+        let modes = read(m, base + co::PORT_1_MODE.addr, count)?;
+        let zones = read(m, base + co::PORT_1_ZONE.addr, count)?;
         Ok((1..=count)
             .zip(modes.iter().zip(&zones))
             .map(|(number, (&mode, &zone))| PortInfo {
@@ -270,15 +312,32 @@ impl Network {
             .collect())
     }
 
-    /// Map port `port`'s room unit to zone `k`, or to none.
-    pub fn map_port(&mut self, port: u16, k: Option<u16>) -> Result<()> {
-        let count = read(&mut self.master, co::PORT_COUNT.addr, 1)?[0];
-        ensure!((1..=count).contains(&port), "the coordinator has ports 1 to {count}");
-        let addr = co::PORT_1_ZONE.addr + port - 1;
-        write_words(&mut self.master, addr, &[k.unwrap_or(na::U16)]).with_context(|| match k {
-            Some(k) => format!("mapping port {port} to zone {k}: is the zone on another port?"),
-            None => format!("unmapping port {port}"),
-        })
+    /// Say where zone `k`'s room unit is: `unit`, its path from the
+    /// coordinator at the port, or none ([`Path::HERE`]). A zone that had
+    /// the unit gives it up.
+    pub fn set_unit(&mut self, k: u16, unit: Path) -> Result<()> {
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        write_words(m, co::ZONE_UNIT.addr, &unit.to_words())
+            .with_context(|| format!("zone {k}'s unit at {unit}: its first hop must be one of the coordinator's ports"))
+    }
+
+    /// Reset where zone `k`'s room unit is: unset, the coordinator takes it
+    /// from the coordinator below that has it.
+    pub fn reset_unit(&mut self, k: u16) -> Result<()> {
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        write_words(m, co::ZONE_UNIT.addr, &[na::U16, na::U16]).with_context(|| format!("resetting zone {k}'s unit"))
+    }
+
+    /// The zone the room unit at `unit` is in, as the coordinator that has
+    /// its port shows it (through the window, for one below).
+    pub fn zone_of_unit(&mut self, unit: Path) -> Result<Option<u16>> {
+        let (coordinator, port) = split_unit(unit)?;
+        let ports = self.ports_of(coordinator)?;
+        let port =
+            ports.iter().find(|p| p.number == port).ok_or_else(|| anyhow!("{coordinator} has no port {port}"))?;
+        Ok(port.zone)
     }
 
     /// Set port `port`'s mode.
@@ -322,6 +381,13 @@ impl Network {
     pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
         write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
     }
+}
+
+/// The room unit at `unit`: its coordinator's path, and its port there.
+pub fn split_unit(unit: Path) -> Result<(Path, u16)> {
+    let hops: Vec<u8> = unit.hops().collect();
+    let (&port, coordinator) = hops.split_last().ok_or_else(|| anyhow!("a room unit's path, as 1 or 2,1"))?;
+    Ok((Path::from_hops(coordinator)?, u16::from(port)))
 }
 
 /// The zone of `pages` that `text` names: the one whose name it is,
@@ -377,7 +443,14 @@ mod tests {
     }
 
     fn page(number: u16, name: &str) -> ZonePage {
-        ZonePage { number, name: name.to_owned(), words: [0; setting::ZONE.len()], set: 0, schedule_version: 0 }
+        ZonePage {
+            number,
+            name: name.to_owned(),
+            words: [0; setting::ZONE.len()],
+            set: 0,
+            unit: Path::HERE,
+            schedule_version: 0,
+        }
     }
 
     #[test]

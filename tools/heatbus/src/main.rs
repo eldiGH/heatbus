@@ -1,14 +1,16 @@
 //! `heatbus`: the heatbus network in human terms, from a PC on the bus.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use heatbus::backup::{self, Backup};
-use heatbus::net::Network;
+use heatbus::net::{Network, split_unit};
 use heatbus::setting::{self, Setting};
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
+use heatbus_protocol::path::Path;
 use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::enums::SetpointCommand;
 use heatbus_serial::Port;
@@ -70,11 +72,18 @@ enum Command {
         #[arg(value_name = "KEY=VALUE")]
         changes: Vec<String>,
     },
-    /// The coordinator's ports: what each does, its zone, what is on it.
-    Ports,
-    /// Say which zone the room unit on PORT is in (a number or a name), or
-    /// `none`.
-    Map { port: u16, zone: String },
+    /// A coordinator's ports: what each does, its zone, what is on it. The
+    /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
+    Ports { coordinator: Option<Path> },
+    /// Say which zone the room unit at UNIT is in (a number or a name), or
+    /// `none`. UNIT is its path as `status` lists it: 1 for port 1 of the
+    /// coordinator at the port, 2,1 for port 1 of the coordinator on its
+    /// port 2. Below, it waits until that coordinator holds it.
+    Map {
+        #[arg(value_name = "UNIT")]
+        room_unit: Path,
+        zone: String,
+    },
     /// Updates of the devices below: show, `pause` or `resume`.
     Rollout { action: Option<RolloutAction> },
     /// The coordinator's clock against the PC's; --set sets it first.
@@ -155,12 +164,8 @@ fn main() -> Result<()> {
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
-        Command::Ports => ports(&mut net),
-        Command::Map { port, zone } => {
-            let k = if zone == "none" { None } else { Some(net.find_zone(&zone)?.number) };
-            net.map_port(port, k)?;
-            ports(&mut net)
-        }
+        Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
+        Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Rollout { action } => {
             if let Some(action) = action {
                 net.pause_rollout(matches!(action, RolloutAction::Pause))?;
@@ -219,14 +224,12 @@ fn status(net: &mut Network) -> Result<()> {
 fn zones(net: &mut Network, all: bool) -> Result<()> {
     let pages = net.zones_in_use(all)?;
     let state = net.zone_state()?;
-    let ports = net.ports()?;
     if pages.is_empty() {
-        println!("no zone in use yet: `heatbus map PORT ZONE` puts a room unit's zone in use");
+        println!("no zone in use yet: `heatbus map UNIT ZONE` puts a room unit in a zone");
     }
     for page in &pages {
         let entry = state.iter().find(|(k, _)| *k == usize::from(page.number)).map(|(_, e)| e);
-        let port = ports.iter().find(|p| p.zone == Some(page.number)).map(|p| p.number);
-        println!("{}", show::zone_line(page, entry, port));
+        println!("{}", show::zone_line(page, entry));
     }
     Ok(())
 }
@@ -235,25 +238,74 @@ fn show_zone(net: &mut Network, k: u16) -> Result<()> {
     let page = net.zone(k)?;
     let state = net.zone_state()?;
     let entry = state.iter().find(|(z, _)| *z == usize::from(k)).map(|(_, e)| e);
-    let port = net.ports()?.iter().find(|p| p.zone == Some(k)).map(|p| p.number);
     let week = week::format(&net.grid(k)?);
-    print!("{}", show::zone(&page, entry, port, &week));
+    print!("{}", show::zone(&page, entry, &week));
     Ok(())
 }
 
-fn ports(net: &mut Network) -> Result<()> {
-    let ports = net.ports()?;
+/// Put the room unit at `unit` in the zone `zone` names, or in none; below,
+/// wait until the coordinator that has its port holds it.
+fn map(net: &mut Network, unit: Path, zone: &str) -> Result<()> {
+    let (coordinator, port) = split_unit(unit)?;
+    // The coordinator that has the port must be there, and have it.
+    let count = net.ports_of(coordinator)?.len();
+    let which = if coordinator.is_here() { "the coordinator at the port".to_owned() } else { coordinator.to_string() };
+    ensure!((1..=count).contains(&usize::from(port)), "{which} has ports 1 to {count}");
+    let k = if zone == "none" {
+        // The zone that has it, as its coordinator shows, or as this one
+        // holds it.
+        let shown = net.zone_of_unit(unit)?;
+        let held = || net.zones_in_use(true).map(|pages| pages.iter().find(|z| z.unit == unit).map(|z| z.number));
+        let Some(k) = shown.map_or_else(held, |k| Ok(Some(k)))? else {
+            println!("the room unit at {unit} is in no zone");
+            return Ok(());
+        };
+        net.set_unit(k, Path::HERE)?;
+        None
+    } else {
+        let k = net.find_zone(zone)?.number;
+        net.set_unit(k, unit)?;
+        Some(k)
+    };
+    if !coordinator.is_here() {
+        let started = Instant::now();
+        eprint!("waiting for {coordinator} to hold it ");
+        while net.zone_of_unit(unit)? != k {
+            ensure!(
+                started.elapsed() < WAIT,
+                "not held after {} s: `heatbus status` shows what answers",
+                WAIT.as_secs()
+            );
+            eprint!(".");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        eprintln!(" held after {} s", started.elapsed().as_secs());
+    }
+    ports(net, coordinator)
+}
+
+/// How long `map` waits for a coordinator below to hold a change, which
+/// travels one hop a sweep at worst (`child::SWEEP_MS`).
+const WAIT: Duration = Duration::from_secs(90);
+
+fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
+    let ports = net.ports_of(coordinator)?;
     let devices = net.devices()?;
-    let uplink = net.own()?.header[6];
+    let uplink = if coordinator.is_here() { net.own()?.header[6] } else { 0 };
+    if !coordinator.is_here() {
+        println!("coordinator {coordinator}, as last read:");
+    }
     for port in &ports {
         if port.number == uplink {
             println!("port {:<2} the line to this PC", port.number);
             continue;
         }
         let name = port.zone.map(|k| net.zone(k).map(|z| z.name)).transpose()?;
-        let device = devices.iter().find(|d| {
-            d.entry.path.first() == Some(u8::try_from(port.number).unwrap_or(0)) && d.entry.path.rest().is_here()
+        let path = u8::try_from(port.number).ok().and_then(|p| {
+            let hops: Vec<u8> = coordinator.hops().chain([p]).collect();
+            Path::from_hops(&hops).ok()
         });
+        let device = devices.iter().find(|d| Some(d.entry.path) == path);
         println!("{}", show::port(port, name.as_deref(), device));
     }
     Ok(())

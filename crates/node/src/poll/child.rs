@@ -676,6 +676,12 @@ impl ChildPoller {
                 bump(&mut self.link.counters.hot_reads);
                 self.hot_inventory_version = word(1);
                 self.hot_zone_state_version = word(2);
+                // Its configuration changed: read its own block and its
+                // subtree at once, so what changed there shows now rather
+                // than at the next sweep.
+                if self.hot_config_version.is_some_and(|v| v != word(0)) {
+                    self.refresh = true;
+                }
                 self.hot_config_version = Some(word(0));
             }
             Request::ZoneState(half) => {

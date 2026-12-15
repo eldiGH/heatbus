@@ -315,6 +315,7 @@ bits = [
   { name = "condensation_margin", bit = 5, doc = "`condensation_margin`." },
   { name = "zone_mode", bit = 6, doc = "`zone_mode`." },
   { name = "manual_setpoint", bit = 7, doc = "`manual_setpoint`." },
+  { name = "zone_unit", bit = 9, doc = "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
 ]
 
 [[enum]]
@@ -1273,166 +1274,151 @@ doc = "What port 15 does (§4.2), stored. A write the port cannot do, or that wo
 addr = 0x0031
 name = "port_1_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 1 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 1's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0032
 name = "port_2_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 2 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 2's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0033
 name = "port_3_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 3 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 3's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0034
 name = "port_4_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 4 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 4's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0035
 name = "port_5_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 5 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 5's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0036
 name = "port_6_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 6 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 6's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0037
 name = "port_7_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 7 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 7's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0038
 name = "port_8_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 8 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 8's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x0039
 name = "port_9_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 9 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 9's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003A
 name = "port_10_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 10 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 10's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003B
 name = "port_11_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 11 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 11's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003C
 name = "port_12_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 12 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 12's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003D
 name = "port_13_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 13 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 13's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003E
 name = "port_14_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 14 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 14's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x003F
 name = "port_15_zone"
 type = "u16"
-access = "rw"
-range = [0, 47]
+access = "r"
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The zone, by its number in the house (0–47), of the room unit on port 15 (§10.2), stored; \"not available\", the default, for none: the unit is polled and kept, but no zone regulates on it. Two ports of one coordinator cannot hold the same zone (03). Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+doc = "The zone, by its number in the house (0–47), whose `zone_unit` is port 15's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates."
 
 [[block.register]]
 addr = 0x00C0
@@ -1773,7 +1759,7 @@ access = "r"
 bitfield = "ZoneSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name."
+doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name."
 
 [[block.register]]
 addr = 0x0101
@@ -1881,6 +1867,16 @@ access = "r"
 since_minor = 1
 provisional = true
 doc = "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot."
+
+[[block.register]]
+addr = 0x010A
+name = "zone_unit"
+type = "u32"
+access = "rw"
+na = 0xFFFFFFFF
+since_minor = 1
+provisional = true
+doc = "Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it."
 
 [[block.register]]
 addr = 0x0400

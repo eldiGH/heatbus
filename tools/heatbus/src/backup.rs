@@ -1,7 +1,8 @@
 //! A backup of the house's configuration as the coordinator at the port
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
-//! zone's settings, name and week, and the coordinator's ports.
+//! zone's settings, name, room unit and week, and the coordinator's ports'
+//! modes.
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,
@@ -9,15 +10,15 @@
 //! coordinator hold what the file says: what it lists is written, and what
 //! is set on the coordinator but not in the file is reset.
 //!
-//! Not yet: the actuator channels, and the configuration of coordinators
-//! below the one at the port (their ports), which their parent does not
-//! hold yet.
+//! Not yet: the actuator channels. The modes of ports below the coordinator
+//! at the port are not kept: each coordinator finds them (§4.9).
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
+use heatbus_protocol::path::Path;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,7 @@ pub struct Backup {
     /// The house's settings that were set, by friendly name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub house: BTreeMap<String, String>,
-    /// The ports with a mode or a zone, by number.
+    /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
     /// The zones with anything set, a name or a week.
@@ -44,9 +45,6 @@ pub struct PortBackup {
     /// Its mode, where it is not `unconfigured`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// The zone of its room unit, by number.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone: Option<u16>,
 }
 
 /// A zone in a backup.
@@ -57,6 +55,10 @@ pub struct ZoneBackup {
     /// Its name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Where its room unit is, where that was set: its path ("2,1"), or
+    /// "none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     /// Its week, as `heatbus schedule` writes it; empty for an empty grid.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub week: String,
@@ -83,9 +85,9 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     let mut backup = Backup { house: set_settings(&setting::HOUSE, &house.words, house.set), ..Backup::default() };
     for port in net.ports()? {
         let mode = port.mode.filter(|&m| m != PortMode::Unconfigured);
-        if mode.is_some() || port.zone.is_some() {
-            let mode = mode.map(|m| heatbus_registers::coordinator::PORT_1_MODE.display(m.raw().into()).to_string());
-            backup.ports.insert(port.number.to_string(), PortBackup { mode, zone: port.zone });
+        if let Some(mode) = mode {
+            let mode = Some(heatbus_registers::coordinator::PORT_1_MODE.display(mode.raw().into()).to_string());
+            backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
     for page in net.all_zones(progress)? {
@@ -95,6 +97,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
         }
         backup.zones.push(ZoneBackup {
             number: page.number,
+            unit: page.unit_set().then(|| unit_text(page.unit)),
             name: page.name,
             week: if grid == Grid::EMPTY { String::new() } else { week::format(&grid) },
             settings: set_settings(&setting::ZONE, &page.words, page.set),
@@ -129,7 +132,9 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     let mut zones = Vec::new();
     for z in &backup.zones {
         let grid = week::parse(&z.week).with_context(|| format!("zone {}'s week", z.number))?;
-        zones.push((z, grid));
+        let unit =
+            z.unit.as_deref().map(parse_unit).transpose().with_context(|| format!("zone {}'s unit", z.number))?;
+        zones.push((z, grid, unit));
     }
     let mut ports = Vec::new();
     for (number, p) in &backup.ports {
@@ -144,45 +149,51 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
                 .with_context(|| format!("[ports.{number}]: no mode {m:?}"))
             })
             .transpose()?;
-        ports.push((number, mode, p.zone));
+        ports.push((number, mode));
     }
 
     net.set_house(house)?;
     for page in net.all_zones(|_| {})? {
         let k = page.number;
-        let from_file = zones.iter().find(|(z, _)| z.number == k);
+        let from_file = zones.iter().find(|(z, ..)| z.number == k);
         let empty = BTreeMap::new();
-        let values = from_file.map_or(&empty, |(z, _)| &z.settings);
+        let values = from_file.map_or(&empty, |(z, ..)| &z.settings);
         let changes = wanted(&setting::ZONE, values, page.set).with_context(|| format!("zone {k}"))?;
         if !changes.is_empty() {
             net.set_zone(k, changes)?;
         }
-        let name = from_file.map_or("", |(z, _)| z.name.as_str());
+        let name = from_file.map_or("", |(z, ..)| z.name.as_str());
         if page.name != name {
             net.name_zone(k, name)?;
         }
-        let grid = from_file.map_or(Grid::EMPTY, |(_, g)| *g);
+        // A unit another zone held moves to this one.
+        match from_file.and_then(|(.., unit)| *unit) {
+            Some(unit) if !page.unit_set() || page.unit != unit => net.set_unit(k, unit)?,
+            None if page.unit_set() => net.reset_unit(k)?,
+            _ => {}
+        }
+        let grid = from_file.map_or(Grid::EMPTY, |(_, g, _)| *g);
         if net.grid(k)? != grid {
             net.set_grid(k, &grid)?;
         }
         progress(usize::from(k));
     }
-    // Unmap first, so a zone that moves between ports is never on two.
-    for port in net.ports()? {
-        let in_file = ports.iter().find(|p| p.0 == port.number);
-        if port.zone.is_some() && in_file.and_then(|p| p.2) != port.zone {
-            net.map_port(port.number, None)?;
-        }
-    }
-    for (number, mode, zone) in ports {
+    for (number, mode) in ports {
         if let Some(mode) = mode {
             net.set_port_mode(number, mode)?;
         }
-        if zone.is_some() {
-            net.map_port(number, zone)?;
-        }
     }
     Ok(())
+}
+
+/// A unit's path as a backup writes it: "2,1", or "none".
+fn unit_text(unit: Path) -> String {
+    if unit.is_here() { "none".to_owned() } else { unit.hops().map(|h| h.to_string()).collect::<Vec<_>>().join(",") }
+}
+
+/// A unit's path as a backup writes it.
+fn parse_unit(text: &str) -> Result<Path> {
+    if text.trim() == "none" { Ok(Path::HERE) } else { Ok(text.parse()?) }
 }
 
 #[cfg(test)]
@@ -193,19 +204,22 @@ mod tests {
     fn a_backup_reads_as_plain_toml_and_back() {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
-        backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()), zone: Some(0) });
+        backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
         backup.zones.push(ZoneBackup {
             number: 0,
             name: "Living room".into(),
+            unit: Some(unit_text(Path::from_hops(&[2, 1]).unwrap())),
             week: "mon 06:30-08:00 21.0\n".into(),
             settings,
         });
         let text = toml::to_string(&backup).unwrap();
         assert!(text.contains("[[zone]]") && text.contains("name = \"Living room\""), "{text}");
-        assert!(text.contains("setpoint = \"21.0 °C\""), "{text}");
+        assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
+        assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());
+        assert_eq!(parse_unit("none").unwrap(), Path::HERE);
         assert_eq!(toml::from_str::<Backup>(&text).unwrap(), backup);
     }
 

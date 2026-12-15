@@ -68,15 +68,15 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
 }
 
 /// A zone's line in the list of zones.
-pub fn zone_line(page: &ZonePage, state: Option<&ZoneEntry>, port: Option<u16>) -> String {
+pub fn zone_line(page: &ZonePage, state: Option<&ZoneEntry>) -> String {
     let mode = match ZoneMode::from_raw(page.word("mode")) {
         Some(ZoneMode::Auto) => "auto",
         Some(ZoneMode::Manual) => "manual",
         None => "?",
     };
     let setpoint = setting::find(&setting::ZONE, "setpoint").expect("a zone setting").show(page.word("setpoint"));
-    let place = port.map_or_else(|| "no room unit".to_owned(), |p| format!("port {p}"));
-    let state = state.map_or_else(|| "not regulated here".to_owned(), zone_state);
+    let place = place(page);
+    let state = state.map_or_else(|| "not regulated".to_owned(), zone_state);
     format!("{:>2}  {:<20} {mode:<6} {setpoint:<8} {place:<12} {state}", page.number, page.label())
 }
 
@@ -190,10 +190,10 @@ pub fn rollout(page: &[u16; 8]) -> String {
 }
 
 /// A zone's page in full.
-pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, port: Option<u16>, week: &str) -> String {
+pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
     let mut out = format!("zone {}: {}\n", page.number, if page.name.is_empty() { "(no name)" } else { &page.name });
-    let place = port.map_or_else(|| "no room unit on this coordinator's ports".to_owned(), |p| format!("port {p}"));
-    let _ = writeln!(out, "  room unit         {place}");
+    let learnt = if page.unit_set() { "" } else { " (default: taken from below)" };
+    let _ = writeln!(out, "  room unit         {}{learnt}", place(page));
     if let Some(state) = state {
         let _ = writeln!(out, "  now               {}", zone_state(state));
     }
@@ -201,6 +201,11 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, port: Option<u16>, week:
     let week = if week.is_empty() { "  (empty: the manual setpoint all week)\n".to_owned() } else { indent(week) };
     let _ = write!(out, "  week:\n{week}");
     out
+}
+
+/// Where a zone's room unit is: its path, as `status` lists devices.
+fn place(page: &ZonePage) -> String {
+    if page.unit.is_here() { "no room unit".to_owned() } else { format!("at {}", page.unit) }
 }
 
 fn indent(text: &str) -> String {

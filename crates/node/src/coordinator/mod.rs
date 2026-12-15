@@ -342,9 +342,11 @@ impl Coordinator {
                 // Hop by hop: each coordinator keeps its house, and the zones
                 // below each child, on its children.
                 child.want_house(Some(&self.config.house));
-                zones |= subtree::keep(&mut self.config.zones, child, now_ms);
+                if let Ok(hop) = u8::try_from(i + 1) {
+                    zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms);
+                }
             }
-            let Some(k) = self.config.ports.zone(i + 1) else {
+            let Some(k) = self.config.zone_on(i + 1) else {
                 // A unit no zone regulates on knows no schedule.
                 if let Some(unit) = port.room_unit_mut() {
                     unit.want_ahead(Some(Ahead::NONE));
@@ -724,7 +726,7 @@ impl RegisterBank for Bank<'_> {
         for register in request::written(&co::BLOCK, start, values) {
             let (reg, bits) = register?;
             let word = request::low(bits);
-            if staged.take(&c.config, c.board, reg, word)? {
+            if staged.take(&c.config, c.board, reg, bits)? {
                 continue;
             }
             match reg.addr {
@@ -833,7 +835,7 @@ impl Bank<'_> {
         };
         let value = value.map(|v| DeciCelsius(v.cast_signed()));
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
-        let port = self.coordinator.config.ports.port_of(zone).ok_or(Exception::GatewayPathUnavailable)?;
+        let port = self.coordinator.config.port_of(zone).ok_or(Exception::GatewayPathUnavailable)?;
         self.ports.get(port - 1).and_then(Port::room_unit).ok_or(Exception::GatewayPathUnavailable)?;
         Ok(Some((zone, command)))
     }
@@ -901,7 +903,7 @@ impl Bank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{House, PORTS, Ports};
+    use crate::config::House;
     use crate::name::Name;
     use crate::poll::child::{self, ChildPoller};
     use crate::poll::tests::{Bench, bench};
@@ -930,13 +932,14 @@ mod tests {
         channels: 8,
     };
 
-    /// Nothing set but the zones of ports 1 and 2's room units: zones 0
-    /// and 1, as a parent would map them.
+    /// Nothing set but where zones 0 and 1's room units are: on ports 1
+    /// and 2, as a parent would map them.
     fn mapped() -> Config {
-        let mut zones = Ports::DEFAULT.zone_words();
-        (zones[0], zones[1]) = (0, 1);
-        let ports = Ports::from_words(Ports::DEFAULT.words(), zones, Set::NONE).unwrap();
-        Config { ports, ..Config::DEFAULT }
+        let mut config = Config::DEFAULT;
+        for (k, port) in [(0, 1), (1, 2)] {
+            config.zones[k].set_unit(Path::from_hops(&[port]).unwrap());
+        }
+        config
     }
 
     /// The room unit's poller on `port`.
@@ -1195,7 +1198,7 @@ mod tests {
         run_child(&mut child, &mut k2, &k2_ports, (0, 1_200), false);
         assert_eq!(read(&mut k2.bank(&k2_ports, 1_200), co::WINDOW_BASE.addr, 1).unwrap(), [0]);
 
-        let mut k1 = Coordinator::new(&BOARD, mapped());
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut k1_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1)), Port::Coordinator(child)];
         let mut bank = k1.bank(&k1_ports, 1_500);
         let inventory = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 2 * 4).unwrap();
@@ -1309,7 +1312,7 @@ mod tests {
         let k2_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
         // Set on K2 by hand, not by its parent: its parent resets it.
         write(&mut k2.bank(&k2_ports, 0), co::ACCENT.addr, &[Accent::Blue.raw()]).unwrap();
-        let mut k1 = Coordinator::new(&BOARD, mapped());
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = k1.bank(&[], 0);
         write(&mut bank, co::LANGUAGE.addr, &[Language::English.raw()]).unwrap();
         write(&mut bank, co::TZ_OFFSET.addr, &[0]).unwrap();
@@ -1468,6 +1471,89 @@ mod tests {
             }
             now = child.due_ms().min(next_second).max(now + 1);
         }
+    }
+
+    #[test]
+    fn a_zones_unit_comes_up_where_the_parent_knew_nothing_and_goes_down_from_then_on() {
+        let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
+        let unit_of = |k: &Coordinator| (k.config().zones[0].unit, k.config().zones[0].unit_set());
+        // K2's zone 0 is its port 1's unit; K1, which has K2 on its port 1,
+        // knows nothing yet.
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 10_000, 0));
+        assert_eq!(unit_of(&k1), (path(&[1, 1]), true), "learnt from K2, through K1's port 1");
+        assert!(k1.take_changes().zone(0), "and stored");
+
+        // The tool, on K1: zone 0's unit is K2's port 2 now.
+        let [hi, lo] = path(&[1, 2]).to_words();
+        write(&mut k1.bank(&[], 10_000), co::ZONE_UNIT.addr, &[hi, lo]).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (10_000, 20_000, 0));
+        assert_eq!(unit_of(&k2), (path(&[2]), true));
+        assert_eq!(k2.config().zone_on(2), Some(0), "K2 regulates zone 0 on port 2");
+
+        // K2 replaced by a blank board: K1 restores it.
+        let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (20_000, 35_000, 20_000));
+        assert_eq!(unit_of(&k2), (path(&[2]), true), "restored");
+
+        // Cleared on K1, set to none: K2 lets go of it.
+        write(&mut k1.bank(&[], 35_000), co::ZONE_UNIT.addr, &[0, 0]).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (35_000, 45_000, 20_000));
+        assert_eq!(k2.config().zone_on(2), None);
+        assert_eq!(unit_of(&k1), (Path::HERE, true), "and K1 does not learn it back");
+    }
+
+    /// Run a chain of coordinators, each the child on its parent's port 1,
+    /// from `from` to `to`, all booted at 0.
+    fn run_chain(chain: &mut [(Coordinator, Vec<Port>)], from: u64, to: u64) {
+        let (mut now, mut next_second) = (from, from);
+        let mut req = [0u8; MAX_ADU];
+        while now <= to {
+            if now >= next_second {
+                for (k, ports) in chain.iter_mut() {
+                    k.advance(now, ports);
+                }
+                next_second += 1_000;
+            }
+            let mut due = next_second;
+            for i in 0..chain.len() - 1 {
+                let (upper, lower) = chain.split_at_mut(i + 1);
+                let Port::Coordinator(child) = &mut upper[i].1[0] else { unreachable!() };
+                if child.due_ms() <= now
+                    && let Some((_, n)) = child.request(now, &mut req)
+                {
+                    let (k, ports) = &mut lower[0];
+                    let reply = bus(&mut k.bank(ports, now), &req[..n]);
+                    child.reply(now + 30, Ok(adu(&reply)));
+                }
+                due = due.min(child.due_ms());
+            }
+            now = due.max(now + 30);
+        }
+    }
+
+    #[test]
+    fn the_root_puts_a_unit_in_a_zone_two_coordinators_down_hop_by_hop() {
+        let coordinator = || Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut chain = vec![
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::of(PortMode::RoomUnit, 1)]),
+        ];
+        let unit = Path::from_hops(&[1, 1, 1]).unwrap();
+        let (root, _) = &mut chain[0];
+        let mut bank = root.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[4]).unwrap();
+        write(&mut bank, co::ZONE_UNIT.addr, &unit.to_words()).unwrap();
+        run_chain(&mut chain, 0, 30_000);
+        assert_eq!(chain[1].0.config().zones[4].unit, unit.rest(), "K2 holds it without K1's hop");
+        assert_eq!(chain[2].0.config().zone_on(1), Some(4), "K3 regulates zone 4 on its port 1");
+        let (k3, ports) = &mut chain[2];
+        let mut bank = k3.bank(ports, 30_000);
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 1).unwrap(), [4]);
     }
 
     #[test]
@@ -1645,23 +1731,45 @@ mod tests {
     }
 
     #[test]
-    fn a_ports_zone_is_set_once_in_the_house_and_reset_to_none() {
+    fn a_zones_unit_is_in_one_zone_and_each_ports_zone_is_its_view() {
+        use crate::config::UNIT;
+        let path = |hops: &[u8]| Path::from_hops(hops).unwrap().to_words();
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
         assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [na::U16; 2], "none by default");
-        write(&mut bank, co::PORT_1_ZONE.addr, &[4, 9]).unwrap();
-        assert_eq!(
-            exception(write(&mut bank, co::PORT_2_ZONE.addr, &[4])),
-            Exception::IllegalDataValue,
-            "zone 4 twice"
-        );
-        assert_eq!(exception(write(&mut bank, co::PORT_2_ZONE.addr, &[48])), Exception::IllegalDataValue, "no zone 48");
-        write(&mut bank, co::PORT_2_ZONE.addr, &[na::U16]).unwrap();
-        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [4, na::U16]);
-        let ports = c.config().ports;
-        assert_eq!((ports.zone(1), ports.zone(2), ports.port_of(4)), (Some(4), None, Some(1)));
-        assert_eq!(ports.set, Set::NONE.with(PORTS), "port 1's zone set, port 2's reset");
-        assert!(c.take_changes().own());
+        assert_eq!(read(&mut bank, co::ZONE_UNIT.addr, 2).unwrap(), [0, 0]);
+        let [hi, lo] = path(&[1]);
+        write(&mut bank, co::ZONE.addr, &[4]).unwrap();
+        write(&mut bank, co::ZONE_UNIT.addr, &[hi, lo]).unwrap();
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [4, na::U16], "port 1's zone, as a view");
+        assert_eq!(exception(write(&mut bank, co::PORT_1_ZONE.addr, &[5])), Exception::IllegalDataAddress, "read-only");
+
+        // Zone 9 takes the unit: zone 4 gives it up.
+        let [hi, lo] = path(&[1]);
+        write(&mut bank, co::ZONE.addr, &[9]).unwrap();
+        write(&mut bank, co::ZONE_UNIT.addr, &[hi, lo]).unwrap();
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 1).unwrap(), [9]);
+        let zones = &c.config().zones;
+        assert_eq!((zones[4].unit, zones[4].unit_set()), (Path::HERE, true), "none, set: it moved");
+        assert_eq!(c.config().port_of(9), Some(1));
+        let changes = c.take_changes();
+        assert!(changes.zone(4) && changes.zone(9) && !changes.own());
+
+        // Deeper: through port 2. Past the board's ports, or malformed: 03.
+        let mut bank = c.bank(&[], 0);
+        let [hi, lo] = path(&[2, 3]);
+        write(&mut bank, co::ZONE_UNIT.addr, &[hi, lo]).unwrap();
+        assert_eq!(read(&mut bank, co::PORT_1_ZONE.addr, 2).unwrap(), [na::U16; 2], "not on a port of its own");
+        assert_eq!(c.config().port_of(9), None);
+        let mut bank = c.bank(&[], 0);
+        let [hi, lo] = path(&[4]);
+        assert_eq!(exception(write(&mut bank, co::ZONE_UNIT.addr, &[hi, lo])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut bank, co::ZONE_UNIT.addr, &[0, 0x0102])), Exception::IllegalDataValue);
+
+        // A reset: none, and unset.
+        write(&mut bank, co::ZONE_UNIT.addr, &[na::U16, na::U16]).unwrap();
+        assert_eq!(read(&mut bank, co::ZONE_SET.addr, 1).unwrap()[0] & 1 << UNIT, 0);
+        assert_eq!(c.config().zones[9].unit, Path::HERE);
     }
 
     #[test]
@@ -2016,7 +2124,8 @@ mod tests {
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         assert_eq!(house(&mut bank), [0, 0, 0, 0, 0, 0], "Polish, the rest the language's, amber");
-        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, 0], "zone 0: 5.0–30.0 °C, for good, guarded at 5.0 K");
+        let unit = zone_set::ZONE_UNIT;
+        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, unit], "zone 0: 5.0–30.0 °C, for good, guarded at 5.0 K");
         assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap(), [0]);
     }
 
@@ -2099,7 +2208,7 @@ mod tests {
         let set = (set - zone_set::SETPOINT_MIN) | zone_set::CONDENSATION_GUARD | zone_set::CONDENSATION_MARGIN;
         assert_eq!(zone(&mut bank), [3, 50, 240, 7_200, 0, 0, 30, set], "the minimum reset to 5.0 °C");
         write(&mut bank, co::ZONE.addr, &[0]).unwrap();
-        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, 0], "zone 0 untouched");
+        assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, zone_set::ZONE_UNIT], "zone 0 untouched");
         assert_eq!(exception(write(&mut bank, co::ZONE.addr, &[48])), Exception::IllegalDataValue, "48 zones");
 
         let changes = c.take_changes();
