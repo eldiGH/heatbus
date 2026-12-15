@@ -296,6 +296,10 @@ impl Coordinator {
         let mut readings = [None; ZONES];
         let mut zones = 0;
         for (i, port) in ports.iter_mut().enumerate() {
+            if let Port::Coordinator(child) = port {
+                // Hop by hop: each coordinator keeps its house on its children.
+                child.want_house(Some(&self.config.house));
+            }
             let Some(k) = self.config.ports.zone(i + 1) else {
                 // A unit no zone regulates on knows no schedule.
                 if let Some(unit) = port.room_unit_mut() {
@@ -800,7 +804,7 @@ impl Bank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{PORTS, Ports};
+    use crate::config::{House, PORTS, Ports};
     use crate::name::Name;
     use crate::poll::child::ChildPoller;
     use crate::poll::tests::{Bench, bench};
@@ -1131,6 +1135,102 @@ mod tests {
         assert_eq!(inventory[1], 2, "turning stale moves the version");
         assert_eq!(inventory[6], inventory_status::COORDINATOR | inventory_status::STALE);
         assert_eq!(inventory[10], inventory_status::STALE);
+    }
+
+    #[test]
+    fn a_parent_keeps_its_houses_settings_on_its_child_resets_included() {
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let k2_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
+        // Set on K2 by hand, not by its parent: its parent resets it.
+        write(&mut k2.bank(&k2_ports, 0), co::ACCENT.addr, &[Accent::Blue.raw()]).unwrap();
+        let mut k1 = Coordinator::new(&BOARD, mapped());
+        let mut bank = k1.bank(&[], 0);
+        write(&mut bank, co::LANGUAGE.addr, &[Language::English.raw()]).unwrap();
+        write(&mut bank, co::TZ_OFFSET.addr, &[0]).unwrap();
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        k1.advance(0, &mut k1_ports);
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        run_child(child, &mut k2, &k2_ports, (0, 1_200), false);
+        assert_eq!(k2.config().house, k1.config().house, "set, and the accent reset");
+        assert_eq!(k2.config().house.set, Set::NONE.with(0).with(5));
+        assert_eq!(child.counters().writes, 1, "one request");
+        let version = k2.config_version;
+
+        // Nothing differs: nothing written, even across sweeps.
+        run_child(child, &mut k2, &k2_ports, (1_200, 25_000), false);
+        assert_eq!((child.counters().writes, k2.config_version), (1, version));
+
+        // The parent resets its language: so does the child, at its next sweep.
+        write(&mut k1.bank(&[], 25_000), co::LANGUAGE.addr, &[na::U16]).unwrap();
+        k1.advance(25_000, &mut k1_ports);
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        run_child(child, &mut k2, &k2_ports, (25_000, 36_000), false);
+        assert_eq!(k2.config().house, k1.config().house);
+        assert_eq!(k2.config().house.set, Set::NONE.with(5));
+    }
+
+    /// A child coordinator that answers every write to the house's settings
+    /// with `refuse`, or, where that is `None`, accepts it and keeps
+    /// nothing.
+    struct Stubborn {
+        k: core::cell::RefCell<Coordinator>,
+        refuse: Option<Exception>,
+        writes: usize,
+    }
+
+    impl RegisterBank for Stubborn {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            self.k.borrow_mut().bank(&[], 0).read(start, out)
+        }
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            if start != co::LANGUAGE.addr {
+                return self.k.get_mut().bank(&[], 0).write(start, values);
+            }
+            self.writes += 1;
+            self.refuse.map_or(Ok(()), Err)
+        }
+    }
+
+    /// Run `child` against `k2` from `span.0` to `span.1`: its events.
+    fn run_stubborn(child: &mut ChildPoller, k2: &mut Stubborn, span: (u64, u64)) -> Vec<crate::poll::Event> {
+        let (mut now, to) = span;
+        let mut req = [0u8; MAX_ADU];
+        let mut events = Vec::new();
+        while child.due_ms().max(now) <= to {
+            now = now.max(child.due_ms());
+            let Some((_, n)) = child.request(now, &mut req) else { continue };
+            now += 30;
+            let reply = bus(k2, &req[..n]);
+            events.extend(child.reply(now, Ok(adu(&reply))));
+        }
+        events
+    }
+
+    #[test]
+    fn a_child_that_refuses_the_house_is_not_asked_again_and_one_that_drops_it_is_asked_after_30_s() {
+        use crate::poll::Event;
+        use crate::poll::child::Kept;
+        let mut house = House::DEFAULT;
+        house.appearance.language = Language::English;
+        house.set = Set::NONE.with(0);
+        let wants = |child: &mut ChildPoller| child.want_house(Some(&house));
+
+        let code = Exception::ServerDeviceFailure;
+        let mut k2 = Stubborn { k: Coordinator::new(&BOARD, mapped()).into(), refuse: Some(code), writes: 0 };
+        let mut child = ChildPoller::new(1);
+        wants(&mut child);
+        let events = run_stubborn(&mut child, &mut k2, (0, 35_000));
+        assert_eq!(events, [Event::Online, Event::ChildRefused { kept: Kept::House, code: code.code() }]);
+        assert_eq!(k2.writes, 1, "not asked again");
+        assert_eq!(child.counters().failed_polls, 0, "a definite answer, not a failed poll");
+
+        k2.refuse = None;
+        let mut child = ChildPoller::new(1);
+        wants(&mut child);
+        let events = run_stubborn(&mut child, &mut k2, (0, 35_000));
+        let not_held = Event::ChildNotHeld(Kept::House);
+        assert_eq!(events, [Event::Online, not_held, not_held]);
+        assert_eq!(k2.writes, 1 + 2, "at 0 s and 30 s");
     }
 
     #[test]

@@ -275,6 +275,19 @@ pub enum Event {
     /// A setpoint command that waited for the unit was dropped: a full read
     /// showed the unit's setpoint changed meanwhile ([`commands`]).
     Superseded(Command),
+    /// A child coordinator refused what its parent keeps on it with an
+    /// exception, its `code`: not tried again until what is wanted changes
+    /// or the child restarts ([`child`]).
+    ChildRefused {
+        /// What was written.
+        kept: child::Kept,
+        /// The exception code.
+        code: u8,
+    },
+    /// A child coordinator accepted what its parent keeps on it, but its
+    /// own block read after shows otherwise: tried again after
+    /// [`child::KEEP_RETRY_MS`] at the soonest.
+    ChildNotHeld(child::Kept),
 }
 
 /// Link health (§13.8: the error rate and its trend are the diagnostic).

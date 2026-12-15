@@ -24,6 +24,19 @@
 //! was read, plus the time since. A device the child holds as stale is
 //! stale here too, and so is every device below a child that is stale.
 //!
+//! What the parent keeps on the child, hop by hop (§4.6, owner
+//! 15.12.2026: a coordinator writes only to its direct children, each child
+//! passing on what concerns its own): so far the house's settings
+//! ([`ChildPoller::want_house`]). After each read of the child's own block,
+//! the house's registers that differ, in value or in whether they are set,
+//! are written in one request, a setting the parent has not set as its "not
+//! available" value, which resets it on the child too; the own block is
+//! then read again at once. Only the registers the child's minor has are
+//! written. A write the child refuses is not tried again until what is
+//! wanted changes or the child restarts ([`Event::ChildRefused`]); one it
+//! accepts but does not hold is tried again after [`KEEP_RETRY_MS`] at the
+//! soonest ([`Event::ChildNotHeld`]).
+//!
 //! A failed request is sent once more at once, a cycle whose request still
 //! fails is a failed poll, and staleness and removal follow the same rules
 //! as a room-unit port's ([`super::RoomUnitPoller`]). The platform contract
@@ -39,6 +52,9 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{DeviceType, SelectorStatus};
 use heatbus_registers::na;
 
+use crate::config::House;
+use crate::stored::Set;
+
 use super::link::{Link, Next};
 use super::{CYCLE_MS, Counters, Event, Failure, Problem, bump, problem};
 
@@ -49,6 +65,26 @@ pub const LEN: usize = WORDS as usize;
 /// The most devices below one child: a coordinator's inventory has room for
 /// 63, one of them the child itself.
 pub const MAX_DEVICES: usize = MAX_LISTED as usize;
+
+/// A kept group the child accepted but does not hold is written again
+/// this long after, at the soonest.
+pub const KEEP_RETRY_MS: u64 = 30_000;
+
+/// What the parent keeps on a child coordinator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Kept {
+    /// The house's settings (§8.4: replicated down).
+    House,
+}
+
+impl fmt::Display for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kept::House => f.write_str("the house's settings"),
+        }
+    }
+}
 
 /// Registers in an inventory entry: path (2), status, age.
 const ENTRY_LEN: u16 = 4;
@@ -95,6 +131,8 @@ pub enum Request {
     Status(u16),
     /// Read the window onto the `i`th device.
     Window(u16),
+    /// Write the house's settings that differ.
+    House,
 }
 
 impl fmt::Display for Request {
@@ -109,6 +147,7 @@ impl fmt::Display for Request {
             Request::Select(i) => write!(f, "selector: device {i}"),
             Request::Status(i) => write!(f, "selection status: device {i}"),
             Request::Window(i) => write!(f, "window: device {i}"),
+            Request::House => f.write_str("house settings"),
         }
     }
 }
@@ -206,6 +245,17 @@ pub struct ChildPoller {
     sweep_ready: bool,
     /// The age the child gave for it.
     sweep_age_ms: Option<u64>,
+    /// The house's settings to keep on the child; `None` while they are
+    /// not the parent's to keep.
+    house: Option<House>,
+    /// What the child refused, until what is wanted changes or it restarts.
+    house_refused: Option<House>,
+    /// When the house's settings were last written; `None` since what is
+    /// wanted last changed.
+    house_written_ms: Option<u64>,
+    /// A write was accepted: the next read of the own block shows whether
+    /// the child holds it.
+    house_verify: bool,
 }
 
 impl ChildPoller {
@@ -232,6 +282,10 @@ impl ChildPoller {
             refresh: false,
             sweep_ready: false,
             sweep_age_ms: None,
+            house: None,
+            house_refused: None,
+            house_written_ms: None,
+            house_verify: false,
         }
     }
 
@@ -278,6 +332,11 @@ impl ChildPoller {
             }
             Request::Status(_) => master::read_holding(self.unit, co::SELECTOR_STATUS.addr, 2, out),
             Request::Window(_) => master::read_holding(self.unit, co::RANGE_WINDOW.first, WORDS, out),
+            Request::House => {
+                let (values, n) = self.house_values();
+                master::write_multiple(self.unit, HOUSE_FIRST, &values[..n], out)
+                    .expect("the house's settings fit any request")
+            }
         };
         Some((request, n))
     }
@@ -288,6 +347,12 @@ impl ChildPoller {
         let answer = outcome.map_err(Problem::from).and_then(|adu| {
             if let Request::Base = request {
                 return master::write_single_response(adu, self.unit, co::WINDOW_BASE.addr, 0)
+                    .map(|()| [0; 3])
+                    .map_err(problem);
+            }
+            if let Request::House = request {
+                let n = u16::try_from(self.house_values().1).expect("the house's settings fit any request");
+                return master::write_multiple_response(adu, self.unit, HOUSE_FIRST, n)
                     .map(|()| [0; 3])
                     .map_err(problem);
             }
@@ -304,6 +369,15 @@ impl ChildPoller {
         });
         let head = match answer {
             Ok(head) => head,
+            // A definite answer from a coordinator that is there: not a
+            // failed poll, and not worth asking again.
+            Err(p @ Problem::Exception(code)) if request == Request::House => {
+                self.link.problem(p);
+                self.link.next_request();
+                self.house_refused = self.house;
+                self.step = self.next_device(0);
+                return Some(Event::ChildRefused { kept: Kept::House, code });
+            }
             Err(problem) => {
                 self.link.problem(problem);
                 return match self.link.failed(now_ms) {
@@ -341,8 +415,17 @@ impl ChildPoller {
                     return self.incompatible(head);
                 }
                 bump(&mut self.link.counters.full_reads);
-                self.step = self.next_device(0);
-                self.link.online()
+                let not_held = core::mem::take(&mut self.house_verify) && self.house_differs();
+                self.step = if self.house_due(now_ms) { Step::Send(Request::House) } else { self.next_device(0) };
+                self.link.online().or_else(|| not_held.then_some(Event::ChildNotHeld(Kept::House)))
+            }
+            Request::House => {
+                bump(&mut self.link.counters.writes);
+                self.house_written_ms = Some(now_ms);
+                self.house_verify = true;
+                // Read back at once, so the mirror shows what the child holds.
+                self.step = Step::Send(Request::Own);
+                None
             }
             Request::Base
             | Request::Hot
@@ -365,7 +448,7 @@ impl ChildPoller {
             Request::Inventory | Request::Status(_) => 2,
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
-            Request::Base | Request::Select(_) => 0,
+            Request::Base | Request::Select(_) | Request::House => 0,
         }
     }
 
@@ -373,7 +456,7 @@ impl ChildPoller {
     fn take(&mut self, request: Request, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
         let word = |i: usize| words.get(i).unwrap_or(0);
         match request {
-            Request::Header | Request::Base | Request::Select(_) => {}
+            Request::Header | Request::Base | Request::Select(_) | Request::House => {}
             Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
                 self.hot_inventory_version = word(1);
@@ -395,8 +478,16 @@ impl ChildPoller {
                 }
             }
             Request::Own => {
+                let before = self.own_ms.map(|_| restart_marks(&self.own));
                 let _ = words.copy_to(&mut self.own);
                 self.own_ms = Some(now_ms);
+                // A child restarted, or running other firmware, may take
+                // what it refused.
+                if before.is_some_and(|before| {
+                    before.0 != restart_marks(&self.own).0 || before.1 > restart_marks(&self.own).1
+                }) {
+                    self.house_refused = None;
+                }
             }
             Request::Status(i) => {
                 self.sweep_ready = word(0) == SelectorStatus::Ready.raw();
@@ -449,8 +540,59 @@ impl ChildPoller {
             Request::Select(i) => Step::Send(Request::Status(i)),
             Request::Status(i) if self.sweep_ready => Step::Send(Request::Window(i)),
             Request::Status(i) | Request::Window(i) => self.next_device(i + 1),
-            Request::Header | Request::Own => Step::Wait,
+            Request::Header | Request::Own | Request::House => Step::Wait,
         }
+    }
+
+    /// Keep `house` on the child (§8.4), or nothing where `None`: a parent
+    /// keeps its own house's settings on each child.
+    pub fn want_house(&mut self, house: Option<&House>) {
+        let house = house.copied();
+        if house != self.house {
+            self.house = house;
+            self.house_written_ms = None;
+        }
+    }
+
+    /// How many of the house's registers the child's minor has, from the
+    /// first; 0 before its own block was read.
+    fn house_present(&self) -> usize {
+        let Some(own) = self.own() else { return 0 };
+        let protocol_version = own[usize::from(co::PROTOCOL_VERSION.addr - co::BASE)];
+        House::SETTINGS.iter().take_while(|reg| reg.present_on(protocol_version)).count()
+    }
+
+    /// Whether the child's house registers differ from what is wanted: a
+    /// setting set on one side and not the other, or set to another value.
+    fn house_differs(&self) -> bool {
+        let (Some(house), Some(own)) = (&self.house, self.own()) else { return false };
+        let theirs = Set::from_bits(u32::from(own[usize::from(co::HOUSE_SET.addr - co::BASE)]));
+        let words = house.words();
+        House::SETTINGS.iter().enumerate().take(self.house_present()).any(|(i, reg)| {
+            let set = house.set.contains(i);
+            set != theirs.contains(i) || (set && own[usize::from(reg.addr - co::BASE)] != words[i])
+        })
+    }
+
+    /// Whether the house's settings are to be written now: they differ, the
+    /// child did not refuse them, and they were not written in the last
+    /// [`KEEP_RETRY_MS`].
+    fn house_due(&self, now_ms: u64) -> bool {
+        self.house_differs()
+            && self.house_refused != self.house
+            && self.house_written_ms.is_none_or(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
+    }
+
+    /// The values to write, and how many: each setting the parent set, and
+    /// the "not available" value of each it did not, which resets it.
+    fn house_values(&self) -> ([u16; House::SETTINGS.len()], usize) {
+        let house = self.house.unwrap_or(House::DEFAULT);
+        let words = house.words();
+        let values = core::array::from_fn(|i| {
+            let reset = House::SETTINGS[i].na.and_then(|na| u16::try_from(na).ok());
+            if house.set.contains(i) { words[i] } else { reset.unwrap_or(words[i]) }
+        });
+        (values, self.house_present())
     }
 
     /// The sweep, if it is due, or the end of the cycle.
@@ -551,6 +693,19 @@ impl ChildPoller {
             self.next_cycle_ms = now_ms;
         }
     }
+}
+
+/// Where the house's settings start.
+const HOUSE_FIRST: u16 = House::SETTINGS[0].addr;
+
+/// A child's `fw_version` and uptime in its own block, which show whether
+/// it restarted.
+fn restart_marks(own: &[u16; LEN]) -> (u16, u32) {
+    let at = |reg: &heatbus_registers::Reg| own[usize::from(reg.addr - co::BASE)];
+    (
+        at(&co::FW_VERSION),
+        u32::from(at(&co::UPTIME)) << 16 | u32::from(own[usize::from(co::UPTIME.addr - co::BASE) + 1]),
+    )
 }
 
 /// A coordinator speaking this map's major.

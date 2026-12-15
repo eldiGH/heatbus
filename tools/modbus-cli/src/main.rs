@@ -420,6 +420,14 @@ fn describe_event(event: Event) -> String {
         Event::Superseded(command) => {
             format!("SUPERSEDED: {command} waited, and the unit's setpoint changed meanwhile; dropped")
         }
+        Event::ChildRefused { kept, code } => format!(
+            "REFUSED: {kept}: {}; not tried again until what is kept changes",
+            heatbus_protocol::master::MasterError::Exception(code)
+        ),
+        Event::ChildNotHeld(kept) => format!(
+            "NOT HELD: {kept} accepted, but the child shows otherwise; tried again in {} s",
+            heatbus_node::poll::child::KEEP_RETRY_MS / 1_000
+        ),
     }
 }
 

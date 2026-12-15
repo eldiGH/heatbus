@@ -744,7 +744,9 @@ fn log_transaction(poller: &RoomUnitPoller, request: Request, event: Option<Even
             | Event::Incompatible { .. }
             | Event::Refused { .. }
             | Event::NotHeld(_)
-            | Event::Superseded(_)),
+            | Event::Superseded(_)
+            | Event::ChildRefused { .. }
+            | Event::ChildNotHeld(_)),
         ) => {
             warn!("{}", e);
         }
@@ -771,7 +773,11 @@ fn log_child(child: &child::ChildPoller, request: child::Request, event: Option<
         Some(problem) => warn!("{}: {}", Display2Format(&request), problem),
     }
     match event {
-        Some(e @ (Event::Removed | Event::Incompatible { .. })) => warn!("{}", e),
+        Some(
+            e @ (Event::Removed | Event::Incompatible { .. } | Event::ChildRefused { .. } | Event::ChildNotHeld(_)),
+        ) => {
+            warn!("{}", e);
+        }
         Some(e) => info!("{}", e),
         None => {}
     }
