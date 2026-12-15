@@ -971,6 +971,42 @@ mod tests {
         assert_eq!(writes(&b, 5_600), [APPEARANCE], "asked again for something else");
     }
 
+    /// A room unit whose firmware refuses `language` until it is updated:
+    /// a new model, of a new `fw_version`, its uptime from 0 again.
+    struct Updated {
+        unit: RoomUnit,
+        refuses: bool,
+        booted_s: u32,
+    }
+
+    impl RegisterBank for Updated {
+        fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+            self.unit.read(start, out)
+        }
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            if self.refuses && (start..).take(values.len()).any(|a| a == ru::LANGUAGE.addr) {
+                return Err(Exception::IllegalDataValue);
+            }
+            self.unit.write(start, values)
+        }
+    }
+
+    #[test]
+    fn a_unit_that_restarts_on_new_firmware_is_asked_again_for_what_it_refused() {
+        // The bench (15.12.2026): a unit updated from a release that lacked
+        // the schedule ahead never got it, as its refusal stood.
+        let mut b =
+            Bench::new(Updated { unit: unit(), refuses: true, booted_s: 0 }, |d, s| d.unit.advance(s - d.booted_s));
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.run_until(5_500);
+        assert_eq!(writes(&b, 0), [APPEARANCE]);
+        let new = Config { fw_version: 0x0002, commands: &[] };
+        b.device = Updated { unit: RoomUnit::new(new, Persistent::DEFAULT), refuses: false, booted_s: 5 };
+        b.run_until(40_000);
+        assert_eq!(writes(&b, 5_600), [APPEARANCE], "asked again after the restart");
+        assert_eq!(b.poller.word(ru::LANGUAGE.addr), Some(Language::English.raw()));
+    }
+
     /// A room unit that accepts writes of `language` but keeps its own.
     struct Ignores(RoomUnit);
 

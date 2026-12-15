@@ -545,7 +545,13 @@ impl RoomUnitPoller {
                     return self.incompatible(header);
                 }
                 bump(&mut self.link.counters.full_reads);
+                let before = self.have_image.then(|| self.restart_marks());
                 words.copy_to(&mut self.image);
+                // A unit that restarted, or runs other firmware, may take
+                // what it refused: an update may have added the registers.
+                if before.is_some_and(|before| self.restarted(before)) {
+                    self.writes.forget();
+                }
                 self.have_image = true;
                 self.seen_counter = self.image[CHANGE_COUNTER];
                 self.last_full_ms = self.cycle_start_ms;
@@ -616,6 +622,19 @@ impl RoomUnitPoller {
     /// The link's health since start.
     pub const fn counters(&self) -> &Counters {
         &self.link.counters
+    }
+
+    /// What shows a restart in the mirror: `fw_version` and `uptime`.
+    fn restart_marks(&self) -> (u16, u32) {
+        let uptime = [index(ru::UPTIME.addr), index(ru::UPTIME.addr) + 1].map(|i| self.image[i]);
+        (self.image[index(ru::FW_VERSION.addr)], u32::from(uptime[0]) << 16 | u32::from(uptime[1]))
+    }
+
+    /// Whether the mirror, against `before`, shows the device restarted
+    /// (its uptime went back) or running other firmware.
+    fn restarted(&self, before: (u16, u32)) -> bool {
+        let (fw_version, uptime) = self.restart_marks();
+        fw_version != before.0 || uptime < before.1
     }
 
     /// Only a good full read ends staleness, so a stale device gets one
