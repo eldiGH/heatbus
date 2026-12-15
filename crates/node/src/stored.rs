@@ -115,6 +115,11 @@ impl Set {
         Set(self.0 & !other.0)
     }
 
+    /// The set of `bits`, value `i` at bit `i`: [`Set::bits`]' inverse.
+    pub const fn from_bits(bits: u32) -> Set {
+        Set(bits)
+    }
+
     /// The bits, value `i` at bit `i`, as a coordinator's `house_set` and
     /// `zone_set` show them (§5.7).
     pub const fn bits(self) -> u32 {

@@ -240,6 +240,12 @@ bits = [
   { name = "time_format", bit = 2, doc = "`time_format`." },
   { name = "date_format", bit = 3, doc = "`date_format`." },
   { name = "accent", bit = 4, doc = "`accent`." },
+  { name = "tz_offset", bit = 5, doc = "`tz_offset`." },
+  { name = "dst_save", bit = 6, doc = "`dst_save`." },
+  { name = "dst_start", bit = 7, doc = "`dst_start`." },
+  { name = "dst_start_time", bit = 8, doc = "`dst_start_time`." },
+  { name = "dst_end", bit = 9, doc = "`dst_end`." },
+  { name = "dst_end_time", bit = 10, doc = "`dst_end_time`." },
 ]
 
 [[bitfield]]
@@ -1038,7 +1044,7 @@ access = "r"
 bitfield = "HouseSet"
 since_minor = 1
 provisional = true
-doc = "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile."
+doc = "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile."
 
 [[block.register]]
 addr = 0x0006
@@ -1283,6 +1289,76 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0045
+name = "tz_offset"
+type = "i16"
+access = "rw"
+unit = "min"
+range = [-720, 840]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "The house's setting: its time zone's offset from UTC outside daylight saving, east positive (§8.1); CET's 60 by default. The coordinator works out local time from its clock (UTC) and this rule, for the schedule and its units' clocks. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0046
+name = "dst_save"
+type = "u16"
+access = "rw"
+unit = "min"
+range = [0, 120]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: what daylight saving adds to `tz_offset`; 0 for a time zone without it. 60 by default (CET). Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0047
+name = "dst_start"
+type = "u16"
+access = "rw"
+range = [110, 1256]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: the day daylight saving starts, as month × 100 + week × 10 + weekday, a POSIX `Mm.w.d` rule: week 1–5 (5 the last), weekday 0–6 (0 Sunday). 350 by default, the last Sunday of March; any other week or weekday gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0048
+name = "dst_start_time"
+type = "u16"
+access = "rw"
+unit = "min"
+range = [0, 1439]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: the local time daylight saving starts at, in standard time, minutes after midnight; 120 (02:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x0049
+name = "dst_end"
+type = "u16"
+access = "rw"
+range = [110, 1256]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: the day daylight saving ends, as `dst_start`; 1050 by default, the last Sunday of October. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x004A
+name = "dst_end_time"
+type = "u16"
+access = "rw"
+unit = "min"
+range = [0, 1439]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8)."
 
 [[block.register]]
 addr = 0x0050

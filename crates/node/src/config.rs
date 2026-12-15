@@ -1,6 +1,6 @@
 //! A coordinator's configuration, and the entries it is stored as (§12.8):
 //! for the coordinator itself, what its ports do (§4.2); for the house, how
-//! every unit's glass looks; for each zone, its setpoint policy (§9.3) and
+//! every unit's glass looks and its time zone (§8.1); for each zone, its setpoint policy (§9.3) and
 //! its condensation guard (§10.5). The platform keeps the ports in the
 //! coordinator's own region, the house in one region and each zone in a
 //! region of its own, so a change to one zone rewrites only that zone's
@@ -12,7 +12,8 @@
 //! coordinator keeps on its units is stored as those units' registers
 //! ([`stored::ROOM_UNIT`]): the appearance's and the policy's
 //! ([`nvm::APPEARANCE`](APPEARANCE), [`nvm::POLICY`](POLICY)), each taken
-//! as the unit would take it. The guard's switch and margin have tags of
+//! as the unit would take it; the time zone's, as the coordinator's own
+//! registers ([`stored::OWN`]). The guard's switch and margin have tags of
 //! their own ([`stored::CONDENSATION_GUARD`],
 //! [`stored::CONDENSATION_MARGIN`]), taken as the coordinator's registers
 //! would. A policy that is not valid as a whole falls back to the default,
@@ -29,6 +30,7 @@
 
 use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
+use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{PortMode, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
@@ -165,6 +167,9 @@ impl Settings for Ports {
 pub struct House {
     /// How every unit's glass looks.
     pub appearance: Appearance,
+    /// The time zone's registers, as [`House::TIME_ZONE`] show them; valid
+    /// as a whole ([`time_zone_of`]).
+    time_zone: [u16; TIME_ZONE],
     /// Which of [`House::SETTINGS`] were set. Only those are stored; the
     /// others are at their defaults.
     pub set: Set,
@@ -197,41 +202,141 @@ const ZONE_SETTINGS: usize = POLICY.len() + 4;
 /// The manual setpoint's place in [`Zone::SETTINGS`].
 const MANUAL: usize = POLICY.len() + 3;
 
+/// How many registers the time zone takes (0x0045–0x004A).
+const TIME_ZONE: usize = 6;
+/// How many settings the house has: the appearance's, then the time zone's.
+const HOUSE_SETTINGS: usize = APPEARANCE.len() + TIME_ZONE;
+
+/// The time zone's registers of `zone`: `tz_offset`, `dst_save`,
+/// `dst_start`, `dst_start_time`, `dst_end`, `dst_end_time`. Without
+/// daylight saving, `dst_save` is 0 and the rest CET's.
+pub const fn time_zone_words(zone: &TimeZone) -> [u16; TIME_ZONE] {
+    let dst = match zone.dst {
+        Some(dst) => dst,
+        None => match TimeZone::CET.dst {
+            Some(dst) => Dst { save_min: 0, ..dst },
+            None => panic!("CET has daylight saving"),
+        },
+    };
+    [
+        zone.std_offset_min.cast_unsigned(),
+        dst.save_min as u16,
+        transition_day(dst.start),
+        dst.start.minute,
+        transition_day(dst.end),
+        dst.end.minute,
+    ]
+}
+
+/// A transition's day as `dst_start` shows it: month × 100 + week × 10 +
+/// weekday.
+const fn transition_day(t: Transition) -> u16 {
+    t.month as u16 * 100 + t.week as u16 * 10 + t.weekday as u16
+}
+
+/// The time zone of its registers, if valid as a whole: each transition a
+/// month, a week 1–5 and a weekday 0–6, as POSIX writes them.
+pub fn time_zone_of(words: [u16; TIME_ZONE]) -> Option<TimeZone> {
+    let [offset, save, start, start_time, end, end_time] = words;
+    let transition = |day: u16, minute: u16| {
+        let [month, week, weekday] = [day / 100, day / 10 % 10, day % 10].map(|n| u8::try_from(n).unwrap_or(u8::MAX));
+        let t = Transition { month, week, weekday, minute };
+        t.valid().then_some(t)
+    };
+    let (start, end) = (transition(start, start_time)?, transition(end, end_time)?);
+    let save_min = u8::try_from(save).ok()?;
+    let dst = (save_min != 0).then_some(Dst { save_min, start, end });
+    let zone = TimeZone { std_offset_min: offset.cast_signed(), dst };
+    zone.valid().then_some(zone)
+}
+
 impl House {
-    /// The spec's defaults, nothing set.
-    pub const DEFAULT: House = House { appearance: Persistent::DEFAULT.appearance, set: Set::NONE };
+    /// The spec's defaults, CET, nothing set.
+    pub const DEFAULT: House = House {
+        appearance: Persistent::DEFAULT.appearance,
+        time_zone: time_zone_words(&TimeZone::CET),
+        set: Set::NONE,
+    };
 
     /// The coordinator's registers that show the house's settings, in
-    /// order: [`nvm::APPEARANCE`](APPEARANCE)'s.
-    pub const SETTINGS: [&Reg; APPEARANCE.len()] =
-        [&co::LANGUAGE, &co::CLOCK_SHOW, &co::TIME_FORMAT, &co::DATE_FORMAT, &co::ACCENT];
+    /// order: [`nvm::APPEARANCE`](APPEARANCE)'s, then [`House::TIME_ZONE`].
+    pub const SETTINGS: [&Reg; HOUSE_SETTINGS] = [
+        &co::LANGUAGE,
+        &co::CLOCK_SHOW,
+        &co::TIME_FORMAT,
+        &co::DATE_FORMAT,
+        &co::ACCENT,
+        &co::TZ_OFFSET,
+        &co::DST_SAVE,
+        &co::DST_START,
+        &co::DST_START_TIME,
+        &co::DST_END,
+        &co::DST_END_TIME,
+    ];
+
+    /// The time zone's registers, stored as the coordinator's own.
+    pub const TIME_ZONE: [&Reg; TIME_ZONE] =
+        [&co::TZ_OFFSET, &co::DST_SAVE, &co::DST_START, &co::DST_START_TIME, &co::DST_END, &co::DST_END_TIME];
 
     /// The settings' words, as [`House::SETTINGS`] show them.
-    pub const fn words(&self) -> [u16; APPEARANCE.len()] {
-        self.appearance.words()
+    pub const fn words(&self) -> [u16; HOUSE_SETTINGS] {
+        let mut words = [0; HOUSE_SETTINGS];
+        let appearance = self.appearance.words();
+        let mut i = 0;
+        while i < HOUSE_SETTINGS {
+            words[i] = if i < APPEARANCE.len() { appearance[i] } else { self.time_zone[i - APPEARANCE.len()] };
+            i += 1;
+        }
+        words
     }
 
-    /// The house of its settings' words; a word that names no value is at
-    /// its default.
-    pub fn from_words(words: [u16; APPEARANCE.len()], set: Set) -> House {
-        House { appearance: Appearance::from_words(words), set }
+    /// The house of its settings' words, if its time zone is valid as a
+    /// whole; an appearance word that names no value is at its default.
+    pub fn from_words(words: [u16; HOUSE_SETTINGS], set: Set) -> Option<House> {
+        let (appearance, zone) = words.split_at(APPEARANCE.len());
+        let appearance = Appearance::from_words(appearance.try_into().ok()?);
+        let time_zone: [u16; TIME_ZONE] = zone.try_into().ok()?;
+        time_zone_of(time_zone)?;
+        Some(House { appearance, time_zone, set })
+    }
+
+    /// The house's time zone.
+    pub fn time_zone(&self) -> TimeZone {
+        time_zone_of(self.time_zone).unwrap_or(TimeZone::CET)
     }
 }
 
 impl Settings for House {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, ROOM_UNIT, &APPEARANCE, &self.words(), self.set)
+        let words = self.words();
+        let (appearance, zone) = words.split_at(APPEARANCE.len());
+        let zone_set = Set::from_bits(self.set.bits() >> APPEARANCE.len());
+        stored::put_registers(w, ROOM_UNIT, &APPEARANCE, appearance, self.set)?;
+        stored::put_registers(w, OWN, &House::TIME_ZONE, zone, zone_set)
     }
 
     fn from_payload(payload: &[u8]) -> House {
         let Some(entries) = read(payload).entries() else { return House::DEFAULT };
         let mut words = House::DEFAULT.words();
-        let set = stored::registers(entries, ROOM_UNIT, &APPEARANCE, &mut words);
-        House::from_words(words, set)
+        let (appearance, zone) = words.split_at_mut(APPEARANCE.len());
+        let set = stored::registers(entries, ROOM_UNIT, &APPEARANCE, appearance);
+        let zone_set = stored::registers(entries, OWN, &House::TIME_ZONE, zone);
+        let set = set.union(Set::from_bits(zone_set.bits() << APPEARANCE.len()));
+        // A time zone that is not valid as a whole can only come from a
+        // fault: CET, unset.
+        House::from_words(words, set).unwrap_or_else(|| {
+            let mut words = words;
+            words[APPEARANCE.len()..].copy_from_slice(&House::DEFAULT.time_zone);
+            let set = set.without(Set::first(HOUSE_SETTINGS).without(Set::first(APPEARANCE.len())));
+            House::from_words(words, set).unwrap_or(House::DEFAULT)
+        })
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
+        // "Not available" resets a setting, so it is never stored.
+        let reset = House::TIME_ZONE.iter().any(|r| r.na.is_some_and(|na| na.to_be_bytes()[2..] == *value));
         stored::takes(ROOM_UNIT, &APPEARANCE, tag, value)
+            || (stored::takes(OWN, &House::TIME_ZONE, tag, value) && !reset)
     }
 }
 
@@ -406,6 +511,31 @@ mod tests {
         House {
             appearance: Appearance { language: Language::English, accent: Accent::Blue, ..House::DEFAULT.appearance },
             set: bits(&APPEARANCE, &[&ru::LANGUAGE, &ru::ACCENT]),
+            ..House::DEFAULT
+        }
+    }
+
+    /// English and blue, in Sydney's time zone: AEST-10AEDT,M10.1.0,M4.1.0/3.
+    fn sydney() -> House {
+        let mut words = english().words();
+        words[5..].copy_from_slice(&[600, 60, 1010, 120, 410, 180]);
+        let set = english().set.union(bits(&House::SETTINGS, &[&co::TZ_OFFSET, &co::DST_START, &co::DST_END]));
+        House::from_words(words, set).unwrap()
+    }
+
+    #[test]
+    fn the_time_zone_reads_as_its_registers_and_only_a_valid_one_is_taken() {
+        assert_eq!(House::DEFAULT.words()[5..], [60, 60, 350, 120, 1050, 180], "CET");
+        assert_eq!(House::DEFAULT.time_zone(), TimeZone::CET);
+        let zone = sydney().time_zone();
+        assert_eq!((zone.std_offset_min, zone.dst.map(|d| (d.start.month, d.end.month))), (600, Some((10, 4))));
+        let mut words = House::DEFAULT.words();
+        words[6] = 0;
+        assert_eq!(House::from_words(words, Set::NONE).unwrap().time_zone().dst, None, "no daylight saving");
+        for (i, bad) in [(7, 360), (7, 307), (9, 1300), (5, 900)] {
+            let mut words = House::DEFAULT.words();
+            words[i] = bad;
+            assert_eq!(House::from_words(words, Set::NONE), None, "{bad} at {i}");
         }
     }
 
@@ -443,9 +573,10 @@ mod tests {
             ..narrow()
         };
         let off = Zone { condensation_guard: false, ..limits };
-        for house in [House::DEFAULT, english()] {
+        for house in [House::DEFAULT, english(), sydney()] {
             assert_eq!(House::from_payload(&payload(|w| house.encode(w))), house);
         }
+        assert_eq!(tags(&payload(|w| sydney().encode(w))), [0x1043, 0x1047, 0x0045, 0x0047, 0x0049]);
         for zone in [Zone::DEFAULT, narrow(), limits, off] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
@@ -472,6 +603,9 @@ mod tests {
     #[test]
     fn a_save_takes_its_own_tags_at_values_it_reads_and_no_others() {
         let appearance = [0x1043, 0x1044, 0x1045, 0x1046, 0x1047];
+        // The time zone's registers whose 0 is in range: the offset, the
+        // saving and the two times.
+        let time_zone = [0x0045, 0x0046, 0x0048, 0x004A];
         let policy = [0x1007, 0x1008, 0x100C, 0x1040];
         // Each register at its default, anything else at 0.
         let valid = |tag| {
@@ -480,7 +614,8 @@ mod tests {
             word.to_be_bytes()
         };
         for tag in 0..=0x3000 {
-            assert_eq!(House::takes(tag, &valid(tag)), appearance.contains(&tag), "0x{tag:04X}");
+            let house = appearance.contains(&tag) || time_zone.contains(&tag);
+            assert_eq!(House::takes(tag, &valid(tag)), house, "0x{tag:04X}");
             // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of range.
             let zone =
                 policy.contains(&tag) || [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE].contains(&tag);
@@ -488,6 +623,7 @@ mod tests {
         }
         assert!(!House::takes(0x1047, &[0, 99]), "an accent only a newer firmware knows");
         assert!(!House::takes(0x1047, &[0]), "a value of another width");
+        assert!(House::takes(0x0047, &1050u16.to_be_bytes()) && !House::takes(0x0047, &[0xFF, 0xFF]), "a reset");
         assert!(!Zone::takes(CONDENSATION_MARGIN, &200i16.to_be_bytes()), "20.0 K");
         assert!(!Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "not available, a reset: never stored");
         assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");

@@ -1,6 +1,14 @@
 //! Civil time without a calendar library (§8.1): UTC seconds → local weekday
-//! and minute, with the EU daylight-saving rule computed in firmware so no
-//! uplink is needed for the offset. Schedule slots are stored in local time.
+//! and minute, with the house's daylight-saving rule computed in firmware so
+//! no uplink is needed for the offset. Schedule slots are stored in local
+//! time.
+//!
+//! A time zone is a standard offset and, optionally, a daylight-saving rule
+//! in the form of a POSIX `TZ` string's (`CET-1CEST,M3.5.0,M10.5.0/3`): how
+//! much summer time adds, and the two transitions, each a month, a week of
+//! it (5 for the last), a weekday and a local time. That covers every
+//! rule in use that falls on a weekday of a month; Europe's, North
+//! America's, Australia's and New Zealand's among them.
 
 /// Minutes in a day.
 pub const MINUTES_PER_DAY: u16 = 1440;
@@ -60,49 +68,118 @@ pub const fn last_sunday(year: i32, month: u32) -> i32 {
     last - ((weekday(last) as i32 + 1) % 7)
 }
 
-/// Daylight-saving rule.
+/// When daylight saving starts or ends: the `week`th `weekday` of `month`,
+/// at `minute` of local time as it was before the change (POSIX `Mm.w.d/t`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Dst {
-    /// No daylight saving: the standard offset all year.
-    None,
-    /// EU: +1 h from the last Sunday of March 01:00 UTC to the last Sunday
-    /// of October 01:00 UTC.
-    Eu,
+pub struct Transition {
+    /// 1–12.
+    pub month: u8,
+    /// 1–5: the first to the fourth, or 5 for the last.
+    pub week: u8,
+    /// 0 = Sunday … 6 = Saturday, as POSIX counts.
+    pub weekday: u8,
+    /// Minutes after local midnight, 0–1439.
+    pub minute: u16,
+}
+
+impl Transition {
+    /// Whether each field is in its range.
+    pub const fn valid(self) -> bool {
+        self.month >= 1
+            && self.month <= 12
+            && self.week >= 1
+            && self.week <= 5
+            && self.weekday <= 6
+            && self.minute < 1440
+    }
+
+    /// Its day number in `year`.
+    const fn day(self, year: i32) -> i32 {
+        let month = self.month as u32;
+        let first = days_from_civil(year, month, 1);
+        let next = if month == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 1, 1) };
+        // `weekday` counts from Monday; POSIX from Sunday.
+        let posix = (weekday(first) as i32 + 1) % 7;
+        let mut day = first + (self.weekday as i32 - posix + 7) % 7 + 7 * (self.week as i32 - 1);
+        if day >= next {
+            day -= 7;
+        }
+        day
+    }
+}
+
+/// Daylight saving: how much it adds, from when to when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Dst {
+    /// What it adds to the standard offset, minutes, 1–120.
+    pub save_min: u8,
+    /// Its start, in standard local time.
+    pub start: Transition,
+    /// Its end, in summer local time.
+    pub end: Transition,
 }
 
 /// A time zone: its standard offset and its daylight-saving rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TimeZone {
-    /// Offset from UTC outside daylight saving, minutes.
+    /// Offset from UTC outside daylight saving, minutes, east positive.
     pub std_offset_min: i16,
-    /// When daylight saving adds an hour.
-    pub dst: Dst,
+    /// Its daylight saving, if it has any.
+    pub dst: Option<Dst>,
 }
+
+/// The standard offsets a time zone can have: UTC−12:00 to UTC+14:00.
+pub const STD_OFFSETS_MIN: (i16, i16) = (-720, 840);
 
 impl TimeZone {
     /// UTC, without daylight saving.
-    pub const UTC: TimeZone = TimeZone { std_offset_min: 0, dst: Dst::None };
-    /// Central European Time with EU daylight saving (CET/CEST).
-    pub const CET: TimeZone = TimeZone { std_offset_min: 60, dst: Dst::Eu };
+    pub const UTC: TimeZone = TimeZone { std_offset_min: 0, dst: None };
+    /// Central European Time with EU daylight saving (CET/CEST): an hour
+    /// from the last Sunday of March 02:00 CET to the last Sunday of
+    /// October 03:00 CEST, both 01:00 UTC.
+    pub const CET: TimeZone = TimeZone {
+        std_offset_min: 60,
+        dst: Some(Dst {
+            save_min: 60,
+            start: Transition { month: 3, week: 5, weekday: 0, minute: 120 },
+            end: Transition { month: 10, week: 5, weekday: 0, minute: 180 },
+        }),
+    };
 
-    /// Whether daylight saving is in force at `utc_s` (Unix seconds).
-    pub fn dst_active(&self, utc_s: i64) -> bool {
+    /// Whether each field is in its range.
+    pub const fn valid(&self) -> bool {
+        let std = self.std_offset_min >= STD_OFFSETS_MIN.0 && self.std_offset_min <= STD_OFFSETS_MIN.1;
         match self.dst {
-            Dst::None => false,
-            Dst::Eu => {
-                let (year, _, _) = civil_from_days(day_of(utc_s));
-                let start = i64::from(last_sunday(year, 3)) * SECONDS_PER_DAY + 3600;
-                let end = i64::from(last_sunday(year, 10)) * SECONDS_PER_DAY + 3600;
-                (start..end).contains(&utc_s)
-            }
+            None => std,
+            Some(dst) => std && dst.save_min >= 1 && dst.save_min <= 120 && dst.start.valid() && dst.end.valid(),
         }
+    }
+
+    /// Whether daylight saving is in force at `utc_s` (Unix seconds). Where
+    /// it starts later in the year than it ends, as in the south, it runs
+    /// over the new year.
+    pub fn dst_active(&self, utc_s: i64) -> bool {
+        let Some(dst) = self.dst else { return false };
+        let std_s = i64::from(self.std_offset_min) * 60;
+        let (year, _, _) = civil_from_days(day_of(utc_s.saturating_add(std_s)));
+        let at = |t: Transition, offset_s: i64| {
+            i64::from(t.day(year)) * SECONDS_PER_DAY + i64::from(t.minute) * 60 - offset_s
+        };
+        let start = at(dst.start, std_s);
+        let end = at(dst.end, std_s + i64::from(dst.save_min) * 60);
+        if start < end { (start..end).contains(&utc_s) } else { !(end..start).contains(&utc_s) }
     }
 
     /// Offset from UTC at `utc_s`, minutes.
     pub fn offset_min(&self, utc_s: i64) -> i32 {
-        i32::from(self.std_offset_min) + if self.dst_active(utc_s) { 60 } else { 0 }
+        let save = match self.dst {
+            Some(dst) if self.dst_active(utc_s) => i32::from(dst.save_min),
+            _ => 0,
+        };
+        i32::from(self.std_offset_min) + save
     }
 
     /// Local weekday and time of day at `utc_s` (Unix seconds).
@@ -219,5 +296,50 @@ mod tests {
         assert_eq!(tz.local(utc(2026, 10, 25, 0, 59)), LocalTime::new(6, 2, 59));
         assert_eq!(tz.local(utc(2026, 10, 25, 1, 0)), LocalTime::new(6, 2, 0));
         assert_eq!(tz.local(utc(2026, 12, 3, 23, 30)), LocalTime::new(4, 0, 30), "winter: +1 h, crosses midnight");
+    }
+
+    #[test]
+    fn cet_switches_at_01_00_utc_on_the_eu_dates_every_year() {
+        for year in 2000..2100 {
+            for (month, before) in [(3, false), (10, true)] {
+                let switch = i64::from(last_sunday(year, month)) * 86_400 + 3600;
+                assert_eq!(TimeZone::CET.dst_active(switch - 1), before, "{year}-{month}");
+                assert_eq!(TimeZone::CET.dst_active(switch), !before, "{year}-{month}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_southern_rule_runs_over_the_new_year() {
+        // Sydney: AEST-10AEDT,M10.1.0,M4.1.0/3.
+        let sydney = TimeZone {
+            std_offset_min: 600,
+            dst: Some(Dst {
+                save_min: 60,
+                start: Transition { month: 10, week: 1, weekday: 0, minute: 120 },
+                end: Transition { month: 4, week: 1, weekday: 0, minute: 180 },
+            }),
+        };
+        assert!(sydney.valid());
+        // 2026-10-04 02:00 AEST is 2026-10-03 16:00 UTC; 2027-04-04 03:00
+        // AEDT is 2027-04-03 16:00 UTC.
+        assert!(!sydney.dst_active(utc(2026, 10, 3, 15, 59)));
+        assert!(sydney.dst_active(utc(2026, 10, 3, 16, 0)));
+        assert!(sydney.dst_active(utc(2027, 1, 1, 0, 0)), "summer over the new year");
+        assert!(sydney.dst_active(utc(2027, 4, 3, 15, 59)));
+        assert!(!sydney.dst_active(utc(2027, 4, 3, 16, 0)));
+        assert_eq!(sydney.local(utc(2027, 1, 1, 0, 0)), LocalTime::new(4, 11, 0), "Friday 11:00 AEDT");
+    }
+
+    #[test]
+    fn a_transition_finds_its_day_and_a_rule_out_of_range_is_not_valid() {
+        // The second Sunday of March 2027 (North America) is the 14th.
+        let second = Transition { month: 3, week: 2, weekday: 0, minute: 120 };
+        assert_eq!(civil_from_days(second.day(2027)), (2027, 3, 14));
+        let last_friday = Transition { month: 12, week: 5, weekday: 5, minute: 0 };
+        assert_eq!(civil_from_days(last_friday.day(2026)), (2026, 12, 25));
+        assert!(TimeZone::CET.valid() && TimeZone::UTC.valid());
+        assert!(!TimeZone { std_offset_min: 900, dst: None }.valid());
+        assert!(!Transition { month: 13, ..second }.valid() && !Transition { week: 0, ..second }.valid());
     }
 }

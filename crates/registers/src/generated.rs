@@ -1311,6 +1311,18 @@ pub mod bits {
         pub const DATE_FORMAT: u16 = 0x0008; // bit 3
         /// `accent`.
         pub const ACCENT: u16 = 0x0010; // bit 4
+        /// `tz_offset`.
+        pub const TZ_OFFSET: u16 = 0x0020; // bit 5
+        /// `dst_save`.
+        pub const DST_SAVE: u16 = 0x0040; // bit 6
+        /// `dst_start`.
+        pub const DST_START: u16 = 0x0080; // bit 7
+        /// `dst_start_time`.
+        pub const DST_START_TIME: u16 = 0x0100; // bit 8
+        /// `dst_end`.
+        pub const DST_END: u16 = 0x0200; // bit 9
+        /// `dst_end_time`.
+        pub const DST_END_TIME: u16 = 0x0400; // bit 10
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1323,6 +1335,12 @@ pub mod bits {
                 crate::Bit { name: "time_format", bit: 2, doc: "`time_format`." },
                 crate::Bit { name: "date_format", bit: 3, doc: "`date_format`." },
                 crate::Bit { name: "accent", bit: 4, doc: "`accent`." },
+                crate::Bit { name: "tz_offset", bit: 5, doc: "`tz_offset`." },
+                crate::Bit { name: "dst_save", bit: 6, doc: "`dst_save`." },
+                crate::Bit { name: "dst_start", bit: 7, doc: "`dst_start`." },
+                crate::Bit { name: "dst_start_time", bit: 8, doc: "`dst_start_time`." },
+                crate::Bit { name: "dst_end", bit: 9, doc: "`dst_end`." },
+                crate::Bit { name: "dst_end_time", bit: 10, doc: "`dst_end_time`." },
             ],
         };
     }
@@ -3670,9 +3688,135 @@ pub mod coordinator {
         doc: "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
+    /// `0x0045` `tz_offset`: i16, R/W, min, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: its time zone's offset from UTC outside daylight saving, east positive (§8.1); CET's 60 by default. The coordinator works out local time from its clock (UTC) and this rule, for the schedule and its units' clocks. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const TZ_OFFSET: crate::Reg = crate::Reg {
+        name: "tz_offset",
+        addr: 0x0045,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "min",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((-720, 840)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: its time zone's offset from UTC outside daylight saving, east positive (§8.1); CET's 60 by default. The coordinator works out local time from its clock (UTC) and this rule, for the schedule and its units' clocks. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0046` `dst_save`: u16, R/W, min, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: what daylight saving adds to `tz_offset`; 0 for a time zone without it. 60 by default (CET). Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DST_SAVE: crate::Reg = crate::Reg {
+        name: "dst_save",
+        addr: 0x0046,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "min",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 120)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: what daylight saving adds to `tz_offset`; 0 for a time zone without it. 60 by default (CET). Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0047` `dst_start`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the day daylight saving starts, as month × 100 + week × 10 + weekday, a POSIX `Mm.w.d` rule: week 1–5 (5 the last), weekday 0–6 (0 Sunday). 350 by default, the last Sunday of March; any other week or weekday gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DST_START: crate::Reg = crate::Reg {
+        name: "dst_start",
+        addr: 0x0047,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((110, 1256)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the day daylight saving starts, as month × 100 + week × 10 + weekday, a POSIX `Mm.w.d` rule: week 1–5 (5 the last), weekday 0–6 (0 Sunday). 350 by default, the last Sunday of March; any other week or weekday gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0048` `dst_start_time`: u16, R/W, min, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the local time daylight saving starts at, in standard time, minutes after midnight; 120 (02:00) by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DST_START_TIME: crate::Reg = crate::Reg {
+        name: "dst_start_time",
+        addr: 0x0048,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "min",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 1439)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the local time daylight saving starts at, in standard time, minutes after midnight; 120 (02:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x0049` `dst_end`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the day daylight saving ends, as `dst_start`; 1050 by default, the last Sunday of October. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DST_END: crate::Reg = crate::Reg {
+        name: "dst_end",
+        addr: 0x0049,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((110, 1256)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the day daylight saving ends, as `dst_start`; 1050 by default, the last Sunday of October. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
+    /// `0x004a` `dst_end_time`: u16, R/W, min, since protocol 1.1, provisional.
+    ///
+    /// The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    pub const DST_END_TIME: crate::Reg = crate::Reg {
+        name: "dst_end_time",
+        addr: 0x004a,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "min",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 1439)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+    };
+
     /// `0x004f` `house_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile.
+    /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.
     pub const HOUSE_SET: crate::Reg = crate::Reg {
         name: "house_set",
         addr: 0x004f,
@@ -3688,7 +3832,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x0045–0x004E are reserved for settings to come (time zone, away, the template of a new zone's limits) and read 0 meanwhile.",
+        doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004B–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.",
     };
 
     /// `0x0050` `error_flags`: u16, R, since protocol 1.1, provisional.
@@ -4436,6 +4580,12 @@ pub mod coordinator {
         TIME_FORMAT,
         DATE_FORMAT,
         ACCENT,
+        TZ_OFFSET,
+        DST_SAVE,
+        DST_START,
+        DST_START_TIME,
+        DST_END,
+        DST_END_TIME,
         HOUSE_SET,
         ERROR_FLAGS,
         ERROR_COUNT,

@@ -56,7 +56,6 @@
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
 use heatbus_control::schedule::{self, Grid};
-use heatbus_control::time::TimeZone;
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
@@ -97,9 +96,6 @@ pub struct Board {
     /// Its ports, port 1 first, each with the modes it can take
     /// (`port_count` is their number). A mode a port cannot take gets 03.
     pub ports: &'static [&'static [PortMode]],
-    /// The house's time zone, for the schedule and the units' clocks
-    /// (§8.1), until the house's configuration has one.
-    pub time_zone: TimeZone,
 }
 
 /// The coordinator's own registers.
@@ -286,7 +282,7 @@ impl Coordinator {
     pub fn advance(&mut self, now_ms: u64, ports: &mut [Port]) {
         let uptime_s = u32::try_from(now_ms / 1_000).unwrap_or(u32::MAX);
         self.uptime_s = uptime_s;
-        let local = self.clock.local(now_ms, &self.board.time_zone);
+        let local = self.clock.local(now_ms, &self.config.house.time_zone());
         let mut readings = [None; ZONES];
         let mut zones = 0;
         for (i, port) in ports.iter_mut().enumerate() {
@@ -686,7 +682,7 @@ impl RegisterBank for Bank<'_> {
                 _ => return Err(Exception::ServerDeviceFailure),
             }
         }
-        let house = House::from_words(house.0, house.1);
+        let house = House::from_words(house.0, house.1).ok_or(Exception::IllegalDataValue)?;
         let ports = Ports::from_words(ports.0, ports.1).ok_or(Exception::IllegalDataValue)?;
         let grid = c.config.zones.get(k).map_or(Grid::EMPTY, |z| z.grid);
         let zone = zone
@@ -818,7 +814,6 @@ mod tests {
             &[PortMode::RoomUnit, PortMode::UplinkMaster],
             &[PortMode::UplinkSlave],
         ],
-        time_zone: TimeZone::CET,
     };
 
     /// The room unit's poller on `port`.
@@ -1521,6 +1516,30 @@ mod tests {
         assert!(changes.house() && !changes.zone(0));
         assert_eq!(c.config().house.appearance.accent, Accent::Amber);
         assert!(c.take_changes().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn the_time_zone_is_set_as_a_whole_and_local_time_follows_it() {
+        use heatbus_control::time::{DAYS_1970_TO_2000, LocalTime, days_from_civil};
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        // 2026-12-15 12:00 UTC, seconds since 2000.
+        let days = (days_from_civil(2026, 12, 15) - DAYS_1970_TO_2000).cast_unsigned();
+        let utc = days * 86_400 + 12 * 3_600;
+        write(&mut bank, co::UTC_TIME.addr, &split(utc)).unwrap();
+        assert_eq!(
+            exception(write(&mut bank, co::DST_START.addr, &[360])),
+            Exception::IllegalDataValue,
+            "a sixth week"
+        );
+        // Sydney: summer time in December, +11:00.
+        write(&mut bank, co::TZ_OFFSET.addr, &[600, 60, 1010, 120, 410, 180]).unwrap();
+        let tz = house_set::TZ_OFFSET | house_set::DST_SAVE | house_set::DST_START;
+        let set = tz | house_set::DST_START_TIME | house_set::DST_END | house_set::DST_END_TIME;
+        assert_eq!(read(&mut bank, co::HOUSE_SET.addr, 1).unwrap(), [set]);
+        let local = c.clock().local(0, &c.config().house.time_zone()).unwrap();
+        assert_eq!(local, LocalTime::new(1, 23, 0), "Tuesday 23:00 AEDT");
+        assert!(c.take_changes().house());
     }
 
     #[test]

@@ -74,7 +74,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
-use heatbus_control::time::{TimeZone, civil_from_days};
+use heatbus_control::time::civil_from_days;
 use heatbus_node::clock::{RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Ports, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
@@ -146,9 +146,6 @@ static BOARD: Board = Board {
     fw_version: FW_VERSION,
     commands: COMMANDS,
     ports: &[&[PortMode::RoomUnit, PortMode::UplinkMaster], &[PortMode::UplinkSlave]],
-    // CET with the EU's summer time, until the house's configuration has a
-    // time zone (a proposal).
-    time_zone: TimeZone::CET,
 };
 /// The master line's port number.
 const MASTER_PORT: usize = 1;
@@ -681,7 +678,7 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
 fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, usize)> {
     match s {
         Shared { ports: [poll::Port::RoomUnit(unit)], coordinator, .. } => {
-            unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &BOARD.time_zone));
+            unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &coordinator.config().house.time_zone()));
             unit.request(now_ms, req).map(|(r, n)| (Asked::Unit(r), n))
         }
         Shared { ports: [poll::Port::Coordinator(child)], .. } => {
