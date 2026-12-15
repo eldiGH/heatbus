@@ -309,6 +309,8 @@ A save stalls the chip: under 1 ms for a record, about 34 ms when a sector is er
 
 **The error registers** (§13.7, 0x0050–0x0053, as on a room unit): `read error_flags error_count last_error_code last_error_age`. On the bench (2026-12-15), from release 0.4: none at first; a frame with a bad CRC from the PC set `bus_errors`, `bus_frame`, count 1, cleared 60 s later; the room unit held halted by a GDB server (`probe-rs gdb`, then `gdb -batch -ex "target remote :1337"`) went stale and raised `port_link`, count 2, cleared once it ran again (resumed by writing `0xA05F0001` to DHCSR, `0xE000EDF0`, since killing the GDB server leaves the core halted).
 
+**As a child coordinator** (§4.5): `modbus-cli -d /dev/ttyUSB0 mirror` makes the PC this coordinator's parent, running the parent's poller (`heatbus_node::poll::child`): the inventory every second, and every 10 s the coordinator's own block and each device below it through the selector and window. On the bench (2026-12-15), release 0.4: the coordinator and the room unit at `[1]`, its age as the coordinator reported it, 26 polls in 25 s, none failed.
+
 ## Firmware updates over the bus
 
 Both boards take a new image over Modbus while they keep working, through the RP2350's boot ROM (§12.7, `heatbus_node::update`, `heatbus_rp::update`). The board must have been booted from the partition table in [`../partition-table.json`](../partition-table.json): partitions A and B of 1788 KiB each, the NVM area outside them. A board flashed with `cargo run` (the image at the flash's start, over the table) runs as before but takes no image: `update_capacity` reads 0.

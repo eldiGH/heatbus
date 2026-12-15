@@ -11,6 +11,9 @@
 //!   `heatbus-node-sim` or a real room unit before the coordinator firmware
 //!   exists; [`wanted`] and [`wall`] give it what a coordinator keeps on the
 //!   unit, and the PC's local time for the unit's clock.
+//! - [`ChildSession`]: a parent coordinator's poller of a child coordinator
+//!   (`heatbus_node::poll::child`) in real time: the PC as the parent of
+//!   the coordinator at the port, mirroring its subtree through its window.
 //! - [`Image`] and [`update`]: a firmware image sent to the device at the
 //!   port, as a parent does (§12.7, `heatbus_node::update::sender`).
 
@@ -20,6 +23,7 @@ use sha2::Digest;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_node::poll::changes::{self, Change};
+use heatbus_node::poll::child::{self, ChildPoller};
 use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
@@ -527,13 +531,8 @@ impl Session {
     /// Send the next request once it is due, waiting at most `max_wait` for
     /// that. `None` if none came due in time.
     pub fn step(&mut self, max_wait: Duration) -> Result<Option<Step>> {
-        let now = self.now_ms();
-        let due = self.poller.due_ms();
-        if due > now {
-            std::thread::sleep(Duration::from_millis(due - now).min(max_wait));
-            if self.poller.due_ms() > self.now_ms() {
-                return Ok(None);
-            }
+        if !wait_until(self.started, self.poller.due_ms(), max_wait) {
+            return Ok(None);
         }
         let before = self.poller.mirror().copied();
 
@@ -551,6 +550,68 @@ impl Session {
         let problem = self.poller.last_problem();
         Ok(Some(Step { at_ms, request, problem, event, changes: changed }))
     }
+}
+
+/// A coordinator's poller of a child coordinator, run in real time over a
+/// [`Master`]: the PC as the parent of the coordinator at the port.
+pub struct ChildSession {
+    /// The port's master.
+    pub master: Master,
+    /// The poller it runs.
+    pub poller: ChildPoller,
+    started: Instant,
+}
+
+/// One request of a [`ChildSession`], and what came of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildStep {
+    /// When it was sent, in the session's milliseconds.
+    pub at_ms: u64,
+    /// What it read or wrote.
+    pub request: child::Request,
+    /// `None` for a good reply, else what went wrong.
+    pub problem: Option<Problem>,
+    /// What the reply changed in the child's state, if anything.
+    pub event: Option<Event>,
+}
+
+impl ChildSession {
+    /// A poll of the coordinator at `master`'s unit, its first request due
+    /// at once.
+    pub fn new(master: Master) -> ChildSession {
+        let unit = master.unit();
+        ChildSession { master, poller: ChildPoller::new(unit), started: Instant::now() }
+    }
+
+    /// Milliseconds since the session started: the poller's clock.
+    pub fn now_ms(&self) -> u64 {
+        ms_since(self.started)
+    }
+
+    /// Send the next request once it is due, waiting at most `max_wait` for
+    /// that. `None` if none came due in time.
+    pub fn step(&mut self, max_wait: Duration) -> Result<Option<ChildStep>> {
+        if !wait_until(self.started, self.poller.due_ms(), max_wait) {
+            return Ok(None);
+        }
+        let at_ms = self.now_ms();
+        let mut req = [0u8; MAX_ADU];
+        let Some((request, n)) = self.poller.request(at_ms, &mut req) else { return Ok(None) };
+        let outcome = self.master.transact(&req[..n])?;
+        let event = self.poller.reply(ms_since(self.started), outcome);
+        Ok(Some(ChildStep { at_ms, request, problem: self.poller.last_problem(), event }))
+    }
+}
+
+/// Sleep until `due_ms` on the clock that started at `started`, at most
+/// `max_wait`; whether it came.
+fn wait_until(started: Instant, due_ms: u64, max_wait: Duration) -> bool {
+    let now = ms_since(started);
+    if due_ms > now {
+        std::thread::sleep(Duration::from_millis(due_ms - now).min(max_wait));
+        return due_ms <= ms_since(started);
+    }
+    true
 }
 
 /// Milliseconds since `start`: the poller's clock.

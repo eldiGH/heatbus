@@ -190,7 +190,7 @@ impl RoomUnitPoller {
 
     /// The next command to write this cycle.
     pub(super) fn next_command(&self) -> Option<Command> {
-        if !self.identified || !self.have_image || self.stale_since_ms.is_some() {
+        if !self.identified || !self.have_image || self.link.is_stale() {
             return None;
         }
         self.commands.slots.iter().flatten().find_map(|&(command, state)| match state {
@@ -211,28 +211,28 @@ impl RoomUnitPoller {
         let (start, count) = command.span();
         let outcome =
             adu.and_then(|adu| master::write_multiple_response(adu, self.unit, start, count).map_err(problem));
-        self.last_problem = outcome.err();
         let slot = command.slot();
         match outcome {
             Ok(()) => {
-                bump(&mut self.counters.writes);
+                self.link.answered();
+                bump(&mut self.link.counters.writes);
                 self.commands.slots[slot] = Some((command, State::Written));
                 self.commands.ours_unread = true;
                 self.writes.confirm = true;
-                self.attempt = 0;
+                self.link.next_request();
                 self.step = Step::Writes;
                 None
             }
             // The unit answered: it will not take this command.
             Err(p @ Problem::Exception(code)) => {
-                self.count(p);
+                self.link.problem(p);
                 self.commands.slots[slot] = None;
-                self.attempt = 0;
+                self.link.next_request();
                 self.step = Step::Writes;
                 Some(Event::Refused { request: Request::Command(command), code })
             }
             Err(p) => {
-                self.count(p);
+                self.link.problem(p);
                 if let Some((_, State::Waiting { tried, .. })) = &mut self.commands.slots[slot] {
                     *tried = true;
                 }

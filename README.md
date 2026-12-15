@@ -44,7 +44,8 @@ crates/
   control/            setpoint policy, schedule and local time, hysteresis, TPI, failsafe ladder,
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
-                      its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's poller for a room-unit port,
+                      its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's pollers for a room unit
+                      and for a child coordinator,
                       its register bank as its parent sees it (selector, window, configuration) and its configuration;
                       what each board stores; the status LED's blink code; firmware updates over the bus
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
@@ -59,7 +60,8 @@ tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
-  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, the coordinator's poll loop, and firmware updates
+  modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, the coordinator's poll loop,
+                      the PC as a coordinator's parent, and firmware updates
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/

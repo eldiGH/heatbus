@@ -588,7 +588,7 @@ impl RoomUnitPoller {
 
     /// The next write due this cycle, with its words.
     pub(super) fn next_write(&self, now_ms: u64) -> Option<(Write, [u16; MAX_WORDS])> {
-        if !self.identified || !self.have_image || self.stale_since_ms.is_some() {
+        if !self.identified || !self.have_image || self.link.is_stale() {
             return None;
         }
         let protocol_version = self.image[index(ru::PROTOCOL_VERSION.addr)];
@@ -618,27 +618,27 @@ impl RoomUnitPoller {
         let outcome = adu.and_then(|adu| {
             master::write_multiple_response(adu, self.unit, write.first.addr, write.count()).map_err(problem)
         });
-        self.last_problem = outcome.err();
         match outcome {
             Ok(()) => {
-                bump(&mut self.counters.writes);
+                self.link.answered();
+                bump(&mut self.link.counters.writes);
                 self.writes.written_ms[i] = Some(now_ms);
                 self.writes.confirm = true;
-                self.attempt = 0;
+                self.link.next_request();
                 self.step = Step::Writes;
                 None
             }
             // A definite answer from a device that is there: not a failed
             // poll, and not worth asking again.
             Err(p @ Problem::Exception(code)) => {
-                self.count(p);
+                self.link.problem(p);
                 self.writes.refused[i] = true;
-                self.attempt = 0;
+                self.link.next_request();
                 self.step = Step::Writes;
                 Some(Event::Refused { request: Request::Write(write), code })
             }
             Err(p) => {
-                self.count(p);
+                self.link.problem(p);
                 self.failed(Request::Write(write), now_ms)
             }
         }

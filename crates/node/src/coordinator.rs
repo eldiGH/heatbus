@@ -65,7 +65,8 @@ use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::config::{Config, House, ZONES, Zone};
 use crate::errors::{Condition, Errors};
-use crate::poll::RoomUnitPoller;
+use crate::poll::child::{ChildPoller, Device};
+use crate::poll::{Port, RoomUnitPoller};
 use crate::request;
 use crate::stored::Set;
 
@@ -111,18 +112,22 @@ const _: () = assert!(MAX_PORTS <= u16::BITS as usize, "a port's refresh is one 
 enum Listing {
     /// No device the selector can name.
     Absent,
-    /// A device, answering.
-    Fresh,
+    /// A device, answering; a coordinator's with its `inventory_version`.
+    Fresh(Option<u16>),
     /// A device whose polls fail, its data ageing (§4.6).
-    Stale,
+    Stale(Option<u16>),
 }
 
 impl Listing {
-    fn of(poller: &RoomUnitPoller) -> Listing {
-        match (poller.mirror().is_some(), poller.is_stale()) {
+    fn of(port: &Port) -> Listing {
+        let (held, below) = match port {
+            Port::RoomUnit(poller) => (poller.mirror().is_some(), None),
+            Port::Coordinator(poller) => (poller.own().is_some(), poller.inventory_version()),
+        };
+        match (held, port.is_stale()) {
             (false, _) => Listing::Absent,
-            (true, false) => Listing::Fresh,
-            (true, true) => Listing::Stale,
+            (true, false) => Listing::Fresh(below),
+            (true, true) => Listing::Stale(below),
         }
     }
 }
@@ -200,11 +205,11 @@ impl Coordinator {
     /// Once a second, with the seconds since boot and the ports' pollers
     /// (port `p` at index `p − 1`), whose devices' state the error
     /// registers show.
-    pub fn advance(&mut self, uptime_s: u32, ports: &[RoomUnitPoller]) {
+    pub fn advance(&mut self, uptime_s: u32, ports: &[Port]) {
         self.uptime_s = uptime_s;
         self.errors.advance(uptime_s);
-        self.errors.set(Condition::PortLink, ports.iter().any(RoomUnitPoller::is_stale));
-        self.errors.set(Condition::PortIncompatible, ports.iter().any(RoomUnitPoller::is_incompatible));
+        self.errors.set(Condition::PortLink, ports.iter().any(Port::is_stale));
+        self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
     }
 
     /// Raise or clear a condition of the coordinator's own, such as
@@ -238,11 +243,11 @@ impl Coordinator {
     /// The block as the parent reads it at `now_ms`, the platform's clock,
     /// with the pollers of the ports: port `p` at index `p − 1`, at most
     /// [`MAX_PORT`].
-    pub fn bank<'a>(&'a mut self, ports: &'a [RoomUnitPoller], now_ms: u64) -> Bank<'a> {
+    pub fn bank<'a>(&'a mut self, ports: &'a [Port], now_ms: u64) -> Bank<'a> {
         let ports = &ports[..ports.len().min(MAX_PORTS)];
         let mut moved = false;
-        for (listed, poller) in self.listed.iter_mut().zip(ports) {
-            let now = Listing::of(poller);
+        for (listed, port) in self.listed.iter_mut().zip(ports) {
+            let now = Listing::of(port);
             moved |= *listed != now;
             *listed = now;
         }
@@ -256,7 +261,7 @@ impl Coordinator {
 /// The coordinator's block for one request ([`Coordinator::bank`]).
 pub struct Bank<'a> {
     coordinator: &'a mut Coordinator,
-    ports: &'a [RoomUnitPoller],
+    ports: &'a [Port],
     now_ms: u64,
 }
 
@@ -267,6 +272,32 @@ enum Selected<'a> {
     Itself,
     /// The room unit on a port, at this index of the ports.
     Port(usize, &'a RoomUnitPoller),
+    /// The coordinator on a port, at this index of the ports.
+    Child(usize, &'a ChildPoller),
+    /// A device below the coordinator on a port, at this index.
+    Below(usize, &'a Device),
+}
+
+impl Selected<'_> {
+    /// The index of the port it is on, or below.
+    const fn port(self) -> Option<usize> {
+        match self {
+            Selected::Itself => None,
+            Selected::Port(i, _) | Selected::Child(i, _) | Selected::Below(i, _) => Some(i),
+        }
+    }
+}
+
+/// One entry of the inventory (§4.6).
+struct Entry {
+    path: Path,
+    status: u16,
+    age_ms: Option<u64>,
+}
+
+/// The inventory's status bit for a stale device.
+const fn stale_bit(stale: bool) -> u16 {
+    if stale { inventory_status::STALE } else { 0 }
 }
 
 impl Bank<'_> {
@@ -278,35 +309,64 @@ impl Bank<'_> {
     /// The device at `path`, if this coordinator holds it.
     fn at(&self, path: Path) -> Option<Selected<'_>> {
         let Some(port) = path.first() else { return Some(Selected::Itself) };
-        if !path.rest().is_here() {
-            return None;
-        }
         let i = usize::from(port).checked_sub(1)?;
-        let poller = self.ports.get(i)?;
-        poller.mirror().is_some().then_some(Selected::Port(i, poller))
+        let rest = path.rest();
+        match (self.ports.get(i)?, rest.is_here()) {
+            (Port::RoomUnit(poller), true) => poller.mirror().is_some().then_some(Selected::Port(i, poller)),
+            (Port::Coordinator(poller), true) => poller.own().is_some().then_some(Selected::Child(i, poller)),
+            (Port::Coordinator(poller), false) => poller.device(rest).map(|d| Selected::Below(i, d)),
+            (Port::RoomUnit(_), false) => None,
+        }
     }
 
-    /// The devices the inventory lists, in path order: the port's number,
-    /// and its poller.
-    fn held(&self) -> impl Iterator<Item = (u8, &RoomUnitPoller)> {
-        (1..).zip(self.ports).filter(|(_, poller)| poller.mirror().is_some())
+    /// The devices the inventory lists, in path order: each port's, then
+    /// those below it, their paths starting with the port's hop. A child's
+    /// devices are stale here while the child is.
+    fn held(&self) -> impl Iterator<Item = Entry> + '_ {
+        let now = self.now_ms;
+        (1..).zip(self.ports).flat_map(move |(p, port)| {
+            let here = Path::from_hops(&[p]).expect("a port's number is one hop");
+            let (head, child) = match port {
+                Port::RoomUnit(poller) => (
+                    poller.mirror().map(|_| Entry {
+                        path: here,
+                        status: stale_bit(poller.is_stale()),
+                        age_ms: poller.age_ms(now),
+                    }),
+                    None,
+                ),
+                Port::Coordinator(poller) => (
+                    poller.own().map(|_| Entry {
+                        path: here,
+                        status: stale_bit(poller.is_stale()) | inventory_status::COORDINATOR,
+                        age_ms: poller.age_ms(now),
+                    }),
+                    Some(poller),
+                ),
+            };
+            let below = child.into_iter().flat_map(move |c| {
+                c.devices().filter_map(move |d| {
+                    let kind = if d.is_coordinator() { inventory_status::COORDINATOR } else { 0 };
+                    Some(Entry {
+                        path: d.path().prepend(p).ok()?,
+                        status: stale_bit(d.is_stale() || c.is_stale()) | kind,
+                        age_ms: d.age_ms(now),
+                    })
+                })
+            });
+            head.into_iter().chain(below)
+        })
     }
 
     /// Register `n` of the inventory's entries.
     fn entry_word(&self, n: u16) -> u16 {
-        let Some((port, poller)) = self.held().nth(usize::from(n / ENTRY_LEN)) else { return 0 };
-        let [path_hi, path_lo] = Path::from_hops(&[port]).expect("a port's number is one hop").to_words();
+        let Some(entry) = self.held().nth(usize::from(n / ENTRY_LEN)) else { return 0 };
+        let [path_hi, path_lo] = entry.path.to_words();
         match n % ENTRY_LEN {
             0 => path_hi,
             1 => path_lo,
-            2 => {
-                if poller.is_stale() {
-                    inventory_status::STALE
-                } else {
-                    0
-                }
-            }
-            _ => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+            2 => entry.status,
+            _ => entry.age_ms.map_or(na::U16, age_s),
         }
     }
 
@@ -319,6 +379,10 @@ impl Bank<'_> {
                 Some(Selected::Itself) => self.word(n),
                 // Past the device's block, the window reads 0, as a gap.
                 Some(Selected::Port(_, poller)) => Ok(poller.word(n).unwrap_or(0)),
+                Some(Selected::Child(_, poller)) => {
+                    Ok(poller.own().and_then(|own| own.get(usize::from(n))).copied().unwrap_or(0))
+                }
+                Some(Selected::Below(_, device)) => Ok(device.word(n).unwrap_or(0)),
                 None => Err(Exception::GatewayPathUnavailable),
             };
         }
@@ -357,11 +421,13 @@ impl Bank<'_> {
             a if a == co::DATA_AGE.addr => match selected {
                 Some(Selected::Itself) => 0,
                 Some(Selected::Port(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Selected::Child(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Selected::Below(_, device)) => device.age_ms(self.now_ms).map_or(na::U16, age_s),
                 None => na::U16,
             },
             a if a == co::PENDING_FLAGS.addr => match selected {
                 Some(Selected::Port(_, poller)) => poller.pending(self.now_ms).bits(),
-                Some(Selected::Itself) | None => 0,
+                Some(Selected::Itself | Selected::Child(..) | Selected::Below(..)) | None => 0,
             },
             a if (co::ERROR_FLAGS.addr..=co::LAST_ERROR_AGE.addr).contains(&a) => {
                 c.errors.words()[usize::from(a - co::ERROR_FLAGS.addr)]
@@ -444,9 +510,9 @@ impl RegisterBank for Bank<'_> {
                 }
                 a if a == co::REFRESH_NOW.addr => {
                     let path = Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?;
-                    match self.at(path) {
-                        Some(Selected::Port(i, _)) => refresh |= 1 << i,
-                        Some(Selected::Itself) => {}
+                    match self.at(path).map(Selected::port) {
+                        Some(Some(i)) => refresh |= 1 << i,
+                        Some(None) => {}
                         None => return Err(Exception::GatewayPathUnavailable),
                     }
                 }
@@ -486,7 +552,9 @@ impl RegisterBank for Bank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::poll::tests::bench;
+    use crate::poll::child::ChildPoller;
+    use crate::poll::tests::{Bench, bench};
+    use crate::room_unit::RoomUnit;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
@@ -497,9 +565,23 @@ mod tests {
 
     const COMMANDS: &[Command] = &[Command::Reboot];
 
+    /// The room unit's poller on `port`.
+    fn unit(port: &mut Port) -> &mut RoomUnitPoller {
+        port.room_unit_mut().unwrap()
+    }
+
+    /// `f` given the bench's poller as the only port.
+    fn with_port<R>(b: &mut Bench<RoomUnit>, f: impl FnOnce(&[Port]) -> R) -> R {
+        let ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
+        let r = f(&ports);
+        let Some(Port::RoomUnit(poller)) = ports.into_iter().next() else { unreachable!() };
+        b.poller = poller;
+        r
+    }
+
     /// Send a request through the RTU receiver and `serve`, as a firmware
     /// does; return the reply frame.
-    fn bus(bank: &mut Bank<'_>, request: &[u8]) -> Vec<u8> {
+    fn bus(bank: &mut impl RegisterBank, request: &[u8]) -> Vec<u8> {
         let mut rx = Receiver::new(Direction::Request);
         let mut out = [0u8; MAX_ADU];
         for &b in request {
@@ -564,13 +646,13 @@ mod tests {
         let mut b = bench();
         b.run_until(1_500);
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        let ports = [b.poller];
+        let ports = vec![Port::RoomUnit(b.poller)];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
         assert_eq!(read(&mut bank, co::SELECTOR.addr, 2).unwrap(), [0, 1]);
         assert_eq!(selection(&mut bank), [SelectorStatus::Ready.raw(), 0, 0]);
         let window = read(&mut bank, co::RANGE_WINDOW.first, 125).unwrap();
-        assert_eq!(&window[..], &ports[0].mirror().unwrap()[..]);
+        assert_eq!(&window[..], &ports[0].room_unit().unwrap().mirror().unwrap()[..]);
         assert_eq!(window[usize::from(ru::DEVICE_TYPE.addr)], DeviceType::RoomUnit.raw());
         assert_eq!(window[usize::from(ru::TEMP_AIR.addr)], 2137);
         // The same mirror, read later: older.
@@ -581,7 +663,7 @@ mod tests {
     #[test]
     fn the_inventory_lists_the_devices_held_in_path_order_with_their_state_and_age() {
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        let mut ports = [RoomUnitPoller::new(1), RoomUnitPoller::new(1), RoomUnitPoller::new(1)];
+        let mut ports: Vec<Port> = (0..3).map(|_| Port::RoomUnit(RoomUnitPoller::new(1))).collect();
         let mut bank = c.bank(&ports, 0);
         assert_eq!(read(&mut bank, co::INVENTORY_COUNT.addr, 2).unwrap(), [0, 0], "nothing held, version 0");
 
@@ -589,17 +671,17 @@ mod tests {
         let (mut one, mut three) = (bench(), bench());
         one.run_until(1_500);
         three.run_until(1_500);
-        core::mem::swap(&mut ports[0], &mut one.poller);
-        core::mem::swap(&mut ports[2], &mut three.poller);
+        core::mem::swap(unit(&mut ports[0]), &mut one.poller);
+        core::mem::swap(unit(&mut ports[2]), &mut three.poller);
         let mut bank = c.bank(&ports, 1_500);
         let header_and_two = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 3 * 4).unwrap();
         assert_eq!(header_and_two, [2, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]);
 
         // Port 3's unit stops answering: stale after 3 failed polls, its age growing.
-        core::mem::swap(&mut ports[2], &mut three.poller);
+        core::mem::swap(unit(&mut ports[2]), &mut three.poller);
         three.line = crate::poll::tests::Line::Drop;
         three.run_until(5_500);
-        core::mem::swap(&mut ports[2], &mut three.poller);
+        core::mem::swap(unit(&mut ports[2]), &mut three.poller);
         let mut bank = c.bank(&ports, 5_500);
         let entry = read(&mut bank, co::INVENTORY_VERSION.addr, 1).unwrap();
         assert_eq!(entry, [2], "turning stale moves the version");
@@ -618,19 +700,19 @@ mod tests {
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
         let mut one = bench();
         one.run_until(1_500);
-        c.advance(1, core::slice::from_ref(&one.poller));
-        let errors = |c: &mut Coordinator, ports: &[RoomUnitPoller]| read(&mut c.bank(ports, 0), 0x0050, 4).unwrap();
+        with_port(&mut one, |ports| c.advance(1, ports));
+        let errors = |c: &mut Coordinator, ports: &[Port]| read(&mut c.bank(ports, 0), 0x0050, 4).unwrap();
         assert_eq!(errors(&mut c, &[]), [0, 0, 0, 0xFFFF], "a fresh unit: no error");
 
         one.line = crate::poll::tests::Line::Drop;
         one.run_until(5_500);
-        c.advance(5, core::slice::from_ref(&one.poller));
-        c.advance(9, core::slice::from_ref(&one.poller));
+        with_port(&mut one, |ports| c.advance(5, ports));
+        with_port(&mut one, |ports| c.advance(9, ports));
         assert_eq!(errors(&mut c, &[]), [error_flags::PORT_LINK, 1, ErrorCode::PortLink.raw(), 4]);
 
         one.line = crate::poll::tests::Line::Good;
         one.run_until(12_000);
-        c.advance(12, core::slice::from_ref(&one.poller));
+        with_port(&mut one, |ports| c.advance(12, ports));
         assert_eq!(errors(&mut c, &[])[..2], [0, 1], "answering again clears it; the count stays");
 
         c.set_condition(Condition::NvmFault, true);
@@ -639,12 +721,118 @@ mod tests {
         assert_eq!(words[..3], [error_flags::NVM_FAULT | error_flags::BUS_ERRORS, 3, ErrorCode::BusFrame.raw()]);
     }
 
+    /// Run `child`, K1's poller of K2, from `from_ms` to `to_ms`: each
+    /// request served by K2's bank, or lost when K2 is `silent`.
+    fn run_child(child: &mut ChildPoller, k2: &mut Coordinator, k2_ports: &[Port], span: (u64, u64), silent: bool) {
+        let (mut now, to) = span;
+        let mut req = [0u8; MAX_ADU];
+        while child.due_ms().max(now) <= to {
+            now = now.max(child.due_ms());
+            let Some((_, n)) = child.request(now, &mut req) else { continue };
+            now += 30;
+            if silent {
+                child.reply(now + 100, Err(crate::poll::Failure::Timeout));
+            } else {
+                let reply = bus(&mut k2.bank(k2_ports, now), &req[..n]);
+                child.reply(now, Ok(adu(&reply)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_parent_mirrors_the_subtree_of_a_child_coordinator() {
+        // K2 holds a room unit on its port 1; K1 has K2 on its port 2.
+        let mut b = bench();
+        b.run_until(1_500);
+        let unit = *b.poller.mirror().unwrap();
+        let mut k2 = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let k2_ports = vec![Port::RoomUnit(b.poller)];
+        let mut child = ChildPoller::new(1);
+        run_child(&mut child, &mut k2, &k2_ports, (0, 1_200), false);
+
+        let mut k1 = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut k1_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1)), Port::Coordinator(child)];
+        let mut bank = k1.bank(&k1_ports, 1_500);
+        let inventory = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 2 * 4).unwrap();
+        assert_eq!(inventory[..2], [2, 1], "K2 and the unit below it");
+        assert_eq!(inventory[4..7], [0, 0x02, inventory_status::COORDINATOR], "[2]: a coordinator");
+        assert_eq!(inventory[8..11], [0, 0x12, 0], "[2,1]: the room unit, first hop lowest");
+
+        select(&mut bank, &[2, 1]);
+        assert_eq!(selection(&mut bank)[0], SelectorStatus::Ready.raw());
+        assert_eq!(
+            &read(&mut bank, co::RANGE_WINDOW.first, 125).unwrap()[..],
+            &unit[..],
+            "the unit, through two windows"
+        );
+        select(&mut bank, &[2]);
+        let k2_block = read(&mut bank, co::RANGE_WINDOW.first, 125).unwrap();
+        assert_eq!(k2_block[usize::from(co::DEVICE_TYPE.addr)], DeviceType::Coordinator.raw());
+        select(&mut bank, &[2, 2]);
+        assert_eq!(selection(&mut bank)[0], SelectorStatus::UnknownPath.raw(), "K2 has nothing on its port 2");
+
+        // The unit's age is absolute: K2's age for it when read, plus the time since.
+        let Port::Coordinator(child) = &mut k1_ports[1] else { unreachable!() };
+        let at_read = child.device(Path::from_hops(&[1]).unwrap()).unwrap().age_ms(1_500).unwrap();
+        let mut bank = k1.bank(&k1_ports, 31_500);
+        select(&mut bank, &[2, 1]);
+        assert_eq!(u64::from(selection(&mut bank)[1]), (at_read + 30_000) / 1_000);
+
+        // K2 stops answering: after 3 failed polls, K2 and all below it are stale.
+        let Port::Coordinator(child) = &mut k1_ports[1] else { unreachable!() };
+        run_child(child, &mut k2, &k2_ports, (31_500, 35_500), true);
+        assert!(child.is_stale());
+        let mut bank = k1.bank(&k1_ports, 35_500);
+        let inventory = read(&mut bank, co::INVENTORY_COUNT.addr, 4 + 2 * 4).unwrap();
+        assert_eq!(inventory[1], 2, "turning stale moves the version");
+        assert_eq!(inventory[6], inventory_status::COORDINATOR | inventory_status::STALE);
+        assert_eq!(inventory[10], inventory_status::STALE);
+    }
+
+    #[test]
+    fn a_device_joining_below_the_child_is_listed_once_the_childs_inventory_moves() {
+        let (mut one, mut two) = (bench(), bench());
+        one.run_until(1_500);
+        two.run_until(1_500);
+        let mut k2 = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
+        let mut k2_ports = vec![
+            Port::RoomUnit(core::mem::replace(&mut one.poller, RoomUnitPoller::new(1))),
+            Port::RoomUnit(RoomUnitPoller::new(1)),
+        ];
+        let mut child = ChildPoller::new(1);
+        run_child(&mut child, &mut k2, &k2_ports, (0, 1_200), false);
+        assert_eq!(child.devices().count(), 1);
+        let first_read = child.device(Path::from_hops(&[1]).unwrap()).unwrap().age_ms(0);
+
+        // A unit appears on K2's port 2: K2's inventory moves within a second,
+        // and K1's next sweep reads it.
+        core::mem::swap(unit(&mut k2_ports[1]), &mut two.poller);
+        run_child(&mut child, &mut k2, &k2_ports, (1_200, 12_500), false);
+        let paths: Vec<u32> = child.devices().map(|d| d.path().raw()).collect();
+        assert_eq!(paths, [0x1, 0x2], "in K2's order");
+        assert_ne!(child.device(Path::from_hops(&[1]).unwrap()).unwrap().age_ms(0), first_read, "port 1's read again");
+    }
+
+    #[test]
+    fn a_room_unit_on_a_coordinators_port_is_incompatible() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut child = ChildPoller::new(1);
+        let mut req = [0u8; MAX_ADU];
+        let (_, n) = child.request(0, &mut req).unwrap();
+        let reply = bus(&mut b.device, &req[..n]);
+        let event = child.reply(30, Ok(adu(&reply)));
+        let Some(crate::poll::Event::Incompatible { device_type, .. }) = event else { panic!("{event:?}") };
+        assert_eq!(device_type, DeviceType::RoomUnit.raw());
+        assert!(child.is_incompatible() && child.own().is_none());
+    }
+
     #[test]
     fn refresh_now_takes_a_path_it_holds_and_refuses_one_it_does_not() {
         let mut b = bench();
         b.run_until(1_500);
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        let ports = [b.poller, RoomUnitPoller::new(1)];
+        let ports = vec![Port::RoomUnit(b.poller), Port::RoomUnit(RoomUnitPoller::new(1))];
         let mut bank = c.bank(&ports, 1_500);
         let words = |hops: &[u8]| Path::from_hops(hops).unwrap().to_words();
         write(&mut bank, co::REFRESH_NOW.addr, &words(&[1])).unwrap();
@@ -665,7 +853,7 @@ mod tests {
         let mut b = bench();
         b.run_until(1_500);
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        let ports = [b.poller, RoomUnitPoller::new(1)];
+        let ports = vec![Port::RoomUnit(b.poller), Port::RoomUnit(RoomUnitPoller::new(1))];
         let mut bank = c.bank(&ports, 1_500);
         let unknown = [SelectorStatus::UnknownPath.raw(), na::U16, 0];
         for hops in [&[2][..], &[3], &[1, 1]] {
@@ -701,7 +889,7 @@ mod tests {
         appearance.accent = Accent::Blue;
         b.poller.want(Wanted { appearance: Some(appearance), ..Wanted::default() }).unwrap();
         let mut c = Coordinator::new(0x0102, COMMANDS, Config::DEFAULT);
-        let ports = [b.poller];
+        let ports = vec![Port::RoomUnit(b.poller)];
         let mut bank = c.bank(&ports, 1_500);
         select(&mut bank, &[1]);
         assert_eq!(selection(&mut bank)[2], pending_flags::APPEARANCE);

@@ -7,16 +7,17 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
-    Device, Image, Master, Session, Target, baseline, fw_version, hold, inventory, read, read_all, refresh, update,
-    wall, wanted, write,
+    ChildSession, Device, Image, Master, Session, Target, baseline, fw_version, hold, inventory, read, read_all,
+    refresh, update, wall, wanted, write,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
+use heatbus_node::poll::child::{self, ChildPoller};
 use heatbus_node::poll::commands;
 use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_AFTER};
 use heatbus_node::update::sender::{Outcome, Step};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::inventory_status;
-use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, room_unit as ru};
+use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, coordinator as co, room_unit as ru};
 use heatbus_serial::Port;
 
 /// A Modbus RTU master for heatbus: read and write a room unit's or a
@@ -75,6 +76,19 @@ enum Command {
         /// The image's `fw_version`, major.minor: 0.2.
         #[arg(long, value_name = "MAJOR.MINOR")]
         fw_version: String,
+    },
+    /// Mirror the coordinator at the port as its parent coordinator does
+    /// (§4.5): its inventory every second, and every 10 s its own block and
+    /// each device below it through its selector and window. Prints events
+    /// and failures, and after each sweep the subtree: path, kind, age as
+    /// the parent sees it (absolute, §4.5), and a few registers.
+    Mirror {
+        /// Stop after this many seconds; without it, run until interrupted.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Print every request.
+        #[arg(long, short)]
+        verbose: bool,
     },
     /// Poll the room unit as the coordinator will: the header first,
     /// then the hot block every second and the full block when
@@ -177,6 +191,10 @@ fn main() -> Result<()> {
             println!("{outcome}");
             anyhow::ensure!(matches!(outcome, Outcome::Confirmed | Outcome::Current), "the update did not take");
         }
+        Command::Mirror { seconds, verbose } => {
+            anyhow::ensure!(args.path.is_none(), "mirror mirrors the coordinator at the port, as its parent does");
+            mirror(master, seconds, verbose)?;
+        }
         Command::Poll { set, clock, setpoint, hold: held, end_hold, seconds, stats, verbose } => {
             anyhow::ensure!(args.path.is_none(), "poll polls the room unit at the port, as a coordinator does");
             let mut commands = Vec::new();
@@ -187,6 +205,66 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Run a [`ChildSession`] and print what it mirrors.
+fn mirror(master: Master, seconds: Option<u64>, verbose: bool) -> Result<()> {
+    let mut session = ChildSession::new(master);
+    let end_ms = seconds.map(|s| s * 1_000);
+    // A sweep under way, printed once the poller waits again.
+    let mut sweeping = false;
+    while end_ms.is_none_or(|end| session.now_ms() < end) {
+        let Some(step) = session.step(Duration::from_millis(200))? else { continue };
+        let t = format!("{:>8.3}", Duration::from_millis(step.at_ms).as_secs_f64());
+        match (step.problem, step.event) {
+            (_, Some(event)) => println!("[{t}] {}: {event:?}", step.request),
+            (Some(problem), None) => println!("[{t}] {}: {problem}", step.request),
+            (None, None) if verbose => println!("[{t}] {}", step.request),
+            (None, None) => {}
+        }
+        sweeping |= matches!(
+            step.request,
+            child::Request::Own | child::Request::Select(_) | child::Request::Status(_) | child::Request::Window(_)
+        );
+        if sweeping && session.poller.due_ms() > session.now_ms() {
+            sweeping = false;
+            print_subtree(&session.poller, session.now_ms());
+        }
+    }
+    println!("{}", session.poller.counters());
+    Ok(())
+}
+
+/// The child and the devices below it, as the parent sees them.
+fn print_subtree(poller: &ChildPoller, now_ms: u64) {
+    let age = |ms: Option<u64>| {
+        ms.map_or_else(|| "n/a".to_owned(), |ms| format!("{:.1} s", Duration::from_millis(ms).as_secs_f64()))
+    };
+    if let Some(own) = poller.own() {
+        let word = |reg: &Reg| own[usize::from(reg.addr)];
+        println!(
+            "  []        coordinator  {:>8}  fw {}  uptime {} s  errors {:#06x}",
+            age(poller.age_ms(now_ms)),
+            co::FW_VERSION.display(word(&co::FW_VERSION).into()),
+            (u32::from(word(&co::UPTIME)) << 16) | u32::from(own[usize::from(co::UPTIME.addr) + 1]),
+            word(&co::ERROR_FLAGS),
+        );
+    }
+    for d in poller.devices() {
+        let word = |reg: &Reg| d.word(reg.addr).unwrap_or(0);
+        let (kind, detail) = if d.is_coordinator() {
+            ("coordinator", format!("errors {:#06x}", word(&co::ERROR_FLAGS)))
+        } else {
+            ("room unit", format!("temp_air {}", ru::TEMP_AIR.display(word(&ru::TEMP_AIR).into())))
+        };
+        let stale = if d.is_stale() || poller.is_stale() { "stale" } else { "" };
+        println!(
+            "  {:<9} {kind:<12} {:>8}  fw {}  {detail} {stale}",
+            d.path().to_string(),
+            age(d.age_ms(now_ms)),
+            ru::FW_VERSION.display(word(&ru::FW_VERSION).into()),
+        );
+    }
 }
 
 /// `bytes` in hex.

@@ -46,7 +46,9 @@
 //!   does to resynchronise.
 
 pub mod changes;
+pub mod child;
 pub mod commands;
+mod link;
 pub mod writes;
 
 use core::fmt;
@@ -57,6 +59,7 @@ use heatbus_registers::enums::DeviceType;
 use heatbus_registers::room_unit as ru;
 
 use commands::{Command, Commands};
+use link::{Link, Next};
 use writes::{Write, Writes};
 
 /// One poll cycle.
@@ -222,6 +225,16 @@ impl fmt::Display for Problem {
     }
 }
 
+impl From<Failure> for Problem {
+    fn from(failure: Failure) -> Problem {
+        match failure {
+            Failure::Timeout => Problem::Timeout,
+            Failure::Frame(FrameError::Crc) => Problem::Crc,
+            Failure::Frame(FrameError::Truncated | FrameError::Overflow) => Problem::Malformed,
+        }
+    }
+}
+
 /// A change in the device's state, to log and to publish (§13.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -370,15 +383,9 @@ pub struct RoomUnitPoller {
     last_ok_ms: u64,
     next_cycle_ms: u64,
     step: Step,
-    attempt: u8,
-    failed_in_row: u8,
-    stale_since_ms: Option<u64>,
-    /// Reported online and not removed since.
-    online: bool,
+    link: Link,
     /// The last full read identified a compatible device (or none was made).
     compatible: bool,
-    counters: Counters,
-    last_problem: Option<Problem>,
     writes: Writes,
     commands: Commands,
     /// An event that came with another, given with the next reply.
@@ -403,13 +410,8 @@ impl RoomUnitPoller {
             last_ok_ms: 0,
             next_cycle_ms: 0,
             step: Step::Wait,
-            attempt: 0,
-            failed_in_row: 0,
-            stale_since_ms: None,
-            online: false,
+            link: Link::NEW,
             compatible: true,
-            counters: Counters::ZERO,
-            last_problem: None,
             writes: Writes::NONE,
             commands: Commands::NONE,
             deferred: None,
@@ -458,8 +460,7 @@ impl RoomUnitPoller {
                     now_ms + CYCLE_MS
                 };
                 self.cycle_start_ms = now_ms;
-                bump(&mut self.counters.polls);
-                self.attempt = 0;
+                self.link.start_cycle();
                 self.writes.confirm = false;
                 let request = if !self.identified {
                     Request::Header
@@ -487,11 +488,7 @@ impl RoomUnitPoller {
     /// [`Self::reply`], but for an event that came with another.
     fn handle(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let Step::Sent(request) = self.step else { return None };
-        let adu = outcome.map_err(|failure| match failure {
-            Failure::Timeout => Problem::Timeout,
-            Failure::Frame(FrameError::Crc) => Problem::Crc,
-            Failure::Frame(FrameError::Truncated | FrameError::Overflow) => Problem::Malformed,
-        });
+        let adu = outcome.map_err(Problem::from);
         let (start, count) = request.span();
         let words = match request {
             Request::Write(write) => return self.written(write, now_ms, adu),
@@ -500,16 +497,14 @@ impl RoomUnitPoller {
                 adu.and_then(|adu| master::read_response(adu, self.unit, count).map_err(problem))
             }
         };
-        self.last_problem = words.as_ref().err().copied();
         let words = match words {
             Ok(words) => words,
             Err(problem) => {
-                self.count(problem);
+                self.link.problem(problem);
                 return self.failed(request, now_ms);
             }
         };
-
-        self.failed_in_row = 0;
+        self.link.answered();
         // The header, for the reads that start with it.
         let header = || [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
         match request {
@@ -518,16 +513,16 @@ impl RoomUnitPoller {
                 if !compatible(header[0], header[1]) {
                     return self.incompatible(header);
                 }
-                bump(&mut self.counters.header_reads);
+                bump(&mut self.link.counters.header_reads);
                 self.identified = true;
                 self.compatible = true;
                 self.writes.forget();
-                self.attempt = 0;
+                self.link.next_request();
                 self.step = Step::Send(Request::Full);
                 None
             }
             Request::Hot => {
-                bump(&mut self.counters.hot_reads);
+                bump(&mut self.link.counters.hot_reads);
                 self.last_ok_ms = now_ms;
                 // Each copy, and the register it copies.
                 for ((addr, source), w) in (start..).zip(HOT_SOURCES).zip(words.iter()) {
@@ -537,7 +532,7 @@ impl RoomUnitPoller {
                 self.step = if self.image[CHANGE_COUNTER] == self.seen_counter {
                     Step::Writes
                 } else {
-                    self.attempt = 0;
+                    self.link.next_request();
                     Step::Send(Request::Full)
                 };
                 None
@@ -548,16 +543,14 @@ impl RoomUnitPoller {
                 if !compatible(header[0], header[1]) {
                     return self.incompatible(header);
                 }
-                bump(&mut self.counters.full_reads);
+                bump(&mut self.link.counters.full_reads);
                 words.copy_to(&mut self.image);
                 self.have_image = true;
                 self.seen_counter = self.image[CHANGE_COUNTER];
                 self.last_full_ms = self.cycle_start_ms;
                 self.full_ms = now_ms;
                 self.last_ok_ms = now_ms;
-                let event = (!self.online || self.stale_since_ms.is_some()).then_some(Event::Online);
-                self.online = true;
-                self.stale_since_ms = None;
+                let event = self.link.online();
                 let not_held = self.check_writes();
                 let superseded = self.check_commands();
                 // Online and a command that waited for it come together.
@@ -593,7 +586,7 @@ impl RoomUnitPoller {
     /// Whether [`STALE_AFTER`] polls in a row failed, and no good full read
     /// came since.
     pub const fn is_stale(&self) -> bool {
-        self.stale_since_ms.is_some()
+        self.link.is_stale()
     }
 
     /// Whether the device answers with a header this map cannot use
@@ -604,7 +597,7 @@ impl RoomUnitPoller {
 
     /// What went wrong with the last request; `None` if its reply was good.
     pub const fn last_problem(&self) -> Option<Problem> {
-        self.last_problem
+        self.link.last_problem()
     }
 
     /// Read the full block out of turn (§4.6 forced refresh): a cycle
@@ -621,13 +614,13 @@ impl RoomUnitPoller {
 
     /// The link's health since start.
     pub const fn counters(&self) -> &Counters {
-        &self.counters
+        &self.link.counters
     }
 
     /// Only a good full read ends staleness, so a stale device gets one
     /// every cycle until it succeeds.
     const fn full_due(&self, now_ms: u64) -> bool {
-        self.refresh || !self.have_image || self.stale_since_ms.is_some() || now_ms - self.last_full_ms >= FULL_EVERY_MS
+        self.refresh || !self.have_image || self.link.is_stale() || now_ms - self.last_full_ms >= FULL_EVERY_MS
     }
 
     /// The link works; the device is the problem. Reported once, until a
@@ -637,55 +630,34 @@ impl RoomUnitPoller {
         self.writes.forget();
         self.identified = false;
         self.have_image = false;
-        self.online = false;
-        self.stale_since_ms = None;
+        self.link.forget();
         let first = self.compatible;
         self.compatible = false;
         first.then_some(Event::Incompatible { protocol_version, device_type, fw_version })
-    }
-
-    /// Count `problem`.
-    const fn count(&mut self, problem: Problem) {
-        let c = &mut self.counters;
-        bump(match problem {
-            Problem::Timeout => &mut c.timeouts,
-            Problem::Crc => &mut c.crc_errors,
-            Problem::Malformed => &mut c.malformed,
-            Problem::Exception(_) => &mut c.exceptions,
-            Problem::Mismatch => &mut c.mismatches,
-        });
     }
 
     /// `request` got no good reply: send it again, or give up on the cycle.
     /// A write or a command is chosen again, which picks the same one unless
     /// what is wanted changed meanwhile.
     const fn failed(&mut self, request: Request, now_ms: u64) -> Option<Event> {
-        if self.attempt < RETRIES {
-            self.attempt += 1;
-            bump(&mut self.counters.retries);
-            self.step = match request {
-                Request::Write(_) | Request::Command(_) => Step::Writes,
-                read => Step::Send(read),
-            };
-            return None;
-        }
-        self.step = Step::Wait;
-        bump(&mut self.counters.failed_polls);
-        self.failed_in_row = self.failed_in_row.saturating_add(1);
-        match self.stale_since_ms {
-            None if self.online && self.failed_in_row >= STALE_AFTER => {
-                self.stale_since_ms = Some(now_ms);
-                // Whatever answers next may have been updated or replaced.
-                self.identified = false;
-                Some(Event::Stale)
+        match self.link.failed(now_ms) {
+            Next::Retry => {
+                self.step = match request {
+                    Request::Write(_) | Request::Command(_) => Step::Writes,
+                    read => Step::Send(read),
+                };
+                None
             }
-            Some(since) if now_ms - since >= REMOVE_AFTER_MS => {
-                self.stale_since_ms = None;
-                self.online = false;
-                self.have_image = false;
-                Some(Event::Removed)
+            Next::GiveUp(event) => {
+                self.step = Step::Wait;
+                match event {
+                    // Whatever answers next may have been updated or replaced.
+                    Some(Event::Stale) => self.identified = false,
+                    Some(Event::Removed) => self.have_image = false,
+                    _ => {}
+                }
+                event
             }
-            _ => None,
         }
     }
 }
@@ -695,6 +667,61 @@ const fn problem(e: MasterError) -> Problem {
     match e {
         MasterError::Exception(code) => Problem::Exception(code),
         MasterError::WrongUnit(_) | MasterError::WrongFunction(_) | MasterError::Mismatch => Problem::Mismatch,
+    }
+}
+
+/// What a coordinator's port polls (§4.2): a room unit, or a coordinator
+/// below it.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a coordinator's mirrors of its subtree are the point; without a heap, each port holds its own"
+)]
+pub enum Port {
+    /// `room_unit` mode.
+    RoomUnit(RoomUnitPoller),
+    /// `uplink_master` mode.
+    Coordinator(child::ChildPoller),
+}
+
+impl Port {
+    /// The room unit's poller, if this port has one.
+    pub const fn room_unit(&self) -> Option<&RoomUnitPoller> {
+        match self {
+            Port::RoomUnit(poller) => Some(poller),
+            Port::Coordinator(_) => None,
+        }
+    }
+
+    /// [`Self::room_unit`], to poll it.
+    pub const fn room_unit_mut(&mut self) -> Option<&mut RoomUnitPoller> {
+        match self {
+            Port::RoomUnit(poller) => Some(poller),
+            Port::Coordinator(_) => None,
+        }
+    }
+
+    /// Whether the device on the port is stale.
+    pub const fn is_stale(&self) -> bool {
+        match self {
+            Port::RoomUnit(poller) => poller.is_stale(),
+            Port::Coordinator(poller) => poller.is_stale(),
+        }
+    }
+
+    /// Whether the device on the port cannot be used.
+    pub const fn is_incompatible(&self) -> bool {
+        match self {
+            Port::RoomUnit(poller) => poller.is_incompatible(),
+            Port::Coordinator(poller) => poller.is_incompatible(),
+        }
+    }
+
+    /// Read out of turn (§4.6 forced refresh).
+    pub const fn refresh(&mut self, now_ms: u64) {
+        match self {
+            Port::RoomUnit(poller) => poller.refresh(now_ms),
+            Port::Coordinator(poller) => poller.refresh(now_ms),
+        }
     }
 }
 

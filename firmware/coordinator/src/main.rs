@@ -77,7 +77,7 @@ use heatbus_node::coordinator::{Changes, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
-use heatbus_node::poll::{Event, Request, RoomUnitPoller};
+use heatbus_node::poll::{self, Event, Request, RoomUnitPoller};
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
@@ -187,7 +187,9 @@ static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 /// firmware update write.
 struct Shared {
     coordinator: Coordinator,
-    ports: [RoomUnitPoller; 1],
+    /// Port 1 polls a room unit, until the coordinator's own region maps
+    /// its ports (§4.2, §12.8).
+    ports: [poll::Port; 1],
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
@@ -261,9 +263,13 @@ async fn main_task(spawner: Spawner) {
     poller.want(config.zones[PORT_ZONE].wanted(&config.house)).expect("a zone's policy is checked when it is read");
     let mut update = Receiver::new();
     update.set_trial(boot.trial);
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "built once at start on main's stack, which has all the RAM the statics leave, then moved into its static"
+    )]
     let shared = SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator: Coordinator::new(FW_VERSION, COMMANDS, config),
-        ports: [poller],
+        ports: [poll::Port::RoomUnit(poller)],
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
         nvm,
@@ -447,6 +453,16 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
 }
 
 impl Shared {
+    /// Port 1's room unit.
+    const fn unit(&self) -> &RoomUnitPoller {
+        self.ports[0].room_unit().expect("port 1 polls a room unit")
+    }
+
+    /// [`Self::unit`], to poll it.
+    const fn unit_mut(&mut self) -> &mut RoomUnitPoller {
+        self.ports[0].room_unit_mut().expect("port 1 polls a room unit")
+    }
+
     /// After a request from the parent: keep what it changed in the
     /// configuration on the units, and ask for a save.
     fn configured(&mut self, now: Instant) {
@@ -462,8 +478,8 @@ impl Shared {
             info!("zone {=usize}: {}", k, config.zones[k]);
         }
         if changes.house() || changes.zone(PORT_ZONE) {
-            let zone = &config.zones[PORT_ZONE];
-            self.ports[0].want(zone.wanted(&config.house)).expect("a zone's policy is checked when it is written");
+            let wanted = config.zones[PORT_ZONE].wanted(&config.house);
+            self.unit_mut().want(wanted).expect("a zone's policy is checked when it is written");
         }
         self.unsaved = self.unsaved.union(changes);
         self.save.changed(now.as_millis());
@@ -498,7 +514,8 @@ async fn room_unit_port(mut port: Port, shared: &'static SharedCell) {
         if now >= next_stats {
             next_stats += STATS;
             shared.lock(|s| {
-                let poller = &s.borrow().ports[0];
+                let s = s.borrow();
+                let poller = s.unit();
                 info!("{} framing_errors: {=u32}", poller.counters(), port.framing_errors());
                 let pending = poller.pending(now.as_millis());
                 if !pending.is_empty() {
@@ -519,9 +536,9 @@ async fn room_unit_port(mut port: Port, shared: &'static SharedCell) {
         }
         let (due, save_due, offer) = shared.lock(|s| {
             let s = s.borrow();
-            let running = s.ports[0].mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)]);
+            let running = s.unit().mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)]);
             let confirmed = s.update.state() != UpdateState::Trial;
-            (s.ports[0].due_ms(), s.save.due(), rollout.offer(now.as_millis(), confirmed, running))
+            (s.unit().due_ms(), s.save.due(), rollout.offer(now.as_millis(), confirmed, running))
         });
         if sender.is_none() && offer && !ROOM_UNIT_IMAGE.is_empty() {
             info!("update: sending the room unit the image of {=u16:#06x}", FW_VERSION);
@@ -546,14 +563,14 @@ async fn room_unit_port(mut port: Port, shared: &'static SharedCell) {
             select(Timer::at(at), PORT_WAKE.wait()).await;
             continue;
         }
-        let Some((request, n)) = shared.lock(|s| s.borrow_mut().ports[0].request(now.as_millis(), &mut req)) else {
+        let Some((request, n)) = shared.lock(|s| s.borrow_mut().unit_mut().request(now.as_millis(), &mut req)) else {
             continue;
         };
         let outcome = port.transact(&req[..n]).await;
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
             let margin = s.coordinator.config().zones[PORT_ZONE].guard();
-            let poller = &mut s.ports[0];
+            let poller = s.unit_mut();
             let event = poller.reply(Instant::now().as_millis(), outcome);
             poller.want_floor(Some(poller.condensation_floor(margin)));
             log_transaction(poller, request, event, &mut full_reads);
