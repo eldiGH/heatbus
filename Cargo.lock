@@ -244,6 +244,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "heatbus"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "heatbus-control",
+ "heatbus-modbus-cli",
+ "heatbus-node",
+ "heatbus-protocol",
+ "heatbus-registers",
+ "heatbus-serial",
+ "jiff",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "heatbus-control"
 version = "0.1.0"
 dependencies = [

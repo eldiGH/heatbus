@@ -1,0 +1,211 @@
+//! What `heatbus` prints: zones, the house, ports, devices, the
+//! coordinator's state, in words rather than registers.
+
+use std::fmt::Write as _;
+
+use heatbus_modbus_cli::ZoneEntry;
+use heatbus_registers::bits::{error_flags, inventory_status, zone_flags};
+use heatbus_registers::coordinator as co;
+use heatbus_registers::enums::{
+    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, ZoneMode,
+};
+
+use crate::net::{DeviceInfo, HousePage, Own, PortInfo, ZonePage};
+use crate::setting::{self, Setting};
+
+/// `major << 8 | minor` as `major.minor`.
+pub fn version(v: u16) -> String {
+    format!("{}.{}", v >> 8, v & 0xFF)
+}
+
+/// A temperature in tenths, or `–`.
+fn tenths(t: Option<i16>) -> String {
+    t.map_or_else(|| "–".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 10.0))
+}
+
+/// Seconds as `3d 4h`, `4h 12m`, `12m 5s`, `5s`.
+pub fn age(s: u64) -> String {
+    let (d, h, m) = (s / 86_400, s / 3600 % 24, s / 60 % 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s}s"),
+        (0, 0, _) => format!("{m}m {}s", s % 60),
+        (0, _, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
+    }
+}
+
+/// A zone's state in one line: open or closed, why, the room and the
+/// target, the duty.
+pub fn zone_state(entry: &ZoneEntry) -> String {
+    let mut out = String::from(if entry.flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
+    let room = entry.temperature.map_or_else(|| "–".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 100.0));
+    let _ = write!(out, ", room {room}, target {}", tenths(entry.target));
+    let source = match entry.source {
+        Some(SetpointSource::Manual) => "manual setpoint",
+        Some(SetpointSource::Schedule) => "the week",
+        Some(SetpointSource::Hold) => "a hold",
+        Some(SetpointSource::NoClock) => "manual setpoint, no clock",
+        None => "?",
+    };
+    let _ = write!(out, " from {source}");
+    let notes = [
+        (zone_flags::HOLDING, "no reading: holding the last state"),
+        (zone_flags::LOST, "no reading: safe duty"),
+        (zone_flags::BOOT, "starting: open until its unit is read"),
+        (zone_flags::CONDENSATION, "raised to the condensation floor"),
+        (zone_flags::CLAMPED, "the week asks for more than its limits"),
+        (zone_flags::NO_CLOCK, "the clock is not set"),
+    ];
+    for (bit, note) in notes {
+        if entry.flags & bit != 0 {
+            let _ = write!(out, "; {note}");
+        }
+    }
+    if entry.flags & (zone_flags::LOST | zone_flags::HOLDING) != 0 || entry.duty_pct != 100 {
+        let _ = write!(out, " ({} % duty)", entry.duty_pct);
+    }
+    out
+}
+
+/// A zone's line in the list of zones.
+pub fn zone_line(page: &ZonePage, state: Option<&ZoneEntry>, port: Option<u16>) -> String {
+    let mode = match ZoneMode::from_raw(page.word("mode")) {
+        Some(ZoneMode::Auto) => "auto",
+        Some(ZoneMode::Manual) => "manual",
+        None => "?",
+    };
+    let setpoint = setting::find(&setting::ZONE, "setpoint").expect("a zone setting").show(page.word("setpoint"));
+    let place = port.map_or_else(|| "no room unit".to_owned(), |p| format!("port {p}"));
+    let state = state.map_or_else(|| "not regulated here".to_owned(), zone_state);
+    format!("{:>2}  {:<20} {mode:<6} {setpoint:<8} {place:<12} {state}", page.number, page.label())
+}
+
+/// Settings and their values, one a line, marking those at the
+/// firmware's default.
+pub fn settings(settings: &[Setting], words: &[u16], set: u16) -> String {
+    let mut out = String::new();
+    for (i, (s, &w)) in settings.iter().zip(words).enumerate() {
+        let default = if set & (1 << i) == 0 { "  (default)" } else { "" };
+        let _ = writeln!(out, "  {:<17} {:<16}{default:<12} {}", s.key, s.show(w), s.about);
+    }
+    out
+}
+
+/// The house's page.
+pub fn house(page: &HousePage) -> String {
+    settings(&setting::HOUSE, &page.words, page.set)
+}
+
+/// A port's line.
+pub fn port(port: &PortInfo, zone_name: Option<&str>, device: Option<&DeviceInfo>) -> String {
+    let mode = port.mode.map_or_else(|| "?".to_owned(), |m| co::PORT_1_MODE.display(m.raw().into()).to_string());
+    let zone = match (port.zone, zone_name) {
+        (Some(k), Some(name)) if !name.is_empty() => format!("zone {k} ({name})"),
+        (Some(k), _) => format!("zone {k}"),
+        (None, _) if port.mode == Some(PortMode::RoomUnit) => "no zone: run `heatbus map`".to_owned(),
+        (None, _) => String::new(),
+    };
+    let found = device.map_or_else(String::new, |d| format!("  {}", device_line(d)));
+    format!("port {:<2} {mode:<14} {zone}{found}", port.number)
+}
+
+/// A device's line: what it is, its firmware, how fresh.
+pub fn device_line(d: &DeviceInfo) -> String {
+    let kind = match d.kind {
+        Some(DeviceType::RoomUnit) => "room unit",
+        Some(DeviceType::Coordinator) => "coordinator",
+        None => "unknown",
+    };
+    let age = d.entry.age_s.map_or_else(|| "never read".to_owned(), |s| format!("read {} ago", age(u64::from(s))));
+    let stale = if d.entry.status & inventory_status::STALE != 0 { ", NOT ANSWERING" } else { "" };
+    format!("{kind}, firmware {}, {age}{stale}", version(d.fw_version))
+}
+
+/// The coordinator's own state.
+pub fn own(own: &Own, local: &str) -> String {
+    let [_, _, fw, up_hi, up_lo, _, uplink] = own.header;
+    let mut out = format!(
+        "coordinator, firmware {}, up {}",
+        version(fw),
+        age(u64::from(u32::from(up_hi) << 16 | u32::from(up_lo)))
+    );
+    if uplink != 0 {
+        let _ = write!(out, ", parent on port {uplink}");
+    }
+    let clock = match ClockStatus::from_raw(own.clock.1) {
+        Some(ClockStatus::Unset) | None => "not set: `heatbus clock --set`".to_owned(),
+        Some(ClockStatus::Rtc) => format!("{local} (from its RTC)"),
+        Some(ClockStatus::Memory) => format!("{local} (no RTC: lost at a power cut)"),
+    };
+    let _ = write!(out, "\nclock: {clock}");
+    let [flags, count, ..] = own.errors;
+    let problems = [
+        (error_flags::NVM_FAULT, "saving to flash fails"),
+        (error_flags::BUS_ERRORS, "malformed frames from the parent"),
+        (error_flags::PORT_LINK, "a device on a port does not answer"),
+        (error_flags::PORT_INCOMPATIBLE, "a device on a port cannot be used"),
+    ];
+    let now: Vec<_> = problems.iter().filter(|(b, _)| flags & b != 0).map(|(_, p)| *p).collect();
+    let _ = write!(
+        out,
+        "\nproblems: {}{}",
+        if now.is_empty() { "none".to_owned() } else { now.join("; ") },
+        if count > 0 { format!(" ({count} since start)") } else { String::new() }
+    );
+    let _ = write!(out, "\nupdates: {}", rollout(&own.rollout));
+    out
+}
+
+/// The rollout page in words.
+pub fn rollout(page: &[u16; 8]) -> String {
+    let [state, ver, stable_in, outcome, dev_hi, dev_lo, progress, paused] = *page;
+    let release = version(ver);
+    let device = heatbus_protocol::path::Path::from_raw(u32::from(dev_hi) << 16 | u32::from(dev_lo))
+        .map_or_else(|_| "?".to_owned(), |p| p.to_string());
+    let mut out = match RolloutState::from_raw(state) {
+        Some(RolloutState::None) => "carries no release for the devices below".to_owned(),
+        Some(RolloutState::Done) => format!("every device below runs {release}"),
+        Some(RolloutState::Unconfirmed) => "its own release is on trial".to_owned(),
+        Some(RolloutState::Stabilising) => {
+            format!("passes {release} on once it has run healthily {} more", age(u64::from(stable_in)))
+        }
+        Some(RolloutState::Settling) => format!("{device} booted {release}; waiting to see it run"),
+        Some(RolloutState::Sending) => format!("sending {release} to {device}: {progress} %"),
+        Some(RolloutState::Paused) => format!("paused, holding {release}: `heatbus rollout resume`"),
+        None => format!("state {state}"),
+    };
+    let last = match RolloutOutcome::from_raw(outcome) {
+        Some(RolloutOutcome::Confirmed) => "confirmed it",
+        Some(RolloutOutcome::RolledBack) => "rolled back",
+        Some(RolloutOutcome::Failed) => "failed to take it",
+        Some(RolloutOutcome::Current | RolloutOutcome::None) | None => "",
+    };
+    if !last.is_empty() {
+        let _ = write!(out, " (last: {device} {last})");
+    }
+    if paused == 1 && RolloutState::from_raw(state) != Some(RolloutState::Paused) {
+        out += ", paused";
+    }
+    out
+}
+
+/// A zone's page in full.
+pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, port: Option<u16>, week: &str) -> String {
+    let mut out = format!("zone {}: {}\n", page.number, if page.name.is_empty() { "(no name)" } else { &page.name });
+    let place = port.map_or_else(|| "no room unit on this coordinator's ports".to_owned(), |p| format!("port {p}"));
+    let _ = writeln!(out, "  room unit         {place}");
+    if let Some(state) = state {
+        let _ = writeln!(out, "  now               {}", zone_state(state));
+    }
+    out += &settings(&setting::ZONE, &page.words, page.set);
+    let week = if week.is_empty() { "  (empty: the manual setpoint all week)\n".to_owned() } else { indent(week) };
+    let _ = write!(out, "  week:\n{week}");
+    out
+}
+
+fn indent(text: &str) -> String {
+    text.lines().fold(String::new(), |mut out, l| {
+        let _ = writeln!(out, "    {l}");
+        out
+    })
+}

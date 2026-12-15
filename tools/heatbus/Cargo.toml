@@ -1,0 +1,24 @@
+[package]
+name = "heatbus"
+description = "The heatbus network in human terms, from a PC on the bus: zones by name, the house's settings, ports, schedules, the rollout, backups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+heatbus-registers.workspace = true
+heatbus-protocol.workspace = true
+heatbus-node.workspace = true
+heatbus-control.workspace = true
+heatbus-serial.workspace = true
+heatbus-modbus-cli.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

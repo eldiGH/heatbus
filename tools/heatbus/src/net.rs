@@ -1,0 +1,393 @@
+//! The coordinator at the port, and what it holds, in human terms: its
+//! zones by number or name, their pages, the house's page, its ports, the
+//! devices below it, the setpoint commands, the rollout (§5.7).
+//!
+//! Every write goes to the coordinator at the port (the root, when the PC
+//! is plugged in there), which holds the whole house's configuration and
+//! passes it down hop by hop; the devices below it are read through its
+//! window.
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use heatbus_control::schedule::Grid;
+use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
+use heatbus_node::config::ZONES;
+use heatbus_node::coordinator;
+use heatbus_node::name::{NAME_REGISTERS, Name};
+use heatbus_protocol::path::Path;
+use heatbus_registers::enums::{DeviceType, PortMode, SelectorStatus, SetpointCommand};
+use heatbus_registers::{coordinator as co, na, room_unit as ru};
+
+use crate::setting::{self, Setting};
+
+/// The coordinator at the port.
+pub struct Network {
+    master: Master,
+}
+
+/// A zone's page: its settings, name and week's version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZonePage {
+    /// Its number in the house.
+    pub number: u16,
+    /// Its name; empty for none.
+    pub name: String,
+    /// Each of [`setting::ZONE`]'s words, in effect.
+    pub words: [u16; setting::ZONE.len()],
+    /// Which of them were set (`zone_set`), bit n for the n-th.
+    pub set: u16,
+    /// `schedule_version`.
+    pub schedule_version: u16,
+}
+
+impl ZonePage {
+    /// Whether anything about the zone was set: a setting or a name.
+    pub const fn is_used(&self) -> bool {
+        self.set != 0 || !self.name.is_empty()
+    }
+
+    /// Its name, or `zone N` without one.
+    pub fn label(&self) -> String {
+        if self.name.is_empty() { format!("zone {}", self.number) } else { self.name.clone() }
+    }
+
+    /// The word of the setting named `key`.
+    pub fn word(&self, key: &str) -> u16 {
+        let i = setting::ZONE.iter().position(|s| s.key == key).expect("a zone setting's key");
+        self.words[i]
+    }
+}
+
+/// The house's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HousePage {
+    /// Each of [`setting::HOUSE`]'s words, in effect.
+    pub words: [u16; setting::HOUSE.len()],
+    /// Which of them were set (`house_set`).
+    pub set: u16,
+}
+
+/// One of the coordinator's ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortInfo {
+    /// Its number, from 1.
+    pub number: u16,
+    /// What it does.
+    pub mode: Option<PortMode>,
+    /// The zone of the room unit on it.
+    pub zone: Option<u16>,
+}
+
+/// A device the coordinator holds, as its window shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Its entry in the inventory.
+    pub entry: Entry,
+    /// What it is.
+    pub kind: Option<DeviceType>,
+    /// Its `fw_version`.
+    pub fw_version: u16,
+}
+
+/// What the coordinator says of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// `protocol_version`, `device_type`, `fw_version`, uptime (s),
+    /// `config_version`, `uplink_port`.
+    pub header: [u16; 7],
+    /// `utc_time`, and `clock_status`.
+    pub clock: (u32, u16),
+    /// `error_flags`, `error_count`, `last_error_code`, `last_error_age`.
+    pub errors: [u16; 4],
+    /// The rollout page, 0x0800–0x0807.
+    pub rollout: [u16; 8],
+}
+
+impl Network {
+    /// The coordinator `master` talks to; an error if it is no coordinator
+    /// of this map's major.
+    pub fn new(mut master: Master) -> Result<Network> {
+        let [version, kind] = read(&mut master, co::PROTOCOL_VERSION.addr, 2)?[..] else {
+            unreachable!("a read of 2 registers returns 2")
+        };
+        ensure!(
+            DeviceType::from_raw(kind) == Some(DeviceType::Coordinator),
+            "the device at the port is not a coordinator (device_type {kind}); use heatbus-modbus-cli for a room unit"
+        );
+        ensure!(
+            heatbus_registers::compatible(version),
+            "the coordinator speaks protocol {}.{}, this tool {}.{}",
+            version >> 8,
+            version & 0xFF,
+            heatbus_registers::PROTOCOL_VERSION >> 8,
+            heatbus_registers::PROTOCOL_VERSION & 0xFF
+        );
+        Ok(Network { master })
+    }
+
+    /// The Modbus master, for what this module does not cover.
+    pub const fn master(&mut self) -> &mut Master {
+        &mut self.master
+    }
+
+    /// What the coordinator says of itself.
+    pub fn own(&mut self) -> Result<Own> {
+        let m = &mut self.master;
+        let header = read(m, co::PROTOCOL_VERSION.addr, 7)?.try_into().expect("7 words");
+        let clock = read(m, co::UTC_TIME.addr, 3)?;
+        let errors = read(m, co::ERROR_FLAGS.addr, 4)?.try_into().expect("4 words");
+        let rollout = read(m, co::ROLLOUT_STATE.addr, 8)?.try_into().expect("8 words");
+        Ok(Own { header, clock: (u32::from(clock[0]) << 16 | u32::from(clock[1]), clock[2]), errors, rollout })
+    }
+
+    /// Zone `k`'s page.
+    pub fn zone(&mut self, k: u16) -> Result<ZonePage> {
+        ensure!(usize::from(k) < ZONES, "zone {k}: the house has zones 0 to {}", ZONES - 1);
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        let first = co::SETPOINT_MIN.addr;
+        let words = read(m, first, co::ZONE_SET.addr - first + 1)?;
+        let at = |addr: u16| words[usize::from(addr - first)];
+        let name_at = usize::from(coordinator::NAME - first);
+        let bytes: Vec<u8> = words[name_at..name_at + NAME_REGISTERS].iter().flat_map(|w| w.to_be_bytes()).collect();
+        let name = Name::from_bytes(&bytes).ok_or_else(|| anyhow!("zone {k}'s name is not valid"))?;
+        Ok(ZonePage {
+            number: k,
+            name: name.as_str().to_owned(),
+            words: core::array::from_fn(|i| words[i]),
+            set: at(co::ZONE_SET.addr),
+            schedule_version: at(co::SCHEDULE_VERSION.addr),
+        })
+    }
+
+    /// Every zone's page, `progress` called after each.
+    pub fn all_zones(&mut self, mut progress: impl FnMut(usize)) -> Result<Vec<ZonePage>> {
+        (0..ZONES)
+            .map(|k| {
+                let page = self.zone(u16::try_from(k)?);
+                progress(k);
+                page
+            })
+            .collect()
+    }
+
+    /// The zones in use: those a port maps or the zone state shows, then
+    /// any other with a name or a setting when `all`.
+    pub fn zones_in_use(&mut self, all: bool) -> Result<Vec<ZonePage>> {
+        let mut numbers: Vec<u16> = self.ports()?.iter().filter_map(|p| p.zone).collect();
+        numbers.extend(self.zone_state()?.iter().filter_map(|(k, _)| u16::try_from(*k).ok()));
+        if all {
+            let pages = self.all_zones(|_| {})?;
+            return Ok(pages.into_iter().filter(|z| z.is_used() || numbers.contains(&z.number)).collect());
+        }
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers.into_iter().map(|k| self.zone(k)).collect()
+    }
+
+    /// The zone `text` names: a number, or a name matched without case,
+    /// whole or by the start of exactly one name. The zones in use are
+    /// looked through first, every zone only if none of them matches.
+    pub fn find_zone(&mut self, text: &str) -> Result<ZonePage> {
+        if let Ok(k) = text.parse::<u16>() {
+            return self.zone(k);
+        }
+        let in_use = self.zones_in_use(false)?;
+        if let Ok(page) = pick(in_use, text) {
+            return Ok(page);
+        }
+        pick(self.all_zones(|_| {})?, text)
+    }
+
+    /// The zone state the coordinator shows: each regulated zone's number
+    /// and entry.
+    pub fn zone_state(&mut self) -> Result<Vec<(usize, ZoneEntry)>> {
+        Ok(zones(&mut self.master)?.1)
+    }
+
+    /// Write zone `k`'s settings, `(index into setting::ZONE, word)`, in
+    /// runs of adjacent registers, so new limits go in one request.
+    pub fn set_zone(&mut self, k: u16, mut changes: Vec<(usize, u16)>) -> Result<()> {
+        changes.sort_unstable();
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        for run in runs(&changes) {
+            let start = setting::ZONE[run[0].0].reg.addr;
+            let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
+            write_words(m, start, &words).with_context(|| describe(&setting::ZONE, run))?;
+        }
+        Ok(())
+    }
+
+    /// Name zone `k` `name`; empty clears it.
+    pub fn name_zone(&mut self, k: u16, name: &str) -> Result<()> {
+        heatbus_modbus_cli::write_name(&mut self.master, k, name)
+    }
+
+    /// Zone `k`'s week.
+    pub fn grid(&mut self, k: u16) -> Result<Grid> {
+        read_grid(&mut self.master, k)
+    }
+
+    /// Write zone `k`'s week.
+    pub fn set_grid(&mut self, k: u16, grid: &Grid) -> Result<()> {
+        write_grid(&mut self.master, k, grid)
+    }
+
+    /// The house's page.
+    pub fn house(&mut self) -> Result<HousePage> {
+        let first = co::LANGUAGE.addr;
+        let words = read(&mut self.master, first, co::HOUSE_SET.addr - first + 1)?;
+        Ok(HousePage { words: core::array::from_fn(|i| words[i]), set: words[usize::from(co::HOUSE_SET.addr - first)] })
+    }
+
+    /// Write the house's settings, `(index into setting::HOUSE, word)`.
+    pub fn set_house(&mut self, mut changes: Vec<(usize, u16)>) -> Result<()> {
+        changes.sort_unstable();
+        for run in runs(&changes) {
+            let start = setting::HOUSE[run[0].0].reg.addr;
+            let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
+            write_words(&mut self.master, start, &words).with_context(|| describe(&setting::HOUSE, run))?;
+        }
+        Ok(())
+    }
+
+    /// The coordinator's ports.
+    pub fn ports(&mut self) -> Result<Vec<PortInfo>> {
+        let m = &mut self.master;
+        let count = read(m, co::PORT_COUNT.addr, 1)?[0];
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let modes = read(m, co::PORT_1_MODE.addr, count)?;
+        let zones = read(m, co::PORT_1_ZONE.addr, count)?;
+        Ok((1..=count)
+            .zip(modes.iter().zip(&zones))
+            .map(|(number, (&mode, &zone))| PortInfo {
+                number,
+                mode: PortMode::from_raw(mode),
+                zone: (zone != na::U16).then_some(zone),
+            })
+            .collect())
+    }
+
+    /// Map port `port`'s room unit to zone `k`, or to none.
+    pub fn map_port(&mut self, port: u16, k: Option<u16>) -> Result<()> {
+        let count = read(&mut self.master, co::PORT_COUNT.addr, 1)?[0];
+        ensure!((1..=count).contains(&port), "the coordinator has ports 1 to {count}");
+        let addr = co::PORT_1_ZONE.addr + port - 1;
+        write_words(&mut self.master, addr, &[k.unwrap_or(na::U16)]).with_context(|| match k {
+            Some(k) => format!("mapping port {port} to zone {k}: is the zone on another port?"),
+            None => format!("unmapping port {port}"),
+        })
+    }
+
+    /// Set port `port`'s mode.
+    pub fn set_port_mode(&mut self, port: u16, mode: PortMode) -> Result<()> {
+        write_words(&mut self.master, co::PORT_1_MODE.addr + port - 1, &[mode.raw()])
+            .with_context(|| format!("port {port} cannot be {}", co::PORT_1_MODE.display(mode.raw().into())))
+    }
+
+    /// The devices the coordinator holds, each read through its window.
+    pub fn devices(&mut self) -> Result<Vec<DeviceInfo>> {
+        let (_, entries) = inventory(&mut self.master)?;
+        let m = &mut self.master;
+        write_words(m, co::WINDOW_BASE.addr, &[0]).context("setting window_base")?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            write_words(m, co::SELECTOR.addr, &entry.path.to_words())?;
+            let status = read(m, co::SELECTOR_STATUS.addr, 1)?[0];
+            let (kind, fw_version) = if status == SelectorStatus::Ready.raw() {
+                let words = read(m, co::RANGE_WINDOW.first, 3)?;
+                (DeviceType::from_raw(words[usize::from(ru::DEVICE_TYPE.addr)]), words[2])
+            } else {
+                (None, 0)
+            };
+            out.push(DeviceInfo { entry, kind, fw_version });
+        }
+        write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
+        Ok(out)
+    }
+
+    /// Pass a setpoint command to zone `k`'s unit, as HA does (§8.3).
+    pub fn command(&mut self, k: u16, command: SetpointCommand, value: Option<u16>, length: Option<u16>) -> Result<()> {
+        let mut words = vec![k, command.raw()];
+        words.extend(value);
+        words.extend(length);
+        write_words(&mut self.master, co::COMMAND_ZONE.addr, &words).with_context(|| {
+            format!("zone {k}: its room unit must be on a port of the coordinator at the port, and answering")
+        })
+    }
+
+    /// Hold the rollout, or let it go on.
+    pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
+        write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
+    }
+}
+
+/// The zone of `pages` that `text` names: the one whose name it is,
+/// without case, or else the one whose name it starts.
+fn pick(pages: Vec<ZonePage>, text: &str) -> Result<ZonePage> {
+    let wanted = text.to_lowercase();
+    let (exact, starts): (Vec<_>, Vec<_>) = pages
+        .into_iter()
+        .filter(|p| p.name.to_lowercase().starts_with(&wanted) && !p.name.is_empty())
+        .partition(|p| p.name.to_lowercase() == wanted);
+    if let Some(page) = exact.into_iter().next() {
+        return Ok(page);
+    }
+    match <[ZonePage; 1]>::try_from(starts) {
+        Ok([page]) => Ok(page),
+        Err(starts) if starts.is_empty() => bail!("no zone is named {text:?}; `heatbus zones --all` lists them"),
+        Err(starts) => {
+            let names: Vec<_> = starts.iter().map(|p| p.name.as_str()).collect();
+            bail!("{text:?} could be any of {}", names.join(", "))
+        }
+    }
+}
+
+/// `changes`, sorted, split into runs of adjacent indices.
+fn runs(changes: &[(usize, u16)]) -> Vec<&[(usize, u16)]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=changes.len() {
+        if i == changes.len() || changes[i].0 != changes[i - 1].0 + 1 {
+            out.push(&changes[start..i]);
+            start = i;
+        }
+    }
+    out
+}
+
+/// What a write of `run` was, for its error.
+fn describe(settings: &[Setting], run: &[(usize, u16)]) -> String {
+    let parts: Vec<_> = run.iter().map(|&(i, w)| format!("{}={}", settings[i].key, settings[i].show(w))).collect();
+    format!("writing {} (refused: out of range, or limits that would cross?)", parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_go_in_runs_of_adjacent_registers() {
+        let changes = [(0, 1), (1, 2), (3, 4), (5, 6), (6, 7)];
+        let runs: Vec<Vec<usize>> = runs(&changes).iter().map(|r| r.iter().map(|c| c.0).collect()).collect();
+        assert_eq!(runs, [vec![0, 1], vec![3], vec![5, 6]]);
+        assert!(super::runs(&[]).is_empty());
+    }
+
+    fn page(number: u16, name: &str) -> ZonePage {
+        ZonePage { number, name: name.to_owned(), words: [0; setting::ZONE.len()], set: 0, schedule_version: 0 }
+    }
+
+    #[test]
+    fn a_zone_is_found_by_its_name_or_the_start_of_one() {
+        let pages = || vec![page(0, "Living room"), page(1, "Bath"), page(2, "Bathroom"), page(3, "")];
+        assert_eq!(pick(pages(), "living").unwrap().number, 0);
+        assert_eq!(pick(pages(), "BATH").unwrap().number, 1, "a whole name wins over the start of another");
+        assert_eq!(pick(pages(), "bathr").unwrap().number, 2);
+        assert!(pick(pages(), "ba").unwrap_err().to_string().contains("Bath, Bathroom"));
+        assert!(pick(pages(), "kitchen").is_err());
+        assert!(pick(pages(), "").is_err(), "an empty name names nothing");
+    }
+}

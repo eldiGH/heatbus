@@ -552,7 +552,7 @@ pub fn write_name(master: &mut Master, zone: u16, name: &str) -> Result<()> {
 }
 
 /// Write `words` from `start`: one with function 06, more with function 16.
-fn write_words(master: &mut Master, start: u16, words: &[u16]) -> Result<()> {
+pub fn write_words(master: &mut Master, start: u16, words: &[u16]) -> Result<()> {
     let unit = master.unit();
     let mut req = [0u8; MAX_ADU];
     if let [value] = *words {

@@ -62,6 +62,7 @@ tools/
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
   modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, zones and schedules, the coordinator's poll loop,
                       the PC as a coordinator's parent, a coordinator's clock, and firmware updates
+  heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates, backups
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
@@ -129,6 +130,21 @@ cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 --path 1 read          # the 
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 inventory              # the devices the coordinator holds; refresh 1: read port 1 now
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 zones                  # the zones it regulates: open or closed, target, room, duty, source
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 schedule 0 week.txt    # zone 0's week ("mon-fri 06:30-08:00 21.0", the rest the manual setpoint); without a file, show it
+```
+
+`heatbus` does the same in human terms, for a person setting up a house: zones by number or name, settings by friendly names, values as people write them, `default` to reset one. It talks to the coordinator the adapter is plugged into, usually the root's free port, which holds the whole house's configuration:
+
+```sh
+cargo run -p heatbus -- status                          # the coordinator, its clock, problems, updates, every device below it
+cargo run -p heatbus -- zones                           # the zones in use: mode, setpoint, port, what each does now
+cargo run -p heatbus -- name 0 "Living room"            # then `zone living` finds it by the start of its name
+cargo run -p heatbus -- zone living min=16 max=24 hold=2h mode=manual setpoint=21.5
+cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h`, `resume living`
+cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it
+cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
+cargo run -p heatbus -- ports                           # what each port does, its zone, what is on it; `map 1 living`
+cargo run -p heatbus -- rollout pause                   # updates of the devices below; `resume`
+cargo run -p heatbus -- backup house.toml               # the configuration as TOML; `restore house.toml` makes the coordinator hold it
 ```
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.

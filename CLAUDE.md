@@ -49,6 +49,8 @@ heatbus/
 │   ├── serial/              # heatbus-serial — serial ports and pseudo-terminals, shared by the host tools
 │   ├── node-sim/            # heatbus-node-sim — a simulated room unit on a pseudo-terminal or a real serial port
 │   ├── modbus-cli/          # heatbus-modbus-cli — host Modbus master: registers by name (a room unit's or a coordinator's, by its header; through a coordinator's window, `--path`; its inventory, and a refresh out of turn), the coordinator's poll loop (with what it keeps, `--set`, and the PC's clock, `--clock`), the PC as a parent coordinator (`mirror`), and a coordinator's clock (`clock`), a zone's name (`name`), and a firmware update (`update`)
+│   ├── heatbus/             # heatbus — the network in human terms from a PC on the bus: zones by number or name, settings by friendly
+│   │                        #   names, the house, ports and their zones, weeks, setpoint commands, the rollout, the clock, backups as TOML
 │   ├── screens/             # heatbus-screens — draws the room unit's screens to PNG files, to review them without a board
 │   └── bench/               # Python bench scripts: b1_timing.py (RTU timing from a sigrok VCD) and its synthetic tests;
 │                            #   ui_console.py (keys to the interface bench, its log to defmt-print)
@@ -130,6 +132,7 @@ cargo run -p heatbus-modbus-cli -- -d PATH write port_1_zone=0   # a fresh coord
 cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
 cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
 cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin --fw-version 0.2   # a firmware image to the device at PATH (§12.7); building a release: firmware/coordinator/README.md
+cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports | map PORT ZONE | backup FILE   # the same in human terms
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
@@ -334,7 +337,7 @@ When the code needs something the design leaves open, add it here and in the des
 - **Auto and Manual, designed as a whole** (owner, 2026-12-15: "we will have to come up with some design for the automatic/manual modes, but probably later"): how a zone's mode is chosen and shown (at the wall, in HA, the admin panel), what ∞ means in each (§8.3's pause of the schedule; owner: pausing a schedule is just Manual, so ∞ may not be needed at all, or Manual is the UX for it, to weigh then), and what a `set` equal to the base does. Schedules live on the coordinators and run without HA; their main editor is the admin panel, HA reads them (whether it writes them is open). HA is a convenience layer: it sets the current setpoint, for a hold or for good, perhaps entering Manual with it (owner, 2026-12-15).
 
 - **The board as a feature: Pico 2 and Pico 2 W** (owner, 2026-12-15, after the bench coordinator moved to a Pico 2 W): the coordinator firmware built for either board, chosen by a Cargo feature, supporting an RP2350 with the CYW43439 and one without. On the Pico 2 W the LED is the CYW43439's (WL_GPIO0), and GP23–25 and GP29 belong to that chip, so the firmware's status LED on GP25 shows nothing there. Do it with the first Pico 2 W code (Wi-Fi, §4.9), and fix the LED then.
-- **A friendly configuration tool for the whole network** (owner, 2026-12-15: "really love to have"): a Rust binary that reads, writes and configures every device of the tree in human terms (zones by name, ports, schedules, the house's settings, the rollout), a wrapper around Modbus with friendly labels rather than register names and addresses. `modbus-cli` stays the low-level tool.
+- **A friendly configuration tool for the whole network** (owner, 2026-12-15: "really love to have"): a Rust binary that reads, writes and configures every device of the tree in human terms (zones by name, ports, schedules, the house's settings, the rollout), a wrapper around Modbus with friendly labels rather than register names and addresses. `modbus-cli` stays the low-level tool. **First version built 2026-12-15, `tools/heatbus`** (on `heatbus-modbus-cli`'s library): `status`, `zones`, `zone`, `name`, `set`/`hold`/`resume`, `schedule`, `house`, `ports`/`map`, `rollout`, `clock`, `backup`/`restore` (TOML, only what was set; a restore resets what the file lacks). Verified on the bench against release 0.15. Not yet: a child coordinator's ports and channels (its parent does not hold them yet), the actuator channels in backups, setpoint commands for zones below a child, and the network-only reset.
 
 ## Noted improvements (found while building, not scheduled)
 
