@@ -22,12 +22,15 @@
 //! starts sees every zone at once (a proposal, 16.12.2026). Commands:
 //! [`command`]. Home Assistant finds the zones by its MQTT discovery: a
 //! climate entity a zone with a room unit, and its temperature, humidity
-//! and CO₂ as sensors, one device a zone ([`publish`]).
+//! and CO₂ as sensors, one device a zone ([`publish`]), at
+//! `homeassistant/<component>/<node>/zone_<k>[_<sensor>]/config`, the node
+//! the prefix as an identifier, so a broker's ACL needs only
+//! `homeassistant/status` to read and `homeassistant/+/<node>/#` to write.
 //!
 //! Proposals (16.12.2026): the codec is our own ([`packet`]: MQTT 3.1.1,
 //! QoS 0, no heap), where §12.3 named `rust-mqtt` or `minimq`, as the root
 //! needs a small part of it, written as the rest of `crates/` is, without
-//! I/O; plain TCP with a user and password, TLS to come; the deadbands of
+//! I/O; plain TCP or TLS 1.3 (`heatbus_tls`) with a user and password; the deadbands of
 //! §13.4 fixed, not registers yet.
 
 pub mod command;

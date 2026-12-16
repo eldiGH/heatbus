@@ -473,8 +473,10 @@ impl Publisher {
         }
         let component = if entity == Entity::Climate { "climate" } else { "sensor" };
         let _ = write!(topic, "homeassistant/{component}/");
+        // The node id is the prefix's, so a broker's ACL can allow
+        // `homeassistant/+/<node>/#` alone.
         object_id(topic, v.prefix());
-        let _ = write!(topic, "_zone_{k}");
+        let _ = write!(topic, "/zone_{k}");
         let suffix = match entity {
             Entity::Climate => "",
             Entity::Temperature => "_temperature",
@@ -963,20 +965,20 @@ mod tests {
         assert_eq!(
             topics[1..5],
             [
-                "homeassistant/climate/heatbus_zone_0/config",
-                "homeassistant/sensor/heatbus_zone_0_temperature/config",
-                "homeassistant/sensor/heatbus_zone_0_humidity/config",
-                "homeassistant/sensor/heatbus_zone_0_co2/config",
+                "homeassistant/climate/heatbus/zone_0/config",
+                "homeassistant/sensor/heatbus/zone_0_temperature/config",
+                "homeassistant/sensor/heatbus/zone_0_humidity/config",
+                "homeassistant/sensor/heatbus/zone_0_co2/config",
             ],
             "the discovery before the states"
         );
-        let (_, climate, retained) = find(&msgs, "homeassistant/climate/heatbus_zone_0/config");
+        let (_, climate, retained) = find(&msgs, "homeassistant/climate/heatbus/zone_0/config");
         assert!(retained);
         assert_eq!(climate["~"], "heatbus/zone/0");
         assert_eq!(climate["device"]["name"], "Salon");
         assert_eq!(climate["temperature_command_topic"], "~/setpoint/set");
         assert_eq!((climate["min_temp"].as_f64(), climate["max_temp"].as_f64()), (Some(5.0), Some(30.0)));
-        let (_, co2, _) = find(&msgs, "homeassistant/sensor/heatbus_zone_0_co2/config");
+        let (_, co2, _) = find(&msgs, "homeassistant/sensor/heatbus/zone_0_co2/config");
         assert_eq!(co2["state_topic"], "heatbus/node/1/measurements");
 
         let (_, state, retained) = find(&msgs, "heatbus/zone/0/state");
@@ -1083,10 +1085,10 @@ mod tests {
         assert_eq!(
             cleared,
             [
-                "homeassistant/climate/heatbus_zone_0/config",
-                "homeassistant/sensor/heatbus_zone_0_temperature/config",
-                "homeassistant/sensor/heatbus_zone_0_humidity/config",
-                "homeassistant/sensor/heatbus_zone_0_co2/config",
+                "homeassistant/climate/heatbus/zone_0/config",
+                "homeassistant/sensor/heatbus/zone_0_temperature/config",
+                "homeassistant/sensor/heatbus/zone_0_humidity/config",
+                "homeassistant/sensor/heatbus/zone_0_co2/config",
                 "heatbus/zone/0/state",
             ]
         );
