@@ -158,7 +158,7 @@ const HOSTNAME: &str = "heatbus";
 /// Sockets: DHCP, DNS, the NTP client's, the DHCPINFORM's two (UDP and
 /// raw), MQTT's, and the admin page's listening sockets (embassy-net
 /// panics on a socket past these).
-const SOCKETS: usize = 6 + crate::https::ACCEPTORS;
+const SOCKETS: usize = 6 + crate::https::SOCKETS;
 
 /// What the chip's driver and the network take: PIO0 (its `Common`, kept
 /// for good, as it owns the loaded programs), its state machine 2 and IRQ

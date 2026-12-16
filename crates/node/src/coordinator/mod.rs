@@ -310,6 +310,12 @@ impl Coordinator {
         self.network = status;
     }
 
+    /// Keep `key` as the HTTPS server's, which the firmware made because
+    /// the configuration held none: stored with the network's settings.
+    pub fn set_https_key(&mut self, key: [u8; network::KEY_BYTES]) {
+        self.set_network(&self.config.network.with_https_key(Some(key)));
+    }
+
     /// Where the network stands, as last reported.
     pub const fn network_status(&self) -> &network::Status {
         &self.network
@@ -729,7 +735,7 @@ impl Bank<'_> {
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
             return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
         }
-        if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) {
+        if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) || co::RANGE_ADMIN.contains(addr) {
             let c = &self.coordinator;
             return Ok(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
         }
@@ -830,6 +836,7 @@ impl RegisterBank for Bank<'_> {
         let mut mqtt_port = None;
         let mut mqtt_tls = None;
         let mut mqtt_tls_insecure = None;
+        let mut https_renew = false;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -871,6 +878,8 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
                 a if a == co::MQTT_TLS.addr => mqtt_tls = Some(bits),
                 a if a == co::MQTT_TLS_INSECURE.addr => mqtt_tls_insecure = Some(bits),
+                // Within its range: 1.
+                a if a == co::HTTPS_RENEW.addr => https_renew = true,
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -907,6 +916,9 @@ impl RegisterBank for Bank<'_> {
         }
         if let Some(bits) = mqtt_tls_insecure {
             c.set_network(&c.config.network.with_mqtt_tls_insecure(bits));
+        }
+        if https_renew {
+            c.set_network(&c.config.network.with_https_key(None));
         }
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)
@@ -2492,6 +2504,31 @@ mod tests {
     }
 
     #[test]
+    fn the_admin_page_shows_the_certificate_and_a_renewal_drops_its_key() {
+        use heatbus_registers::enums::HttpsState;
+        let mut c = Coordinator::new(&BOARD, mapped());
+        c.set_https_key([9; network::KEY_BYTES]);
+        assert!(c.take_changes().network(), "stored");
+        let mut fingerprint = [0; 32];
+        fingerprint[0] = 0xAB;
+        fingerprint[31] = 0xCD;
+        c.set_network_status(network::Status {
+            https: HttpsState::Serving,
+            fingerprint: Some(fingerprint),
+            ..network::Status::OFF
+        });
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(read(&mut bank, co::HTTPS_STATE.addr, 2).unwrap(), [HttpsState::Serving.raw(), 0]);
+        let shown = read(&mut bank, network::FINGERPRINT, 16).unwrap();
+        assert_eq!((shown[0], shown[15]), (0xAB00, 0x00CD));
+        assert_eq!(exception(write(&mut bank, network::FINGERPRINT, &[1])), Exception::IllegalDataAddress, "read only");
+        assert_eq!(exception(write(&mut bank, co::HTTPS_RENEW.addr, &[2])), Exception::IllegalDataValue);
+        write(&mut bank, co::HTTPS_RENEW.addr, &[1]).unwrap();
+        assert_eq!(c.config().network.https_key(), None);
+        assert!(c.take_changes().network(), "the key's entry goes");
+    }
+
+    #[test]
     fn the_network_page_sets_the_root_and_its_wifi_and_never_reads_the_password_back() {
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
@@ -2521,6 +2558,7 @@ mod tests {
             ntp_synced_ms: Some(0),
             ntp_server: Some((NtpSource::Dhcp, [10, 0, 0, 1])),
             mqtt: heatbus_registers::enums::MqttState::Online,
+            ..network::Status::OFF
         });
         let mut bank = c.bank(&[], 30_000);
         let status = read(&mut bank, co::WIFI_STATE.addr, 8).unwrap();

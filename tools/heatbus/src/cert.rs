@@ -58,7 +58,13 @@ pub fn to_pem(der: &[u8]) -> String {
 /// `der`'s SHA-256 fingerprint, as `openssl x509 -fingerprint -sha256`
 /// shows it.
 pub fn fingerprint(der: &[u8]) -> String {
-    Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+    fingerprint_of(&Sha256::digest(der))
+}
+
+/// A SHA-256 `digest` as `openssl x509 -fingerprint -sha256` and browsers
+/// show a fingerprint: hex bytes between colons.
+pub fn fingerprint_of(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
 #[cfg(test)]

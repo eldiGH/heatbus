@@ -82,6 +82,10 @@ pub struct NetworkBackup {
     /// The MQTT topics' prefix.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mqtt_prefix: String,
+    /// The origins that may frame the admin page. The admin page's key is
+    /// never in a backup: a restored root makes its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub admin_frame: String,
 }
 
 /// A port in a backup.
@@ -189,6 +193,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
         mqtt_ca,
         mqtt_user: network.mqtt_user,
         mqtt_prefix: network.mqtt_prefix,
+        admin_frame: network.admin_frame,
     };
     if wanted != NetworkBackup::default() {
         backup.network = Some(wanted);
@@ -344,6 +349,13 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
             node_network::MQTT_PREFIX,
             node_network::PREFIX_BYTES,
             "the MQTT prefix",
+        ),
+        (
+            &wanted.admin_frame,
+            &network.admin_frame,
+            node_network::ADMIN_FRAME,
+            node_network::FRAME_BYTES,
+            "who may frame the admin page",
         ),
     ];
     for (want, have, start, bytes, what) in texts {

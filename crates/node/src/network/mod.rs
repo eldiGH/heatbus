@@ -15,13 +15,19 @@
 //! of its own ([`ca`]). The passwords are write-only: they
 //! read 0, and `network_set` shows whether one is set.
 //!
+//! The admin page's settings are on a page of their own (0x0C00–0x0CFF),
+//! stored with the network's: the origins that may frame the page, a text
+//! at [`ADMIN_FRAME`], and the key of the HTTPS server's certificate, which
+//! the firmware makes once and sets with [`Network::with_https_key`]; it is
+//! never read over the bus, and `https_renew` drops it.
+//!
 //! The firmware reads [`Network::wifi`] to know what to join, and reports
 //! where it stands with [`Status`].
 
 use heatbus_protocol::pdu::Exception;
 use heatbus_registers::bits::network_set;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{MqttState, NtpSource, WifiState};
+use heatbus_registers::enums::{HttpsState, MqttState, NtpSource, WifiState};
 use heatbus_registers::na;
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
@@ -45,6 +51,12 @@ pub const DEFAULT_NTP_SERVER: &str = "pool.ntp.org";
 pub const MQTT_BYTES: usize = 64;
 /// The bytes of the MQTT topics' prefix.
 pub const PREFIX_BYTES: usize = 32;
+/// The bytes of the origins that may frame the admin page.
+pub const FRAME_BYTES: usize = 128;
+/// Who may frame the admin page where nothing is set: the page itself.
+pub const DEFAULT_FRAME: &str = "'self'";
+/// The bytes of the HTTPS server's key: a P-256 scalar.
+pub const KEY_BYTES: usize = 32;
 /// The MQTT broker's port where none is set: MQTT's own.
 pub const DEFAULT_MQTT_PORT: u16 = 1883;
 /// The MQTT broker's port where none is set, over TLS: MQTT's own.
@@ -66,9 +78,13 @@ pub const MQTT_USER: u16 = MQTT_HOST + words(MQTT_BYTES);
 pub const MQTT_PASSWORD: u16 = MQTT_USER + words(MQTT_BYTES);
 /// Where the MQTT topics' prefix starts.
 pub const MQTT_PREFIX: u16 = MQTT_PASSWORD + words(MQTT_BYTES);
+/// Where the certificate's fingerprint starts: 16 registers.
+pub const FINGERPRINT: u16 = co::RANGE_ADMIN.first + 0x10;
+/// Where the origins that may frame the admin page start.
+pub const ADMIN_FRAME: u16 = co::RANGE_ADMIN.first + 0x20;
 
 /// The registers `bytes` of text take.
-#[expect(clippy::cast_possible_truncation, reason = "a text of at most 64 bytes")]
+#[expect(clippy::cast_possible_truncation, reason = "a text of at most 128 bytes")]
 const fn words(bytes: usize) -> u16 {
     (bytes / 2) as u16
 }
@@ -78,13 +94,16 @@ const _: () = assert!(
         && NTP_SERVER + words(NTP_BYTES) <= co::MQTT_STATE.addr
         && co::MQTT_PORT.addr < MQTT_HOST
         && co::MQTT_TLS.addr < MQTT_HOST
-        && MQTT_PREFIX + words(PREFIX_BYTES) <= co::RANGE_NETWORK.last + 1,
+        && MQTT_PREFIX + words(PREFIX_BYTES) <= co::RANGE_NETWORK.last + 1
+        && co::HTTPS_RENEW.addr < FINGERPRINT
+        && FINGERPRINT + 16 <= ADMIN_FRAME
+        && ADMIN_FRAME + words(FRAME_BYTES) <= co::RANGE_ADMIN.last + 1,
     "the texts lie past the registers of their part of the page, within it"
 );
 
 /// The texts on the network page: where each starts, its length in
 /// registers, and its bit in `network_set`.
-const TEXTS: [(u16, u16, u16); 7] = [
+const TEXTS: [(u16, u16, u16); 8] = [
     (SSID, words(SSID_BYTES), network_set::WIFI_SSID),
     (PASSWORD, words(PASSWORD_BYTES), network_set::WIFI_PASSWORD),
     (NTP_SERVER, words(NTP_BYTES), network_set::NTP_SERVER),
@@ -92,6 +111,7 @@ const TEXTS: [(u16, u16, u16); 7] = [
     (MQTT_USER, words(MQTT_BYTES), network_set::MQTT_USER),
     (MQTT_PASSWORD, words(MQTT_BYTES), network_set::MQTT_PASSWORD),
     (MQTT_PREFIX, words(PREFIX_BYTES), network_set::MQTT_PREFIX),
+    (ADMIN_FRAME, words(FRAME_BYTES), network_set::ADMIN_FRAME),
 ];
 
 /// The root's network settings. Its `Debug` and `defmt::Format` never show
@@ -124,6 +144,11 @@ pub struct Network {
     mqtt_password: Text<MQTT_BYTES>,
     /// The topics' prefix; none is [`DEFAULT_PREFIX`].
     pub mqtt_prefix: Text<PREFIX_BYTES>,
+    /// The origins that may frame the admin page; none is [`DEFAULT_FRAME`].
+    pub admin_frame: Text<FRAME_BYTES>,
+    /// The HTTPS server's key, once the firmware made one. Never read over
+    /// the bus.
+    https_key: Option<[u8; KEY_BYTES]>,
     /// Which were set, as `network_set`'s bits.
     pub set: Set,
 }
@@ -179,6 +204,8 @@ impl core::fmt::Debug for Network {
             .field("mqtt_user", &self.mqtt_user.as_str())
             .field("mqtt_password", &if self.mqtt_password.is_empty() { "none" } else { "set" })
             .field("mqtt_prefix", &self.mqtt_prefix.as_str())
+            .field("admin_frame", &self.admin_frame.as_str())
+            .field("https_key", &if self.https_key.is_none() { "none" } else { "set" })
             .field("set", &self.set)
             .finish()
     }
@@ -189,7 +216,7 @@ impl defmt::Format for Network {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(
             f,
-            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}, MQTT {=str}:{=u16}{=str}{=str} (user {=str}, password {=str}, prefix {=str})",
+            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}, MQTT {=str}:{=u16}{=str}{=str} (user {=str}, password {=str}, prefix {=str}), admin page framed by {=str}, HTTPS key {=str}",
             self.root,
             self.ssid.as_str(),
             if self.password.is_empty() { "none" } else { "set" },
@@ -204,7 +231,9 @@ impl defmt::Format for Network {
             },
             self.mqtt_user.as_str(),
             if self.mqtt_password.is_empty() { "none" } else { "set" },
-            self.prefix()
+            self.prefix(),
+            self.frame_ancestors(),
+            if self.https_key.is_none() { "none" } else { "set" }
         );
     }
 }
@@ -239,8 +268,28 @@ impl Network {
         mqtt_user: Text::EMPTY,
         mqtt_password: Text::EMPTY,
         mqtt_prefix: Text::EMPTY,
+        admin_frame: Text::EMPTY,
+        https_key: None,
         set: Set::NONE,
     };
+
+    /// The origins that may frame the admin page, as CSP's `frame-ancestors`
+    /// takes them: the setting, or [`DEFAULT_FRAME`].
+    pub fn frame_ancestors(&self) -> &str {
+        frame_ancestors(&self.admin_frame)
+    }
+
+    /// The HTTPS server's key, once the firmware made one.
+    pub const fn https_key(&self) -> Option<&[u8; KEY_BYTES]> {
+        self.https_key.as_ref()
+    }
+
+    /// With the HTTPS server's key `key`, or none, which has the firmware
+    /// make a new one. It is no setting: `network_set` does not show it.
+    #[must_use]
+    pub const fn with_https_key(self, key: Option<[u8; KEY_BYTES]>) -> Network {
+        Network { https_key: key, ..self }
+    }
 
     /// The broker to publish to: only the root's, and only one with a host.
     pub fn mqtt(&self) -> Option<Mqtt<'_>> {
@@ -310,6 +359,7 @@ impl Network {
             MQTT_HOST => self.mqtt_host.word(i),
             MQTT_USER => self.mqtt_user.word(i),
             MQTT_PREFIX => self.mqtt_prefix.word(i),
+            ADMIN_FRAME => self.admin_frame.word(i),
             // The passwords.
             _ => 0,
         })
@@ -391,7 +441,8 @@ impl Network {
             MQTT_HOST => written(&mut network.mqtt_host, n, values, |_| true),
             MQTT_USER => written(&mut network.mqtt_user, n, values, |_| true),
             MQTT_PASSWORD => written(&mut network.mqtt_password, n, values, |_| true),
-            _ => written(&mut network.mqtt_prefix, n, values, valid_prefix),
+            MQTT_PREFIX => written(&mut network.mqtt_prefix, n, values, valid_prefix),
+            _ => written(&mut network.admin_frame, n, values, valid_frame),
         };
         let Some(empty) = empty else { return Some(Err(Exception::IllegalDataValue)) };
         network.set = if empty { network.set.without(self::bit(bit)) } else { network.set.union(self::bit(bit)) };
@@ -420,6 +471,20 @@ fn valid_prefix(prefix: &str) -> bool {
     prefix.bytes().all(|b| (0x21..=0x7E).contains(&b) && b != b'+' && b != b'#')
         && !prefix.starts_with('/')
         && !prefix.ends_with('/')
+}
+
+/// The origins that may frame the admin page, as the setting `admin_frame`
+/// holds them: [`DEFAULT_FRAME`] where it holds none. For a platform that
+/// copies only the text out of the configuration.
+pub fn frame_ancestors(admin_frame: &Text<FRAME_BYTES>) -> &str {
+    if admin_frame.is_empty() { DEFAULT_FRAME } else { admin_frame.as_str() }
+}
+
+/// Whether `frame` is one CSP's `frame-ancestors` can take as it stands:
+/// none (the default), or sources separated by spaces, printable ASCII
+/// without `;` or `,`, which would end the directive or the header's value.
+fn valid_frame(frame: &str) -> bool {
+    frame.bytes().all(|b| (0x20..=0x7E).contains(&b) && b != b';' && b != b',')
 }
 
 /// A `network_set` bit as a [`Set`].
@@ -456,7 +521,10 @@ impl Settings for Network {
         if !self.mqtt_ca.is_empty() {
             w.put(stored::MQTT_CA, self.mqtt_ca.stored())?;
         }
-        let texts: [(u16, &[u8]); 7] = [
+        if let Some(key) = &self.https_key {
+            w.put(stored::HTTPS_KEY, key)?;
+        }
+        let texts: [(u16, &[u8]); 8] = [
             (stored::WIFI_SSID, self.ssid.bytes()),
             (stored::WIFI_PASSWORD, self.password.bytes()),
             (stored::NTP_SERVER, self.ntp_server.bytes()),
@@ -464,6 +532,7 @@ impl Settings for Network {
             (stored::MQTT_USER, self.mqtt_user.bytes()),
             (stored::MQTT_PASSWORD, self.mqtt_password.bytes()),
             (stored::MQTT_PREFIX, self.mqtt_prefix.bytes()),
+            (stored::ADMIN_FRAME, self.admin_frame.bytes()),
         ];
         // Only a text with something in it is set.
         texts.into_iter().filter(|(_, bytes)| bytes[0] != 0).try_for_each(|(tag, bytes)| w.put(tag, bytes))
@@ -525,6 +594,15 @@ impl Settings for Network {
             network.mqtt_prefix = prefix;
             network.set = network.set.union(bit(network_set::MQTT_PREFIX));
         }
+        if let Some(frame) = entries
+            .get(stored::ADMIN_FRAME)
+            .and_then(Text::<FRAME_BYTES>::from_bytes)
+            .filter(|t| !t.is_empty() && valid_frame(t.as_str()))
+        {
+            network.admin_frame = frame;
+            network.set = network.set.union(bit(network_set::ADMIN_FRAME));
+        }
+        network.https_key = entries.get(stored::HTTPS_KEY).and_then(|key| key.try_into().ok());
         network
     }
 
@@ -541,7 +619,10 @@ impl Settings for Network {
             && Text::<MQTT_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty());
         let prefix = tag == stored::MQTT_PREFIX
             && Text::<PREFIX_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_prefix(t.as_str()));
-        root || ssid || password || ntp || port || ca || mqtt || prefix
+        let frame = tag == stored::ADMIN_FRAME
+            && Text::<FRAME_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_frame(t.as_str()));
+        let key = tag == stored::HTTPS_KEY && value.len() == KEY_BYTES;
+        root || ssid || password || ntp || port || ca || mqtt || prefix || frame || key
     }
 }
 
@@ -561,6 +642,10 @@ pub struct Status {
     pub ntp_server: Option<(NtpSource, [u8; 4])>,
     /// Where the link to the MQTT broker stands.
     pub mqtt: MqttState,
+    /// Where the admin page's HTTPS server stands.
+    pub https: HttpsState,
+    /// The SHA-256 of the certificate it serves, while it has one.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 impl Status {
@@ -572,6 +657,8 @@ impl Status {
         ntp_synced_ms: None,
         ntp_server: None,
         mqtt: MqttState::Off,
+        https: HttpsState::Off,
+        fingerprint: None,
     };
 
     /// Register `addr` of the status on the network page, at `now_ms`;
@@ -588,6 +675,11 @@ impl Status {
             a if a == co::WIFI_RSSI.addr => Some(self.rssi_dbm.unwrap_or(na::I16).cast_unsigned()),
             a if a == co::IP_ADDRESS.addr => Some(u16::from_be_bytes([o1, o2])),
             a if a == co::IP_ADDRESS.addr + 1 => Some(u16::from_be_bytes([o3, o4])),
+            a if a == co::HTTPS_STATE.addr => Some(self.https.raw()),
+            a if (FINGERPRINT..FINGERPRINT + 16).contains(&a) => {
+                let i = usize::from(a - FINGERPRINT);
+                Some(self.fingerprint.map_or(0, |f| u16::from_be_bytes([f[2 * i], f[2 * i + 1]])))
+            }
             a if a == co::NTP_AGE.addr => Some(self.ntp_synced_ms.map_or(na::U16, |at| {
                 u16::try_from(now_ms.saturating_sub(at) / 1000).unwrap_or(u16::MAX).min(na::U16 - 1)
             })),
@@ -672,6 +764,40 @@ mod tests {
     }
 
     #[test]
+    fn the_https_key_is_stored_never_read_and_never_shown() {
+        let n = Network::DEFAULT.with_https_key(Some([7; KEY_BYTES]));
+        assert_eq!(n.set, Set::NONE, "no setting");
+        assert!((co::RANGE_ADMIN.first..=co::RANGE_ADMIN.last).all(|a| n.word(a).unwrap_or(0) == 0));
+        assert!(!format!("{n:?}").contains("7, 7"), "{n:?}");
+        let mut buf = [0; 512];
+        let mut w = Writer::new(&mut buf).unwrap();
+        n.encode(&mut w).unwrap();
+        let payload = w.finish();
+        assert_eq!(Network::from_payload(payload).https_key(), Some(&[7; KEY_BYTES]));
+        assert!(Network::takes(stored::HTTPS_KEY, &[7; KEY_BYTES]));
+        assert!(!Network::takes(stored::HTTPS_KEY, &[7; 31]), "not a key");
+        assert_eq!(Network::from_payload(&[]).https_key(), None);
+    }
+
+    #[test]
+    fn the_origins_that_may_frame_the_page_are_a_text_csp_takes() {
+        let n = Network::DEFAULT;
+        assert_eq!(n.frame_ancestors(), "'self'");
+        let n = write(&n, ADMIN_FRAME, "'self' https://ha.example.com", 64).unwrap();
+        assert_eq!(n.frame_ancestors(), "'self' https://ha.example.com");
+        assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::ADMIN_FRAME));
+        assert_eq!(n.word(ADMIN_FRAME), Some(u16::from_be_bytes(*b"'s")));
+        for bad in ["https://a; script-src *", "https://a, https://b", "https://a\r\nX: y"] {
+            assert_eq!(write(&n, ADMIN_FRAME, bad, 64), Err(Exception::IllegalDataValue), "{bad}");
+        }
+        let mut buf = [0; 512];
+        let mut w = Writer::new(&mut buf).unwrap();
+        n.encode(&mut w).unwrap();
+        assert_eq!(Network::from_payload(w.finish()), n);
+        assert_eq!(write(&n, ADMIN_FRAME, "", 64).unwrap().frame_ancestors(), "'self'", "a reset");
+    }
+
+    #[test]
     fn the_password_never_shows_in_debug_output() {
         let n = write(&Network::DEFAULT.with_root(1), PASSWORD, "correct horse", 32).unwrap();
         let shown = format!("{n:?} {:?}", n.wifi());
@@ -688,6 +814,7 @@ mod tests {
             ntp_synced_ms: Some(1_000),
             ntp_server: Some((NtpSource::Setting, [192, 168, 1, 2])),
             mqtt: MqttState::Refused,
+            ..Status::OFF
         };
         assert_eq!(s.word(co::MQTT_STATE.addr, 0), Some(MqttState::Refused.raw()));
         assert_eq!(s.word(co::NTP_SOURCE.addr, 0), Some(NtpSource::Setting.raw()));

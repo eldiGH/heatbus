@@ -1120,6 +1120,70 @@ pub mod enums {
         }
     }
 
+    /// Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum HttpsState {
+        /// Not the root, or no network: nothing served.
+        Off = 0,
+        /// Making its key, or its certificate from the key.
+        Starting = 1,
+        /// Serving HTTPS on port 443 under the certificate whose fingerprint is at 0x0C10, and redirecting plain HTTP on port 80 to it.
+        Serving = 2,
+        /// The certificate could not be made; the log says why.
+        Failed = 3,
+    }
+
+    impl HttpsState {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "HttpsState",
+            doc: "Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no network: nothing served." },
+                crate::EnumValue { name: "starting", value: 1, doc: "Making its key, or its certificate from the key." },
+                crate::EnumValue { name: "serving", value: 2, doc: "Serving HTTPS on port 443 under the certificate whose fingerprint is at 0x0C10, and redirecting plain HTTP on port 80 to it." },
+                crate::EnumValue { name: "failed", value: 3, doc: "The certificate could not be made; the log says why." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Off),
+                1 => Some(Self::Starting),
+                2 => Some(Self::Serving),
+                3 => Some(Self::Failed),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::Starting => "starting",
+                Self::Serving => "serving",
+                Self::Failed => "failed",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for HttpsState {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1912,6 +1976,8 @@ pub mod bits {
         pub const MQTT_TLS_INSECURE: u16 = 0x0400; // bit 10
         /// The owner's root certificate for the broker, 0x0A00–0x0BFF.
         pub const MQTT_CA: u16 = 0x0800; // bit 11
+        /// The origins that may show the admin page in a frame, 0x0C20–0x0C5F.
+        pub const ADMIN_FRAME: u16 = 0x1000; // bit 12
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1931,6 +1997,7 @@ pub mod bits {
                 crate::Bit { name: "mqtt_tls", bit: 9, doc: "`mqtt_tls`." },
                 crate::Bit { name: "mqtt_tls_insecure", bit: 10, doc: "`mqtt_tls_insecure`." },
                 crate::Bit { name: "mqtt_ca", bit: 11, doc: "The owner's root certificate for the broker, 0x0A00–0x0BFF." },
+                crate::Bit { name: "admin_frame", bit: 12, doc: "The origins that may show the admin page in a frame, 0x0C20–0x0C5F." },
             ],
         };
     }
@@ -3630,7 +3697,7 @@ pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
     /// The block's length, in registers.
-    pub const LEN: u16 = 0x0c00;
+    pub const LEN: u16 = 0x0d00;
 
     /// `0x0000` `protocol_version`: u16, R.
     ///
@@ -6194,6 +6261,48 @@ pub mod coordinator {
         doc: "1: over TLS, take any broker that holds the key of the certificate it sends, whoever issued it and for whatever name: the connection is encrypted, but a server that pretends to be the broker is not told apart (owner, 16.12.2026: for a broker on the LAN). 0, the default, checks the certificate as `mqtt_tls` says. 0xFFFF resets it. Stored where set (region 2).",
     };
 
+    /// `0x0c00` `https_state`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the admin page's HTTPS server stands (§4.9).
+    pub const HTTPS_STATE: crate::Reg = crate::Reg {
+        name: "https_state",
+        addr: 0x0c00,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::HttpsState::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the admin page's HTTPS server stands (§4.9).",
+    };
+
+    /// `0x0c01` `https_renew`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. Browsers that took the old certificate then warn once more. Reads 0.
+    pub const HTTPS_RENEW: crate::Reg = crate::Reg {
+        name: "https_renew",
+        addr: 0x0c01,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((1, 1)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. Browsers that took the old certificate then warn once more. Reads 0.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -6318,6 +6427,8 @@ pub mod coordinator {
         MQTT_PORT,
         MQTT_TLS,
         MQTT_TLS_INSECURE,
+        HTTPS_STATE,
+        HTTPS_RENEW,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
@@ -6392,6 +6503,14 @@ pub mod coordinator {
         doc: "The owner's root certificate for the MQTT broker (§13.12; a proposal, 16.12.2026), trusted beside ISRG Root X2: up to 1024 bytes of DER (X.509, an ECDSA P-256 or P-384 key), two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 for none. Written in as many requests as it takes, each within the range; taken as the certificate its first bytes say (a DER SEQUENCE), and one that is no certificate trusts nothing. Readable, as a root certificate is public. Stored in region 2 with the network's settings, where set.",
     };
 
+    /// `0x0c00–0x0cff`: The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then a text, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it). Stored in region 2, where set, as `network_set` bit 12.
+    pub const RANGE_ADMIN: crate::RangeDef = crate::RangeDef {
+        name: "admin",
+        first: 0x0c00,
+        last: 0x0cff,
+        doc: "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then a text, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it). Stored in region 2, where set, as `network_set` bit 12.",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
@@ -6403,6 +6522,7 @@ pub mod coordinator {
         RANGE_ROLLOUT,
         RANGE_NETWORK,
         RANGE_MQTT_CA,
+        RANGE_ADMIN,
     ];
 
     /// The block as a whole, for tools that walk it.

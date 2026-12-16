@@ -114,6 +114,10 @@ enum Command {
         /// Clear the MQTT password.
         #[arg(long)]
         no_mqtt_password: bool,
+        /// Give the admin page a new key and self-signed certificate;
+        /// browsers that accepted the old one ask once more.
+        #[arg(long)]
+        renew_certificate: bool,
     },
     /// Updates of the devices below: show, `pause`, `resume`, or `retry`
     /// after a device failed the image and halted the rollout.
@@ -212,10 +216,10 @@ fn main() -> Result<()> {
         Command::Channels { coordinator } => channels(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
-        Command::Network { changes, password, no_password, mqtt_password, no_mqtt_password } => {
+        Command::Network { changes, password, no_password, mqtt_password, no_mqtt_password, renew_certificate } => {
             let passwords =
                 Passwords { wifi: change(password, no_password), mqtt: change(mqtt_password, no_mqtt_password) };
-            network(&mut net, &changes, passwords)
+            network(&mut net, &changes, passwords, renew_certificate)
         }
         Command::Rollout { action } => {
             match action {
@@ -241,10 +245,13 @@ fn main() -> Result<()> {
     }
 }
 
-/// Change the root's network as `changes` and `passwords` say, then show
-/// it.
-fn network(net: &mut Network, changes: &[String], passwords: Passwords) -> Result<()> {
+/// Change the root's network as `changes` and `passwords` say, renew the
+/// admin page's certificate where `renew`, then show it.
+fn network(net: &mut Network, changes: &[String], passwords: Passwords, renew: bool) -> Result<()> {
     set_network(net, changes, passwords)?;
+    if renew {
+        net.renew_certificate()?;
+    }
     print!("{}", show::network(&net.network()?));
     Ok(())
 }
@@ -315,6 +322,14 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
                     "the MQTT prefix",
                 )
                 .context("printable ASCII without spaces, + or #, and no / at either end")?,
+            "admin-frame" => net
+                .set_network_text(
+                    node_network::ADMIN_FRAME,
+                    node_network::FRAME_BYTES,
+                    if reset || value == "none" { "" } else { value },
+                    "who may frame the admin page",
+                )
+                .context("origins separated by spaces, printable ASCII without ; or ,")?,
             "password" | "mqtt-password" => {
                 bail!("a password is never an argument, which a shell would keep: use --password or --mqtt-password")
             }
@@ -534,7 +549,7 @@ const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
 ];
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
-const NETWORK_HELP: [(&str, &str, &str); 10] = [
+const NETWORK_HELP: [(&str, &str, &str); 11] = [
     (
         "root",
         "on, off",
@@ -575,6 +590,11 @@ const NETWORK_HELP: [(&str, &str, &str); 10] = [
         "mqtt-prefix",
         "up to 32 bytes: printable ASCII, no + or #, no / at either end",
         "what every topic starts with; default heatbus",
+    ),
+    (
+        "admin-frame",
+        "origins separated by spaces, up to 128 bytes, or none",
+        "the sites that may show the admin page in a frame, such as Home Assistant's          (https://ha.example.com); default none: only the page itself",
     ),
 ];
 
@@ -630,7 +650,11 @@ fn network_help() -> String {
          heatbus network mqtt-tls=on                           \
          over TLS, on port 8883 unless mqtt-port says\n  \
          heatbus network mqtt-ca=my-ca.pem                     \
-         trust your own CA for the broker's certificate",
+         trust your own CA for the broker's certificate\n  \
+         heatbus network admin-frame=https://ha.example.com    \
+         let Home Assistant show the admin page in a frame\n  \
+         heatbus network --renew-certificate                   \
+         a new key and certificate for the admin page",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }

@@ -75,6 +75,13 @@ pub const MQTT_PREFIX: u16 = ITEMS + 15;
 /// The owner's root certificate for the MQTT broker (DER, up to 1 KiB),
 /// in the network's region.
 pub const MQTT_CA: u16 = ITEMS + 16;
+/// The admin page's HTTPS key: a P-256 private scalar, 32 bytes, from which
+/// the root makes its self-signed certificate at every start, in the
+/// network's region. Never read over the bus, nor kept in a backup.
+pub const HTTPS_KEY: u16 = ITEMS + 17;
+/// The origins that may show the admin page in a frame, in the network's
+/// region ([`crate::network`]).
+pub const ADMIN_FRAME: u16 = ITEMS + 18;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

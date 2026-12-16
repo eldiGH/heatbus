@@ -106,7 +106,7 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int16 -r 7 /dev/ttyUSB0 215     # 
 
 The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.
 
-Base `0x0000`, 3072 registers.
+Base `0x0000`, 3328 registers.
 
 | Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -232,6 +232,8 @@ Base `0x0000`, 3072 registers.
 | `0x0961` | `mqtt_port` | u16 | R/W |  |  | 0 | 0 … 65534 | The MQTT broker's TCP port; 0, the default, is MQTT's own: 1883, or 8883 over TLS. 0xFFFF resets it. Stored where set (region 2). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0962` | `mqtt_tls` | u16 | R/W |  |  | 0 | 0 … 1 | 1: the root talks to the broker over TLS 1.3, and takes it only with a certificate valid for its host name that leads to a root it trusts (ISRG Root X2, Let's Encrypt's ECDSA root, and the owner's at 0x0A00), unless `mqtt_tls_insecure`; 0, the default, plain TCP. The time must be known first. 0xFFFF resets it. Stored where set (region 2). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0963` | `mqtt_tls_insecure` | u16 | R/W |  |  | 0 | 0 … 1 | 1: over TLS, take any broker that holds the key of the certificate it sends, whoever issued it and for whatever name: the connection is encrypted, but a server that pretends to be the broker is not told apart (owner, 16.12.2026: for a broker on the LAN). 0, the default, checks the certificate as `mqtt_tls` says. 0xFFFF resets it. Stored where set (region 2). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0c00` | `https_state` | u16 | R |  |  |  |  | Where the admin page's HTTPS server stands (§4.9). Enum [`HttpsState`](#httpsstate). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0c01` | `https_renew` | u16 | W |  |  |  | 1 … 1 | Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. Browsers that took the old certificate then warn once more. Reads 0. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -244,6 +246,7 @@ Base `0x0000`, 3072 registers.
 | `0x0800–0x08ff` | `rollout` | The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout). |
 | `0x0900–0x09ff` | `network` | The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved. |
 | `0x0a00–0x0bff` | `mqtt_ca` | The owner's root certificate for the MQTT broker (§13.12; a proposal, 16.12.2026), trusted beside ISRG Root X2: up to 1024 bytes of DER (X.509, an ECDSA P-256 or P-384 key), two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 for none. Written in as many requests as it takes, each within the range; taken as the certificate its first bytes say (a DER SEQUENCE), and one that is no certificate trusts nothing. Readable, as a root certificate is public. Stored in region 2 with the network's settings, where set. |
+| `0x0c00–0x0cff` | `admin` | The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then a text, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it). Stored in region 2, where set, as `network_set` bit 12. |
 
 ## Firmware update (`update`)
 
@@ -459,6 +462,17 @@ Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
 | 4 | `failed` | The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s. |
 | 5 | `not_found` | The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s. |
 | 6 | `wrong_password` | The network refused the password; tried again in 30 s. |
+
+### `HttpsState` *(provisional)*
+
+Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `off` | Not the root, or no network: nothing served. |
+| 1 | `starting` | Making its key, or its certificate from the key. |
+| 2 | `serving` | Serving HTTPS on port 443 under the certificate whose fingerprint is at 0x0C10, and redirecting plain HTTP on port 80 to it. |
+| 3 | `failed` | The certificate could not be made; the log says why. |
 
 ### `MqttState` *(provisional)*
 
@@ -683,6 +697,7 @@ Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x090
 | 9 | `0x0200` | `mqtt_tls` | `mqtt_tls`. |
 | 10 | `0x0400` | `mqtt_tls_insecure` | `mqtt_tls_insecure`. |
 | 11 | `0x0800` | `mqtt_ca` | The owner's root certificate for the broker, 0x0A00–0x0BFF. |
+| 12 | `0x1000` | `admin_frame` | The origins that may show the admin page in a frame, 0x0C20–0x0C5F. |
 
 ## Provisional choices
 
@@ -826,6 +841,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.mqtt_port` (`0x0961`): The MQTT broker's TCP port; 0, the default, is MQTT's own: 1883, or 8883 over TLS. 0xFFFF resets it. Stored where set (region 2).
 - `coordinator.mqtt_tls` (`0x0962`): 1: the root talks to the broker over TLS 1.3, and takes it only with a certificate valid for its host name that leads to a root it trusts (ISRG Root X2, Let's Encrypt's ECDSA root, and the owner's at 0x0A00), unless `mqtt_tls_insecure`; 0, the default, plain TCP. The time must be known first. 0xFFFF resets it. Stored where set (region 2).
 - `coordinator.mqtt_tls_insecure` (`0x0963`): 1: over TLS, take any broker that holds the key of the certificate it sends, whoever issued it and for whatever name: the connection is encrypted, but a server that pretends to be the broker is not told apart (owner, 16.12.2026: for a broker on the LAN). 0, the default, checks the certificate as `mqtt_tls` says. 0xFFFF resets it. Stored where set (region 2).
+- `coordinator.https_state` (`0x0c00`): Where the admin page's HTTPS server stands (§4.9).
+- `coordinator.https_renew` (`0x0c01`): Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. Browsers that took the old certificate then warn once more. Reads 0.
 - `update.update_state` (`0x0f00`): Where the update stands.
 - `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
 - `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
@@ -846,6 +863,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
 - enum `NtpSource`: Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.
 - enum `WifiState`: Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
+- enum `HttpsState`: Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).
 - enum `MqttState`: Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.

@@ -43,6 +43,7 @@ pub mod clock;
 pub mod config;
 pub mod coordinator;
 pub mod errors;
+pub mod http;
 pub mod led;
 pub mod mqtt;
 pub mod name;

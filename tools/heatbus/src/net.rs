@@ -20,7 +20,7 @@ use heatbus_node::network::ca::{self, CA_BYTES, Ca};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
 use heatbus_registers::enums::{
-    ActuatorType, DeviceType, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
+    ActuatorType, DeviceType, HttpsState, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
 };
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
@@ -486,8 +486,18 @@ impl Network {
             let words = read(m, start, u16::try_from(chunk.len())?)?;
             ca = ca.written(k * CA_READ, &words).ok_or_else(|| anyhow!("the certificate's range is shorter"))?;
         }
+        // The admin page's, past the block of a release before it: none.
+        let https = read(m, co::HTTPS_STATE.addr, 1).ok().and_then(|w| HttpsState::from_raw(w[0]));
+        let fingerprint = read(m, network::FINGERPRINT, 16).ok().and_then(|words| {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+            Some(bytes).filter(|b| b.iter().any(|&x| x != 0))
+        });
+        let admin_frame = mqtt_text(m, network::ADMIN_FRAME, network::FRAME_BYTES).unwrap_or_default();
         let address = u32::from(head[4]) << 16 | u32::from(head[5]);
         Ok(NetworkPage {
+            https,
+            fingerprint,
+            admin_frame,
             root: head[0] == 1,
             set: head[1],
             wifi: WifiState::from_raw(head[2]),
@@ -561,6 +571,12 @@ impl Network {
         write_words(&mut self.master, start, &words).with_context(|| format!("writing {what}"))
     }
 
+    /// Drop the admin page's HTTPS key: the root makes a new key and
+    /// certificate.
+    pub fn renew_certificate(&mut self) -> Result<()> {
+        write_words(&mut self.master, co::HTTPS_RENEW.addr, &[1]).context("writing https_renew")
+    }
+
     /// Hold the rollout, or let it go on.
     pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
         write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
@@ -616,6 +632,12 @@ pub struct NetworkPage {
     pub mqtt_user: String,
     /// The topics' prefix; empty for the firmware's default.
     pub mqtt_prefix: String,
+    /// `https_state`; none on a release without the admin page.
+    pub https: Option<HttpsState>,
+    /// The admin page's certificate's SHA-256, while it has one.
+    pub fingerprint: Option<Vec<u8>>,
+    /// The origins that may frame the admin page; empty for the default.
+    pub admin_frame: String,
 }
 
 impl NetworkPage {

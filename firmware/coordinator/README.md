@@ -452,11 +452,17 @@ heatbus -d PATH network mqtt-tls-check=off                             # encrypt
 
 ## The admin page's HTTPS server
 
-On the root, step 1 serves a test page on port 443 under the test certificate of `heatbus-tls`'s tests (its root: `crates/tls/tests/data`), which shows the last handshake's time and the heap:
+On the root, a test page on port 443, which shows the last handshake's time and the heap, under the board's own self-signed certificate; plain HTTP on port 80 redirects to it. The root makes its key once; `heatbus network` shows the certificate's fingerprint, which a browser shows too when it asks whether to trust the page:
 
 ```bash
-curl -k https://ADDRESS/                    # the test page
+heatbus -d PATH network                                          # admin: https://ADDRESS/, the fingerprint
+echo | openssl s_client -connect ADDRESS:443 | openssl x509 > heatbus.pem   # check it matches, then trust it:
+curl --cacert heatbus.pem --resolve heatbus:443:ADDRESS https://heatbus/
+heatbus -d PATH network admin-frame=https://ha.example.com       # let Home Assistant frame the page
+heatbus -d PATH network --renew-certificate                      # a new key and certificate
 ```
+
+Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heatbus`, trusting `heatbus.pem` (or skipping the check), and set `admin-frame` to the origin Home Assistant is reached at.
 
 **On the bench (16.12.2026, releases 0.44–0.50, K1 on Wi-Fi):**
 
@@ -464,6 +470,7 @@ curl -k https://ADDRESS/                    # the test page
 - 3,600 requests, two at a time, with 200 handshakes cut off and 3 clients connecting and saying nothing: every request answered, the heap back to 460 B afterwards, core 0's stack at 52 KB of 94 KB. Code grew by about 210 KB (to 1.04 MB of the 1.79 MB partition), RAM by the 160 KB heap and 32 KB of socket buffers.
 - Three, four and five clients at once, each sending a full 16 KB record: two served at a time, the rest served once a slot freed within 2 s; the heap peaked at 94 KB of the 134 KB reserved. Release 0.47, which took connections by the heap's measured free space, ran out with two such clients and reset.
 - Both slots held and a third client: the busy page (503, `Retry-After: 5`) after 2 s, and served again once a slot freed.
+- Release 0.52, the board's own certificate (16.12.2026): the fingerprint `heatbus network` shows is the served certificate's (openssl), the same after a reboot, and a new one within seconds of `--renew-certificate`; curl, trusting it, follows `http://heatbus/` to HTTPS with every header, and refuses another name. 200 plain requests in a row, all 301; a `Host` that would lead elsewhere redirects to the board's address. `admin-frame` reaches the CSP header; a value with `;` is refused (03). With a single certificate in place of the test chain, handshakes are quicker, and the soak, now 3,600 requests in under two minutes, had 15 refused or reset, 13 of them in one burst: at that pace every listening socket was at times serving or closing, and embassy-net keeps no backlog. Far past what a browser asks; more sockets would close the gap at 8 KB of RAM each. The heap back to 833 B after (the configuration under the board's certificate), its peak 94 KB; core 0's stack at 52 KB of 81 KB; no failed poll.
 - Release 0.49 hung both cores on the first such test: the heap's own `free()`, which the log called, walked past the heap's end inside the lock both cores share (`CLAUDE.md`, firmware notes). 0.50 counts what it hands out itself.
 
 ## When it does not work

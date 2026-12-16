@@ -7,8 +7,8 @@ use heatbus_modbus_cli::ZoneEntry;
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    ClockStatus, DeviceType, MqttState, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError,
-    WifiState, ZoneMode,
+    ClockStatus, DeviceType, HttpsState, MqttState, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource,
+    UpdateError, WifiState, ZoneMode,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
@@ -251,7 +251,27 @@ pub fn network(page: &NetworkPage) -> String {
         };
         let _ = writeln!(out, "          {state}");
     }
+    admin(page, &mut out);
     out
+}
+
+/// The admin page's lines of [`network`], on a release that has one.
+fn admin(page: &NetworkPage, out: &mut String) {
+    if let Some(https) = page.https {
+        let address = page.address.map_or_else(|| "its address".to_owned(), |a| a.to_string());
+        let state = match https {
+            HttpsState::Off => "off: not the root".to_owned(),
+            HttpsState::Starting => "making its certificate".to_owned(),
+            HttpsState::Serving => format!("https://{address}/ (http:// redirects there)"),
+            HttpsState::Failed => "could not make its certificate (the coordinator's log says why)".to_owned(),
+        };
+        let _ = writeln!(out, "admin:    {state}");
+        if let Some(fingerprint) = &page.fingerprint {
+            let _ = writeln!(out, "          certificate SHA-256 {}", crate::cert::fingerprint_of(fingerprint));
+        }
+        let frame = if page.admin_frame.is_empty() { "only the page itself" } else { &page.admin_frame };
+        let _ = writeln!(out, "          may be framed by {frame}");
+    }
 }
 
 /// The rollout page in words.

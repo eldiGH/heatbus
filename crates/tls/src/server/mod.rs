@@ -12,6 +12,7 @@
 //!   (the only one without `std`), on a heap no other part of the board
 //!   allocates from.
 
+pub mod cert;
 pub mod crypto;
 pub mod stream;
 
@@ -68,7 +69,7 @@ pub(crate) mod tests {
     /// rustls's `ring` provider, a stock one that builds without `CMake`;
     /// that it lacks post-quantum groups does not matter here.
     #[expect(deprecated, reason = "deprecated only for lacking post-quantum key exchange")]
-    fn ring() -> rustls::crypto::CryptoProvider {
+    pub(crate) fn ring() -> rustls::crypto::CryptoProvider {
         rustls::crypto::ring::default_provider()
     }
 
@@ -85,6 +86,22 @@ pub(crate) mod tests {
         let chain = alloc::vec![CertificateDer::from(data("leaf.der")), CertificateDer::from(data("intermediate.der"))];
         let key = p256::ecdsa::SigningKey::from_slice(&data("leaf.key")).unwrap();
         config(&KX, Arc::new(Now), chain, crypto::P256Signing(key)).unwrap()
+    }
+
+    /// The server with `chain` and its leaf's `key`.
+    pub(crate) fn server_config_with(chain: Vec<CertificateDer<'static>>, key: crypto::P256Signing) -> ServerConfig {
+        config(&KX, Arc::new(Now), chain, key).unwrap()
+    }
+
+    /// A handshake of `client` with `server`, the client asking for `name`.
+    pub(crate) fn handshake(
+        client: &Arc<ClientConfig>,
+        server: &Arc<ServerConfig>,
+        name: ServerName<'static>,
+    ) -> Result<(), Error> {
+        let mut c = ClientConnection::new(client.clone(), name).unwrap();
+        let mut s = ServerConnection::new(server.clone()).unwrap();
+        pump(&mut c, &mut s)
     }
 
     /// A client from rustls's `ring` provider, trusting the test root.

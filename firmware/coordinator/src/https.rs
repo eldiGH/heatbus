@@ -3,6 +3,13 @@
 //! test page that shows the heap and the last handshake's time; the admin
 //! page comes after.
 //!
+//! On the root only. Its certificate is the board's own, self-signed
+//! (`heatbus_tls::server::cert`), made from a key the configuration keeps
+//! ([`certificate`]): made once, the same certificate at every start, a
+//! new one on `https_renew`. Every response carries the security headers
+//! of `heatbus_node::http`, with the origins that may frame the page as
+//! set. Plain HTTP on port 80 only redirects to HTTPS ([`redirect`]).
+//!
 //! The heap is the only one on the board: nothing else allocates (no crate
 //! of ours uses `alloc`), so whatever runs out of it is TLS. Running out
 //! would panic and reset the board, heating included (a client sending
@@ -13,17 +20,26 @@
 //! ([`BUSY_PAGE`]), whatever the clients send.
 
 use alloc::sync::Arc;
+use core::cell::RefCell;
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use defmt::{info, warn};
 use embassy_net::Stack;
 use embassy_net::tcp::TcpSocket;
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::semaphore::Semaphore as _;
-use embassy_time::{Duration, Instant, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
 use embedded_io_async::{Read, Write};
+use heatbus_node::http;
+use heatbus_node::network::{self, KEY_BYTES};
+use heatbus_registers::enums::HttpsState;
+use heatbus_tls::server::cert;
 use heatbus_tls::server::crypto::{P256Signing, Secp256r1};
 use heatbus_tls::server::stream::{self, TlsStream};
+use rand_core::RngCore as _;
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::time_provider::TimeProvider;
@@ -31,6 +47,7 @@ use static_cell::ConstStaticCell;
 
 use crate::SharedCell;
 use crate::random::Random;
+use crate::wifi;
 
 /// A slot of [`CONNECTIONS`].
 type Slots =
@@ -59,6 +76,12 @@ pub const CONNECTIONS: usize = 2;
 /// one accepted beyond [`CONNECTIONS`] waits for a slot instead, its TLS
 /// state not made until then. A browser opens a few at once.
 pub const ACCEPTORS: usize = 4;
+/// The sockets the admin page takes: [`ACCEPTORS`] and the redirect's.
+pub const SOCKETS: usize = ACCEPTORS + REDIRECTS;
+/// Sockets listening on plain HTTP's port: two, so that one listens while
+/// the other closes (embassy-net keeps no backlog, and a client's second
+/// request right after its first was refused with one, bench 16.12.2026).
+const REDIRECTS: usize = 2;
 /// A handshake, and each request, must be done within this.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// The TCP socket's buffers, each way: statics, not the heap's.
@@ -152,6 +175,10 @@ static HANDSHAKE_MS: AtomicUsize = AtomicUsize::new(0);
 static BUFFERS: ConstStaticCell<[[u8; SOCKET_BYTES]; 2 * ACCEPTORS]> =
     ConstStaticCell::new([[0; SOCKET_BYTES]; 2 * ACCEPTORS]);
 
+/// The redirect's sockets' buffers, two a task.
+static PLAIN: ConstStaticCell<[[u8; HTTP_BYTES]; 2 * REDIRECTS]> =
+    ConstStaticCell::new([[0; HTTP_BYTES]; 2 * REDIRECTS]);
+
 /// Start the server: the heap, the configuration, a task a connection.
 pub fn start(spawner: embassy_executor::Spawner, stack: Stack<'static>, shared: &'static SharedCell) {
     static AREA: ConstStaticCell<Area> = ConstStaticCell::new(Area([0; HEAP_BYTES]));
@@ -162,33 +189,163 @@ pub fn start(spawner: embassy_executor::Spawner, stack: Stack<'static>, shared: 
     unsafe {
         HEAP.heap.init(area.as_mut_ptr() as usize, HEAP_BYTES);
     }
-    // The spike's certificate: the test chain of heatbus-tls (test keys
-    // only; the board's own self-signed one comes next).
-    let chain = alloc::vec![
-        CertificateDer::from(&include_bytes!("../../../crates/tls/tests/data/leaf.der")[..]),
-        CertificateDer::from(&include_bytes!("../../../crates/tls/tests/data/intermediate.der")[..]),
-    ];
-    let key = P256Signing::from_scalar(include_bytes!("../../../crates/tls/tests/data/leaf.key"))
-        .expect("the test key is a scalar");
-    let config = match heatbus_tls::server::config(&KX, Arc::new(Clock(shared)), chain, key) {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            warn!("https: no configuration: {}", defmt::Debug2Format(&e));
-            return;
-        }
-    };
+    spawner.spawn(certificate(shared).expect("spawned once"));
     let mut buffers = BUFFERS.take().iter_mut();
     while let (Some(rx), Some(tx)) = (buffers.next(), buffers.next()) {
-        spawner.spawn(serve(stack, config.clone(), rx, tx).expect("one task a socket"));
+        spawner.spawn(serve(stack, shared, rx, tx).expect("one task a socket"));
+    }
+    let mut buffers = PLAIN.take().iter_mut();
+    while let (Some(rx), Some(tx)) = (buffers.next(), buffers.next()) {
+        spawner.spawn(redirect(stack, rx, tx).expect("one task a socket"));
     }
     info!("https: listening on {=u16}, a heap of {=usize} KB", PORT, HEAP_BYTES / 1024);
+}
+
+/// The server's configuration under the board's certificate, while there
+/// is one: what each connection is served with, taken when it is accepted.
+static CONFIG: Mutex<CriticalSectionRawMutex, RefCell<Option<Arc<ServerConfig>>>> = Mutex::new(RefCell::new(None));
+
+/// The configuration to serve a connection with, if any.
+fn config() -> Option<Arc<ServerConfig>> {
+    CONFIG.lock(|c| c.borrow().clone())
+}
+
+/// Keep the server's certificate (§4.9): on the root, make a key where the
+/// configuration holds none (stored by core 0 with the network's settings),
+/// and the self-signed certificate of the key the configuration holds,
+/// again whenever it changes (`https_renew`); off the root, serve nothing.
+#[embassy_executor::task]
+async fn certificate(shared: &'static SharedCell) -> ! {
+    let mut served: Option<[u8; KEY_BYTES]> = None;
+    loop {
+        let (root, key) = shared.lock(|s| {
+            let s = s.borrow();
+            let network = &s.coordinator.config().network;
+            (network.root, network.https_key().copied())
+        });
+        match (root, key) {
+            (false, _) if served.is_some() || config().is_some() => {
+                CONFIG.lock(|c| c.replace(None));
+                served = None;
+                wifi::report(shared, |s| {
+                    s.https = HttpsState::Off;
+                    s.fingerprint = None;
+                });
+            }
+            (true, None) => {
+                wifi::report(shared, |s| s.https = HttpsState::Starting);
+                let key = new_key();
+                info!("https: a new key");
+                shared.lock(|s| s.borrow_mut().coordinator.set_https_key(key));
+            }
+            (true, Some(key)) if served != Some(key) => {
+                wifi::report(shared, |s| s.https = HttpsState::Starting);
+                if let Ok((config, fingerprint)) = server(shared, &key) {
+                    CONFIG.lock(|c| c.replace(Some(Arc::new(config))));
+                    info!("https: serving, the certificate's SHA-256 {=[u8]:02x}", fingerprint);
+                    wifi::report(shared, |s| {
+                        s.https = HttpsState::Serving;
+                        s.fingerprint = Some(fingerprint);
+                    });
+                } else {
+                    CONFIG.lock(|c| c.replace(None));
+                    wifi::report(shared, |s| {
+                        s.https = HttpsState::Failed;
+                        s.fingerprint = None;
+                    });
+                }
+                served = Some(key);
+            }
+            _ => {}
+        }
+        Timer::after_secs(1).await;
+    }
+}
+
+/// A new key: 32 random bytes from the TRNG, drawn again in the rare case
+/// they are no P-256 scalar.
+fn new_key() -> [u8; KEY_BYTES] {
+    loop {
+        let mut key = [0; KEY_BYTES];
+        Random.fill_bytes(&mut key);
+        if P256Signing::from_scalar(&key).is_some() {
+            return key;
+        }
+    }
+}
+
+/// The server's configuration under the self-signed certificate of `key`,
+/// and the certificate's fingerprint.
+fn server(shared: &'static SharedCell, key: &[u8; KEY_BYTES]) -> Result<(ServerConfig, [u8; 32]), ()> {
+    let signing = P256Signing::from_scalar(key).ok_or_else(|| warn!("https: the stored key is no P-256 scalar"))?;
+    let mut der = [0; cert::MAX_BYTES];
+    let n = cert::self_signed(&signing, &mut der).map_err(|e| warn!("https: {}", e))?;
+    let fingerprint = cert::fingerprint(&der[..n]);
+    let chain = alloc::vec![CertificateDer::from(der[..n].to_vec())];
+    let config = heatbus_tls::server::config(&KX, Arc::new(Clock(shared)), chain, signing)
+        .map_err(|e| warn!("https: no configuration: {}", defmt::Debug2Format(&e)))?;
+    Ok((config, fingerprint))
+}
+
+/// Plain HTTP's port, which only redirects to HTTPS.
+const HTTP_PORT: u16 = 80;
+/// The redirect's socket buffers, each way: a request's head fits.
+const HTTP_BYTES: usize = 1024;
+
+/// Answer plain HTTP on port 80 with a redirect to the same host and path
+/// over HTTPS (`heatbus_node::http`), while the server serves; one request
+/// a connection, which is all a redirect needs.
+#[embassy_executor::task(pool_size = REDIRECTS)]
+async fn redirect(stack: Stack<'static>, rx: &'static mut [u8; HTTP_BYTES], tx: &'static mut [u8; HTTP_BYTES]) -> ! {
+    loop {
+        let mut socket = TcpSocket::new(stack, &mut rx[..], &mut tx[..]);
+        socket.set_timeout(Some(TIMEOUT));
+        if socket.accept(HTTP_PORT).await.is_err() {
+            continue;
+        }
+        if config().is_some() {
+            let _ = with_timeout(TIMEOUT, answer_plain(stack, &mut socket)).await;
+            socket.close();
+            let _ = with_timeout(Duration::from_secs(1), socket.flush()).await;
+        }
+        socket.abort();
+        let _ = socket.flush().await;
+    }
+}
+
+/// Read a plain HTTP request's head from `socket` and redirect it.
+async fn answer_plain(stack: Stack<'static>, socket: &mut TcpSocket<'_>) -> Result<(), Ended> {
+    let mut request = [0; HTTP_BYTES];
+    let mut len = 0;
+    let end = loop {
+        let n = socket.read(&mut request[len..]).await.map_err(|_| Ended::Request)?;
+        if n == 0 {
+            return Err(Ended::Request);
+        }
+        len += n;
+        if let Some(end) = http::end_of_head(&request[..len]) {
+            break end;
+        }
+        if len == request.len() {
+            return Err(Ended::Request);
+        }
+    };
+    let head = http::Head::parse(&request[..end]).ok_or(Ended::Request)?;
+    let mut address = heapless::String::<15>::new();
+    if let Some(config) = stack.config_v4() {
+        let _ = write!(address, "{}", config.address.address());
+    }
+    let mut response = heapless::String::<{ HTTP_BYTES }>::new();
+    http::write_redirect(&mut response, &http::redirect(&head, &address)).map_err(|_| Ended::Request)?;
+    socket.write_all(response.as_bytes()).await.map_err(|_| Ended::Request)?;
+    socket.flush().await.map_err(|_| Ended::Request)
 }
 
 /// Serve connections one after another.
 #[embassy_executor::task(pool_size = ACCEPTORS)]
 async fn serve(
     stack: Stack<'static>,
-    config: Arc<ServerConfig>,
+    shared: &'static SharedCell,
     rx: &'static mut [u8; SOCKET_BYTES],
     tx: &'static mut [u8; SOCKET_BYTES],
 ) -> ! {
@@ -198,6 +355,12 @@ async fn serve(
         if socket.accept(PORT).await.is_err() {
             continue;
         }
+        // No certificate yet, or not the root: the connection is reset.
+        let Some(config) = config() else {
+            socket.abort();
+            let _ = socket.flush().await;
+            continue;
+        };
         // A slot, else the busy page's, else nothing: the connection is reset.
         let (slot, busy) = match with_timeout(SLOT_WAIT, SLOTS.acquire(1)).await {
             Ok(slot) => (slot.expect("a semaphore never closed"), false),
@@ -213,7 +376,7 @@ async fn serve(
             }
         };
         let reserved = Reserved::take(if busy { BUSY } else { FULL });
-        if let Err(e) = connection(&config, &mut socket, busy).await {
+        if let Err(e) = connection(&config, shared, &mut socket, busy).await {
             info!("https: ended: {}", e);
         }
         drop(reserved);
@@ -261,7 +424,15 @@ enum Ended {
 
 /// One connection: the handshake, then requests until the client closes;
 /// where `busy`, its first request answered with [`BUSY_PAGE`].
-async fn connection(config: &Arc<ServerConfig>, socket: &mut TcpSocket<'_>, busy: bool) -> Result<(), Ended> {
+async fn connection(
+    config: &Arc<ServerConfig>,
+    shared: &'static SharedCell,
+    socket: &mut TcpSocket<'_>,
+    busy: bool,
+) -> Result<(), Ended> {
+    // Who may frame the page, as set when the connection came.
+    let frame = shared.lock(|s| s.borrow().coordinator.config().network.admin_frame);
+    let frame = network::frame_ancestors(&frame);
     let started = Instant::now();
     let incoming = if busy { BUSY_INCOMING } else { stream::INCOMING };
     let mut tls = TlsStream::new(config.clone(), socket, incoming).map_err(|_| Ended::Tls)?;
@@ -279,7 +450,8 @@ async fn connection(config: &Arc<ServerConfig>, socket: &mut TcpSocket<'_>, busy
     if busy {
         // Answered at once, its request never read: what it sends after
         // the handshake stays in the socket, and in no buffer of ours.
-        respond(&mut tls, "503 Service Unavailable", "Retry-After: 5\r\nConnection: close\r\n", BUSY_PAGE).await?;
+        let extra = "Retry-After: 5\r\nConnection: close\r\n";
+        respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE).await?;
         let _ = tls.close().await;
         // Take in what the client sent meanwhile, unread, before closing:
         // a socket closed on unread data resets the connection, and a
@@ -307,7 +479,7 @@ async fn connection(config: &Arc<ServerConfig>, socket: &mut TcpSocket<'_>, busy
                 return Ok(());
             }
             len += n;
-            if request[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+            if http::end_of_head(&request[..len]).is_some() {
                 break;
             }
             if len == request.len() {
@@ -325,19 +497,26 @@ async fn connection(config: &Arc<ServerConfig>, socket: &mut TcpSocket<'_>, busy
                 RESERVED.load(Ordering::Relaxed)
             ),
         );
-        respond(&mut tls, "200 OK", "", &body).await?;
+        respond(&mut tls, frame, "200 OK", "", &body).await?;
     }
 }
 
-/// Send a response: `status`, `extra` header lines, an HTML `body`.
-async fn respond<T: Read + Write>(tls: &mut TlsStream<T>, status: &str, extra: &str, body: &str) -> Result<(), Ended> {
-    let mut head = heapless::String::<256>::new();
-    core::fmt::write(
-        &mut head,
-        format_args!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra}Content-Length: {}\r\n\r\n",
-            body.len()
-        ),
+/// Send a response: `status`, the security headers with `frame` as who may
+/// frame the page (`heatbus_node::http::Security`), `extra` header lines,
+/// an HTML `body`.
+async fn respond<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    frame: &str,
+    status: &str,
+    extra: &str,
+    body: &str,
+) -> Result<(), Ended> {
+    let mut head = heapless::String::<768>::new();
+    write!(
+        head,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n{}{extra}Content-Length: {}\r\n\r\n",
+        http::Security { frame_ancestors: frame },
+        body.len()
     )
     .map_err(|_| Ended::Request)?;
     tls.write_all(head.as_bytes()).await.map_err(|_| Ended::Tls)?;

@@ -54,7 +54,8 @@ crates/
                       holding tagged entries that survive firmware updates and rollbacks
   tls/                TLS for the root's MQTT broker: its certificate checked against trusted roots (rustls-webpki,
                       ECDSA), behind embedded-tls's TLS 1.3 client; no heap. Behind its `server` feature, the admin
-                      page's TLS 1.3 server: rustls with RustCrypto, on a heap the coordinator gives it on core 1
+                      page's TLS 1.3 server: rustls with RustCrypto, on a heap the coordinator gives it on core 1,
+                      and the board's own self-signed certificate
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
                       redrawn only where they change and shared between two cores, rolling figures and a gliding ring,
                       sliding pages and fading screens, the fade; Polish or English, the date and time formats, an
