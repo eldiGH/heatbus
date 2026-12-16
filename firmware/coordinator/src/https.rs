@@ -1,0 +1,345 @@
+//! The admin page's HTTPS server, on core 1 (§4.9; owner, 16.12.2026): TLS
+//! 1.3 by rustls (`heatbus_tls::server`) on a heap of its own. For now a
+//! test page that shows the heap and the last handshake's time; the admin
+//! page comes after.
+//!
+//! The heap is the only one on the board: nothing else allocates (no crate
+//! of ours uses `alloc`), so whatever runs out of it is TLS. Running out
+//! would panic and reset the board, heating included (a client sending
+//! full records on two connections did it, bench 16.12.2026). So the heap
+//! is sized for the worst every connection can take at once, and each
+//! connection reserves its worst before it starts ([`Reserved`]): never
+//! more than [`CONNECTIONS`] served, and one more told the server is busy
+//! ([`BUSY_PAGE`]), whatever the clients send.
+
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use defmt::{info, warn};
+use embassy_net::Stack;
+use embassy_net::tcp::TcpSocket;
+use embassy_sync::semaphore::Semaphore as _;
+use embassy_time::{Duration, Instant, with_timeout};
+use embedded_alloc::TlsfHeap;
+use embedded_io_async::{Read, Write};
+use heatbus_tls::server::crypto::{P256Signing, Secp256r1};
+use heatbus_tls::server::stream::{self, TlsStream};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, UnixTime};
+use rustls::time_provider::TimeProvider;
+use static_cell::ConstStaticCell;
+
+use crate::SharedCell;
+use crate::random::Random;
+
+/// A slot of [`CONNECTIONS`].
+type Slots =
+    embassy_sync::semaphore::FairSemaphore<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ACCEPTORS>;
+
+/// The heap's size: what [`CONNECTIONS`] and the busy page's connection
+/// can take at worst, the configuration (about 1 KB), and room for the
+/// allocator's overhead. Core 0's stack, from what the statics leave,
+/// peaked at 52 KB of 96 KB with it (bench, 16.12.2026).
+const HEAP_BYTES: usize = 160 * 1024;
+/// A connection served: the most it can take ([`stream::WORST`]).
+const FULL: usize = stream::WORST;
+/// The busy page's connection reads nothing after its handshake, so its
+/// buffer for records takes only the handshake's ([`BUSY_INCOMING`]).
+const BUSY: usize = 18 * 1024;
+/// Records the busy page's connection takes: a `ClientHello`, even one with
+/// a post-quantum key share (about 1.8 KB), and the client's Finished.
+const BUSY_INCOMING: usize = 4096;
+/// The heap reserved for connections, out of [`HEAP_BYTES`].
+const RESERVABLE: usize = CONNECTIONS * FULL + BUSY;
+const _: () = assert!(RESERVABLE + 16 * 1024 <= HEAP_BYTES, "room for the configuration and the allocator's overhead");
+/// Connections served at once: the page and its live feed.
+pub const CONNECTIONS: usize = 2;
+/// Sockets listening, more than [`CONNECTIONS`]: embassy-net keeps no
+/// backlog, so a client connecting while every socket is busy is refused;
+/// one accepted beyond [`CONNECTIONS`] waits for a slot instead, its TLS
+/// state not made until then. A browser opens a few at once.
+pub const ACCEPTORS: usize = 4;
+/// A handshake, and each request, must be done within this.
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// The TCP socket's buffers, each way: statics, not the heap's.
+const SOCKET_BYTES: usize = 4096;
+/// The port.
+const PORT: u16 = 443;
+
+/// The heap, counted so its high-water mark shows.
+#[global_allocator]
+static HEAP: Counted = Counted { heap: TlsfHeap::empty(), used: AtomicUsize::new(0), peak: AtomicUsize::new(0) };
+
+/// The allocator with what it has handed out, and the most it ever had.
+/// Never ask `TlsfHeap` itself what is free or used: it walks every block
+/// inside the critical section both cores share, and with an area not on
+/// its granularity the walk never ended, holding core 0 (bus, regulation,
+/// the watchdog's feed) with core 1 (bench, 16.12.2026).
+struct Counted {
+    heap: TlsfHeap,
+    used: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+// SAFETY: every call goes to `TlsfHeap`, a sound allocator; the counters
+// only add up the sizes it handed out.
+#[expect(unsafe_code, reason = "a GlobalAlloc impl is unsafe by definition")]
+unsafe impl core::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { self.heap.alloc(layout) };
+        if !p.is_null() {
+            let used = self.used.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+            self.peak.fetch_max(used, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
+        self.used.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: the caller's contract, passed on.
+        unsafe { self.heap.dealloc(ptr, layout) }
+    }
+}
+
+/// The time rustls asks for: the coordinator's clock, where set.
+struct Clock(&'static SharedCell);
+
+impl core::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+impl TimeProvider for Clock {
+    fn current_time(&self) -> Option<UnixTime> {
+        let now_s = self.0.lock(|s| s.borrow().coordinator.clock().unix_s(Instant::now().as_millis()))?;
+        Some(UnixTime::since_unix_epoch(core::time::Duration::from_secs(now_s)))
+    }
+}
+
+/// The key exchange, drawing on the TRNG.
+static KX: Secp256r1 = Secp256r1::new(&Random);
+
+/// The connections being served, up to [`CONNECTIONS`].
+static SLOTS: Slots = Slots::new(CONNECTIONS);
+/// The one connection past [`CONNECTIONS`] that is told the server is busy
+/// ([`BUSY_PAGE`]) and closed: its handshake needs the heap too.
+static BUSY_SLOT: Slots = Slots::new(1);
+/// How long a connection waits for a slot before it gets the busy page: a
+/// browser opens connections for a page's files at once, which a slot
+/// soon frees for.
+const SLOT_WAIT: Duration = Duration::from_secs(2);
+/// How long the busy page's connection takes in what its client sends
+/// before it is closed.
+const LINGER: Duration = Duration::from_millis(500);
+/// What a connection past [`CONNECTIONS`] is sent, as a 503 (a proposal;
+/// the admin page may replace it) right after its handshake, then closed.
+const BUSY_PAGE: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+<title>heatbus is busy</title><body style=\"font-family:sans-serif;max-width:32em;margin:3em auto;padding:0 1em\">\
+<h1>heatbus is busy</h1><p>The admin page is open somewhere else, and the coordinator serves one at a time. \
+Close it there, or try again in a moment.</p>\n";
+
+/// The heap's area, on the allocator's granularity (16 bytes), so that it
+/// uses every byte of it.
+#[repr(align(16))]
+struct Area([u8; HEAP_BYTES]);
+
+/// The last handshake's time, in ms.
+static HANDSHAKE_MS: AtomicUsize = AtomicUsize::new(0);
+
+/// The TCP sockets' buffers, two a task.
+static BUFFERS: ConstStaticCell<[[u8; SOCKET_BYTES]; 2 * ACCEPTORS]> =
+    ConstStaticCell::new([[0; SOCKET_BYTES]; 2 * ACCEPTORS]);
+
+/// Start the server: the heap, the configuration, a task a connection.
+pub fn start(spawner: embassy_executor::Spawner, stack: Stack<'static>, shared: &'static SharedCell) {
+    static AREA: ConstStaticCell<Area> = ConstStaticCell::new(Area([0; HEAP_BYTES]));
+    let area = &mut AREA.take().0;
+    #[expect(unsafe_code, reason = "the heap's area is handed to the allocator once")]
+    // SAFETY: `area` is a `'static` region taken once and never touched
+    // again but through the allocator.
+    unsafe {
+        HEAP.heap.init(area.as_mut_ptr() as usize, HEAP_BYTES);
+    }
+    // The spike's certificate: the test chain of heatbus-tls (test keys
+    // only; the board's own self-signed one comes next).
+    let chain = alloc::vec![
+        CertificateDer::from(&include_bytes!("../../../crates/tls/tests/data/leaf.der")[..]),
+        CertificateDer::from(&include_bytes!("../../../crates/tls/tests/data/intermediate.der")[..]),
+    ];
+    let key = P256Signing::from_scalar(include_bytes!("../../../crates/tls/tests/data/leaf.key"))
+        .expect("the test key is a scalar");
+    let config = match heatbus_tls::server::config(&KX, Arc::new(Clock(shared)), chain, key) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            warn!("https: no configuration: {}", defmt::Debug2Format(&e));
+            return;
+        }
+    };
+    let mut buffers = BUFFERS.take().iter_mut();
+    while let (Some(rx), Some(tx)) = (buffers.next(), buffers.next()) {
+        spawner.spawn(serve(stack, config.clone(), rx, tx).expect("one task a socket"));
+    }
+    info!("https: listening on {=u16}, a heap of {=usize} KB", PORT, HEAP_BYTES / 1024);
+}
+
+/// Serve connections one after another.
+#[embassy_executor::task(pool_size = ACCEPTORS)]
+async fn serve(
+    stack: Stack<'static>,
+    config: Arc<ServerConfig>,
+    rx: &'static mut [u8; SOCKET_BYTES],
+    tx: &'static mut [u8; SOCKET_BYTES],
+) -> ! {
+    loop {
+        let mut socket = TcpSocket::new(stack, &mut rx[..], &mut tx[..]);
+        socket.set_timeout(Some(TIMEOUT));
+        if socket.accept(PORT).await.is_err() {
+            continue;
+        }
+        // A slot, else the busy page's, else nothing: the connection is reset.
+        let (slot, busy) = match with_timeout(SLOT_WAIT, SLOTS.acquire(1)).await {
+            Ok(slot) => (slot.expect("a semaphore never closed"), false),
+            Err(_) => {
+                if let Some(slot) = BUSY_SLOT.try_acquire(1) {
+                    (slot, true)
+                } else {
+                    warn!("https: no slot, not even the busy page's");
+                    socket.abort();
+                    let _ = socket.flush().await;
+                    continue;
+                }
+            }
+        };
+        let reserved = Reserved::take(if busy { BUSY } else { FULL });
+        if let Err(e) = connection(&config, &mut socket, busy).await {
+            info!("https: ended: {}", e);
+        }
+        drop(reserved);
+        drop(slot);
+        socket.close();
+        let _ = with_timeout(Duration::from_secs(1), socket.flush()).await;
+        socket.abort();
+        info!(
+            "https: heap {=usize} B in use, {=usize} B peak, {=usize} B reserved",
+            HEAP.used.load(Ordering::Relaxed),
+            HEAP.peak.load(Ordering::Relaxed),
+            RESERVED.load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// Heap reserved for connections, out of [`RESERVABLE`].
+static RESERVED: AtomicUsize = AtomicUsize::new(0);
+
+/// A connection's share of the heap, reserved while it lives. The slots
+/// alone keep the sum within [`RESERVABLE`]; this checks that they do.
+struct Reserved(usize);
+
+impl Reserved {
+    fn take(bytes: usize) -> Reserved {
+        let before = RESERVED.fetch_add(bytes, Ordering::Relaxed);
+        assert!(before + bytes <= RESERVABLE, "the slots keep the heap's reservations within it");
+        Reserved(bytes)
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        RESERVED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// Why a connection ended early.
+#[derive(defmt::Format)]
+enum Ended {
+    Timeout,
+    Tls,
+    Request,
+}
+
+/// One connection: the handshake, then requests until the client closes;
+/// where `busy`, its first request answered with [`BUSY_PAGE`].
+async fn connection(config: &Arc<ServerConfig>, socket: &mut TcpSocket<'_>, busy: bool) -> Result<(), Ended> {
+    let started = Instant::now();
+    let incoming = if busy { BUSY_INCOMING } else { stream::INCOMING };
+    let mut tls = TlsStream::new(config.clone(), socket, incoming).map_err(|_| Ended::Tls)?;
+    match with_timeout(TIMEOUT, tls.handshake()).await {
+        Err(_) => return Err(Ended::Timeout),
+        Ok(Err(e)) => {
+            info!("https: handshake failed: {}", defmt::Display2Format(&e));
+            return Err(Ended::Tls);
+        }
+        Ok(Ok(())) => {}
+    }
+    let ms = usize::try_from(started.elapsed().as_millis()).unwrap_or(usize::MAX);
+    HANDSHAKE_MS.store(ms, Ordering::Relaxed);
+    info!("https: handshake in {=usize} ms", ms);
+    if busy {
+        // Answered at once, its request never read: what it sends after
+        // the handshake stays in the socket, and in no buffer of ours.
+        respond(&mut tls, "503 Service Unavailable", "Retry-After: 5\r\nConnection: close\r\n", BUSY_PAGE).await?;
+        let _ = tls.close().await;
+        // Take in what the client sent meanwhile, unread, before closing:
+        // a socket closed on unread data resets the connection, and a
+        // browser may then show the reset rather than the page.
+        let socket = tls.into_inner();
+        let mut sink = [0; 256];
+        let _ = with_timeout(LINGER, async {
+            while let Ok(n) = socket.read(&mut sink).await
+                && n > 0
+            {}
+        })
+        .await;
+        return Ok(());
+    }
+    let mut request = [0; 2048];
+    loop {
+        let mut len = 0;
+        loop {
+            let n = match with_timeout(TIMEOUT, tls.read(&mut request[len..])).await {
+                Err(_) => return Err(Ended::Timeout),
+                Ok(Err(_)) => return Err(Ended::Tls),
+                Ok(Ok(n)) => n,
+            };
+            if n == 0 {
+                return Ok(());
+            }
+            len += n;
+            if request[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+            if len == request.len() {
+                return Err(Ended::Request);
+            }
+        }
+        let mut body = heapless::String::<512>::new();
+        let _ = core::fmt::write(
+            &mut body,
+            format_args!(
+                "<!doctype html><title>heatbus</title><h1>heatbus</h1><p>handshake {} ms; heap {} B in use, {} B peak, {} B reserved</p>\n",
+                HANDSHAKE_MS.load(Ordering::Relaxed),
+                HEAP.used.load(Ordering::Relaxed),
+                HEAP.peak.load(Ordering::Relaxed),
+                RESERVED.load(Ordering::Relaxed)
+            ),
+        );
+        respond(&mut tls, "200 OK", "", &body).await?;
+    }
+}
+
+/// Send a response: `status`, `extra` header lines, an HTML `body`.
+async fn respond<T: Read + Write>(tls: &mut TlsStream<T>, status: &str, extra: &str, body: &str) -> Result<(), Ended> {
+    let mut head = heapless::String::<256>::new();
+    core::fmt::write(
+        &mut head,
+        format_args!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra}Content-Length: {}\r\n\r\n",
+            body.len()
+        ),
+    )
+    .map_err(|_| Ended::Request)?;
+    tls.write_all(head.as_bytes()).await.map_err(|_| Ended::Tls)?;
+    tls.write_all(body.as_bytes()).await.map_err(|_| Ended::Tls)
+}

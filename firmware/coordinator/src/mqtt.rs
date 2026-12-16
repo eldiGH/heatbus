@@ -28,8 +28,6 @@ use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
 use embassy_net::Stack;
 use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
-use embassy_rp::peripherals::TRNG;
-use embassy_rp::trng::Trng;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -49,6 +47,7 @@ use static_cell::{ConstStaticCell, StaticCell};
 const _: () = assert!(roots::ALL.len() < verify::ROOTS, "room for the owner's root beside the firmware's");
 
 use crate::SharedCell;
+use crate::random::Random;
 use crate::wifi::{report, resolve};
 
 /// How long the broker may take to answer the connection, and the TLS
@@ -95,7 +94,7 @@ struct State {
     publisher: Publisher,
     buffers: Buffers,
     reader: Reader<READ_BYTES>,
-    rng: Trng<'static, TRNG>,
+    rng: Random,
     packet: &'static mut [u8; PACKET_BYTES],
     rx: &'static mut [u8; SOCKET_BYTES],
     tx: &'static mut [u8; SOCKET_BYTES],
@@ -118,10 +117,9 @@ enum Ended {
     Changed,
 }
 
-/// Keep the root connected to its MQTT broker, as its settings say, with
-/// random numbers from `rng`.
+/// Keep the root connected to its MQTT broker, as its settings say.
 #[embassy_executor::task]
-pub async fn run(stack: Stack<'static>, shared: &'static SharedCell, rng: Trng<'static, TRNG>) -> ! {
+pub async fn run(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
     static STATE: StaticCell<State> = StaticCell::new();
     static PACKET: ConstStaticCell<[u8; PACKET_BYTES]> = ConstStaticCell::new([0; PACKET_BYTES]);
     static RX: ConstStaticCell<[u8; SOCKET_BYTES]> = ConstStaticCell::new([0; SOCKET_BYTES]);
@@ -132,7 +130,7 @@ pub async fn run(stack: Stack<'static>, shared: &'static SharedCell, rng: Trng<'
         publisher: Publisher::new(),
         buffers: Buffers::new(),
         reader: Reader::new(),
-        rng,
+        rng: Random,
         packet: PACKET.take(),
         rx: RX.take(),
         tx: TX.take(),
@@ -400,7 +398,7 @@ impl Link<'_> {
                         Ok(Some(Packet::Publish { topic, payload, .. })) => shared.lock(|cell| {
                             let mut held = cell.borrow_mut();
                             let held = &mut *held;
-                            publisher.borrow_mut().take(&mut held.coordinator, &held.ports, topic, payload);
+                            publisher.borrow_mut().take(held.coordinator, &held.ports[..], topic, payload);
                         }),
                         Ok(Some(Packet::SubAck { granted: false, .. })) => {
                             warn!("mqtt: {=str} refused a subscription: commands may not arrive", host);
@@ -429,7 +427,7 @@ impl Link<'_> {
                         let held = cell.borrow();
                         let now_ms = Instant::now().as_millis();
                         let mut publisher = publisher.borrow_mut();
-                        let m = publisher.next(&held.coordinator, &held.ports, now_ms, buffers)?;
+                        let m = publisher.next(held.coordinator, &held.ports[..], now_ms, buffers)?;
                         let n = packet::publish(m.topic, m.payload, m.retain, out);
                         if n.is_none() {
                             warn!("mqtt: {=str}: too large to send", m.topic);

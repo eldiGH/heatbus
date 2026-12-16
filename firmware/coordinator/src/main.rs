@@ -58,8 +58,12 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod https;
 mod mqtt;
 mod port;
+mod random;
 mod rs485;
 mod rtc;
 mod upstream;
@@ -311,16 +315,19 @@ static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 /// registers, the port's poller, whose mirror they show, the save the
 /// parent's changes wait for, and the flash, which both the save and a
 /// firmware update write.
+///
+/// Its three largest parts are statics of their own, so that start-up never
+/// holds them on core 0's stack all at once (it peaked at 80 KB of stack).
 struct Shared {
-    coordinator: Coordinator,
+    coordinator: &'static mut Coordinator,
     /// What the master line polls, as port 1's mode says (§4.2).
-    ports: [poll::Port; 1],
+    ports: &'static mut [poll::Port; 1],
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
     stores: Stores,
     /// The firmware update's registers, and where an image goes.
-    update: Receiver,
+    update: &'static mut Receiver,
     slot: Slot,
     /// Whether the parent has been answered since boot: a new image's
     /// trial asks for it.
@@ -386,6 +393,7 @@ struct Stores {
 
 #[cortex_m_rt::entry]
 fn main() -> ! {
+    heatbus_rp::stack::paint_core0();
     heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
 }
 
@@ -433,30 +441,7 @@ async fn main_task(spawner: Spawner) {
     i2c_config.frequency = 100_000;
     let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
 
-    let mut nvm = Nvm::new(p.FLASH);
-    let (stores, config) = load(&mut nvm);
-    let mut port = poll::Port::of(config.ports.mode(MASTER_PORT), UNIT);
-    if let Some(unit) = port.room_unit_mut() {
-        unit.want(config.wanted(MASTER_PORT)).expect("a zone's policy is checked when it is read");
-    }
-    let mut update = Receiver::new();
-    update.set_trial(boot.trial);
-    heatbus_rp::update::report_last_trial(&mut update, FW_VERSION);
-    #[expect(
-        clippy::large_stack_arrays,
-        reason = "built once at start on main's stack, which has all the RAM the statics leave, then moved into its static"
-    )]
-    let shared: &'static SharedCell = SHARED.init(Mutex::new(RefCell::new(Shared {
-        coordinator: Coordinator::new(&BOARD, config),
-        ports: [port],
-        save: Debounce::new(SAVE_AFTER.as_millis()),
-        unsaved: Changes::NONE,
-        nvm,
-        stores,
-        update,
-        slot,
-        answered: false,
-    })));
+    let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot);
     spawner.spawn(master_port(Port::new(line), shared).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
     spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
@@ -488,7 +473,7 @@ async fn main_task(spawner: Spawner) {
         let now = Instant::now();
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            s.coordinator.advance(now.as_millis(), &mut s.ports);
+            s.coordinator.advance(now.as_millis(), &mut s.ports[..]);
             // The outputs are only the zone state until the actuators'
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
@@ -524,8 +509,70 @@ async fn main_task(spawner: Spawner) {
     }
 }
 
-/// The configuration the NVM holds, and the stores to save it in.
-fn load(nvm: &mut Nvm) -> (Stores, Config) {
+/// The shared state, from what `nvm` stores: built in a function of its
+/// own, never inlined, so that what start-up holds on core 0's stack (the
+/// configuration read, the coordinator built from it, the port) is gone
+/// from the stack before the main loop runs, rather than part of the main
+/// task's frame for good. `trial` says whether this image is on trial.
+#[inline(never)]
+fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot) -> &'static SharedCell {
+    let coordinator = coordinator();
+    let stores = load(&mut nvm, coordinator);
+    let ports = ports(coordinator.config());
+    let update = update(trial);
+    SHARED.init(Mutex::new(RefCell::new(Shared {
+        coordinator,
+        ports,
+        save: Debounce::new(SAVE_AFTER.as_millis()),
+        unsaved: Changes::NONE,
+        nvm,
+        stores,
+        update,
+        slot,
+        answered: false,
+    })))
+}
+
+/// The master port, as `config` says: its own static, built out of line
+/// (see [`shared_state`]).
+#[inline(never)]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "a port (22 KB) built in this function's frame at start-up, gone once it returns"
+)]
+fn ports(config: &Config) -> &'static mut [poll::Port; 1] {
+    static PORTS: StaticCell<[poll::Port; 1]> = StaticCell::new();
+    let ports = PORTS.init([poll::Port::of(config.ports.mode(MASTER_PORT), UNIT)]);
+    if let Some(unit) = ports[0].room_unit_mut() {
+        unit.want(config.wanted(MASTER_PORT)).expect("a zone's policy is checked when it is read");
+    }
+    ports
+}
+
+/// The update's receiver, `trial` where this image is on trial: its own
+/// static, built out of line (see [`shared_state`]).
+#[inline(never)]
+fn update(trial: bool) -> &'static mut Receiver {
+    static UPDATE: StaticCell<Receiver> = StaticCell::new();
+    let update = UPDATE.init(Receiver::new());
+    update.set_trial(trial);
+    heatbus_rp::update::report_last_trial(update, FW_VERSION);
+    update
+}
+
+/// The coordinator, with the default configuration until [`load`] fills
+/// in the stored one: its own static, built out of line (see
+/// [`shared_state`]).
+#[inline(never)]
+fn coordinator() -> &'static mut Coordinator {
+    static COORDINATOR: StaticCell<Coordinator> = StaticCell::new();
+    COORDINATOR.init(Coordinator::new(&BOARD, Config::DEFAULT))
+}
+
+/// Fill in `coordinator`'s configuration as `nvm` holds it, in place; the
+/// stores to save it in.
+#[inline(never)]
+fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
     let (own_store, own) = open::<_, Own>(nvm, OWN);
     if let Some((own, seq)) = &own {
         info!("ports: record {=u32}: {}", seq, own.ports);
@@ -543,22 +590,23 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
     if let Some((network, seq)) = &network {
         info!("network: record {=u32}: {}", seq, network);
     }
-    let mut config = Config {
-        ports: own.ports,
-        house: house.map_or(House::DEFAULT, |(house, _)| house),
-        network: network.map_or(Network::DEFAULT, |(network, _)| network),
-        ..Config::DEFAULT
-    };
-    let zones = core::array::from_fn(|k| {
-        let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
-        if let Some((zone, seq)) = zone {
-            info!("zone {=usize}: record {=u32}: {}", k, seq, zone);
-            config.zones[k] = zone;
-        }
-        store
+    let mut zones = None;
+    coordinator.restore(|config| {
+        config.ports = own.ports;
+        config.house = house.map_or(House::DEFAULT, |(house, _)| house);
+        config.network = network.map_or(Network::DEFAULT, |(network, _)| network);
+        zones = Some(core::array::from_fn(|k| {
+            let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
+            if let Some((zone, seq)) = zone {
+                info!("zone {=usize}: record {=u32}: {}", k, seq, zone);
+                config.zones[k] = zone;
+            }
+            store
+        }));
     });
     info!("zones with no record: the defaults: {}", Zone::DEFAULT);
-    (Stores { own: own_store, house: house_store, network: network_store, zones }, config)
+    let zones = zones.expect("restore calls its closure");
+    Stores { own: own_store, house: house_store, network: network_store, zones }
 }
 
 /// Zone `k`'s region.
@@ -659,8 +707,8 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 let clock_before = *s.coordinator.clock();
                 let was_ready = s.update.state() == UpdateState::Ready;
                 let mut bank = WithUpdate {
-                    device: &mut s.coordinator.bank(&s.ports, now.as_millis()),
-                    update: &mut s.update,
+                    device: &mut s.coordinator.bank(&s.ports[..], now.as_millis()),
+                    update: s.update,
                     partition: &mut Other::new(&mut s.nvm, s.slot),
                     may_stall: port::idle(),
                 };
@@ -788,7 +836,7 @@ fn watch_rollout(
         poll::Port::Listening(prober) => s.coordinator.may_probe(MASTER_PORT, now.as_millis()).then(|| prober.due_ms()),
         poll::Port::Off => None,
     };
-    images.hold(&s.update, s.slot);
+    images.hold(s.update, s.slot);
     let target = images.for_port(&s.ports[0]);
     if let Some((_, _, version, _)) = target {
         rollout.aim(version);
@@ -1011,7 +1059,7 @@ fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, u
     }
 }
 
-/// Log the master port's link counters.
+/// Log the master port's link counters, and core 0's stack.
 fn log_stats(polled: &poll::Port, framing_errors: u32, now: Instant) {
     match polled {
         poll::Port::RoomUnit(unit) => {
@@ -1024,6 +1072,8 @@ fn log_stats(polled: &poll::Port, framing_errors: u32, now: Instant) {
         poll::Port::Coordinator(child) => info!("{} framing_errors: {=u32}", child.counters(), framing_errors),
         poll::Port::Listening(_) | poll::Port::Off => {}
     }
+    let (unused, size) = heatbus_rp::stack::core0_unused();
+    info!("core 0's stack: {=usize} of {=usize} B never used", unused, size);
 }
 
 /// One transaction of an update, and its progress in the log.

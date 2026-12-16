@@ -22,7 +22,7 @@ heatbus-node = { path = "../crates/node", features = ["defmt"] }
 heatbus-display = { path = "../crates/display", features = ["defmt"] }
 heatbus-sensors = { path = "../crates/sensors", features = ["defmt"] }
 heatbus-store = { path = "../crates/store", features = ["defmt"] }
-heatbus-tls = { path = "../crates/tls", features = ["defmt"] }
+heatbus-tls = { path = "../crates/tls", features = ["defmt", "server"] }
 heatbus-rp = { path = "rp" }
 heatbus-amoled-board = { path = "amoled-board" }
 
@@ -57,6 +57,10 @@ fixed = "1.31"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 pio = "0.3"
 static_cell = "2.1"
+# The admin page's TLS server (heatbus-tls's `server`) on a heap of its own, core 1's.
+embedded-alloc = { version = "0.7", default-features = false, features = ["tlsf"] }
+rustls = { version = "0.23.49", default-features = false }
+rand_core = { version = "0.6", default-features = false }
 
 # The host workspace's lints (../Cargo.toml), except that unsafe code is
 # denied, not forbidden: each site that needs it allows it with a reason and

@@ -21,6 +21,11 @@
 //!   called the verifier.
 #![no_std]
 
+#[cfg(feature = "server")]
+extern crate alloc;
+
 pub mod ecdsa;
 pub mod roots;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod verify;

@@ -156,8 +156,9 @@ const RSSI_EVERY: Duration = Duration::from_secs(10);
 /// nothing of the house belongs in it.
 const HOSTNAME: &str = "heatbus";
 /// Sockets: DHCP, DNS, the NTP client's, the DHCPINFORM's two (UDP and
-/// raw), and room for MQTT and the admin page.
-const SOCKETS: usize = 8;
+/// raw), MQTT's, and the admin page's listening sockets (embassy-net
+/// panics on a socket past these).
+const SOCKETS: usize = 6 + crate::https::ACCEPTORS;
 
 /// What the chip's driver and the network take: PIO0 (its `Common`, kept
 /// for good, as it owns the loaded programs), its state machine 2 and IRQ
@@ -214,7 +215,9 @@ pub async fn start(spawner: embassy_executor::Spawner, shared: &'static SharedCe
     spawner.spawn(net(runner).expect("spawned once"));
     spawner.spawn(self::control(control, stack, shared).expect("spawned once"));
     spawner.spawn(ntp(stack, shared).expect("spawned once"));
-    spawner.spawn(crate::mqtt::run(stack, shared, rng).expect("spawned once"));
+    crate::random::init(rng);
+    spawner.spawn(crate::mqtt::run(stack, shared).expect("spawned once"));
+    crate::https::start(spawner, stack, shared);
     true
 }
 
@@ -329,7 +332,7 @@ fn options(password: &str) -> JoinOptions<'_> {
 /// Change the network's status as `change` says.
 pub fn report(shared: &SharedCell, change: impl FnOnce(&mut Status)) {
     shared.lock(|s| {
-        let coordinator = &mut s.borrow_mut().coordinator;
+        let coordinator = &mut *s.borrow_mut().coordinator;
         let mut status = *coordinator.network_status();
         change(&mut status);
         coordinator.set_network_status(status);
@@ -357,7 +360,7 @@ async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
         let wait = match (server, asked) {
             (Ok((source, address)), Ok((received_ms, utc_ms))) => {
                 shared.lock(|s| {
-                    let coordinator = &mut s.borrow_mut().coordinator;
+                    let coordinator = &mut *s.borrow_mut().coordinator;
                     let was = coordinator.clock().utc_ms(received_ms);
                     coordinator.clock_mut().set_ms(received_ms, utc_ms);
                     let mut status = *coordinator.network_status();

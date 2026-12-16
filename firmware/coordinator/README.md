@@ -450,6 +450,22 @@ heatbus -d PATH network mqtt-tls-check=off                             # encrypt
 - Release 0.40 (the certificate check a switch, a root of one's own): the broker by its IP address refused with the check on (`tls_failed`: no name to match) and online with `mqtt-tls-check=off`; by name online, with a test root added beside ISRG Root X2 too; an RSA root refused by `heatbus network` before it is sent. During 0.40's transfer to K1 (127 s, TLS on) K1's log showed no MQTT disconnect; its polls of K2 meanwhile had 9 malformed replies and 2 timeouts, all retried, no failed poll (a reply arriving during a sector's 34 ms erase).
 - Release 0.42, the image gathered in RAM and a sector written only while the port waits for no reply: during 0.42's transfer to K1 (131 s, 905 KB, TLS on) K1's poll counters did not move (no retry, timeout or garbled reply), and its log reported 0 sectors forced. MQTT stayed online. 0.37 (a 32 KB stack, the shared state under a critical section) hard-faulted core 1 on its second handshake, and deadlocked on flash writes: see `CLAUDE.md`, firmware notes.
 
+## The admin page's HTTPS server
+
+On the root, step 1 serves a test page on port 443 under the test certificate of `heatbus-tls`'s tests (its root: `crates/tls/tests/data`), which shows the last handshake's time and the heap:
+
+```bash
+curl -k https://ADDRESS/                    # the test page
+```
+
+**On the bench (16.12.2026, releases 0.44–0.50, K1 on Wi-Fi):**
+
+- A handshake takes 180 ms at the median, 256 ms at the 95th percentile, at most 0.9 s, in which core 1 works and core 0 keeps the bus; a client offering only X25519 takes about 0.47 s, its HelloRetryRequest included.
+- 3,600 requests, two at a time, with 200 handshakes cut off and 3 clients connecting and saying nothing: every request answered, the heap back to 460 B afterwards, core 0's stack at 52 KB of 94 KB. Code grew by about 210 KB (to 1.04 MB of the 1.79 MB partition), RAM by the 160 KB heap and 32 KB of socket buffers.
+- Three, four and five clients at once, each sending a full 16 KB record: two served at a time, the rest served once a slot freed within 2 s; the heap peaked at 94 KB of the 134 KB reserved. Release 0.47, which took connections by the heap's measured free space, ran out with two such clients and reset.
+- Both slots held and a third client: the busy page (503, `Retry-After: 5`) after 2 s, and served again once a slot freed.
+- Release 0.49 hung both cores on the first such test: the heap's own `free()`, which the log called, walked past the heap's end inside the lock both cores share (`CLAUDE.md`, firmware notes). 0.50 counts what it hands out itself.
+
 ## When it does not work
 
 - **`hot block: Timeout` from the start, and the room unit logs nothing:**

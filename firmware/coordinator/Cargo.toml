@@ -36,6 +36,9 @@ fixed.workspace = true
 panic-probe.workspace = true
 pio.workspace = true
 static_cell.workspace = true
+embedded-alloc.workspace = true
+rustls.workspace = true
+rand_core.workspace = true
 
 [lints]
 workspace = true

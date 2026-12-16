@@ -423,6 +423,17 @@ impl Coordinator {
         &self.config
     }
 
+    /// At start-up, before anything is served: fill in the configuration
+    /// the NVM holds, in place. A coordinator is large (the configuration
+    /// with every zone's week), and a microcontroller's stack is small, so
+    /// the platform builds it with the defaults straight into its `static`
+    /// and reads the stored configuration into it, rather than passing one
+    /// by value through [`Coordinator::new`].
+    pub fn restore(&mut self, fill: impl FnOnce(&mut Config)) {
+        fill(&mut self.config);
+        self.uplink = Uplink::new(&self.config.ports, 0);
+    }
+
     /// What the parent changed in the configuration since the last call:
     /// the house or the zones to store, and to keep on their units.
     pub const fn take_changes(&mut self) -> Changes {
@@ -1208,6 +1219,19 @@ mod tests {
         assert_eq!(read(&mut bank, co::RANGE_WINDOW.first, 3).unwrap(), read(&mut bank, co::UTC_TIME.addr, 3).unwrap());
         write(&mut bank, co::WINDOW_BASE.addr, &[co::RANGE_WINDOW.first]).unwrap();
         assert_eq!(exception(read(&mut bank, co::RANGE_WINDOW.first, 1)), Exception::GatewayPathUnavailable);
+    }
+
+    #[test]
+    fn a_configuration_restored_in_place_works_as_one_given_at_boot() {
+        let mut ports = Config::DEFAULT.ports;
+        ports.modes[2] = PortMode::UplinkSlave;
+        let config = Config { ports, ..mapped() };
+        let given = Coordinator::new(&BOARD, config);
+        let mut restored = Coordinator::new(&BOARD, Config::DEFAULT);
+        restored.restore(|c| *c = config);
+        assert_eq!(restored.config(), given.config());
+        assert_eq!(restored.uplink, given.uplink, "the configured uplink holds from boot");
+        assert!(!restored.heard(2, 1_000) && restored.heard(3, 1_000));
     }
 
     #[test]
