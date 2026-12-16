@@ -1,0 +1,25 @@
+[package]
+name = "heatbus-tls"
+description = "heatbus's TLS for the root: the broker's certificate checked against trusted roots (rustls-webpki, ECDSA from RustCrypto), behind embedded-tls's client. no_std, no heap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+defmt = ["dep:defmt", "embedded-tls/defmt"]
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+digest.workspace = true
+embedded-tls.workspace = true
+heapless.workspace = true
+p256.workspace = true
+p384.workspace = true
+pki-types.workspace = true
+rand_core.workspace = true
+webpki.workspace = true
+
+[lints]
+workspace = true

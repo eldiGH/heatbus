@@ -817,6 +817,7 @@ impl RegisterBank for Bank<'_> {
         let mut go = None;
         let mut root = None;
         let mut mqtt_port = None;
+        let mut mqtt_tls = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -856,6 +857,7 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::ROLLOUT_GO.addr => go = Some(word),
                 a if a == co::ROOT.addr => root = Some(bits),
                 a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
+                a if a == co::MQTT_TLS.addr => mqtt_tls = Some(bits),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -886,6 +888,9 @@ impl RegisterBank for Bank<'_> {
         }
         if let Some(bits) = mqtt_port {
             c.set_network(&c.config.network.with_mqtt_port(bits));
+        }
+        if let Some(bits) = mqtt_tls {
+            c.set_network(&c.config.network.with_mqtt_tls(bits));
         }
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)

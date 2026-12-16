@@ -52,6 +52,8 @@ crates/
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
                       holding tagged entries that survive firmware updates and rollbacks
+  tls/                TLS for the root's MQTT broker: its certificate checked against trusted roots (rustls-webpki,
+                      ECDSA), behind embedded-tls's TLS 1.3 client; no heap
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
                       redrawn only where they change and shared between two cores, rolling figures and a gliding ring,
                       sliding pages and fading screens, the fade; Polish or English, the date and time formats, an

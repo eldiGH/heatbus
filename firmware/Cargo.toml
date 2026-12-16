@@ -22,6 +22,7 @@ heatbus-node = { path = "../crates/node", features = ["defmt"] }
 heatbus-display = { path = "../crates/display", features = ["defmt"] }
 heatbus-sensors = { path = "../crates/sensors", features = ["defmt"] }
 heatbus-store = { path = "../crates/store", features = ["defmt"] }
+heatbus-tls = { path = "../crates/tls", features = ["defmt"] }
 heatbus-rp = { path = "rp" }
 heatbus-amoled-board = { path = "amoled-board" }
 
@@ -50,6 +51,8 @@ embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime
 # 0.6, not 0.7: embassy-rp 0.10 implements embassy-usb-driver 0.2.
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embedded-io-async = "0.7"
+# The root's TLS client to its MQTT broker (heatbus-tls checks the server).
+embedded-tls = { version = "0.19", default-features = false, features = ["defmt"] }
 fixed = "1.31"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 pio = "0.3"
@@ -102,4 +105,38 @@ opt-level = 1
 
 # The screens are drawn while the knob turns, so speed counts there.
 [profile.release.package.heatbus-display]
+opt-level = 3
+
+# The TLS handshake's big-number arithmetic stalls the executor (bench,
+# 16.12.2026: about 10 s per handshake at opt-level "s"), so the crypto
+# crates are built for speed.
+[profile.release.package.p256]
+opt-level = 3
+[profile.release.package.p384]
+opt-level = 3
+[profile.release.package.primeorder]
+opt-level = 3
+[profile.release.package.elliptic-curve]
+opt-level = 3
+[profile.release.package.crypto-bigint]
+opt-level = 3
+[profile.release.package.ecdsa]
+opt-level = 3
+[profile.release.package.ff]
+opt-level = 3
+[profile.release.package.group]
+opt-level = 3
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3
+[profile.release.package.ghash]
+opt-level = 3
+[profile.release.package.polyval]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.hmac]
+opt-level = 3
+[profile.release.package.hkdf]
 opt-level = 3

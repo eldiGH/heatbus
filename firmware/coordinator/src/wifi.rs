@@ -39,8 +39,9 @@ use embassy_rp::Peri;
 use embassy_rp::clocks::RoscRng;
 use embassy_rp::dma::Channel;
 use embassy_rp::gpio::{Flex, Level, Output};
-use embassy_rp::peripherals::{PIN_23, PIN_24, PIN_25, PIN_29, PIO0};
+use embassy_rp::peripherals::{PIN_23, PIN_24, PIN_25, PIN_29, PIO0, TRNG};
 use embassy_rp::pio::{Common, Irq, StateMachine};
+use embassy_rp::trng::Trng;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_node::clock::sntp;
 use heatbus_node::network::{DEFAULT_NTP_SERVER, Network, Status, dhcp};
@@ -173,6 +174,7 @@ pub async fn start(
     dio: Peri<'static, PIN_24>,
     cs: Peri<'static, PIN_25>,
     clk: Peri<'static, PIN_29>,
+    rng: Trng<'static, TRNG>,
 ) -> bool {
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
     static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
@@ -200,7 +202,7 @@ pub async fn start(
     spawner.spawn(net(runner).expect("spawned once"));
     spawner.spawn(self::control(control, stack, shared).expect("spawned once"));
     spawner.spawn(ntp(stack, shared).expect("spawned once"));
-    spawner.spawn(crate::mqtt::run(stack, shared).expect("spawned once"));
+    spawner.spawn(crate::mqtt::run(stack, shared, rng).expect("spawned once"));
     true
 }
 

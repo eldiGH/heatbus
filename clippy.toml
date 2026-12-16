@@ -3,4 +3,4 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 # Sensor and gas names, and MQTT's, that are not code.
-doc-valid-idents = ["NOx", "QoS", "SCD4x", "SHT4x", ".."]
+doc-valid-idents = ["NOx", "QoS", "RustCrypto", "SCD4x", "SHT4x", ".."]

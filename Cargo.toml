@@ -10,6 +10,7 @@ members = [
     "crates/display",
     "crates/sensors",
     "crates/store",
+    "crates/tls",
     "tools/regen",
     "tools/serial",
     "tools/node-sim",
@@ -34,6 +35,7 @@ heatbus-node = { path = "crates/node" }
 heatbus-display = { path = "crates/display" }
 heatbus-sensors = { path = "crates/sensors" }
 heatbus-store = { path = "crates/store" }
+heatbus-tls = { path = "crates/tls" }
 heatbus-serial = { path = "tools/serial" }
 heatbus-node-sim = { path = "tools/node-sim" }
 heatbus-modbus-cli = { path = "tools/modbus-cli" }
@@ -42,6 +44,18 @@ defmt = "1.2"
 libm = "0.2.16"
 # SHA-256 of a firmware image (§12.7); no_std, without its `alloc` and `oid` defaults.
 sha2 = { version = "0.11", default-features = false }
+
+# TLS for the root's broker (heatbus-tls): embedded-tls's client (TLS 1.3, no
+# heap), rustls-webpki to check certificates, without their std and alloc;
+# the ECDSA curves, digest and rand_core at the versions embedded-tls uses.
+embedded-tls = { version = "0.19", default-features = false }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
+pki-types = { package = "rustls-pki-types", version = "1", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "sha384"] }
+digest = { version = "0.10", default-features = false }
+rand_core = { version = "0.6", default-features = false }
+heapless = { version = "0.9", default-features = false }
 
 anyhow = "1.0.105"
 clap = { version = "4.6", features = ["derive"] }

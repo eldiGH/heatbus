@@ -214,7 +214,8 @@ pub fn network(page: &NetworkPage) -> String {
     if page.mqtt_host.is_empty() {
         let _ = writeln!(out, "mqtt:     off");
     } else {
-        let port = if page.mqtt_port == 0 { 1883 } else { page.mqtt_port };
+        let port = page.mqtt_port_in_use();
+        let tls = if page.mqtt_tls { " over TLS" } else { "" };
         let user = if page.mqtt_user.is_empty() {
             "no user".to_owned()
         } else {
@@ -222,15 +223,20 @@ pub fn network(page: &NetworkPage) -> String {
             format!("user {:?}, {password}", page.mqtt_user)
         };
         let prefix = if page.mqtt_prefix.is_empty() { "heatbus" } else { &page.mqtt_prefix };
-        let _ = writeln!(out, "mqtt:     {}:{port}, {user}, topics under {prefix}/", page.mqtt_host);
+        let _ = writeln!(out, "mqtt:     {}:{port}{tls}, {user}, topics under {prefix}/", page.mqtt_host);
         let state = match page.mqtt {
             Some(MqttState::Off) => "off: not the root",
+            Some(MqttState::Waiting) if page.mqtt_tls => "waiting for the network and the time (TLS needs it)",
             Some(MqttState::Waiting) => "waiting for the network",
             Some(MqttState::Connecting) => "connecting",
             Some(MqttState::Online) => "online",
             Some(MqttState::Unreachable) => "no broker answers at that host and port; trying again every 10 s",
             Some(MqttState::Refused) => {
                 "the broker refused the user or password (`--mqtt-password` sets it again); trying again every 60 s"
+            }
+            Some(MqttState::TlsFailed) => {
+                "TLS failed: the broker's certificate was refused, or it speaks no TLS 1.3 the root does (the \
+                 coordinator's log says which); trying again every 60 s"
             }
             None => "?",
         };

@@ -19,7 +19,7 @@ What the firmware does now:
 - on a Pico 2 W made the root: joins the Wi-Fi, sets its clock by NTP, and publishes to an MQTT broker for Home Assistant (see The root's network and MQTT);
 - a watchdog, fed only while the port task runs.
 
-What it does not do yet: no outputs (the 74HC595 chain, B3), no admin page, no TLS to the broker.
+What it does not do yet: no outputs (the 74HC595 chain, B3), no admin page.
 
 ## What you need
 
@@ -428,9 +428,10 @@ mosquitto_sub -h BROKER -u NAME -P … -v -t 'heatbus/#' -t 'homeassistant/#'
 mosquitto_pub -h BROKER … -t heatbus/zone/0/setpoint/set -m 21.5
 mosquitto_pub -h BROKER … -t heatbus/zone/0/hold/set -m '{"setpoint": 19, "minutes": 90}'   # or -m end
 mosquitto_pub -h BROKER … -t heatbus/zone/0/mode/set -m heat                                  # or auto
+heatbus -d PATH network mqtt-tls=on                                   # TLS 1.3, port 8883 unless mqtt-port is set
 ```
 
-`heatbus network` shows where the link stands: waiting for the network, connecting, online, unreachable (tried again every 10 s) or refused (every 60 s). A broker on a PC needs its port open in the PC's firewall.
+`heatbus network` shows where the link stands: waiting for the network (and, over TLS, the clock), connecting, online, unreachable (tried again every 10 s), refused (every 60 s), or TLS failed (every 60 s; the log says why: `mqtt: HOST refused over TLS: …`). A broker on a PC needs its port open in the PC's firewall. Over TLS the broker's certificate must be valid for the host name set, now, and lead to ISRG Root X2 (Let's Encrypt's ECDSA chain); a self-signed one is refused.
 
 **On the bench (16.12.2026, releases 0.32 and 0.33; PC → K1 → K2 → room unit, a Mosquitto 2.1 on the PC):**
 
@@ -438,6 +439,11 @@ mosquitto_pub -h BROKER … -t heatbus/zone/0/mode/set -m heat                  
 - With the port open, K1 connected at once and published `online`, the zone's four discovery messages, its state, the heartbeat, the rollout, the unit's measurements and every device's diagnostics; the zone's unit two hops down is `node/1-1`.
 - From `mosquitto_pub` on the PC: a setpoint of 22.5 °C was the unit's within a second; a hold of 19 °C for 90 minutes showed in the state within 5 s with its end and the setpoint after it, and `end` and `heat` (Manual) applied; a zone without a unit and 45 °C were refused as events.
 - A broker requiring a user, and K1 with a user and no password: refused ("not authorised"), `refused`, retried every 60 s.
+
+**Over TLS (16.12.2026, releases 0.34 and 0.35; K1 → the owner's Mosquitto, TLS 1.3 on 8883, a Let's Encrypt ECDSA certificate under ISRG Root X2):**
+
+- Release 0.34, built for size, never finished a handshake: each attempt left the bus unanswered for about 10 s (the executor blocked by the signature checks, in pieces shorter than the watchdog's 5 s), then counted the broker unreachable.
+- Release 0.35, with the crypto crates built for speed: online within 4 s of `mqtt-tls=on`. A forced reconnect (TLS off and on) left 13 reads in a row unanswered, about 1.7 s, read every 120 ms from the PC, and none after; online again.
 
 ## When it does not work
 

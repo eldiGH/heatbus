@@ -66,6 +66,9 @@ pub struct NetworkBackup {
     /// The MQTT broker's port, where set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt_port: Option<u16>,
+    /// Whether to talk to the broker over TLS, where set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_tls: Option<bool>,
     /// The MQTT user.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mqtt_user: String,
@@ -165,12 +168,14 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     let network = net.network()?;
     let root = (network.set & network_set::ROOT != 0).then_some(network.root);
     let mqtt_port = network.mqtt_port_set().then_some(network.mqtt_port);
+    let mqtt_tls = network.mqtt_tls_set().then_some(network.mqtt_tls);
     let wanted = NetworkBackup {
         root,
         wifi: network.ssid,
         ntp: network.ntp_server,
         mqtt: network.mqtt_host,
         mqtt_port,
+        mqtt_tls,
         mqtt_user: network.mqtt_user,
         mqtt_prefix: network.mqtt_prefix,
     };
@@ -337,6 +342,9 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
     }
     if wanted.mqtt_port != network.mqtt_port_set().then_some(network.mqtt_port) {
         net.set_mqtt_port(wanted.mqtt_port)?;
+    }
+    if wanted.mqtt_tls != network.mqtt_tls_set().then_some(network.mqtt_tls) {
+        net.set_mqtt_tls(wanted.mqtt_tls)?;
     }
     Ok(())
 }

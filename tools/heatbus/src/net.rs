@@ -472,7 +472,7 @@ impl Network {
         let head = read(m, co::ROOT.addr, 10)?;
         let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
         let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
-        let mqtt = read(m, co::MQTT_STATE.addr, 2)?;
+        let mqtt = read(m, co::MQTT_STATE.addr, 3)?;
         let mqtt_text = |m: &mut _, start, bytes: usize| -> Result<String> {
             Ok(text_of(&read(m, start, u16::try_from(bytes / 2)?)?))
         };
@@ -494,6 +494,7 @@ impl Network {
             ntp_server: text_of(&ntp),
             mqtt: MqttState::from_raw(mqtt[0]),
             mqtt_port: mqtt[1],
+            mqtt_tls: mqtt[2] == 1,
             mqtt_host,
             mqtt_user,
             mqtt_prefix,
@@ -511,6 +512,12 @@ impl Network {
     /// (`None`).
     pub fn set_mqtt_port(&mut self, port: Option<u16>) -> Result<()> {
         write_words(&mut self.master, co::MQTT_PORT.addr, &[port.unwrap_or(na::U16)]).context("writing mqtt_port")
+    }
+
+    /// Talk to the MQTT broker over TLS (`Some(true)`), plain TCP
+    /// (`Some(false)`), or reset that (`None`).
+    pub fn set_mqtt_tls(&mut self, tls: Option<bool>) -> Result<()> {
+        write_words(&mut self.master, co::MQTT_TLS.addr, &[tls.map_or(na::U16, u16::from)]).context("writing mqtt_tls")
     }
 
     /// Write `text` to the network page's text at `start`, of `bytes`;
@@ -562,6 +569,8 @@ pub struct NetworkPage {
     pub mqtt: Option<MqttState>,
     /// `mqtt_port`: 0 for MQTT's own.
     pub mqtt_port: u16,
+    /// `mqtt_tls`.
+    pub mqtt_tls: bool,
     /// The MQTT broker's host; empty for none, MQTT off.
     pub mqtt_host: String,
     /// The MQTT user; empty for none.
@@ -584,6 +593,20 @@ impl NetworkPage {
     /// Whether the MQTT port was set.
     pub const fn mqtt_port_set(&self) -> bool {
         self.set & network_set::MQTT_PORT != 0
+    }
+
+    /// Whether TLS to the broker was set, on or off.
+    pub const fn mqtt_tls_set(&self) -> bool {
+        self.set & network_set::MQTT_TLS != 0
+    }
+
+    /// The broker's port: the one set, or MQTT's own for TCP or TLS.
+    pub const fn mqtt_port_in_use(&self) -> u16 {
+        match (self.mqtt_port, self.mqtt_tls) {
+            (0, false) => network::DEFAULT_MQTT_PORT,
+            (0, true) => network::DEFAULT_MQTT_TLS_PORT,
+            (port, _) => port,
+        }
     }
 }
 

@@ -73,8 +73,9 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
-use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, PIO1};
+use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, PIO1, TRNG};
 use embassy_rp::pio::{InterruptHandler, Pio};
+use embassy_rp::trng::{self, Trng};
 use embassy_rp::watchdog::Watchdog;
 use embassy_rp::{bind_interrupts, dma};
 use embassy_sync::blocking_mutex::Mutex;
@@ -132,6 +133,7 @@ bind_interrupts!(struct Irqs {
     PIO1_IRQ_0 => InterruptHandler<PIO1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
+    TRNG_IRQ => trng::InterruptHandler<TRNG>;
 });
 
 /// The GPIO of the room-unit port's RX, for its pad pull-up.
@@ -430,7 +432,9 @@ async fn main_task(spawner: Spawner) {
     let has_wifi = chip.await && {
         let dma = dma::Channel::new(p.DMA_CH0, Irqs);
         let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
-        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk).await
+        // The TLS client's random numbers.
+        let rng = Trng::new(p.TRNG, Irqs, trng::Config::default());
+        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk, rng).await
     };
     if !has_wifi {
         spawn_gp25_led(spawner);

@@ -100,6 +100,12 @@ impl Clock {
         }
     }
 
+    /// UTC at `now_ms` as Unix seconds (since 1970-01-01 00:00), as TLS
+    /// checks a certificate's validity by it.
+    pub fn unix_s(&self, now_ms: u64) -> Option<u64> {
+        (self.utc_ms(now_ms)? / 1000).checked_add(UNIX_2000_S.cast_unsigned())
+    }
+
     /// `utc_time` at `now_ms`: seconds since 2000-01-01 00:00 UTC, or
     /// "not available" while the clock is unset.
     pub fn utc_time(&self, now_ms: u64) -> u32 {
@@ -255,5 +261,13 @@ mod tests {
         c.set(0, utc(2027, 7, 1, 10, 0, 0));
         let wall = c.wall(0, &TimeZone::CET).unwrap();
         assert_eq!(wall.seconds(), utc(2027, 7, 1, 12, 0, 0), "CEST: UTC + 2 h");
+    }
+
+    #[test]
+    fn unix_seconds_count_from_1970() {
+        let mut c = Clock::NEW;
+        assert_eq!(c.unix_s(0), None);
+        c.set(1_000, 0);
+        assert_eq!(c.unix_s(3_500), Some(946_684_802));
     }
 }

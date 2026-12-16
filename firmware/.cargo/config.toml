@@ -9,8 +9,9 @@ target = "thumbv8m.main-none-eabihf"
 
 [env]
 # The Wi-Fi driver's debug lines dump its ioctls, the network's password
-# among them: never below info.
-DEFMT_LOG = "debug,cyw43=info,cyw43_pio=info"
+# among them: never below info. The TLS client's dump the handshake's
+# messages: info too.
+DEFMT_LOG = "debug,cyw43=info,cyw43_pio=info,embedded_tls=info"
 # With disable-blocking-mode, defmt-rtt overwrites lines the host has not
 # read yet once its ring is full, and the host loses everything since its
 # last read. probe-rs reads every few ms; the largest burst, a coordinator

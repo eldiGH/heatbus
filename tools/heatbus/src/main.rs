@@ -294,6 +294,7 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
                 ensure!(port.is_none_or(|p| (1..=65534).contains(&p)), "mqtt-port: 1 to 65534");
                 net.set_mqtt_port(port)?;
             }
+            "mqtt-tls" => net.set_mqtt_tls(if reset { None } else { Some(on_off(value)?) })?,
             "mqtt-user" => net.set_network_text(
                 node_network::MQTT_USER,
                 node_network::MQTT_BYTES,
@@ -527,7 +528,7 @@ const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
 ];
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
-const NETWORK_HELP: [(&str, &str, &str); 7] = [
+const NETWORK_HELP: [(&str, &str, &str); 8] = [
     (
         "root",
         "on, off",
@@ -548,9 +549,14 @@ const NETWORK_HELP: [(&str, &str, &str); 7] = [
     (
         "mqtt",
         "a host name or address, or off",
-        "the MQTT broker the root publishes to, for Home Assistant (plain TCP, no TLS yet); default off",
+        "the MQTT broker the root publishes to, for Home Assistant; default off",
     ),
-    ("mqtt-port", "1 to 65534", "the broker's port; default 1883"),
+    (
+        "mqtt-tls",
+        "on, off",
+        "TLS 1.3 to the broker, which must show a certificate for its name from Let's Encrypt (ECDSA); default off",
+    ),
+    ("mqtt-port", "1 to 65534", "the broker's port; default 1883, or 8883 over TLS"),
     ("mqtt-user", "a name, up to 64 bytes", "the broker's user (--mqtt-password asks for its password); default none"),
     (
         "mqtt-prefix",
@@ -607,7 +613,9 @@ fn network_help() -> String {
          join your Wi-Fi; asks for its password\n  heatbus network ntp=default                           \
          back to DHCP's NTP server, or pool.ntp.org\n  \
          heatbus network mqtt=broker.lan mqtt-user=heatbus --mqtt-password\n                                                        \
-         publish to your MQTT broker; asks for its password",
+         publish to your MQTT broker; asks for its password\n  \
+         heatbus network mqtt-tls=on                           \
+         over TLS, on port 8883 unless mqtt-port says",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }
