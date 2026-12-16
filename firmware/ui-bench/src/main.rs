@@ -1,9 +1,11 @@
 //! heatbus interface bench, step 2 of §16: the room unit's interface (§9.5)
-//! on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43, run by the
+//! on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43 or -1.75
+//! (which one, it finds at start: `heatbus_amoled_board::board`), run by the
 //! same code the room unit will run: the register model and the interaction
 //! state machine (`heatbus-node`), the screens (`heatbus-display`).
 //!
-//! The ring is an EC11 on the board's UART connector (`knob`). The glass
+//! The ring is an EC11 on the 1.43" board's UART connector or the 1.75"
+//! board's header (`knob`). The glass
 //! taps, holds and swipes (`heatbus_node::room_unit::gesture`: a tap
 //! presses, a still touch of 2 s is a long press, a swipe across turns the
 //! page), and keys typed into the log's serial port stand in for both
@@ -44,6 +46,7 @@ use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::ConstStaticCell;
 
+use heatbus_amoled_board::board::{self, Board};
 use heatbus_amoled_board::co5300::{self, Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{i2c, panic, usb};
@@ -152,41 +155,57 @@ async fn main_task(spawner: Spawner) {
     }
 
     let bus = i2c::bus(p.I2C1, p.PIN_7, p.PIN_6, Irqs);
-    let mut touch_reset = Output::new(p.PIN_17, Level::High);
-    if let Some(controller) = touch::detect(bus, &mut touch_reset).await {
-        info!("touch controller {} (board {=str})", controller, controller.board());
-        let int = Input::new(p.PIN_20, Pull::Up);
-        spawner.spawn(touch::task(bus, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
-    } else {
-        warn!("no touch controller answered: the console is the only knob");
-    }
+    let board = find_board(bus).await;
+    let Pio { mut common, sm0, .. } = Pio::new(p.PIO2, Irqs);
+    // Each board's pins (`heatbus_amoled_board::board`). On the 1.43"
+    // board the decoder's A is the part's B, on GPIO0: the part leads with
+    // B clockwise (`knob`).
+    let mut pins = match board {
+        Board::Amoled143 => Pins {
+            panel: QspiPins {
+                sclk: common.make_pio_pin(p.PIN_10),
+                data: [
+                    common.make_pio_pin(p.PIN_11),
+                    common.make_pio_pin(p.PIN_12),
+                    common.make_pio_pin(p.PIN_13),
+                    common.make_pio_pin(p.PIN_14),
+                ],
+            },
+            cs: Output::new(p.PIN_15, Level::High),
+            reset: Output::new(p.PIN_16, Level::High),
+            power: Some(Output::new(p.PIN_19, Level::Low)),
+            touch_reset: Output::new(p.PIN_17, Level::High),
+            touch_int: Input::new(p.PIN_20, Pull::Up),
+            ring: (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up)),
+        },
+        Board::Amoled175 => Pins {
+            panel: QspiPins {
+                sclk: common.make_pio_pin(p.PIN_11),
+                data: [
+                    common.make_pio_pin(p.PIN_12),
+                    common.make_pio_pin(p.PIN_13),
+                    common.make_pio_pin(p.PIN_14),
+                    common.make_pio_pin(p.PIN_15),
+                ],
+            },
+            cs: Output::new(p.PIN_10, Level::High),
+            reset: Output::new(p.PIN_16, Level::High),
+            power: None,
+            touch_reset: Output::new(p.PIN_23, Level::High),
+            touch_int: Input::new(p.PIN_22, Pull::Up),
+            ring: (Input::new(p.PIN_27, Pull::Up), Input::new(p.PIN_29, Pull::Up)),
+        },
+    };
+
+    start_touch(spawner, bus, &mut pins.touch_reset, pins.touch_int).await;
     spawner.spawn(sensors::task(bus, &MEASURED).expect("the sensor task is spawned once"));
     let adc = adc::Adc::new(p.ADC, Irqs, adc::Config::default());
     let die_sensor = adc::Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
     spawner.spawn(die::task(adc, die_sensor).expect("the die task is spawned once"));
-    // The decoder's A is the part's B, on GPIO0: the part leads with B
-    // clockwise (`knob`).
-    let (ring_a, ring_b) = (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up));
-    knob::start(ring_a, ring_b, TURNS.sender());
+    knob::start(pins.ring.0, pins.ring.1, TURNS.sender());
 
-    let mut power = Output::new(p.PIN_19, Level::Low);
-    let mut reset = Output::new(p.PIN_16, Level::High);
-    let cs = Output::new(p.PIN_15, Level::High);
-    let Pio { mut common, sm0, .. } = Pio::new(p.PIO2, Irqs);
-    let pins = QspiPins {
-        sclk: common.make_pio_pin(p.PIN_10),
-        data: [
-            common.make_pio_pin(p.PIN_11),
-            common.make_pio_pin(p.PIN_12),
-            common.make_pio_pin(p.PIN_13),
-            common.make_pio_pin(p.PIN_14),
-        ],
-    };
-    let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins, cs);
-    panel.init(&mut power, &mut reset).await;
-    panel.fill(Area::FULL, Rgb565::BLACK).await;
-    panel.set_brightness(0).await;
-    panel.display_on().await;
+    let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins.panel, pins.cs);
+    light(&mut panel, pins.power.as_mut(), &mut pins.reset).await;
 
     let mut bench = Bench::new();
     let mut display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &bench.view());
@@ -233,6 +252,47 @@ async fn main_task(spawner: Spawner) {
         }
         display.show(bench.view()).await;
     }
+}
+
+/// The board, its chips' interrupts off where they share the ring's pins.
+async fn find_board(bus: &i2c::Bus) -> Board {
+    let board = board::detect(bus).await;
+    info!("board: {}", board);
+    if board == Board::Amoled175 {
+        board::quiet(bus).await;
+    }
+    board
+}
+
+/// Resets the touch controller and starts reading it, where one answers.
+async fn start_touch(spawner: Spawner, bus: &'static i2c::Bus, reset: &mut Output<'static>, int: Input<'static>) {
+    if let Some(controller) = touch::detect(bus, reset).await {
+        info!("touch controller {} (board {=str})", controller, controller.board());
+        spawner.spawn(touch::task(bus, int, controller, TOUCHES.sender()).expect("the touch task is spawned once"));
+    } else {
+        warn!("no touch controller answered: the console is the only knob");
+    }
+}
+
+/// Brings the panel up dark, cleared and on, for the fade to light.
+async fn light(panel: &mut Co5300<'static, PIO2, 0>, power: Option<&mut Output<'_>>, reset: &mut Output<'_>) {
+    panel.init(power, reset).await;
+    panel.fill(Area::FULL, Rgb565::BLACK).await;
+    panel.set_brightness(0).await;
+    panel.display_on().await;
+}
+
+/// What differs between the two boards (`heatbus_amoled_board::board`).
+struct Pins {
+    panel: QspiPins<'static, PIO2>,
+    cs: Output<'static>,
+    reset: Output<'static>,
+    /// The panel's supply, where a GPIO switches it.
+    power: Option<Output<'static>>,
+    touch_reset: Output<'static>,
+    touch_int: Input<'static>,
+    /// The ring's contacts, the decoder's A then B.
+    ring: (Input<'static>, Input<'static>),
 }
 
 /// The room unit's model, its interaction, and the bench's stand-ins for

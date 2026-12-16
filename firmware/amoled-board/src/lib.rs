@@ -1,7 +1,9 @@
-//! Board support for Waveshare's RP2350-Touch-AMOLED-1.43, the bench board
-//! for the room unit's round display (§7.1): what the firmwares built on it
-//! share, so none of them keeps a copy.
+//! Board support for Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75, the
+//! bench boards for the room unit's round display (§7.1): what the
+//! firmwares built on them share, so none of them keeps a copy.
 //!
+//! - [`board`]: which of the two this is, the 1.75" board's pins, and its
+//!   chips' interrupts switched off.
 //! - [`co5300`]: the 466×466 AMOLED panel over quad-SPI, from PIO and DMA.
 //! - [`i2c`]: the board's I²C1, shared by the touch controller and the
 //!   sensors wired to it.
@@ -14,7 +16,8 @@
 //!   panic handler that keeps the log across the reboot. Linking this crate
 //!   installs both.
 //!
-//! The board's pins, from Waveshare's schematic:
+//! The 1.43" board's pins, from Waveshare's schematic (the 1.75" board's
+//! are in [`board`]):
 //!
 //! | GPIO  | Function |
 //! |-------|----------|
@@ -46,6 +49,7 @@
 //! defmt linker scripts; this crate provides `memory.x`.
 #![no_std]
 
+pub mod board;
 pub mod co5300;
 pub mod i2c;
 pub mod log;

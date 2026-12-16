@@ -24,7 +24,7 @@ Early: on the bench, nothing installed yet.
   All of these have host tests.
 - **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
 - **Step 3, done on the bench:** coordinator firmware that polls a room unit over RS-485 from a PIO UART, once a second. Overnight, 24,720 polls needed one retry, caused by attaching the debugger. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
-- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, with its sensors and its ring (an EC11) wired to it: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
+- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, and on the 1.75" board, with its sensors and its ring (an EC11) wired to it: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
 - **B2, length done:** the same two boards on 30 m of unshielded cable. 352,021 polls in 97.8 h, none failed. The cable was coiled, so the 230 V part of the test is still to do. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Firmware updates over the bus, on the bench:** both boards take a new image over Modbus while they keep working, boot it on trial through the RP2350's boot ROM, and return to the old one unless it confirms itself. A coordinator passes its release on to its room unit. Older releases install too, so the house can be rolled back. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Next:**
@@ -79,7 +79,7 @@ firmware/
   partition-table.json  the A/B partitions both boards boot from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: executors under which each core sleeps, a lock both share, the die's temperature,
                       the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM
-  amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
+  amoled-board/       board support for Waveshare's RP2350 boards with the round AMOLED (1.43", 1.75"): panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)
 ```

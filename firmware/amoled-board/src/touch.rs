@@ -1,8 +1,13 @@
 //! The AMOLED's touch layer (§7.1, §9.5) on the board's shared I²C1
-//! ([`crate::i2c`]). Waveshare fits one of two controllers: an FT6146 on
-//! board revision V2.0, a CST820B on V2.1 (since 02.12.2026). Both report
-//! the first touch point in registers 0x02–0x06 in the same layout, so one
-//! reader serves both; which one answers tells the board's revision.
+//! ([`crate::i2c`]). The 1.43" board carries one of two controllers: an
+//! FT6146 on board revision V2.0, a CST820B on V2.1 (since 02.12.2026).
+//! Both report the first touch point in registers 0x02–0x06 in the same
+//! layout, so one reader serves both; which one answers tells the board's
+//! revision. The 1.75" board carries a CST9217, read as Waveshare's example
+//! reads it: 7 bytes from register 0xD000 (16-bit addresses), the report
+//! valid where byte 6 is 0xAB, the first point's state, 12-bit coordinates
+//! and the finger count in it; then 0xAB written back, which marks the
+//! report read. Its axes run the other way round from the panel's.
 //!
 //! Contract: [`detect`] resets the controller, so call it once, before
 //! [`task`]. The task reads on the interrupt line and polls every 20 ms
@@ -21,6 +26,14 @@ use crate::i2c::Bus;
 
 /// Register of the touch count; the first point's coordinates follow.
 const REG_TOUCHES: u8 = 0x02;
+/// The CST9217's report, its length (the first point and the count), the
+/// byte that marks it valid and read, and a point's state while down.
+const CST9217_REPORT: [u8; 2] = [0xd0, 0x00];
+const CST9217_REPORT_BYTES: usize = 7;
+const CST9217_ACK: u8 = 0xab;
+const CST9217_DOWN: u8 = 0x06;
+/// The CST9217's coordinates run from the panel's far edge (466 pixels).
+const CST9217_SPAN: u16 = 466;
 /// While a finger is down, read this often.
 const POLL: Duration = Duration::from_millis(20);
 /// The reset pulse and the controller's start-up time (Waveshare's values).
@@ -34,24 +47,28 @@ pub enum Controller {
     Ft6146,
     /// Board revision V2.1.
     Cst820b,
+    /// The 1.75" board.
+    Cst9217,
 }
 
 impl Controller {
-    const ALL: [Self; 2] = [Self::Ft6146, Self::Cst820b];
+    const ALL: [Self; 3] = [Self::Ft6146, Self::Cst820b, Self::Cst9217];
 
     /// Its 7-bit I²C address.
     const fn address(self) -> u8 {
         match self {
             Self::Ft6146 => 0x38,
             Self::Cst820b => 0x15,
+            Self::Cst9217 => 0x5a,
         }
     }
 
-    /// The board revision that carries it.
+    /// The board, and its revision, that carries it.
     pub const fn board(self) -> &'static str {
         match self {
-            Self::Ft6146 => "V2.0",
-            Self::Cst820b => "V2.1",
+            Self::Ft6146 => "1.43\" V2.0",
+            Self::Cst820b => "1.43\" V2.1",
+            Self::Cst9217 => "1.75\"",
         }
     }
 }
@@ -66,7 +83,23 @@ pub struct Point {
 }
 
 /// The board's other devices on the bus, by address, for the scan's log.
-const OTHERS: [(u8, &str); 3] = [(0x51, "RTC, PCF85063"), (0x6a, "IMU, QMI8658"), (0x6b, "IMU, QMI8658")];
+const OTHERS: [(u8, &str); 5] = [
+    (0x18, "audio codec, ES8311"),
+    (0x34, "power manager, AXP2101"),
+    (0x51, "RTC, PCF85063"),
+    (0x6a, "IMU, QMI8658"),
+    (0x6b, "IMU, QMI8658"),
+];
+
+/// What one read of the controller found.
+enum Report {
+    /// A finger is down here.
+    Down(Point),
+    /// No finger is down.
+    Up,
+    /// The controller had no valid report.
+    Nothing,
+}
 
 /// Resets the touch controller, logs every device on the bus, and returns
 /// the controller that answers. The CST820B stops answering when it sleeps,
@@ -96,18 +129,48 @@ pub async fn detect(bus: &Bus, reset: &mut Output<'_>) -> Option<Controller> {
 }
 
 /// Reads the first touch point, if a finger is down.
-async fn read(bus: &Bus, controller: Controller) -> Result<Option<Point>, Error> {
+async fn read(bus: &Bus, controller: Controller) -> Result<Report, Error> {
+    match controller {
+        Controller::Ft6146 | Controller::Cst820b => read_ft(bus, controller.address()).await,
+        Controller::Cst9217 => read_cst9217(bus).await,
+    }
+}
+
+/// The FT6146's and CST820B's report.
+async fn read_ft(bus: &Bus, address: u8) -> Result<Report, Error> {
     let mut buf = [0u8; 5];
-    bus.lock().await.write_read_async(controller.address(), [REG_TOUCHES], &mut buf).await?;
+    bus.lock().await.write_read_async(address, [REG_TOUCHES], &mut buf).await?;
     let [status, xh, xl, yh, yl] = buf;
     // The low nibble counts the fingers down.
     let fingers = status & 0x0f;
     if fingers == 0 {
-        return Ok(None);
+        return Ok(Report::Up);
     }
     let x = (u16::from(xh & 0x0f) << 8) | u16::from(xl);
     let y = (u16::from(yh & 0x0f) << 8) | u16::from(yl);
-    Ok(Some(Point { x, y }))
+    Ok(Report::Down(Point { x, y }))
+}
+
+/// The CST9217's report, marked read once taken.
+async fn read_cst9217(bus: &Bus) -> Result<Report, Error> {
+    let address = Controller::Cst9217.address();
+    let mut buf = [0u8; CST9217_REPORT_BYTES];
+    let mut i2c = bus.lock().await;
+    i2c.write_read_async(address, CST9217_REPORT, &mut buf).await?;
+    let [state, xh, yh, low, _, count, ack] = buf;
+    if ack != CST9217_ACK {
+        return Ok(Report::Nothing);
+    }
+    let [r0, r1] = CST9217_REPORT;
+    i2c.write_async(address, [r0, r1, CST9217_ACK]).await?;
+    let fingers = count & 0x7f;
+    if fingers == 0 || state & 0x0f != CST9217_DOWN {
+        return Ok(Report::Up);
+    }
+    let x = (u16::from(xh) << 4) | u16::from(low >> 4);
+    let y = (u16::from(yh) << 4) | u16::from(low & 0x0f);
+    let flip = |v: u16| CST9217_SPAN.saturating_sub(v).min(CST9217_SPAN - 1);
+    Ok(Report::Down(Point { x: flip(x), y: flip(y) }))
 }
 
 /// Sends every reading to `out`: the point while a finger is down, `None`
@@ -127,14 +190,15 @@ pub async fn task(
             int.wait_for_falling_edge().await;
         }
         match read(bus, controller).await {
-            Ok(Some(point)) => {
+            Ok(Report::Nothing) => {}
+            Ok(Report::Down(point)) => {
                 if !down {
                     info!("touch down at {}", point);
                 }
                 down = true;
                 out.send(Some(point)).await;
             }
-            Ok(None) => {
+            Ok(Report::Up) => {
                 if down {
                     info!("touch up");
                     out.send(None).await;

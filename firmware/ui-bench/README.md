@@ -1,6 +1,6 @@
 # heatbus-ui-bench — bench step 2, the room unit's interface
 
-The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43, the board of `firmware/display-bench`. It runs the code the room unit will run:
+The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43, the board of `firmware/display-bench`, or its RP2350-Touch-AMOLED-1.75, the panel size §7.1 chose. The firmware finds which at start (the 1.75" board's AXP2101 answers on I²C1) and takes that board's pins (`heatbus_amoled_board::board`). It runs the code the room unit will run:
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
@@ -34,6 +34,23 @@ What stands in for what the board lacks:
 The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
 With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
+
+## The 1.75" board
+
+Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic). Three of them share lines with the board's chips, so the inputs go there and nothing drives a line a chip can pull low; the firmware switches the AXP2101's and the RTC's interrupts off at start (`board::quiet`).
+
+| Header pin | Signal | Bench use |
+|---|---|---|
+| 1 | VBUS (5 V while USB is plugged in) | — |
+| 2 | GND | the ring's common pin; the link's ground |
+| 3 | 3V3 | — |
+| 4 | GPIO26 (TXD1) | the link to the coordinator, to its RX (not used by this firmware yet) |
+| 5 | GPIO25 (RXD1) | the link to the coordinator, from its TX (not used yet) |
+| 6 | GPIO27, the RTC's interrupt | the ring, A |
+| 7 | GPIO28, the IMU's INT1 | — |
+| 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the ring, B |
+
+The board's I²C is not on the header, so the sensors are not wired to it; their readings are simulated. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
 
 ## Sensors: wiring
 

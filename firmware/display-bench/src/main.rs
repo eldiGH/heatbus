@@ -104,7 +104,7 @@ async fn main_task(spawner: Spawner) {
         ],
     };
     let mut display = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins, cs);
-    display.init(&mut power, &mut reset).await;
+    display.init(Some(&mut power), &mut reset).await;
     display.fill(Area::FULL, Rgb565::BLACK).await;
     display.display_on().await;
     display.set_brightness(BRIGHTNESS).await;

@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-amoled-board"
-description = "heatbus board support for Waveshare's RP2350-Touch-AMOLED-1.43: the CO5300 panel, the touch controller, and the USB link (defmt log, picotool reset)"
+description = "heatbus board support for Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: the CO5300 panel, the touch controller, and the USB link (defmt log, picotool reset)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

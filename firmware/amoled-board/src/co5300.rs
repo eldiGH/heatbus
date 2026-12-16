@@ -1,6 +1,8 @@
-//! The bench board's round 1.43" AMOLED: 466×466 pixels behind a CO5300
-//! driver (§7.1 chooses 1.75" for the room unit, with the same pixels and
-//! driver) on a quad-SPI bus, clocked by one PIO state machine and fed by DMA.
+//! The bench boards' round AMOLED, 1.43" or 1.75" (§7.1 chooses 1.75" for
+//! the room unit): 466×466 pixels behind a CO5300 driver on a quad-SPI bus,
+//! clocked by one PIO state machine and fed by DMA. Both boards drive it
+//! alike; only the pins differ ([`crate::board`]), and the 1.43" board
+//! switches the panel's supply with a GPIO.
 //!
 //! The bus, as Waveshare's examples drive it on this board:
 //! - Every transfer starts with a 4-byte header sent one bit per clock on
@@ -175,10 +177,13 @@ impl<'d, PIO: Instance, const SM: usize> Co5300<'d, PIO, SM> {
         Self { sm, dma, cs }
     }
 
-    /// Powers the panel, resets it and configures it for 16-bit colour, at
-    /// zero brightness with the display off.
-    pub async fn init(&mut self, power: &mut Output<'_>, reset: &mut Output<'_>) {
-        power.set_high();
+    /// Powers the panel (where `power` switches it), resets it and
+    /// configures it for 16-bit colour, at zero brightness with the display
+    /// off.
+    pub async fn init(&mut self, power: Option<&mut Output<'_>>, reset: &mut Output<'_>) {
+        if let Some(power) = power {
+            power.set_high();
+        }
         reset.set_low();
         Timer::after_millis(100).await;
         reset.set_high();
