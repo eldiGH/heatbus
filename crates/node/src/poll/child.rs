@@ -145,14 +145,17 @@ impl fmt::Display for Kept {
 }
 
 /// The zone page a parent reads: the selected zone's settings to
-/// `zone_set`.
+/// `zone_actuators_set`. A child of an earlier 1.1 build reads 0 past
+/// `zone_set`, a gap.
 pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 /// Its length.
-pub const PAGE_LEN: usize = (co::ZONE_SET.addr - co::ZONE.addr) as usize;
-/// The most a [`Job`] writes: the settings, the name and the grid.
-pub const JOB_WORDS: usize = 200;
-/// The most runs a [`Job`] writes.
-const JOB_RUNS: usize = 5;
+pub const PAGE_LEN: usize = (co::ZONE_ACTUATORS_SET.addr - co::ZONE.addr) as usize;
+const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
+/// The most a [`Job`] writes: the settings, the manual setpoint, the unit,
+/// the name, the grid, the actuators and the loop length.
+pub const JOB_WORDS: usize = 208;
+/// The most runs a [`Job`] writes: one each, the grid in two.
+const JOB_RUNS: usize = 8;
 
 /// Writes to one zone's page on a child, each run in one request, the
 /// zone selected first.
@@ -1187,6 +1190,13 @@ impl ChildPoller {
     /// What the parent knows of zone `k` on the child.
     pub fn sync_mut(&mut self, k: usize) -> Option<&mut ZoneSync> {
         self.sync.get_mut(k)
+    }
+
+    /// The zones the parent has compared on the child since it last
+    /// identified it, bit k for zone k: kept there even once nothing leads
+    /// through the child, so that what moved away is cleared on it.
+    pub fn kept_zones(&self) -> u64 {
+        self.sync.iter().enumerate().filter(|(_, s)| s.digest.is_some()).fold(0, |mask, (k, _)| mask | 1 << k)
     }
 
     /// The zones the child's subtree regulates or will: those its ports and

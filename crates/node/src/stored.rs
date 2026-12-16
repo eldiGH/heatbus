@@ -48,10 +48,20 @@ pub const NAME: u16 = ITEMS + 5;
 /// 4 bytes, high word first; stored where it was set, none included. A
 /// coordinator's zone region.
 pub const ZONE_UNIT: u16 = ITEMS + 6;
-/// Actuator channel `ch`'s setting `i` is stored under `CHANNEL + 4·ch + i`
-/// ([`crate::config::Channel::SETTINGS`]' order), 32 channels at most. The
-/// coordinator's own region.
-pub const CHANNEL: u16 = ITEMS + 0x100;
+/// Where a zone's actuators are ([`crate::config::Actuators`]): the board's
+/// path, the channels and those of the other type, 4 bytes each, high byte
+/// first; stored where it was set, none included. A coordinator's zone
+/// region. One board; a second would take a tag of its own, which a
+/// rollback carries over untouched.
+pub const ZONE_ACTUATORS: u16 = ITEMS + 7;
+/// A zone's loops' length (§10.6), u16 in 0.1 m as `zone_loop_length`. A
+/// coordinator's zone region.
+pub const ZONE_LOOP_LENGTH: u16 = ITEMS + 8;
+/// Retired, never to be used again: each actuator channel's own settings,
+/// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
+/// 15–16.12.2026 only, before what a channel drives became the zone's.
+/// The coordinator's own region takes them, so a save drops them.
+pub const RETIRED_CHANNELS: core::ops::Range<u16> = ITEMS + 0x100..ITEMS + 0x180;
 
 /// The tag of `reg` in `space`.
 pub const fn tag(space: u16, reg: &Reg) -> u16 {

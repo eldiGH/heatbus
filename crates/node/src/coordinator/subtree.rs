@@ -24,6 +24,12 @@
 //! holding it (with the hop in front), so a coordinator that knew nothing
 //! learns where its zones are; set, even to none, the parent's wins.
 //!
+//! Where its actuators are goes down by their board's path in the same way,
+//! and comes up where the parent never set them; the loop length goes down
+//! as a setting. A child shows no zone by its channels, so the parent keeps
+//! checking every zone it has kept on it ([`ChildPoller::kept_zones`]):
+//! actuators moved to another board are cleared on the first.
+//!
 //! The grid is compared by the child's `schedule_version` and the
 //! checksum of the grid last written, rather than read back, which would
 //! cost two long reads a zone; a parent that restarts writes each grid once.
@@ -39,11 +45,12 @@
 
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::{Reg, coordinator as co};
+use heatbus_registers::bits::zone_actuators_set;
+use heatbus_registers::{Reg, coordinator as co, na};
 use heatbus_store::crc32::checksum;
 
 use super::{GRID, GRID_LEN, NAME};
-use crate::config::{MANUAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
@@ -58,8 +65,12 @@ const GRID_HALF: u16 = GRID_LEN / 2;
 pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8, now_ms: u64) -> u64 {
     // The zones whose unit is below the child, as the parent knows, and
     // those the child's subtree regulates, as it shows.
-    let through = zones.iter().enumerate().filter(|(_, z)| z.unit.first() == Some(port));
-    let subtree = through.fold(child.subtree_zones(), |mask, (k, _)| mask | 1 << k);
+    let through = zones.iter().enumerate().filter(|(_, z)| {
+        z.unit.first() == Some(port) || (!z.actuators.is_none() && z.actuators.board.first() == Some(port))
+    });
+    // And those kept on it before, so a zone whose actuators moved away is
+    // cleared there: a child shows no zone by its channels.
+    let subtree = through.fold(child.subtree_zones() | child.kept_zones(), |mask, (k, _)| mask | 1 << k);
     for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| subtree & 1 << k != 0) {
         let digest = digest(zone);
         let Some(sync) = child.sync_mut(k) else { continue };
@@ -145,6 +156,8 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
         taken = true;
     }
 
+    taken |= actuators(zone, &mut job, port, page);
+
     let name: [u16; NAME_REGISTERS] = core::array::from_fn(|n| zone.name.word(n));
     let at = usize::from(NAME - PAGE_FIRST);
     if page[at..at + NAME_REGISTERS] != name {
@@ -184,6 +197,39 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
     taken
 }
 
+/// Compare the zone's actuators and loop length on the child on `port`,
+/// whose zone `page` this is, with `zone`'s, the parent's: the actuators
+/// go down by their board's path as the unit does, and are taken from the
+/// child where the parent never set them; the loop length goes down as a
+/// setting. Whether it took the actuators.
+fn actuators(zone: &mut Zone, job: &mut Job, port: u8, page: &[u16; PAGE_LEN]) -> bool {
+    let word = |addr: u16| page[usize::from(addr - PAGE_FIRST)];
+    let long = |addr: u16| u32::from(word(addr)) << 16 | u32::from(word(addr + 1));
+    let set = word(co::ZONE_ACTUATORS_SET.addr);
+    let held = set & zone_actuators_set::ACTUATORS != 0;
+    let theirs =
+        Actuators::of(long(co::ZONE_BOARD.addr), long(co::ZONE_CHANNELS.addr), long(co::ZONE_CHANNELS_OTHER.addr))
+            .unwrap_or(Actuators::NONE);
+    let mut taken = false;
+    if zone.actuators_set() {
+        let wanted = zone.actuators.below(port);
+        if !held || theirs != wanted {
+            job.push(co::ZONE_BOARD.addr, &wanted.words());
+        }
+    } else if held
+        && !theirs.is_none()
+        && let Ok(board) = theirs.board.prepend(port)
+    {
+        zone.set_actuators(Actuators { board, ..theirs });
+        taken = true;
+    }
+    let length = (set & zone_actuators_set::ZONE_LOOP_LENGTH != 0).then(|| word(co::ZONE_LOOP_LENGTH.addr));
+    if length != zone.loop_length_dm {
+        job.push(co::ZONE_LOOP_LENGTH.addr, &[zone.loop_length_dm.unwrap_or(na::U16)]);
+    }
+    taken
+}
+
 /// Setting `i`'s value to write: `word` where the parent set it, else its
 /// "not available" value, which resets it on the child.
 fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
@@ -192,17 +238,25 @@ fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
 }
 
 /// A checksum of what the parent wants of a zone: settings, what is set,
-/// its unit, name and grid.
+/// its unit, actuators, loop length, name and grid.
 fn digest(zone: &Zone) -> u32 {
-    let mut bytes = [0u8; 2 * (MANUAL + 4 + NAME_REGISTERS) + GRID_LEN as usize * 2];
+    const HEAD: usize = MANUAL + 1 + 2 + 2 + 6 + 1;
+    let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
     let words = zone.words();
-    let set = u16::try_from(zone.set.bits()).unwrap_or(u16::MAX);
-    let head = words.iter().copied().chain([set]).chain(zone.unit.to_words());
+    let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();
+    let (set_hi, set_lo) = (u16::from_be_bytes([b0, b1]), u16::from_be_bytes([b2, b3]));
+    let head = words
+        .iter()
+        .copied()
+        .chain([set_hi, set_lo])
+        .chain(zone.unit.to_words())
+        .chain(zone.actuators.words())
+        .chain([zone.loop_length_dm.unwrap_or(na::U16)]);
     let name = (0..NAME_REGISTERS).map(|n| zone.name.word(n));
     for (chunk, word) in bytes.chunks_exact_mut(2).zip(head.chain(name)) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
-    let at = 2 * (MANUAL + 4 + NAME_REGISTERS);
+    let at = 2 * (HEAD + NAME_REGISTERS);
     bytes[at..].copy_from_slice(&zone.grid.0);
     checksum(&bytes)
 }

@@ -29,9 +29,6 @@ pub enum Shape {
     Minutes,
     /// A day as a POSIX rule, month × 100 + week × 10 + weekday, as `M3.5.0`.
     Rule,
-    /// A zone by its number in the house, its "not available" value as
-    /// `none`.
-    Zone,
     /// A length in the register's tenths of a metre: `42.5 m`.
     Metres,
 }
@@ -129,34 +126,22 @@ pub const HOUSE: [Setting; 12] = [
     },
 ];
 
-/// An actuator channel's settings, in the order of its page (0x00C2–);
-/// bit n of `channel_set` is the register at 0x00C2 + n.
-pub const CHANNEL: [Setting; 3] = [
-    Setting {
-        key: "zone",
-        reg: &co::CHANNEL_ZONE,
-        shape: Shape::Zone,
-        about: "the zone whose loop it opens and closes",
-    },
-    Setting {
-        key: "actuators",
-        reg: &co::CHANNEL_ACTUATOR,
-        shape: Shape::Choice,
-        about: "which way its actuators work: the house's, or its own",
-    },
-    Setting { key: "loop", reg: &co::CHANNEL_LOOP_LENGTH, shape: Shape::Metres, about: "the length of its loop" },
-];
+/// The "not available" value of a 16-bit setting.
+pub const NA_U16: u16 = heatbus_registers::na::U16;
+
+/// A zone's loop length, beside its page's settings (0x0126).
+pub const LOOP: Setting = Setting {
+    key: "loop",
+    reg: &co::ZONE_LOOP_LENGTH,
+    shape: Shape::Metres,
+    about: "the length of its loops together",
+};
 
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
     while i < ZONE.len() {
         assert!(ZONE[i].reg.addr == co::SETPOINT_MIN.addr + i as u16, "the zone's settings in page order");
-        i += 1;
-    }
-    let mut i = 0;
-    while i < CHANNEL.len() {
-        assert!(CHANNEL[i].reg.addr == co::CHANNEL_ZONE.addr + i as u16, "the channel's settings in page order");
         i += 1;
     }
     let mut i = 0;
@@ -180,7 +165,7 @@ impl Setting {
     pub fn show(&self, word: u16) -> String {
         let reg = self.reg;
         if reg.na == Some(u32::from(word)) {
-            return (if self.shape == Shape::Zone { "none" } else { "n/a" }).to_owned();
+            return "n/a".to_owned();
         }
         let raw = reg.ty.value(u32::from(word));
         match self.shape {
@@ -197,7 +182,6 @@ impl Setting {
             Shape::TimeOfDay => format!("{:02}:{:02}", raw / 60, raw % 60),
             Shape::Minutes => format!("{raw} min"),
             Shape::Rule => rule(raw),
-            Shape::Zone => raw.to_string(),
             Shape::Metres => format!("{} m", tenths(raw)),
         }
     }
@@ -209,7 +193,7 @@ impl Setting {
         let reg = self.reg;
         let text = text.trim();
         let word = |bits: u32| u16::try_from(bits).map_err(|_| anyhow!("{}: a 16-bit register", reg.name));
-        if text == "default" || (self.shape == Shape::Zone && text == "none") {
+        if text == "default" {
             return word(reg.na.ok_or_else(|| anyhow!("{} cannot be reset", self.key))?);
         }
         let plain =
@@ -252,7 +236,6 @@ impl Setting {
             }
             Shape::TimeOfDay => Ok(clock(text).map_err(|e| anyhow!("{}: {e}", self.key))?),
             Shape::Minutes => plain(text.trim_end_matches("min").trim()),
-            Shape::Zone => plain(text),
             Shape::Metres => plain(&text.trim_end_matches(['m', ' ']).replace(',', ".")),
             Shape::Rule => {
                 let parts: Vec<_> = text.trim_start_matches('M').split('.').collect();
@@ -322,6 +305,27 @@ fn clock(text: &str) -> Result<u16> {
 /// A POSIX day rule, month × 100 + week × 10 + weekday, as `M3.5.0`.
 fn rule(raw: i64) -> String {
     format!("M{}.{}.{}", raw / 100, raw / 10 % 10, raw % 10)
+}
+
+/// Channels as a list, `0,2`, or `none`: bit c for channel c.
+pub fn channels(text: &str) -> Result<u32> {
+    let text = text.trim();
+    if text == "none" || text.is_empty() {
+        return Ok(0);
+    }
+    text.split(',').try_fold(0u32, |mask, c| {
+        let c: u32 = c.trim().parse().map_err(|_| anyhow!("{c:?}: channels are numbers, as 0,2, or none"))?;
+        ensure!(c < 32, "channel {c}: channels are 0 to 31");
+        Ok(mask | 1 << c)
+    })
+}
+
+/// A channel mask as a list: `0, 2`, or `none`.
+pub fn channel_list(mask: u32) -> String {
+    if mask == 0 {
+        return "none".to_owned();
+    }
+    (0..32).filter(|c| mask & 1 << c != 0).map(|c: u32| c.to_string()).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

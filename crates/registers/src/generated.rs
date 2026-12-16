@@ -450,65 +450,6 @@ pub mod enums {
         }
     }
 
-    /// The type of a channel's actuators (§6.2): the house's `actuator_type`, or this channel's own, for an installation that mixes them.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-    #[repr(u16)]
-    pub enum ChannelActuator {
-        /// The house's `actuator_type`. The default.
-        House = 0,
-        /// NO, whatever the house's type.
-        NormallyOpen = 1,
-        /// NC, whatever the house's type.
-        NormallyClosed = 2,
-    }
-
-    impl ChannelActuator {
-        /// The enum as the spec describes it.
-        pub const DEF: crate::EnumDef = crate::EnumDef {
-            name: "ChannelActuator",
-            doc: "The type of a channel's actuators (§6.2): the house's `actuator_type`, or this channel's own, for an installation that mixes them.",
-            provisional: true,
-            values: &[
-                crate::EnumValue { name: "house", value: 0, doc: "The house's `actuator_type`. The default." },
-                crate::EnumValue { name: "normally_open", value: 1, doc: "NO, whatever the house's type." },
-                crate::EnumValue { name: "normally_closed", value: 2, doc: "NC, whatever the house's type." },
-            ],
-        };
-
-        /// The value a register holding `raw` has; `None` if `raw` names none.
-        pub const fn from_raw(raw: u16) -> Option<Self> {
-            match raw {
-                0 => Some(Self::House),
-                1 => Some(Self::NormallyOpen),
-                2 => Some(Self::NormallyClosed),
-                _ => None,
-            }
-        }
-
-        /// The value as a register holds it.
-        pub const fn raw(self) -> u16 {
-            self as u16
-        }
-
-        /// The value's name in the spec.
-        pub const fn name(self) -> &'static str {
-            match self {
-                Self::House => "house",
-                Self::NormallyOpen => "normally_open",
-                Self::NormallyClosed => "normally_closed",
-            }
-        }
-    }
-
-    impl TryFrom<u16> for ChannelActuator {
-        type Error = u16;
-
-        fn try_from(raw: u16) -> Result<Self, u16> {
-            Self::from_raw(raw).ok_or(raw)
-        }
-    }
-
     /// The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1631,24 +1572,21 @@ pub mod bits {
         };
     }
 
-    /// `ChannelSet`: Which of the selected actuator channel's settings were set on a coordinator (§12.8, §5.7 0x00CF); the others are at the firmware's defaults.
-    pub mod channel_set {
-        /// `channel_zone`.
-        pub const CHANNEL_ZONE: u16 = 0x0001; // bit 0
-        /// `channel_actuator`.
-        pub const CHANNEL_ACTUATOR: u16 = 0x0002; // bit 1
-        /// `channel_loop_length`.
-        pub const CHANNEL_LOOP_LENGTH: u16 = 0x0004; // bit 2
+    /// `ZoneActuatorsSet`: Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.
+    pub mod zone_actuators_set {
+        /// `zone_board`, `zone_channels` and `zone_channels_other`, one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them.
+        pub const ACTUATORS: u16 = 0x0001; // bit 0
+        /// `zone_loop_length`.
+        pub const ZONE_LOOP_LENGTH: u16 = 0x0002; // bit 1
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
-            name: "ChannelSet",
-            doc: "Which of the selected actuator channel's settings were set on a coordinator (§12.8, §5.7 0x00CF); the others are at the firmware's defaults.",
-            provisional: false,
+            name: "ZoneActuatorsSet",
+            doc: "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.",
+            provisional: true,
             bits: &[
-                crate::Bit { name: "channel_zone", bit: 0, doc: "`channel_zone`." },
-                crate::Bit { name: "channel_actuator", bit: 1, doc: "`channel_actuator`." },
-                crate::Bit { name: "channel_loop_length", bit: 2, doc: "`channel_loop_length`." },
+                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels` and `zone_channels_other`, one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
+                crate::Bit { name: "zone_loop_length", bit: 1, doc: "`zone_loop_length`." },
             ],
         };
     }
@@ -4736,7 +4674,7 @@ pub mod coordinator {
 
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.
+    /// Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.
     pub const CHANNEL: crate::Reg = crate::Reg {
         name: "channel",
         addr: 0x00c0,
@@ -4752,7 +4690,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.",
+        doc: "Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.",
     };
 
     /// `0x00c1` `channel_count`: u16, R, since protocol 1.1, provisional.
@@ -4776,75 +4714,33 @@ pub mod coordinator {
         doc: "How many actuator channels this board has (§6.2).",
     };
 
-    /// `0x00c2` `channel_zone`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x00c2` `channel_zone`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; "not available", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The zone, by its number in the house, whose loops the selected channel's actuators open and close (§10.2): the zone whose `zone_board` is this coordinator and whose `zone_channels` hold the channel; "not available" for none, and the channel stays unfed. A view of the zones (owner, 16.12.2026: what a terminal drives belongs to the zone, so the root holds it), not stored of its own.
     pub const CHANNEL_ZONE: crate::Reg = crate::Reg {
         name: "channel_zone",
         addr: 0x00c2,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 47)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        doc: "The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; \"not available\", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
-    };
-
-    /// `0x00c3` `channel_actuator`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// The selected channel's setting: its actuators' type, the house's by default (§6.2). Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
-    pub const CHANNEL_ACTUATOR: crate::Reg = crate::Reg {
-        name: "channel_actuator",
-        addr: 0x00c3,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
         range: None,
         na: Some(0xffff),
-        kind: crate::Kind::Enum(&crate::enums::ChannelActuator::DEF),
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        doc: "The selected channel's setting: its actuators' type, the house's by default (§6.2). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
-    };
-
-    /// `0x00c4` `channel_loop_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
-    ///
-    /// The selected channel's setting: the length of the loop its actuators serve, for the minimum open pipe length (§10.6); "not available", the default, while unknown. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
-    pub const CHANNEL_LOOP_LENGTH: crate::Reg = crate::Reg {
-        name: "channel_loop_length",
-        addr: 0x00c4,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "m",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((0, 5000)),
-        na: Some(0xffff),
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The selected channel's setting: the length of the loop its actuators serve, for the minimum open pipe length (§10.6); \"not available\", the default, while unknown. Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The zone, by its number in the house, whose loops the selected channel's actuators open and close (§10.2): the zone whose `zone_board` is this coordinator and whose `zone_channels` hold the channel; \"not available\" for none, and the channel stays unfed. A view of the zones (owner, 16.12.2026: what a terminal drives belongs to the zone, so the root holds it), not stored of its own.",
     };
 
-    /// `0x00cf` `channel_set`: u16, R, since protocol 1.1, provisional.
+    /// `0x00c3` `channel_actuator`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected channel's settings (0x00C2–0x00CE) were set; the others are at the firmware's defaults (§12.8). 0x00C5–0x00CE are reserved for settings to come (travel times, §6.2) and read 0 meanwhile.
-    pub const CHANNEL_SET: crate::Reg = crate::Reg {
-        name: "channel_set",
-        addr: 0x00cf,
+    /// Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.
+    pub const CHANNEL_ACTUATOR: crate::Reg = crate::Reg {
+        name: "channel_actuator",
+        addr: 0x00c3,
         ty: crate::Type::U16,
         access: crate::Access::Read,
         unit: "",
@@ -4853,11 +4749,11 @@ pub mod coordinator {
         default: None,
         range: None,
         na: None,
-        kind: crate::Kind::Bits(&crate::bits::channel_set::DEF),
+        kind: crate::Kind::Enum(&crate::enums::ActuatorType::DEF),
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the selected channel's settings (0x00C2–0x00CE) were set; the others are at the firmware's defaults (§12.8). 0x00C5–0x00CE are reserved for settings to come (travel times, §6.2) and read 0 meanwhile.",
+        doc: "Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
@@ -5110,6 +5006,111 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
+    };
+
+    /// `0x0120` `zone_board`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels` and `zone_channels_other` one setting, `zone_actuators_set` bit 0: a write to any of them sets all three, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).
+    pub const ZONE_BOARD: crate::Reg = crate::Reg {
+        name: "zone_board",
+        addr: 0x0120,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff_ffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels` and `zone_channels_other` one setting, `zone_actuators_set` bit 0: a write to any of them sets all three, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
+    };
+
+    /// `0x0122` `zone_channels`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// The channels of `zone_board` whose actuators serve the selected zone: bit c for channel c; 0, the default, for none. On this board, a channel past `channel_count` gets 03, and a channel another zone holds moves to this zone, so a channel is in one zone at most. See `zone_board`.
+    pub const ZONE_CHANNELS: crate::Reg = crate::Reg {
+        name: "zone_channels",
+        addr: 0x0122,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The channels of `zone_board` whose actuators serve the selected zone: bit c for channel c; 0, the default, for none. On this board, a channel past `channel_count` gets 03, and a channel another zone holds moves to this zone, so a channel is in one zone at most. See `zone_board`.",
+    };
+
+    /// `0x0124` `zone_channels_other`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`.
+    pub const ZONE_CHANNELS_OTHER: crate::Reg = crate::Reg {
+        name: "zone_channels_other",
+        addr: 0x0124,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`.",
+    };
+
+    /// `0x0126` `zone_loop_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the selected zone's loops together, for the minimum open pipe length (§10.6): a zone's loops open and close together, so their total is what the rule needs (owner, 16.12.2026). "not available", the default, while unknown. Stored; writing the "not available" value resets it (§12.8). A parent keeps it on every child that holds the zone, as the zone's settings.
+    pub const ZONE_LOOP_LENGTH: crate::Reg = crate::Reg {
+        name: "zone_loop_length",
+        addr: 0x0126,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the selected zone's loops together, for the minimum open pipe length (§10.6): a zone's loops open and close together, so their total is what the rule needs (owner, 16.12.2026). \"not available\", the default, while unknown. Stored; writing the \"not available\" value resets it (§12.8). A parent keeps it on every child that holds the zone, as the zone's settings.",
+    };
+
+    /// `0x0127` `zone_actuators_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of the selected zone's actuator settings (0x0120–0x0126) were set; the others are at the firmware's defaults (§12.8).
+    pub const ZONE_ACTUATORS_SET: crate::Reg = crate::Reg {
+        name: "zone_actuators_set",
+        addr: 0x0127,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::zone_actuators_set::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which of the selected zone's actuator settings (0x0120–0x0126) were set; the others are at the firmware's defaults (§12.8).",
     };
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
@@ -5602,8 +5603,6 @@ pub mod coordinator {
         CHANNEL_COUNT,
         CHANNEL_ZONE,
         CHANNEL_ACTUATOR,
-        CHANNEL_LOOP_LENGTH,
-        CHANNEL_SET,
         ZONE,
         SETPOINT_MIN,
         SETPOINT_MAX,
@@ -5616,6 +5615,11 @@ pub mod coordinator {
         SCHEDULE_VERSION,
         ZONE_UNIT,
         ZONE_SET,
+        ZONE_BOARD,
+        ZONE_CHANNELS,
+        ZONE_CHANNELS_OTHER,
+        ZONE_LOOP_LENGTH,
+        ZONE_ACTUATORS_SET,
         ZONE_STATE_VERSION,
         SELECTOR,
         SELECTOR_STATUS,
@@ -5638,20 +5642,20 @@ pub mod coordinator {
         ROLLOUT_PAUSE,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; one actuator channel's settings 0x00C0–0x00CF, chosen by `channel` as `zone` chooses a zone's. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
+    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
+        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
     /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.

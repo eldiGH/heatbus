@@ -12,6 +12,7 @@ use heatbus_registers::enums::{
 
 use crate::net::{DeviceInfo, HousePage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
+use heatbus_node::config::Actuators;
 
 /// `major << 8 | minor` as `major.minor`.
 pub fn version(v: u16) -> String {
@@ -198,9 +199,37 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
         let _ = writeln!(out, "  now               {}", zone_state(state));
     }
     out += &settings(&setting::ZONE, &page.words, page.set);
+    let given = if page.actuators_given() { "" } else { "  (default: taken from below)" };
+    let _ = writeln!(out, "  {:<17} {}{given}", "actuators", actuators(&page.actuators));
+    let length = page.loop_length.map_or(setting::NA_U16, |l| l);
+    let default = if page.loop_length.is_none() { "  (default)" } else { "" };
+    let _ = writeln!(
+        out,
+        "  {:<17} {:<16}{default:<12} {}",
+        setting::LOOP.key,
+        setting::LOOP.show(length),
+        setting::LOOP.about
+    );
     let week = if week.is_empty() { "  (empty: the manual setpoint all week)\n".to_owned() } else { indent(week) };
     let _ = write!(out, "  week:\n{week}");
     out
+}
+
+/// Where a zone's actuators are: "channels 0, 2 here (2 the other type)".
+pub fn actuators(a: &Actuators) -> String {
+    if a.is_none() {
+        return "none".to_owned();
+    }
+    let board = if a.board.is_here() { "here".to_owned() } else { format!("of the coordinator at {}", a.board) };
+    let other =
+        if a.other == 0 { String::new() } else { format!(" ({} the other type)", setting::channel_list(a.other)) };
+    format!("channels {} {board}{other}", setting::channel_list(a.channels))
+}
+
+/// An actuator channel's line: its number, its zone, its actuators' type.
+pub fn channel(number: u16, zone: Option<&ZonePage>, actuator: &str) -> String {
+    let zone = zone.map_or_else(|| "unfed".to_owned(), |z| format!("zone {} {}", z.number, z.label()));
+    format!("channel {number:<2} {zone:<28} {actuator}")
 }
 
 /// Where a zone's room unit is: its path, as `status` lists devices.

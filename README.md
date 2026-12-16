@@ -145,7 +145,8 @@ cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
 cargo run -p heatbus -- ports [COORD]                   # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
 cargo run -p heatbus -- map UNIT ZONE                   # put the room unit at UNIT (1, or 2,1 below) in a zone: `map 1 living`, `map 2,1 none`
 cargo run -p heatbus -- rollout pause                   # updates of the devices below; `resume`
-cargo run -p heatbus -- channels 0 zone=3 loop=42.5     # the board's actuator channels; `channels` lists them
+cargo run -p heatbus -- zone bath board=1 channels=0,2 loop=38.5   # the zone's actuators: channels 0 and 2 of the coordinator on port 1
+cargo run -p heatbus -- channels [COORD]                # what each actuator channel drives, here or on the coordinator at COORD
 cargo run -p heatbus -- backup house.toml               # the configuration as TOML; `restore house.toml` makes the coordinator hold it
 ```
 

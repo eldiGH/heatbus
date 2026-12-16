@@ -86,7 +86,6 @@ use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
-use heatbus_node::stored::Set;
 use heatbus_node::update::image::Image;
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
@@ -227,8 +226,8 @@ const READ_BACK: Duration = Duration::from_secs(2);
 
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// The coordinator's own configuration, its ports' modes and zones (§4.2)
-/// and its actuator channels: region 0 of the NVM area, in 1 KiB slots. Each region
+/// The coordinator's own configuration, its ports' modes (§4.2): region 0
+/// of the NVM area, in 1 KiB slots. What its channels drive is the zones'. Each region
 /// keeps its place and slot size for good (§12.8).
 const OWN: Region<1024> = Region::new(0);
 /// The house's configuration, which the root replicates down (§8.4):
@@ -418,11 +417,8 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
     let (own_store, own) = open::<_, Own>(nvm, OWN);
     if let Some((own, seq)) = &own {
         info!("ports: record {=u32}: {}", seq, own.ports);
-        for (ch, channel) in own.channels.iter().enumerate().filter(|(_, c)| c.set != Set::NONE) {
-            info!("channel {=usize}: {}", ch, channel);
-        }
     } else {
-        info!("ports: none stored; every port listening, no zones, no channels");
+        info!("ports: none stored; every port listening");
     }
     let own = own.map_or(Own::DEFAULT, |(own, _)| own);
     let (house_store, house) = open::<_, House>(nvm, HOUSE);
@@ -431,12 +427,8 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
     } else {
         info!("house: none stored; the defaults: {}", House::DEFAULT);
     }
-    let mut config = Config {
-        ports: own.ports,
-        channels: own.channels,
-        house: house.map_or(House::DEFAULT, |(house, _)| house),
-        ..Config::DEFAULT
-    };
+    let mut config =
+        Config { ports: own.ports, house: house.map_or(House::DEFAULT, |(house, _)| house), ..Config::DEFAULT };
     let zones = core::array::from_fn(|k| {
         let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
         if let Some((zone, seq)) = zone {
@@ -477,7 +469,7 @@ enum Record {
 fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -> bool {
     let mut ok = true;
     if changes.own() {
-        let own = Own { ports: config.ports, channels: config.channels };
+        let own = Own { ports: config.ports };
         ok &= report(Record::Own, nvm.save(&mut stores.own, &own));
     }
     if changes.house() {

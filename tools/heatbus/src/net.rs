@@ -12,11 +12,12 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
-use heatbus_node::config::{UNIT, ZONES};
+use heatbus_node::config::{Actuators, UNIT, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_protocol::path::Path;
-use heatbus_registers::enums::{DeviceType, PortMode, SelectorStatus, SetpointCommand};
+use heatbus_registers::bits::zone_actuators_set;
+use heatbus_registers::enums::{ActuatorType, DeviceType, PortMode, SelectorStatus, SetpointCommand};
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
 use crate::setting::{self, Setting};
@@ -43,12 +44,24 @@ pub struct ZonePage {
     pub unit: Path,
     /// `schedule_version`.
     pub schedule_version: u16,
+    /// Where its actuators are, from the coordinator at the port.
+    pub actuators: Actuators,
+    /// Its loops' length in 0.1 m, while known.
+    pub loop_length: Option<u16>,
+    /// `zone_actuators_set`.
+    pub actuators_set: u16,
 }
 
 impl ZonePage {
     /// Whether anything about the zone was set: a setting or a name.
     pub const fn is_used(&self) -> bool {
-        self.set != 0 || !self.name.is_empty()
+        self.set != 0 || self.actuators_set != 0 || !self.name.is_empty()
+    }
+
+    /// Whether where its actuators are was set, rather than left to be
+    /// taken from below.
+    pub const fn actuators_given(&self) -> bool {
+        self.actuators_set & zone_actuators_set::ACTUATORS != 0
     }
 
     /// Whether where its unit is was set, rather than left to be taken
@@ -114,15 +127,15 @@ pub struct Own {
     pub rollout: [u16; 8],
 }
 
-/// An actuator channel's page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChannelPage {
+/// What one of this board's actuator channels drives, as it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelView {
     /// Its number on the board, from 0.
     pub number: u16,
-    /// Its settings' words, in the order of `setting::CHANNEL`.
-    pub words: [u16; setting::CHANNEL.len()],
-    /// `channel_set`.
-    pub set: u16,
+    /// The zone whose actuators include it.
+    pub zone: Option<u16>,
+    /// Which way its actuators work.
+    pub actuator: Option<ActuatorType>,
 }
 
 impl Network {
@@ -168,8 +181,9 @@ impl Network {
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
         let first = co::SETPOINT_MIN.addr;
-        let words = read(m, first, co::ZONE_SET.addr - first + 1)?;
+        let words = read(m, first, co::ZONE_ACTUATORS_SET.addr - first + 1)?;
         let at = |addr: u16| words[usize::from(addr - first)];
+        let long = |addr: u16| u32::from(at(addr)) << 16 | u32::from(at(addr + 1));
         let name_at = usize::from(coordinator::NAME - first);
         let bytes: Vec<u8> = words[name_at..name_at + NAME_REGISTERS].iter().flat_map(|w| w.to_be_bytes()).collect();
         let name = Name::from_bytes(&bytes).ok_or_else(|| anyhow!("zone {k}'s name is not valid"))?;
@@ -180,6 +194,14 @@ impl Network {
             set: at(co::ZONE_SET.addr),
             unit: Path::from_raw(u32::from(at(co::ZONE_UNIT.addr)) << 16 | u32::from(at(co::ZONE_UNIT.addr + 1)))?,
             schedule_version: at(co::SCHEDULE_VERSION.addr),
+            actuators: Actuators::of(
+                long(co::ZONE_BOARD.addr),
+                long(co::ZONE_CHANNELS.addr),
+                long(co::ZONE_CHANNELS_OTHER.addr),
+            )
+            .ok_or_else(|| anyhow!("zone {k}'s actuators are not valid"))?,
+            loop_length: Some(at(co::ZONE_LOOP_LENGTH.addr)).filter(|&l| l != na::U16),
+            actuators_set: at(co::ZONE_ACTUATORS_SET.addr),
         })
     }
 
@@ -258,33 +280,48 @@ impl Network {
         write_grid(&mut self.master, k, grid)
     }
 
-    /// The board's actuator channels, each its settings' words and
-    /// `channel_set`.
-    pub fn channels(&mut self) -> Result<Vec<ChannelPage>> {
+    /// What each of this board's actuator channels drives, as it shows.
+    pub fn channels(&mut self) -> Result<Vec<ChannelView>> {
         let m = &mut self.master;
         let count = read(m, co::CHANNEL_COUNT.addr, 1)?[0];
-        let first = co::CHANNEL_ZONE.addr;
         (0..count)
             .map(|ch| {
                 write_words(m, co::CHANNEL.addr, &[ch]).with_context(|| format!("selecting channel {ch}"))?;
-                let words = read(m, first, co::CHANNEL_SET.addr - first + 1)?;
-                let set = words[usize::from(co::CHANNEL_SET.addr - first)];
-                Ok(ChannelPage { number: ch, words: core::array::from_fn(|i| words[i]), set })
+                let [zone, actuator] = read(m, co::CHANNEL_ZONE.addr, 2)?[..] else {
+                    unreachable!("a read of 2 registers returns 2")
+                };
+                let zone = Some(zone).filter(|&z| z != na::U16);
+                Ok(ChannelView { number: ch, zone, actuator: ActuatorType::from_raw(actuator) })
             })
             .collect()
     }
 
-    /// Write channel `ch`'s settings, `(index into setting::CHANNEL, word)`.
-    pub fn set_channel(&mut self, ch: u16, mut changes: Vec<(usize, u16)>) -> Result<()> {
-        changes.sort_unstable();
+    /// Write where zone `k`'s actuators are, as one setting.
+    pub fn set_actuators(&mut self, k: u16, actuators: Actuators) -> Result<()> {
         let m = &mut self.master;
-        write_words(m, co::CHANNEL.addr, &[ch]).with_context(|| format!("selecting channel {ch}"))?;
-        for run in runs(&changes) {
-            let start = setting::CHANNEL[run[0].0].reg.addr;
-            let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
-            write_words(m, start, &words).with_context(|| describe(&setting::CHANNEL, run))?;
-        }
-        Ok(())
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        write_words(m, co::ZONE_BOARD.addr, &actuators.words()).with_context(|| {
+            format!(
+                "zone {k}'s actuators: the board must be this coordinator or one through its ports, with those channels"
+            )
+        })
+    }
+
+    /// Reset where zone `k`'s actuators are: unset, the coordinator takes
+    /// them from the coordinator below that has them.
+    pub fn reset_actuators(&mut self, k: u16) -> Result<()> {
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        write_words(m, co::ZONE_BOARD.addr, &[na::U16, na::U16])
+            .with_context(|| format!("resetting zone {k}'s actuators"))
+    }
+
+    /// Write zone `k`'s loop length in 0.1 m; `None` resets it.
+    pub fn set_loop_length(&mut self, k: u16, length: Option<u16>) -> Result<()> {
+        let m = &mut self.master;
+        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
+        write_words(m, co::ZONE_LOOP_LENGTH.addr, &[length.unwrap_or(na::U16)])
+            .with_context(|| format!("zone {k}'s loop length"))
     }
 
     /// The house's page.
@@ -499,6 +536,9 @@ mod tests {
             set: 0,
             unit: Path::HERE,
             schedule_version: 0,
+            actuators: Actuators::NONE,
+            loop_length: None,
+            actuators_set: 0,
         }
     }
 

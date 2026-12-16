@@ -1,8 +1,8 @@
 //! A backup of the house's configuration as the coordinator at the port
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
-//! zone's settings, name, room unit and week, and the coordinator's ports'
-//! modes and actuator channels.
+//! zone's settings, name, room unit, actuators and week, and the
+//! coordinator's ports' modes.
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,
@@ -11,14 +11,15 @@
 //! is set on the coordinator but not in the file is reset.
 //!
 //! The modes of ports below the coordinator at the port are not kept: each
-//! coordinator finds them (§4.9). Nor are the channels of coordinators
-//! below: no coordinator holds its children's yet.
+//! coordinator finds them (§4.9). What the actuator channels drive is the
+//! zones', so it is kept for every board of the tree.
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
+use heatbus_node::config::Actuators;
 use heatbus_protocol::path::Path;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
@@ -35,9 +36,6 @@ pub struct Backup {
     /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
-    /// The actuator channels with anything set, by number.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub channels: BTreeMap<String, BTreeMap<String, String>>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
@@ -63,12 +61,49 @@ pub struct ZoneBackup {
     /// "none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Where its actuators are, where that was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actuators: Option<ActuatorsBackup>,
+    /// Its loops' length, where it was set: "38.0 m".
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_length: Option<String>,
     /// Its week, as `heatbus schedule` writes it; empty for an empty grid.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub week: String,
     /// Its settings that were set, by friendly name.
     #[serde(flatten)]
     pub settings: BTreeMap<String, String>,
+}
+
+/// Where a zone's actuators are, in a backup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActuatorsBackup {
+    /// The board: "here", or its path from the coordinator at the port.
+    pub board: String,
+    /// Its channels: "0,2", or "none".
+    pub channels: String,
+    /// Those of them of the other type than the house's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub other: String,
+}
+
+impl ActuatorsBackup {
+    fn of(a: &Actuators) -> ActuatorsBackup {
+        let list = |mask| setting::channel_list(mask).replace(' ', "");
+        ActuatorsBackup {
+            board: if a.board.is_here() { "here".to_owned() } else { unit_text(a.board) },
+            channels: list(a.channels),
+            other: if a.other == 0 { String::new() } else { list(a.other) },
+        }
+    }
+
+    fn actuators(&self) -> Result<Actuators> {
+        let board = if self.board.trim() == "here" { Path::HERE } else { self.board.parse()? };
+        let channels = setting::channels(&self.channels)?;
+        let other = setting::channels(&self.other)?;
+        anyhow::ensure!(other & !channels == 0, "the other type's channels must be among the channels");
+        Ok(Actuators { board, channels, other })
+    }
 }
 
 /// The settings of `set` among `settings`, by friendly name.
@@ -94,9 +129,6 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
-    for page in net.channels()?.into_iter().filter(|p| p.set != 0) {
-        backup.channels.insert(page.number.to_string(), set_settings(&setting::CHANNEL, &page.words, page.set));
-    }
     for page in net.all_zones(progress)? {
         let grid = net.grid(page.number)?;
         if !page.is_used() && grid == Grid::EMPTY {
@@ -105,6 +137,8 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
         backup.zones.push(ZoneBackup {
             number: page.number,
             unit: page.unit_set().then(|| unit_text(page.unit)),
+            actuators: page.actuators_given().then(|| ActuatorsBackup::of(&page.actuators)),
+            loop_length: page.loop_length.map(|l| setting::LOOP.show(l)),
             name: page.name,
             week: if grid == Grid::EMPTY { String::new() } else { week::format(&grid) },
             settings: set_settings(&setting::ZONE, &page.words, page.set),
@@ -141,7 +175,19 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
         let grid = week::parse(&z.week).with_context(|| format!("zone {}'s week", z.number))?;
         let unit =
             z.unit.as_deref().map(parse_unit).transpose().with_context(|| format!("zone {}'s unit", z.number))?;
-        zones.push((z, grid, unit));
+        let actuators = z
+            .actuators
+            .as_ref()
+            .map(ActuatorsBackup::actuators)
+            .transpose()
+            .with_context(|| format!("zone {}'s actuators", z.number))?;
+        let length = z
+            .loop_length
+            .as_deref()
+            .map(|l| setting::LOOP.parse(l))
+            .transpose()
+            .with_context(|| format!("zone {}'s loop", z.number))?;
+        zones.push((z, grid, unit, actuators, length));
     }
     let mut ports = Vec::new();
     for (number, p) in &backup.ports {
@@ -157,22 +203,6 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
             })
             .transpose()?;
         ports.push((number, mode));
-    }
-    let pages = net.channels()?;
-    for number in backup.channels.keys() {
-        let ch: usize = number.parse().with_context(|| format!("[channels.{number}]: a channel's number"))?;
-        ensure!(
-            ch < pages.len(),
-            "[channels.{number}]: this board has channels 0 to {}",
-            pages.len().saturating_sub(1)
-        );
-    }
-    let mut channels = Vec::new();
-    for page in &pages {
-        let values = backup.channels.get(&page.number.to_string()).cloned().unwrap_or_default();
-        let changes =
-            wanted(&setting::CHANNEL, &values, page.set).with_context(|| format!("channel {}", page.number))?;
-        channels.push((page.number, changes));
     }
 
     net.set_house(house)?;
@@ -190,19 +220,25 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
             net.name_zone(k, name)?;
         }
         // A unit another zone held moves to this one.
-        match from_file.and_then(|(.., unit)| *unit) {
+        match from_file.and_then(|(_, _, unit, ..)| *unit) {
             Some(unit) if !page.unit_set() || page.unit != unit => net.set_unit(k, unit)?,
             None if page.unit_set() => net.reset_unit(k)?,
             _ => {}
         }
-        let grid = from_file.map_or(Grid::EMPTY, |(_, g, _)| *g);
+        match from_file.and_then(|(.., a, _)| *a) {
+            Some(a) if !page.actuators_given() || page.actuators != a => net.set_actuators(k, a)?,
+            None if page.actuators_given() => net.reset_actuators(k)?,
+            _ => {}
+        }
+        let length = from_file.and_then(|(.., l)| *l);
+        if page.loop_length != length {
+            net.set_loop_length(k, length)?;
+        }
+        let grid = from_file.map_or(Grid::EMPTY, |(_, g, ..)| *g);
         if net.grid(k)? != grid {
             net.set_grid(k, &grid)?;
         }
         progress(usize::from(k));
-    }
-    for (ch, changes) in channels.into_iter().filter(|(_, c)| !c.is_empty()) {
-        net.set_channel(ch, changes)?;
     }
     for (number, mode) in ports {
         if let Some(mode) = mode {
@@ -231,8 +267,6 @@ mod tests {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
-        let channel = [("zone".to_owned(), "0".to_owned()), ("loop".to_owned(), "42.5 m".to_owned())];
-        backup.channels.insert("0".into(), channel.into());
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
@@ -241,12 +275,20 @@ mod tests {
             name: "Living room".into(),
             unit: Some(unit_text(Path::from_hops(&[2, 1]).unwrap())),
             week: "mon 06:30-08:00 21.0\n".into(),
+            actuators: Some(ActuatorsBackup::of(&Actuators {
+                board: Path::from_hops(&[1]).unwrap(),
+                channels: 0b101,
+                other: 0b100,
+            })),
+            loop_length: Some("42.5 m".into()),
             settings,
         });
         let text = toml::to_string(&backup).unwrap();
         assert!(text.contains("[[zone]]") && text.contains("name = \"Living room\""), "{text}");
         assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
-        assert!(text.contains("[channels.0]") && text.contains("loop = \"42.5 m\""), "{text}");
+        assert!(text.contains("loop = \"42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
+        let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
+        assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());
         assert_eq!(parse_unit("none").unwrap(), Path::HERE);
         assert_eq!(toml::from_str::<Backup>(&text).unwrap(), backup);

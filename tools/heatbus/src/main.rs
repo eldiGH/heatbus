@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use heatbus::backup::{self, Backup};
-use heatbus::net::{Network, split_unit};
+use heatbus::net::{Network, ZonePage, split_unit};
 use heatbus::setting::{self, Setting};
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
+use heatbus_node::config::Actuators;
 use heatbus_protocol::path::Path;
-use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::enums::SetpointCommand;
+use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
 use heatbus_serial::Port;
 
 /// The heatbus network in human terms: zones by name, the house's
@@ -47,7 +48,9 @@ enum Command {
     },
     /// Show a zone, by number or name; or change its settings, as
     /// KEY=VALUE: mode=manual setpoint=21.5 min=16 max=24 hold=2h
-    /// forever=on guard=on margin=5; VALUE `default` resets one.
+    /// forever=on guard=on margin=5; VALUE `default` resets one. Its
+    /// actuators: board=1,1 (or here) channels=0,2 other=2 (those of the
+    /// other type than the house's) loop=38.5; actuators=none or default.
     Zone {
         zone: String,
         #[arg(value_name = "KEY=VALUE")]
@@ -72,14 +75,10 @@ enum Command {
         #[arg(value_name = "KEY=VALUE")]
         changes: Vec<String>,
     },
-    /// The actuator channels of the coordinator at the port; with CHANNEL,
-    /// that one, or its settings changed as KEY=VALUE: zone=3
-    /// actuators=normally-closed loop=42.5; `default` resets one.
-    Channels {
-        channel: Option<u16>,
-        #[arg(value_name = "KEY=VALUE")]
-        changes: Vec<String>,
-    },
+    /// What each actuator channel drives: the coordinator at the port's,
+    /// or those of the coordinator at COORDINATOR below (2, or 2,1), from
+    /// the zones' actuators. `zone NAME board=… channels=…` sets them.
+    Channels { coordinator: Option<Path> },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
     Ports { coordinator: Option<Path> },
@@ -123,7 +122,12 @@ fn main() -> Result<()> {
         Command::Zone { zone, changes } => {
             let page = net.find_zone(&zone)?;
             if !changes.is_empty() {
-                net.set_zone(page.number, parse(&setting::ZONE, &changes)?)?;
+                let (actuators, settings): (Vec<String>, Vec<String>) =
+                    changes.into_iter().partition(|c| ACTUATOR_KEYS.iter().any(|k| c.starts_with(&format!("{k}="))));
+                if !settings.is_empty() {
+                    net.set_zone(page.number, parse(&setting::ZONE, &settings)?)?;
+                }
+                set_actuators(&mut net, &page, &actuators)?;
                 wait_down(&mut net)?;
             }
             show_zone(&mut net, page.number)
@@ -179,7 +183,7 @@ fn main() -> Result<()> {
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
-        Command::Channels { channel, changes } => channels(&mut net, channel, &changes),
+        Command::Channels { coordinator } => channels(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Rollout { action } => {
@@ -359,21 +363,77 @@ fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
     Ok(())
 }
 
-/// The board's channels, or channel `ch`, its `changes` written first.
-fn channels(net: &mut Network, ch: Option<u16>, changes: &[String]) -> Result<()> {
-    if let Some(ch) = ch.filter(|_| !changes.is_empty()) {
-        net.set_channel(ch, parse(&setting::CHANNEL, changes)?)?;
+/// The keys of a zone's actuators, beside its page's settings.
+const ACTUATOR_KEYS: [&str; 5] = ["board", "channels", "other", "loop", "actuators"];
+
+/// Write zone `page`'s actuators and loop length as `changes` (KEY=VALUE
+/// of [`ACTUATOR_KEYS`]) say, the rest of the actuators as they are.
+fn set_actuators(net: &mut Network, page: &ZonePage, changes: &[String]) -> Result<()> {
+    let mut actuators = page.actuators;
+    let (mut write, mut reset) = (false, false);
+    for change in changes {
+        let (key, value) = change.split_once('=').expect("partitioned by its key");
+        match key {
+            "board" => actuators.board = if value == "here" { Path::HERE } else { value.parse()? },
+            "channels" => actuators.channels = setting::channels(value)?,
+            "other" => actuators.other = setting::channels(value)?,
+            "actuators" if value == "none" => actuators = Actuators::NONE,
+            "actuators" if value == "default" => reset = true,
+            "actuators" => bail!("actuators=none or actuators=default"),
+            _ => {
+                let length = setting::LOOP.parse(value)?;
+                net.set_loop_length(page.number, Some(length).filter(|&l| l != setting::NA_U16))?;
+                continue;
+            }
+        }
+        write = true;
     }
-    let pages = net.channels()?;
-    if pages.is_empty() {
-        println!("this board has no actuator channels");
+    if reset {
+        return net.reset_actuators(page.number);
     }
-    for page in pages.iter().filter(|p| ch.is_none_or(|ch| ch == p.number)) {
-        println!("channel {}", page.number);
-        print!("{}", show::settings(&setting::CHANNEL, &page.words, page.set));
+    if write {
+        // Channels dropped take their other type with them.
+        actuators.other &= actuators.channels;
+        net.set_actuators(page.number, actuators)?;
     }
-    if let Some(ch) = ch {
-        ensure!(usize::from(ch) < pages.len(), "this board has channels 0 to {}", pages.len().saturating_sub(1));
+    Ok(())
+}
+
+/// What each actuator channel of the coordinator at `coordinator` drives.
+fn channels(net: &mut Network, coordinator: Path) -> Result<()> {
+    if coordinator.is_here() {
+        let views = net.channels()?;
+        if views.is_empty() {
+            println!("this board has no actuator channels");
+        }
+        for view in views {
+            let zone = view.zone.map(|k| net.zone(k)).transpose()?;
+            let actuator = view
+                .actuator
+                .map_or_else(|| "?".to_owned(), |a| co::CHANNEL_ACTUATOR.display(a.raw().into()).to_string());
+            println!("{}", show::channel(view.number, zone.as_ref(), &actuator));
+        }
+        return Ok(());
+    }
+    let house = net.house()?.words[setting::HOUSE.iter().position(|s| s.key == "actuators").expect("a house setting")];
+    eprint!("reading the zones ");
+    let pages = net.all_zones(|_| eprint!("."))?;
+    eprintln!();
+    let mut lines: Vec<(u32, String)> = Vec::new();
+    for page in pages.iter().filter(|p| p.actuators.board == coordinator) {
+        for ch in (0..32).filter(|c| page.actuators.channels & 1 << c != 0) {
+            let other = page.actuators.other & 1 << ch != 0;
+            let actuator = co::ACTUATOR_TYPE.display(u32::from(house ^ u16::from(other))).to_string();
+            lines.push((ch, show::channel(u16::try_from(ch)?, Some(page), &actuator)));
+        }
+    }
+    lines.sort();
+    println!("coordinator {coordinator}, as the zones here say:");
+    if lines.is_empty() {
+        println!("  no zone's actuators are there");
+    }
+    for (_, line) in &lines {
+        println!("{line}");
     }
     Ok(())
 }
@@ -389,13 +449,7 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
         toml::to_string(&backup).context("writing the backup as TOML")?
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
-    println!(
-        "{}: the house, {} ports, {} channels, {} zones",
-        file.display(),
-        backup.ports.len(),
-        backup.channels.len(),
-        backup.zones.len()
-    );
+    println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
     Ok(())
 }
 

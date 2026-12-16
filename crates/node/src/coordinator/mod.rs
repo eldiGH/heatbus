@@ -681,7 +681,6 @@ impl Bank<'_> {
         if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr) {
             return Ok(word);
         }
-        let channel = c.config.channels.get(c.channel).ok_or(Exception::ServerDeviceFailure)?;
         let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
         if let Some(original) = HOT.iter().find(|r| r.addr == addr).and_then(|r| r.alias_of) {
             return self.word(original.addr);
@@ -711,7 +710,6 @@ impl Bank<'_> {
             a if a == co::ZONE_SET.addr => request::low(zone.set.bits()),
             a if a == co::CHANNEL.addr => u16::try_from(c.channel).unwrap_or(na::U16),
             a if a == co::CHANNEL_COUNT.addr => u16::try_from(c.board.channels).unwrap_or(u16::MAX),
-            a if a == co::CHANNEL_SET.addr => request::low(channel.set.bits()),
             a if a == co::ROLLOUT_STATE.addr => c.rollout.state.raw(),
             a if a == co::ROLLOUT_VERSION.addr => c.rollout.version,
             a if a == co::ROLLOUT_STABLE_IN.addr => c.rollout.stable_in_s,
@@ -813,7 +811,7 @@ impl RegisterBank for Bank<'_> {
                 _ => return Err(Exception::ServerDeviceFailure),
             }
         }
-        let checked = staged.check(&c.config)?;
+        let checked = staged.check(&c.config, c.board)?;
         let zone_command = self.zone_command(zone_command)?;
 
         let c = &mut *self.coordinator;
@@ -965,7 +963,7 @@ impl Bank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::House;
+    use crate::config::{Actuators, House};
     use crate::name::Name;
     use crate::poll::child::{self, ChildPoller};
     use crate::poll::tests::{Bench, bench};
@@ -1075,7 +1073,7 @@ mod tests {
             "70,000 s: 1 · 65,536 + 4,464"
         );
         assert_eq!(read(&mut bank, co::CMD.addr, 1).unwrap(), [0], "write-only reads 0");
-        let schedule = co::ZONE_SET.addr + 2;
+        let schedule = co::ZONE_ACTUATORS_SET.addr + 1;
         assert_eq!(read(&mut bank, schedule, 125).unwrap(), [0; 125], "a range not itemised yet");
         let zone_state = co::RANGE_ZONE_STATE.first;
         assert_eq!(read(&mut bank, zone_state, 125).unwrap(), [0; 125], "no zone regulated");
@@ -1619,6 +1617,45 @@ mod tests {
     }
 
     #[test]
+    fn the_root_puts_a_zones_actuators_on_a_board_two_coordinators_down_and_restores_a_replaced_one() {
+        let coordinator = || Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut chain = vec![
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![]),
+        ];
+        // Zone 7, a bathroom with no room unit: channels 0 and 2 of K3, 2
+        // the other type, 38.0 m of loops.
+        let board = Path::from_hops(&[1, 1]).unwrap();
+        let [hi, lo] = board.to_words();
+        let (root, _) = &mut chain[0];
+        let mut bank = root.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[7]).unwrap();
+        write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 0b101, 0, 0b100, 380]).unwrap();
+        run_chain(&mut chain, 0, 30_000);
+        let held = |k: &Coordinator| (k.config().zones[7].actuators, k.config().zones[7].loop_length_dm);
+        let at = |hops: &[u8]| Actuators { board: Path::from_hops(hops).unwrap(), channels: 0b101, other: 0b100 };
+        assert_eq!(held(&chain[1].0), (at(&[1]), Some(380)), "K2 holds it without K1's hop");
+        assert_eq!(held(&chain[2].0), (at(&[]), Some(380)), "K3's own channels");
+        assert_eq!((chain[2].0.config().channel_zone(0), chain[2].0.config().channel_zone(2)), (Some(7), Some(7)));
+        assert_eq!(chain[1].0.config().channel_zone(0), None, "not K2's");
+
+        // K3 replaced by a blank board: restored from above.
+        chain[2].0 = coordinator();
+        run_chain(&mut chain, 30_000, 60_000);
+        assert_eq!(held(&chain[2].0), (at(&[]), Some(380)), "restored");
+
+        // Moved to K2's own channel 5: K3 lets go of it.
+        let [hi, lo] = Path::from_hops(&[1]).unwrap().to_words();
+        let (root, _) = &mut chain[0];
+        write(&mut root.bank(&[], 60_000), co::ZONE_BOARD.addr, &[hi, lo, 0, 1 << 5, 0, 0]).unwrap();
+        run_chain(&mut chain, 60_000, 90_000);
+        assert_eq!(chain[1].0.config().channel_zone(5), Some(7));
+        assert_eq!(chain[2].0.config().zones[7].actuators, Actuators::NONE);
+        assert_eq!(chain[2].0.config().channel_zone(0), None);
+    }
+
+    #[test]
     fn the_roots_time_travels_down_landing_on_its_seconds_and_is_kept_there() {
         use crate::poll::child::{CLOCK_LEAD_MS, CLOCK_SYNC_MS};
         let coordinator = || Coordinator::new(&BOARD, Config::DEFAULT);
@@ -1950,25 +1987,48 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_is_chosen_and_set_in_one_request_within_the_boards_count() {
-        use heatbus_registers::bits::channel_set;
-        use heatbus_registers::enums::ChannelActuator;
+    fn a_zones_actuators_are_one_setting_checked_whole_and_its_channels_leave_other_zones() {
+        use heatbus_registers::bits::zone_actuators_set;
+        use heatbus_registers::enums::ActuatorType;
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
-        assert_eq!(read(&mut bank, co::CHANNEL.addr, 5).unwrap(), [0, 8, na::U16, 0, na::U16], "8 channels");
-        let nc = ChannelActuator::NormallyClosed.raw();
-        write(&mut bank, co::CHANNEL.addr, &[5, 8, 2, nc, 425]).unwrap_err();
-        write(&mut bank, co::CHANNEL.addr, &[5]).unwrap();
-        write(&mut bank, co::CHANNEL_ZONE.addr, &[2, nc, 425]).unwrap();
-        let set = channel_set::CHANNEL_ZONE | channel_set::CHANNEL_ACTUATOR | channel_set::CHANNEL_LOOP_LENGTH;
-        assert_eq!(read(&mut bank, co::CHANNEL.addr, 5).unwrap(), [5, 8, 2, nc, 425]);
-        assert_eq!(read(&mut bank, co::CHANNEL_SET.addr, 1).unwrap(), [set]);
-        assert_eq!(exception(write(&mut bank, co::CHANNEL.addr, &[8])), Exception::IllegalDataValue, "no channel 8");
-        assert_eq!(exception(write(&mut bank, co::CHANNEL_ZONE.addr, &[48])), Exception::IllegalDataValue);
+        write(&mut bank, co::ZONE.addr, &[2]).unwrap();
+        assert_eq!(read(&mut bank, co::ZONE_BOARD.addr, 8).unwrap(), [0, 0, 0, 0, 0, 0, na::U16, 0], "none, unset");
+
+        // Channels 1 and 3 of this board, 3 the other type; 42.5 m.
+        write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b1010, 0, 0b1000, 425]).unwrap();
+        let set = zone_actuators_set::ACTUATORS | zone_actuators_set::ZONE_LOOP_LENGTH;
+        assert_eq!(read(&mut bank, co::ZONE_ACTUATORS_SET.addr, 1).unwrap(), [set]);
+        write(&mut bank, co::CHANNEL.addr, &[3]).unwrap();
+        assert_eq!(read(&mut bank, co::CHANNEL_ZONE.addr, 2).unwrap(), [2, ActuatorType::NormallyClosed.raw()]);
         write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
-        assert_eq!(read(&mut bank, co::CHANNEL_ZONE.addr, 1).unwrap(), [na::U16], "another channel");
-        assert_eq!(c.config().channels[5].zone, Some(2));
-        assert!(c.take_changes().own());
+        assert_eq!(read(&mut bank, co::CHANNEL_ZONE.addr, 2).unwrap(), [na::U16, ActuatorType::NormallyOpen.raw()]);
+
+        // Refused whole: another type outside the channels, a channel the
+        // board lacks, a board through a port it lacks.
+        write(&mut bank, co::ZONE.addr, &[5]).unwrap();
+        let refused = [[0, 0, 0, 0b1, 0, 0b10], [0, 0, 0x0100, 0, 0, 0], [0, 4, 0, 1, 0, 0]];
+        for words in refused {
+            assert_eq!(
+                exception(write(&mut bank, co::ZONE_BOARD.addr, &words)),
+                Exception::IllegalDataValue,
+                "{words:?}"
+            );
+        }
+        // Zone 5 takes channel 3: it leaves zone 2, its other type with it.
+        write(&mut bank, co::ZONE_CHANNELS.addr, &[0, 0b1000]).unwrap();
+        assert_eq!(c.config().zones[2].actuators.channels, 0b10);
+        assert_eq!(c.config().zones[2].actuators.other, 0);
+        assert_eq!(c.config().channel_zone(3), Some(5));
+        // On the board at port 2, its channels are its own to check.
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE_BOARD.addr, &[0, 2, 0x8000, 0, 0, 0]).unwrap();
+        assert_eq!(c.config().channel_zone(3), None);
+        // A reset: none, and unset.
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE_BOARD.addr, &[na::U16, na::U16]).unwrap();
+        assert_eq!(read(&mut bank, co::ZONE_ACTUATORS_SET.addr, 1).unwrap(), [0]);
+        assert!(c.take_changes().zone(2));
     }
 
     #[test]

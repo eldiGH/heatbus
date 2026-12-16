@@ -33,8 +33,8 @@ use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{ActuatorType, ChannelActuator, PortMode, ZoneMode};
-use heatbus_registers::{Reg, coordinator as co, na};
+use heatbus_registers::enums::{ActuatorType, PortMode, ZoneMode};
+use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::name::Name;
@@ -55,14 +55,12 @@ pub const ZONES: usize = match co::ZONE.range {
 /// path), each with its `port_N_mode`.
 pub const PORTS: usize = 15;
 
-/// A coordinator's configuration: its ports and channels, the house, and
-/// every zone it can hold.
+/// A coordinator's configuration: its ports, the house, and every zone it
+/// can hold, each with its actuators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// What its ports do.
     pub ports: Ports,
-    /// Its actuator channels.
-    pub channels: [Channel; CHANNELS],
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -76,12 +74,7 @@ impl Config {
         clippy::large_stack_arrays,
         reason = "48 zones' grids, 16 KiB, which a coordinator holds in its static state; built once at boot"
     )]
-    pub const DEFAULT: Config = Config {
-        ports: Ports::DEFAULT,
-        channels: [Channel::DEFAULT; CHANNELS],
-        house: House::DEFAULT,
-        zones: [Zone::DEFAULT; ZONES],
-    };
+    pub const DEFAULT: Config = Config { ports: Ports::DEFAULT, house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
 }
 
 impl Config {
@@ -90,6 +83,27 @@ impl Config {
     pub fn zone_on(&self, port: usize) -> Option<usize> {
         let here = Path::from_hops(&[u8::try_from(port).ok()?]).ok()?;
         self.zones.iter().position(|zone| zone.unit == here)
+    }
+
+    /// The zone whose actuators include this board's channel `ch`, if any
+    /// (`channel_zone`).
+    pub fn channel_zone(&self, ch: usize) -> Option<usize> {
+        let bit = 1u32.checked_shl(u32::try_from(ch).ok()?)?;
+        self.zones.iter().position(|z| z.actuators.board.is_here() && z.actuators.channels & bit != 0)
+    }
+
+    /// Which way this board's channel `ch`'s actuators work: the house's
+    /// type, or the other where its zone says so (`channel_actuator`).
+    pub fn channel_type(&self, ch: usize) -> ActuatorType {
+        let house = self.house.actuator_type();
+        let other = self.channel_zone(ch).and_then(|k| self.zones.get(k)).is_some_and(|z| {
+            u32::try_from(ch).ok().and_then(|ch| 1u32.checked_shl(ch)).is_some_and(|bit| z.actuators.other & bit != 0)
+        });
+        match (house, other) {
+            (house, false) => house,
+            (ActuatorType::NormallyOpen, true) => ActuatorType::NormallyClosed,
+            (ActuatorType::NormallyClosed, true) => ActuatorType::NormallyOpen,
+        }
     }
 
     /// The port, numbered from 1, of zone `k`'s room unit, if the unit is
@@ -179,89 +193,96 @@ pub const CHANNELS: usize = match co::CHANNEL.range {
     Some((0, last)) if last >= 0 => last.cast_unsigned() as usize + 1,
     _ => panic!("channels are numbered from 0"),
 };
+const _: () = assert!(CHANNELS <= u32::BITS as usize, "a channel is a bit of `zone_channels`");
 
-/// One actuator channel (§6.2): which zone's loop it opens, its actuators'
-/// type, its loop's length.
+/// Where a zone's actuators are (§6.2, §10.2; owner, 16.12.2026): a board
+/// and its channels, one setting. A zone's loops are on one board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channel {
-    /// The zone, by its number in the house, if any; none stays unfed.
-    pub zone: Option<usize>,
-    /// Its actuators' type, or the house's.
-    pub actuator: ChannelActuator,
-    /// Its loop's length in 0.1 m, while known (§10.6).
-    pub loop_length_dm: Option<u16>,
-    /// Which of [`Channel::SETTINGS`] were set.
-    pub set: Set,
+pub struct Actuators {
+    /// The coordinator whose channels they are: its path from this one,
+    /// [`Path::HERE`] for this one.
+    pub board: Path,
+    /// Its channels, bit c for channel c; 0 for none.
+    pub channels: u32,
+    /// Those of `channels` whose actuators are of the other type than the
+    /// house's.
+    pub other: u32,
 }
 
-impl Channel {
-    /// No zone, the house's type, length unknown; nothing set.
-    pub const DEFAULT: Channel =
-        Channel { zone: None, actuator: ChannelActuator::House, loop_length_dm: None, set: Set::NONE };
+impl Actuators {
+    /// None.
+    pub const NONE: Actuators = Actuators { board: Path::HERE, channels: 0, other: 0 };
 
-    /// The coordinator's registers that show the selected channel.
-    pub const SETTINGS: [&Reg; 3] = [&co::CHANNEL_ZONE, &co::CHANNEL_ACTUATOR, &co::CHANNEL_LOOP_LENGTH];
-
-    /// The settings' words, as [`Channel::SETTINGS`] show them.
-    pub fn words(&self) -> [u16; 3] {
-        let zone = self.zone.and_then(|k| u16::try_from(k).ok()).unwrap_or(na::U16);
-        [zone, self.actuator.raw(), self.loop_length_dm.unwrap_or(na::U16)]
+    /// Whether there are none.
+    pub const fn is_none(&self) -> bool {
+        self.channels == 0
     }
 
-    /// The channel of its settings' words, if each is one its register
-    /// takes; "not available" is no zone, or a length unknown.
-    pub fn from_words(words: [u16; 3], set: Set) -> Option<Channel> {
-        let [zone, actuator, length] = words;
-        let zone = (zone != na::U16).then_some(usize::from(zone));
-        if zone.is_some_and(|k| k >= ZONES) {
-            return None;
-        }
-        let actuator = ChannelActuator::from_raw(actuator)?;
-        let loop_length_dm = (length != na::U16).then_some(length);
-        Some(Channel { zone, actuator, loop_length_dm, set })
+    /// As `zone_board`, `zone_channels` and `zone_channels_other` show them.
+    pub const fn words(&self) -> [u16; 6] {
+        let [b1, b2] = self.board.to_words();
+        let [c1, c2] = split(self.channels);
+        let [o1, o2] = split(self.other);
+        [b1, b2, c1, c2, o1, o2]
     }
 
-    /// Which way its actuators work, given the house's type.
-    pub const fn actuator_type(&self, house: ActuatorType) -> ActuatorType {
-        match self.actuator {
-            ChannelActuator::House => house,
-            ChannelActuator::NormallyOpen => ActuatorType::NormallyOpen,
-            ChannelActuator::NormallyClosed => ActuatorType::NormallyClosed,
-        }
+    /// The actuators of `zone_board`'s path, `zone_channels` and
+    /// `zone_channels_other`, if the path is one and the other type's
+    /// channels are among the channels.
+    pub fn of(board: u32, channels: u32, other: u32) -> Option<Actuators> {
+        let board = Path::from_raw(board).ok()?;
+        (other & !channels == 0).then_some(Actuators { board, channels, other })
+    }
+
+    /// As the child on `port` holds them: without that first hop where the
+    /// board lies through it, else none.
+    #[must_use]
+    pub fn below(&self, port: u8) -> Actuators {
+        if self.board.first() == Some(port) { Actuators { board: self.board.rest(), ..*self } } else { Actuators::NONE }
+    }
+
+    /// As stored: the board's path, the channels and the other type's, 4
+    /// bytes each, high byte first.
+    fn bytes(&self) -> [u8; 12] {
+        let mut bytes = [0; 12];
+        bytes[..4].copy_from_slice(&self.board.raw().to_be_bytes());
+        bytes[4..8].copy_from_slice(&self.channels.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.other.to_be_bytes());
+        bytes
+    }
+
+    /// The actuators stored as `value`, if they are valid.
+    fn from_bytes(value: &[u8]) -> Option<Actuators> {
+        let word = |at: usize| Some(u32::from_be_bytes(value.get(at..at + 4)?.try_into().ok()?));
+        (value.len() == 12).then_some(())?;
+        Actuators::of(word(0)?, word(4)?, word(8)?)
     }
 }
 
-/// What the coordinator's own region holds (§12.8 region 0): its ports and
-/// its actuator channels, never replicated.
+/// A u32 as two registers, high word first.
+const fn split(bits: u32) -> [u16; 2] {
+    let [a, b, c, d] = bits.to_be_bytes();
+    [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
+}
+
+/// What the coordinator's own region holds (§12.8 region 0): its ports,
+/// never replicated. What its actuator channels drive is the zones'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Own {
     /// What its ports do.
     pub ports: Ports,
-    /// Its actuator channels.
-    pub channels: [Channel; CHANNELS],
 }
 
 impl Own {
     /// Nothing set.
-    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, channels: [Channel::DEFAULT; CHANNELS] };
-}
-
-/// The tag channel `ch`'s setting `i` is stored under.
-fn channel_tag(ch: usize, i: usize) -> u16 {
-    stored::CHANNEL + u16::try_from(4 * ch + i).unwrap_or(u16::MAX)
+    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT };
 }
 
 impl Settings for Own {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)?;
-        for (ch, channel) in self.channels.iter().enumerate() {
-            for (i, word) in channel.words().into_iter().enumerate().filter(|&(i, _)| channel.set.contains(i)) {
-                w.put(channel_tag(ch, i), &word.to_be_bytes())?;
-            }
-        }
-        Ok(())
+        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)
     }
 
     fn from_payload(payload: &[u8]) -> Own {
@@ -270,25 +291,12 @@ impl Settings for Own {
         let set = stored::registers(entries, OWN, &Ports::SETTINGS, &mut words);
         // Two uplinks stored can only come from a fault: listen on every
         // port.
-        let ports = Ports::from_words(words, set).unwrap_or(Ports::DEFAULT);
-        let mut channels = [Channel::DEFAULT; CHANNELS];
-        for (ch, channel) in channels.iter_mut().enumerate() {
-            let mut words = Channel::DEFAULT.words();
-            let mut set = Set::NONE;
-            for (i, reg) in Channel::SETTINGS.iter().enumerate() {
-                if let Some(word) = entries.get(channel_tag(ch, i)).and_then(|value| item(reg, value)) {
-                    (words[i], set) = (word, set.with(i));
-                }
-            }
-            *channel = Channel::from_words(words, set).unwrap_or(Channel::DEFAULT);
-        }
-        Own { ports, channels }
+        Own { ports: Ports::from_words(words, set).unwrap_or(Ports::DEFAULT) }
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
-        let channel = tag.checked_sub(stored::CHANNEL).map(usize::from).filter(|&n| n < 4 * CHANNELS);
-        stored::takes(OWN, &Ports::SETTINGS, tag, value)
-            || channel.is_some_and(|n| Channel::SETTINGS.get(n % 4).is_some_and(|reg| item(reg, value).is_some()))
+        // The retired channel settings are taken, so a save drops them.
+        stored::takes(OWN, &Ports::SETTINGS, tag, value) || stored::RETIRED_CHANNELS.contains(&tag)
     }
 }
 
@@ -332,6 +340,11 @@ pub struct Zone {
     /// [`UNIT`] in `set`, shown by `zone_unit` rather than in
     /// [`Zone::SETTINGS`], as it is two registers.
     pub unit: Path,
+    /// Where its actuators are, a setting, bit [`ACTUATORS`] in `set`.
+    pub actuators: Actuators,
+    /// The length of its loops together in 0.1 m, while known (§10.6), a
+    /// setting, bit [`LOOP_LENGTH`] in `set`.
+    pub loop_length_dm: Option<u16>,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -343,6 +356,17 @@ pub const UNIT: usize = (co::ZONE_UNIT.addr - co::ZONE.addr - 1) as usize;
 const _: () = assert!(
     UNIT >= ZONE_SETTINGS && 1 << UNIT == heatbus_registers::bits::zone_set::ZONE_UNIT,
     "the unit's bit follows the settings' in zone_set"
+);
+
+/// The actuators' bit in [`Zone::set`], past `zone_set`'s 16:
+/// `zone_actuators_set` shows it, and [`LOOP_LENGTH`]'s, from bit 0.
+pub const ACTUATORS: usize = 24;
+/// The loop length's bit in [`Zone::set`].
+pub const LOOP_LENGTH: usize = ACTUATORS + 1;
+const _: () = assert!(
+    heatbus_registers::bits::zone_actuators_set::ACTUATORS == 1
+        && 1 << (LOOP_LENGTH - ACTUATORS) == heatbus_registers::bits::zone_actuators_set::ZONE_LOOP_LENGTH,
+    "zone_actuators_set's bits"
 );
 
 /// How many settings a zone has.
@@ -521,6 +545,8 @@ impl Zone {
         grid: Grid::EMPTY,
         name: Name::EMPTY,
         unit: Path::HERE,
+        actuators: Actuators::NONE,
+        loop_length_dm: None,
         set: Set::NONE,
     };
 
@@ -570,6 +596,8 @@ impl Zone {
             grid,
             name,
             unit: Path::HERE,
+            actuators: Actuators::NONE,
+            loop_length_dm: None,
             set,
         })
     }
@@ -583,6 +611,33 @@ impl Zone {
     /// Whether where its room unit is was set.
     pub const fn unit_set(&self) -> bool {
         self.set.contains(UNIT)
+    }
+
+    /// Set where its actuators are.
+    pub const fn set_actuators(&mut self, actuators: Actuators) {
+        self.actuators = actuators;
+        self.set = self.set.with(ACTUATORS);
+    }
+
+    /// Whether where its actuators are was set.
+    pub const fn actuators_set(&self) -> bool {
+        self.set.contains(ACTUATORS)
+    }
+
+    /// Set its loops' length, `None` to reset it.
+    pub const fn set_loop_length(&mut self, length_dm: Option<u16>) {
+        self.loop_length_dm = length_dm;
+        self.set = if length_dm.is_some() {
+            self.set.with(LOOP_LENGTH)
+        } else {
+            self.set.without(Set::NONE.with(LOOP_LENGTH))
+        };
+    }
+
+    /// `zone_actuators_set`.
+    pub const fn actuators_set_word(&self) -> u16 {
+        // Two bits, below 2^16.
+        ((self.set.bits() >> ACTUATORS) & 0b11) as u16
     }
 
     /// Set the manual setpoint, as the parent or a change at the wall does.
@@ -631,6 +686,12 @@ impl Settings for Zone {
         if self.unit_set() {
             w.put(stored::ZONE_UNIT, &self.unit.raw().to_be_bytes())?;
         }
+        if self.actuators_set() {
+            w.put(stored::ZONE_ACTUATORS, &self.actuators.bytes())?;
+        }
+        if let Some(length) = self.loop_length_dm {
+            w.put(stored::ZONE_LOOP_LENGTH, &length.to_be_bytes())?;
+        }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
@@ -655,6 +716,12 @@ impl Settings for Zone {
         if let Some(unit) = unit {
             zone.set_unit(unit);
         }
+        if let Some(actuators) = entries.get(stored::ZONE_ACTUATORS).and_then(Actuators::from_bytes) {
+            zone.set_actuators(actuators);
+        }
+        if let Some(length) = entries.get(stored::ZONE_LOOP_LENGTH).and_then(|v| item(&co::ZONE_LOOP_LENGTH, v)) {
+            zone.set_loop_length(Some(length));
+        }
         zone
     }
 
@@ -664,6 +731,8 @@ impl Settings for Zone {
             || (tag == stored::GRID && grid(value).is_some())
             || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
             || (tag == stored::ZONE_UNIT && unit(value).is_some())
+            || (tag == stored::ZONE_ACTUATORS && Actuators::from_bytes(value).is_some())
+            || (tag == stored::ZONE_LOOP_LENGTH && item(&co::ZONE_LOOP_LENGTH, value).is_some())
     }
 }
 
@@ -760,7 +829,7 @@ mod tests {
         words[0] = PortMode::RoomUnit.raw();
         words[1] = PortMode::UplinkSlave.raw();
         let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
-        let own = Own { ports, ..Own::DEFAULT };
+        let own = Own { ports };
         let back = Own::from_payload(&payload(|w| own.encode(w))).ports;
         assert_eq!(back, ports);
         assert_eq!((back.mode(1), back.mode(16)), (PortMode::RoomUnit, PortMode::Unconfigured), "past the last port");
@@ -773,35 +842,46 @@ mod tests {
     }
 
     #[test]
-    fn everything_set_in_the_coordinators_own_region_fits_its_1_kib_slot() {
-        use heatbus_store::journal::Journal;
-        let mut own = Own::DEFAULT;
-        own.ports = Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap();
-        own.channels =
-            [Channel { zone: Some(47), loop_length_dm: Some(5000), set: Set::first(3), ..Channel::DEFAULT }; CHANNELS];
-        let mut buf = [0; 4096];
-        let mut w = Writer::new(&mut buf).unwrap();
-        own.encode(&mut w).unwrap();
-        let len = w.finish().len();
-        assert!(len <= Journal::<4096, 1024>::MAX_PAYLOAD, "{len} bytes");
+    fn the_retired_channel_settings_are_taken_so_a_save_drops_them() {
+        assert!(Own::takes(stored::RETIRED_CHANNELS.start, &[0, 2]));
+        assert!(Own::takes(stored::RETIRED_CHANNELS.end - 1, &[0, 2]));
+        assert!(!Own::takes(stored::RETIRED_CHANNELS.end, &[0, 2]), "past them, a tag of a newer firmware's");
+        let own = Own { ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap() };
+        assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
+    }
+
+    fn actuators(board: &[u8], channels: u32, other: u32) -> Actuators {
+        Actuators { board: Path::from_hops(board).unwrap(), channels, other }
     }
 
     #[test]
-    fn channels_are_stored_by_number_and_take_the_houses_type_unless_set() {
-        let mut own = Own::DEFAULT;
-        own.channels[3] = Channel::from_words([2, ChannelActuator::NormallyClosed.raw(), 425], Set::first(3)).unwrap();
-        own.channels[31] = Channel { zone: Some(5), set: Set::NONE.with(0), ..Channel::DEFAULT };
-        let stored = payload(|w| own.encode(w));
-        let tag = |ch: u16, i: u16| stored::CHANNEL + 4 * ch + i;
-        assert_eq!(tags(&stored), [tag(3, 0), tag(3, 1), tag(3, 2), tag(31, 0)]);
-        assert_eq!(Own::from_payload(&stored), own);
-        let house = ActuatorType::NormallyOpen;
-        assert_eq!(own.channels[3].actuator_type(house), ActuatorType::NormallyClosed);
-        assert_eq!(own.channels[31].actuator_type(house), ActuatorType::NormallyOpen, "the house's");
-        assert!(Own::takes(tag(0, 2), &425u16.to_be_bytes()) && !Own::takes(tag(0, 2), &5001u16.to_be_bytes()));
-        assert!(!Own::takes(tag(0, 0), &na::U16.to_be_bytes()), "a reset is never stored");
-        assert!(!Own::takes(tag(0, 3), &[0, 0]) && !Own::takes(tag(32, 0), &[0, 0]), "no such setting or channel");
-        assert_eq!(Channel::from_words([48, 0, 0], Set::NONE), None, "no such zone");
+    fn a_zones_actuators_and_loop_length_are_stored_where_set_and_shown_on_its_boards_channels() {
+        let mut zone = Zone::DEFAULT;
+        zone.set_actuators(actuators(&[], 0b1010, 0b1000));
+        zone.set_loop_length(Some(425));
+        let stored = payload(|w| zone.encode(w));
+        assert_eq!(tags(&stored), [stored::ZONE_ACTUATORS, stored::ZONE_LOOP_LENGTH]);
+        assert_eq!(Zone::from_payload(&stored), zone);
+        let mut none = Zone::DEFAULT;
+        none.set_actuators(Actuators::NONE);
+        assert_eq!(Zone::from_payload(&payload(|w| none.encode(w))), none, "none, set, is stored");
+        assert!(!Zone::takes(stored::ZONE_ACTUATORS, &actuators(&[], 0b10, 0b01).bytes()), "other outside channels");
+        assert!(!Zone::takes(stored::ZONE_LOOP_LENGTH, &na::U16.to_be_bytes()), "a reset is never stored");
+
+        let mut config = Config::DEFAULT;
+        config.zones[3] = zone;
+        config.zones[4].set_actuators(actuators(&[2], 0b1, 0));
+        assert_eq!((config.channel_zone(1), config.channel_zone(3)), (Some(3), Some(3)));
+        assert_eq!((config.channel_zone(0), config.channel_zone(2)), (None, None), "zone 4's are on [2]");
+        assert_eq!(config.channel_type(1), ActuatorType::NormallyOpen, "the house's");
+        assert_eq!(config.channel_type(3), ActuatorType::NormallyClosed, "the other");
+        config.house.own[HOUSE_OWN - 1] = ActuatorType::NormallyClosed.raw();
+        assert_eq!(
+            (config.channel_type(1), config.channel_type(3)),
+            (ActuatorType::NormallyClosed, ActuatorType::NormallyOpen)
+        );
+        assert_eq!(config.zones[4].actuators.below(2), actuators(&[], 0b1, 0));
+        assert_eq!(config.zones[4].actuators.below(1), Actuators::NONE);
     }
 
     #[test]
@@ -858,9 +938,10 @@ mod tests {
         for tag in 0..=0x3000 {
             let house = appearance.contains(&tag) || time_zone.contains(&tag);
             assert_eq!(House::takes(tag, &valid(tag)), house, "0x{tag:04X}");
-            // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of range.
-            let zone =
-                policy.contains(&tag) || [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE].contains(&tag);
+            // The mode's 0 is auto, a loop length's 0.0 m in range; the
+            // manual setpoint's 0.0 °C is out of range.
+            let items = [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE, stored::ZONE_LOOP_LENGTH];
+            let zone = policy.contains(&tag) || items.contains(&tag);
             assert_eq!(Zone::takes(tag, &valid(tag)), zone, "0x{tag:04X}");
         }
         assert!(!House::takes(0x1047, &[0, 99]), "an accent only a newer firmware knows");

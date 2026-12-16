@@ -18,7 +18,7 @@ use heatbus_registers::enums::PortMode;
 use heatbus_registers::{Reg, coordinator as co, na};
 
 use super::{Board, Changes};
-use crate::config::{Channel, Config, House, PORTS, Ports, UNIT, ZONES, Zone};
+use crate::config::{ACTUATORS, Actuators, Config, House, PORTS, Ports, UNIT, ZONES, Zone};
 use crate::request;
 use crate::stored::Set;
 
@@ -44,8 +44,20 @@ pub(super) fn word(config: &Config, k: usize, ch: usize, addr: u16) -> Option<u1
     if let Some(i) = addr.checked_sub(co::ZONE_UNIT.addr).map(usize::from).filter(|&i| i < 2) {
         return config.zones.get(k).map(|z| z.unit.to_words()[i]);
     }
-    if let Some(i) = setting(&Channel::SETTINGS, addr) {
-        return config.channels.get(ch).map(|c| c.words()[i]);
+    if let Some(i) = addr.checked_sub(co::ZONE_BOARD.addr).map(usize::from).filter(|&i| i < 6) {
+        return config.zones.get(k).map(|z| z.actuators.words()[i]);
+    }
+    if addr == co::ZONE_LOOP_LENGTH.addr {
+        return config.zones.get(k).map(|z| z.loop_length_dm.unwrap_or(na::U16));
+    }
+    if addr == co::ZONE_ACTUATORS_SET.addr {
+        return config.zones.get(k).map(Zone::actuators_set_word);
+    }
+    if addr == co::CHANNEL_ZONE.addr {
+        return Some(config.channel_zone(ch).and_then(|k| u16::try_from(k).ok()).unwrap_or(na::U16));
+    }
+    if addr == co::CHANNEL_ACTUATOR.addr {
+        return Some(config.channel_type(ch).raw());
     }
     if let Some(i) = setting(&Zone::SETTINGS, addr) {
         return config.zones.get(k).map(|z| z.words()[i]);
@@ -73,6 +85,26 @@ enum UnitWrite {
     Reset,
 }
 
+/// A write of the selected zone's `zone_loop_length`.
+#[derive(Clone, Copy)]
+enum LengthWrite {
+    /// Its loops' length, in 0.1 m.
+    Set(u16),
+    /// Its "not available" value: unknown and unset, the default.
+    Reset,
+}
+
+/// A write of the selected zone's actuators: each of the three registers
+/// as written, or a reset.
+#[derive(Clone, Copy, Default)]
+struct ActuatorsWrite {
+    board: Option<u32>,
+    channels: Option<u32>,
+    other: Option<u32>,
+    /// `zone_board`'s "not available" value: none, and unset.
+    reset: bool,
+}
+
 /// What one write request sets of the configuration, not yet checked.
 pub(super) struct Staged {
     house: ([u16; House::SETTINGS.len()], Set),
@@ -82,8 +114,10 @@ pub(super) struct Staged {
     /// The selected zone's settings, staged once the request first writes
     /// one: after `zone`, which lies below them.
     zone: Option<([u16; Zone::SETTINGS.len()], Set)>,
-    /// The selected channel's, likewise.
-    channel: Option<([u16; Channel::SETTINGS.len()], Set)>,
+    /// The selected zone's actuators, as written.
+    actuators: Option<ActuatorsWrite>,
+    /// Its loop length as written.
+    loop_length: Option<LengthWrite>,
     /// The zone chosen.
     k: usize,
     /// The channel chosen.
@@ -99,7 +133,8 @@ impl Staged {
             ports: (config.ports.words(), config.ports.set),
             unit: None,
             zone: None,
-            channel: None,
+            actuators: None,
+            loop_length: None,
             k,
             ch,
         }
@@ -130,10 +165,16 @@ impl Staged {
                 return Err(Exception::IllegalDataValue);
             }
             (self.ports.0[i], self.ports.1) = (word, self.ports.1.with(i));
-        } else if let Some(i) = setting(&Channel::SETTINGS, reg.addr) {
-            let held = config.channels.get(self.ch).ok_or(Exception::ServerDeviceFailure)?;
-            let staged = self.channel.get_or_insert_with(|| (held.words(), held.set));
-            stage(staged, i, reg, word, Channel::DEFAULT.words());
+        } else if [co::ZONE_BOARD.addr, co::ZONE_CHANNELS.addr, co::ZONE_CHANNELS_OTHER.addr].contains(&reg.addr) {
+            let w = self.actuators.get_or_insert_default();
+            match reg.addr {
+                a if a == co::ZONE_BOARD.addr && bits == na::U32 => w.reset = true,
+                a if a == co::ZONE_BOARD.addr => w.board = Some(bits),
+                a if a == co::ZONE_CHANNELS.addr => w.channels = Some(bits),
+                _ => w.other = Some(bits),
+            }
+        } else if reg.addr == co::ZONE_LOOP_LENGTH.addr {
+            self.loop_length = Some(if word == na::U16 { LengthWrite::Reset } else { LengthWrite::Set(word) });
         } else if let Some(i) = setting(&Zone::SETTINGS, reg.addr) {
             let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
             let staged = self.zone.get_or_insert_with(|| (held.words(), held.set));
@@ -153,18 +194,23 @@ impl Staged {
     /// What was staged, if valid as a whole: the house's time zone, the
     /// ports (one uplink), the channel, the zone (limits that do not
     /// cross). Otherwise 03.
-    pub(super) fn check(self, config: &Config) -> Result<Checked, Exception> {
+    pub(super) fn check(self, config: &Config, board: &Board) -> Result<Checked, Exception> {
         let invalid = Exception::IllegalDataValue;
         let house = House::from_words(self.house.0, self.house.1).ok_or(invalid)?;
         let ports = Ports::from_words(self.ports.0, self.ports.1).ok_or(invalid)?;
-        let channel = self.channel.map(|(words, set)| Channel::from_words(words, set).ok_or(invalid)).transpose()?;
-        if self.zone.is_none() && self.unit.is_none() {
-            return Ok(Checked { house, ports, channel, zone: None, moved: 0, k: self.k, ch: self.ch });
+        if self.zone.is_none() && self.unit.is_none() && self.actuators.is_none() && self.loop_length.is_none() {
+            return Ok(Checked { house, ports, zone: None, moved: 0, k: self.k, ch: self.ch });
         }
         let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
         let mut zone = match self.zone {
             Some((words, set)) => {
-                Zone { unit: held.unit, ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)? }
+                // `set` holds the settings' bits as staged, and the rest as held.
+                Zone {
+                    unit: held.unit,
+                    actuators: held.actuators,
+                    loop_length_dm: held.loop_length_dm,
+                    ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)?
+                }
             }
             None => *held,
         };
@@ -182,15 +228,41 @@ impl Staged {
             }
             None => {}
         }
-        Ok(Checked { house, ports, channel, zone: Some(zone), moved, k: self.k, ch: self.ch })
+        if let Some(w) = self.actuators {
+            if w.reset {
+                (zone.actuators, zone.set) = (Actuators::NONE, zone.set.without(Set::NONE.with(ACTUATORS)));
+            } else {
+                zone.set_actuators(actuators(&zone.actuators, w, board).ok_or(invalid)?);
+            }
+        }
+        match self.loop_length {
+            Some(LengthWrite::Set(length)) => zone.set_loop_length(Some(length)),
+            Some(LengthWrite::Reset) => zone.set_loop_length(None),
+            None => {}
+        }
+        Ok(Checked { house, ports, zone: Some(zone), moved, k: self.k, ch: self.ch })
     }
+}
+
+/// The actuators `held` become with `w` written, if valid on `board`: a
+/// board through one of its ports, and on this board only channels it has.
+fn actuators(held: &Actuators, w: ActuatorsWrite, board: &Board) -> Option<Actuators> {
+    let new = Actuators::of(
+        w.board.unwrap_or_else(|| held.board.raw()),
+        w.channels.unwrap_or(held.channels),
+        w.other.unwrap_or(held.other),
+    )?;
+    if new.board.first().is_some_and(|port| !(1..=board.ports.len()).contains(&usize::from(port))) {
+        return None;
+    }
+    let fitted = u32::try_from(board.channels).ok().and_then(|n| u32::MAX.checked_shl(n)).unwrap_or(0);
+    (!new.board.is_here() || new.channels & fitted == 0).then_some(new)
 }
 
 /// What one write request sets of the configuration, checked.
 pub(super) struct Checked {
     house: House,
     ports: Ports,
-    channel: Option<Channel>,
     zone: Option<Zone>,
     /// The other zones whose unit moved to the selected one, bit j for
     /// zone j.
@@ -210,13 +282,6 @@ impl Checked {
         changes.own = self.ports != config.ports;
         config.house = self.house;
         config.ports = self.ports;
-        if let Some(new) = self.channel
-            && let Some(held) = config.channels.get_mut(self.ch)
-            && *held != new
-        {
-            *held = new;
-            changes.own = true;
-        }
         if let Some(new) = self.zone
             && let Some(held) = config.zones.get_mut(self.k)
             && *held != new
@@ -227,6 +292,18 @@ impl Checked {
         for (j, zone) in config.zones.iter_mut().enumerate().filter(|&(j, _)| self.moved & 1 << j != 0) {
             zone.set_unit(Path::HERE);
             changes.zones |= 1 << j;
+        }
+        // A channel is in one zone at most: the selected zone's leave every
+        // other zone on the same board.
+        if let Some(mine) = config.zones.get(self.k).map(|z| z.actuators).filter(|a| !a.is_none()) {
+            for (j, zone) in config.zones.iter_mut().enumerate().filter(|(j, _)| *j != self.k) {
+                let theirs = zone.actuators;
+                if theirs.board == mine.board && theirs.channels & mine.channels != 0 {
+                    let channels = theirs.channels & !mine.channels;
+                    zone.set_actuators(Actuators { channels, other: theirs.other & channels, ..theirs });
+                    changes.zones |= 1 << j;
+                }
+            }
         }
         (changes, self.k, self.ch)
     }
