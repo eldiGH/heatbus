@@ -116,6 +116,7 @@ Base `0x0000`, 2304 registers.
 | `0x0003–0x0004` | `uptime` | u32 | R | s |  |  |  | Seconds since boot. |
 | `0x0005` | `config_version` | u16 | R |  |  |  |  | Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0006` | `uplink_port` | u16 | R |  |  |  |  | The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0007` | `down_pending` | u16 | R |  |  |  |  | What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down. Bitfield [`DownPending`](#downpending). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0010` | `port_count` | u16 | R |  |  |  |  | How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0011` | `port_1_mode` | u16 | R/W |  |  |  |  | What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`. Enum [`PortMode`](#portmode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0012` | `port_2_mode` | u16 | R/W |  |  |  |  | What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`. Enum [`PortMode`](#portmode). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -172,6 +173,7 @@ Base `0x0000`, 2304 registers.
 | `0x0072` | `hot_zone_state_version` | u16 | R |  |  |  |  | Hot block: alias of `zone_state_version`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0073` | `hot_error_flags` | u16 | R |  |  |  |  | Hot block: alias of `error_flags`. Bitfield [`ErrorFlags`](#errorflags). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0074` | `hot_clock_status` | u16 | R |  |  |  |  | Hot block: alias of `clock_status`. Enum [`ClockStatus`](#clockstatus). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0075` | `hot_down_pending` | u16 | R |  |  |  |  | Hot block: alias of `down_pending`, so a parent sees its child's every second. Bitfield [`DownPending`](#downpending). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x00c0` | `channel` | u16 | R/W |  |  |  | 0 … 31 | Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x00c1` | `channel_count` | u16 | R |  |  |  |  | How many actuator channels this board has (§6.2). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x00c2` | `channel_zone` | u16 | R/W |  |  |  | 0 … 47 | The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; "not available", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -527,6 +529,16 @@ What the coordinator has written to the selected device and not yet seen it hold
 | 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
 | 5 | `0x0020` | `schedule_ahead` | The schedule ahead (§8.6). |
 
+### `DownPending` *(provisional)*
+
+What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `house` | The house's settings, and the appearance they give the units' glass. |
+| 1 | `0x0002` | `zones` | A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit. |
+| 2 | `0x0004` | `setpoint` | A setpoint command (§9.4). |
+
 ### `InventoryStatus` *(provisional)*
 
 One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
@@ -624,6 +636,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `room_unit.ahead_7_value` (`0x006e`): Change 7 of the schedule ahead: the base from that minute.
 - `coordinator.config_version` (`0x0005`): Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.
 - `coordinator.uplink_port` (`0x0006`): The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.
+- `coordinator.down_pending` (`0x0007`): What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.
 - `coordinator.port_count` (`0x0010`): How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).
 - `coordinator.port_1_mode` (`0x0011`): What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
 - `coordinator.port_2_mode` (`0x0012`): What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.
@@ -679,6 +692,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.hot_zone_state_version` (`0x0072`): Hot block: alias of `zone_state_version`.
 - `coordinator.hot_error_flags` (`0x0073`): Hot block: alias of `error_flags`.
 - `coordinator.hot_clock_status` (`0x0074`): Hot block: alias of `clock_status`.
+- `coordinator.hot_down_pending` (`0x0075`): Hot block: alias of `down_pending`, so a parent sees its child's every second.
 - `coordinator.channel` (`0x00c0`): Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.
 - `coordinator.channel_count` (`0x00c1`): How many actuator channels this board has (§6.2).
 - `coordinator.channel_zone` (`0x00c2`): The selected channel's setting: the zone, by its number in the house, whose loop its actuators open and close (§10.2), stored in the coordinator's own region; "not available", the default, for none: the channel stays unfed. A zone may have several channels. Reads the value in effect. Writing the "not available" value resets it to the firmware's default (§12.8).
@@ -738,5 +752,6 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
 - enum `SetpointCommand`: A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.
+- bitfield `DownPending`: What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.
 - bitfield `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
 - bitfield `ZoneFlags`: One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.

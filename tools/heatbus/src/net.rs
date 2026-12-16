@@ -114,6 +114,17 @@ pub struct Own {
     pub rollout: [u16; 8],
 }
 
+/// An actuator channel's page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelPage {
+    /// Its number on the board, from 0.
+    pub number: u16,
+    /// Its settings' words, in the order of `setting::CHANNEL`.
+    pub words: [u16; setting::CHANNEL.len()],
+    /// `channel_set`.
+    pub set: u16,
+}
+
 impl Network {
     /// The coordinator `master` talks to; an error if it is no coordinator
     /// of this map's major.
@@ -247,6 +258,35 @@ impl Network {
         write_grid(&mut self.master, k, grid)
     }
 
+    /// The board's actuator channels, each its settings' words and
+    /// `channel_set`.
+    pub fn channels(&mut self) -> Result<Vec<ChannelPage>> {
+        let m = &mut self.master;
+        let count = read(m, co::CHANNEL_COUNT.addr, 1)?[0];
+        let first = co::CHANNEL_ZONE.addr;
+        (0..count)
+            .map(|ch| {
+                write_words(m, co::CHANNEL.addr, &[ch]).with_context(|| format!("selecting channel {ch}"))?;
+                let words = read(m, first, co::CHANNEL_SET.addr - first + 1)?;
+                let set = words[usize::from(co::CHANNEL_SET.addr - first)];
+                Ok(ChannelPage { number: ch, words: core::array::from_fn(|i| words[i]), set })
+            })
+            .collect()
+    }
+
+    /// Write channel `ch`'s settings, `(index into setting::CHANNEL, word)`.
+    pub fn set_channel(&mut self, ch: u16, mut changes: Vec<(usize, u16)>) -> Result<()> {
+        changes.sort_unstable();
+        let m = &mut self.master;
+        write_words(m, co::CHANNEL.addr, &[ch]).with_context(|| format!("selecting channel {ch}"))?;
+        for run in runs(&changes) {
+            let start = setting::CHANNEL[run[0].0].reg.addr;
+            let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
+            write_words(m, start, &words).with_context(|| describe(&setting::CHANNEL, run))?;
+        }
+        Ok(())
+    }
+
     /// The house's page.
     pub fn house(&mut self) -> Result<HousePage> {
         let first = co::LANGUAGE.addr;
@@ -377,6 +417,13 @@ impl Network {
                 "zone {k}: its room unit must be reachable from the coordinator at the port, below it or on its ports"
             )
         })
+    }
+
+    /// What the coordinator still has on its way down the tree
+    /// (`down_pending`, `DownPending` bits); 0 on a coordinator built
+    /// before it, where the register is a gap.
+    pub fn down_pending(&mut self) -> Result<u16> {
+        Ok(read(&mut self.master, co::DOWN_PENDING.addr, 1)?[0])
     }
 
     /// Hold the rollout, or let it go on.

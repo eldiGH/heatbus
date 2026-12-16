@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use heatbus_modbus_cli::ZoneEntry;
-use heatbus_registers::bits::{error_flags, inventory_status, zone_flags};
+use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
     ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, ZoneMode,
@@ -213,4 +213,10 @@ fn indent(text: &str) -> String {
         let _ = writeln!(out, "    {l}");
         out
     })
+}
+
+/// `down_pending`'s bits as words: "house, zones".
+pub fn down(bits: u16) -> String {
+    let names = down_pending::DEF.bits.iter().filter(|b| bits & 1 << b.bit != 0).map(|b| b.name);
+    names.collect::<Vec<_>>().join(", ")
 }

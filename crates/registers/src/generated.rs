@@ -1504,6 +1504,28 @@ pub mod bits {
         };
     }
 
+    /// `DownPending`: What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.
+    pub mod down_pending {
+        /// The house's settings, and the appearance they give the units' glass.
+        pub const HOUSE: u16 = 0x0001; // bit 0
+        /// A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit.
+        pub const ZONES: u16 = 0x0002; // bit 1
+        /// A setpoint command (§9.4).
+        pub const SETPOINT: u16 = 0x0004; // bit 2
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "DownPending",
+            doc: "What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.",
+            provisional: true,
+            bits: &[
+                crate::Bit { name: "house", bit: 0, doc: "The house's settings, and the appearance they give the units' glass." },
+                crate::Bit { name: "zones", bit: 1, doc: "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
+                crate::Bit { name: "setpoint", bit: 2, doc: "A setpoint command (§9.4)." },
+            ],
+        };
+    }
+
     /// `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
     pub mod inventory_status {
         /// Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6).
@@ -3494,6 +3516,27 @@ pub mod coordinator {
         doc: "The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.",
     };
 
+    /// `0x0007` `down_pending`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.
+    pub const DOWN_PENDING: crate::Reg = crate::Reg {
+        name: "down_pending",
+        addr: 0x0007,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::down_pending::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.",
+    };
+
     /// `0x0010` `port_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).
@@ -4670,6 +4713,27 @@ pub mod coordinator {
         doc: "Hot block: alias of `clock_status`.",
     };
 
+    /// `0x0075` `hot_down_pending`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `down_pending`, so a parent sees its child's every second.
+    pub const HOT_DOWN_PENDING: crate::Reg = crate::Reg {
+        name: "hot_down_pending",
+        addr: 0x0075,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::down_pending::DEF),
+        alias_of: Some(&DOWN_PENDING),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `down_pending`, so a parent sees its child's every second.",
+    };
+
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// Chooses the actuator channel 0x00C2–0x00CF show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot. A request can choose a channel and set it at once.
@@ -5476,6 +5540,7 @@ pub mod coordinator {
         UPTIME,
         CONFIG_VERSION,
         UPLINK_PORT,
+        DOWN_PENDING,
         PORT_COUNT,
         PORT_1_MODE,
         PORT_2_MODE,
@@ -5532,6 +5597,7 @@ pub mod coordinator {
         HOT_ZONE_STATE_VERSION,
         HOT_ERROR_FLAGS,
         HOT_CLOCK_STATUS,
+        HOT_DOWN_PENDING,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,

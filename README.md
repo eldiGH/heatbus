@@ -145,8 +145,11 @@ cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
 cargo run -p heatbus -- ports [COORD]                   # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
 cargo run -p heatbus -- map UNIT ZONE                   # put the room unit at UNIT (1, or 2,1 below) in a zone: `map 1 living`, `map 2,1 none`
 cargo run -p heatbus -- rollout pause                   # updates of the devices below; `resume`
+cargo run -p heatbus -- channels 0 zone=3 loop=42.5     # the board's actuator channels; `channels` lists them
 cargo run -p heatbus -- backup house.toml               # the configuration as TOML; `restore house.toml` makes the coordinator hold it
 ```
+
+A change to the house, a zone, or a setpoint waits until it has reached every device it concerns, coordinators below included, as the coordinator's `down_pending` shows.
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.
 

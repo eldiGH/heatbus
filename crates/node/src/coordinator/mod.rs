@@ -60,7 +60,7 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::bits::inventory_status;
+use heatbus_registers::bits::{down_pending, inventory_status};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
@@ -71,6 +71,7 @@ use crate::config::{Config, ZONES};
 use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
 use crate::poll::child::{ChildPoller, Device};
+use crate::poll::writes::Group;
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Reading, Regulator};
 use crate::request;
@@ -82,12 +83,13 @@ mod settings;
 mod subtree;
 
 /// The hot block's registers (§5.4), each a copy of another.
-const HOT: [&Reg; 5] = [
+const HOT: [&Reg; 6] = [
     &co::HOT_CONFIG_VERSION,
     &co::HOT_INVENTORY_VERSION,
     &co::HOT_ZONE_STATE_VERSION,
     &co::HOT_ERROR_FLAGS,
     &co::HOT_CLOCK_STATUS,
+    &co::HOT_DOWN_PENDING,
 ];
 
 /// What a coordinator's board is and can do.
@@ -138,6 +140,9 @@ pub struct Coordinator {
     /// The actuator channel the channel page shows.
     channel: usize,
     changes: Changes,
+    /// What changed here since the last [`Coordinator::advance`]
+    /// (`DownPending` bits): on its way down, though no poller knows yet.
+    down_changed: u16,
     /// Each port's place in the inventory as the parent last saw it.
     listed: [Listing; MAX_PORTS],
     inventory_version: u16,
@@ -235,6 +240,11 @@ impl Changes {
     pub const fn union(self, other: Changes) -> Changes {
         Changes { own: self.own || other.own, house: self.house || other.house, zones: self.zones | other.zones }
     }
+
+    /// What of it goes down the tree, as `DownPending` bits.
+    const fn down(self) -> u16 {
+        (if self.house { down_pending::HOUSE } else { 0 }) | (if self.zones != 0 { down_pending::ZONES } else { 0 })
+    }
 }
 
 impl Coordinator {
@@ -259,6 +269,7 @@ impl Coordinator {
             zone: 0,
             channel: 0,
             changes: Changes::NONE,
+            down_changed: 0,
             listed: [Listing::Absent; MAX_PORTS],
             inventory_version: 0,
             refresh: 0,
@@ -325,6 +336,37 @@ impl Coordinator {
     /// the house or the zones to store, and to keep on their units.
     pub const fn take_changes(&mut self) -> Changes {
         core::mem::replace(&mut self.changes, Changes::NONE)
+    }
+
+    /// Record `changes` made through the bank: to store, and on their way
+    /// down until the pollers have seen them.
+    const fn record(&mut self, changes: Changes) {
+        self.changes = self.changes.union(changes);
+        self.down_changed |= changes.down();
+    }
+
+    /// What the coordinator still has on its way down (`down_pending`,
+    /// §5.7) at `now_ms`, with `ports`: what changed here since the pollers
+    /// last saw it, commands not yet passed on, what each child still has
+    /// (its own included), and what each room unit, reachable, does not
+    /// hold yet: its glass's appearance (the house), its policy and the
+    /// schedule ahead (the zone), a setpoint command.
+    pub fn down_pending(&self, ports: &[Port], now_ms: u64) -> u16 {
+        let commands = if self.zone_commands.iter().any(Option::is_some) { down_pending::SETPOINT } else { 0 };
+        ports.iter().fold(self.down_changed | commands, |bits, port| {
+            bits | match port {
+                Port::Coordinator(child) => child.down_pending(),
+                Port::RoomUnit(unit) if unit.mirror().is_some() && !unit.is_stale() => {
+                    let pending = unit.pending(now_ms);
+                    let bit =
+                        |groups: &[Group], bit: u16| if groups.iter().any(|g| pending.contains(*g)) { bit } else { 0 };
+                    bit(&[Group::Appearance], down_pending::HOUSE)
+                        | bit(&[Group::Policy, Group::Ahead], down_pending::ZONES)
+                        | bit(&[Group::Setpoint], down_pending::SETPOINT)
+                }
+                _ => 0,
+            }
+        })
     }
 
     /// Once a second, at `now_ms` since boot, with the ports' pollers
@@ -397,6 +439,8 @@ impl Coordinator {
                 self.below_version = self.below_version.wrapping_add(1);
             }
         }
+        // Every poller has now seen what changed.
+        self.down_changed = 0;
         self.errors.advance(uptime_s);
         self.errors.set(Condition::PortLink, ports.iter().any(Port::is_unreachable));
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
@@ -657,6 +701,7 @@ impl Bank<'_> {
             a if a == co::UTC_TIME.addr + 1 => utc_lo,
             a if a == co::CLOCK_STATUS.addr => c.clock.status().raw(),
             a if a == co::CONFIG_VERSION.addr => c.config_version,
+            a if a == co::DOWN_PENDING.addr => c.down_pending(self.ports, self.now_ms),
             a if a == co::UPLINK_PORT.addr => {
                 c.uplink.holder(self.now_ms).map_or(0, |p| u16::try_from(p).unwrap_or(u16::MAX))
             }
@@ -775,7 +820,7 @@ impl RegisterBank for Bank<'_> {
         let (changes, k, ch) = checked.keep(&mut c.config);
         if !changes.is_empty() {
             c.config_version = c.config_version.wrapping_add(1);
-            c.changes = c.changes.union(changes);
+            c.record(changes);
         }
         c.channel = ch;
         c.zone = k;
@@ -791,6 +836,7 @@ impl RegisterBank for Bank<'_> {
             && let Some(slot) = c.zone_commands.get_mut(z)
         {
             *slot = Some(command);
+            c.down_changed |= down_pending::SETPOINT;
         }
         Ok(())
     }
@@ -882,7 +928,7 @@ impl Bank<'_> {
         if name != zone.name {
             zone.name = name;
             c.config_version = c.config_version.wrapping_add(1);
-            c.changes = c.changes.union(Changes { zones: 1 << k, ..Changes::NONE });
+            c.record(Changes { zones: 1 << k, ..Changes::NONE });
         }
         Ok(())
     }
@@ -909,7 +955,7 @@ impl Bank<'_> {
         if grid != zone.grid {
             zone.grid = grid;
             c.config_version = c.config_version.wrapping_add(1);
-            c.changes = c.changes.union(Changes { zones: 1 << k, ..Changes::NONE });
+            c.record(Changes { zones: 1 << k, ..Changes::NONE });
             c.schedule_versions[k] = c.schedule_versions[k].wrapping_add(1);
         }
         Ok(())
@@ -1622,6 +1668,47 @@ mod tests {
         assert_eq!(ahead(&chain, t + 20_000)[1], i64::MAX);
         run_chain(&mut chain, t + 20_000, t + 30_000);
         assert_eq!(ahead(&chain, t + 30_000), [lead, 2 * lead], "a child that lost its time gets it again");
+    }
+
+    #[test]
+    fn down_pending_holds_until_the_bottom_of_the_tree_holds_the_change() {
+        let coordinator = || Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut chain = vec![
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (coordinator(), vec![Port::of(PortMode::RoomUnit, 1)]),
+        ];
+        let unit = Path::from_hops(&[1, 1, 1]).unwrap();
+        write(&mut chain[0].0.bank(&[], 0), co::ZONE.addr, &[4]).unwrap();
+        write(&mut chain[0].0.bank(&[], 0), co::ZONE_UNIT.addr, &unit.to_words()).unwrap();
+        run_chain(&mut chain, 0, 30_000);
+        let pending = |chain: &mut [(Coordinator, Vec<Port>)], now| {
+            let (root, ports) = &mut chain[0];
+            read(&mut root.bank(ports, now), co::DOWN_PENDING.addr, 1).unwrap()[0]
+        };
+        assert_eq!(pending(&mut chain, 30_000), 0, "settled");
+
+        // The house's accent and zone 4's maximum, changed at the root.
+        let blue = Accent::Blue.raw();
+        let (root, ports) = &mut chain[0];
+        write(&mut root.bank(ports, 30_000), co::ACCENT.addr, &[blue]).unwrap();
+        write(&mut root.bank(ports, 30_000), co::ZONE.addr, &[4, 50, 240]).unwrap();
+        let held = |chain: &[(Coordinator, Vec<Port>)]| {
+            let k3 = chain[2].0.config();
+            (k3.house.appearance.accent.raw() == blue, k3.zones[4].policy.max == DeciCelsius(240))
+        };
+        assert_eq!(pending(&mut chain, 30_000), down_pending::HOUSE | down_pending::ZONES, "raised at once");
+        let mut t = 30_000;
+        while pending(&mut chain, t) != 0 {
+            let bits = pending(&mut chain, t);
+            let (house, zones) = held(&chain);
+            assert!(bits & down_pending::HOUSE != 0 || house, "house clear at {t} ms before K3 held it");
+            assert!(bits & down_pending::ZONES != 0 || zones, "zones clear at {t} ms before K3 held it");
+            assert!(t < 60_000, "still pending at {t} ms: {bits:#b}");
+            run_chain(&mut chain, t, t + 100);
+            t += 100;
+        }
+        assert_eq!(held(&chain), (true, true), "clear only once K3 holds both");
     }
 
     #[test]

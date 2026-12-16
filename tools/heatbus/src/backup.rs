@@ -2,7 +2,7 @@
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit and week, and the coordinator's ports'
-//! modes.
+//! modes and actuator channels.
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,
@@ -10,12 +10,13 @@
 //! coordinator hold what the file says: what it lists is written, and what
 //! is set on the coordinator but not in the file is reset.
 //!
-//! Not yet: the actuator channels. The modes of ports below the coordinator
-//! at the port are not kept: each coordinator finds them (§4.9).
+//! The modes of ports below the coordinator at the port are not kept: each
+//! coordinator finds them (§4.9). Nor are the channels of coordinators
+//! below: no coordinator holds its children's yet.
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
 use heatbus_protocol::path::Path;
@@ -34,6 +35,9 @@ pub struct Backup {
     /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
+    /// The actuator channels with anything set, by number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, BTreeMap<String, String>>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
@@ -89,6 +93,9 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
             let mode = Some(heatbus_registers::coordinator::PORT_1_MODE.display(mode.raw().into()).to_string());
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
+    }
+    for page in net.channels()?.into_iter().filter(|p| p.set != 0) {
+        backup.channels.insert(page.number.to_string(), set_settings(&setting::CHANNEL, &page.words, page.set));
     }
     for page in net.all_zones(progress)? {
         let grid = net.grid(page.number)?;
@@ -151,6 +158,22 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
             .transpose()?;
         ports.push((number, mode));
     }
+    let pages = net.channels()?;
+    for number in backup.channels.keys() {
+        let ch: usize = number.parse().with_context(|| format!("[channels.{number}]: a channel's number"))?;
+        ensure!(
+            ch < pages.len(),
+            "[channels.{number}]: this board has channels 0 to {}",
+            pages.len().saturating_sub(1)
+        );
+    }
+    let mut channels = Vec::new();
+    for page in &pages {
+        let values = backup.channels.get(&page.number.to_string()).cloned().unwrap_or_default();
+        let changes =
+            wanted(&setting::CHANNEL, &values, page.set).with_context(|| format!("channel {}", page.number))?;
+        channels.push((page.number, changes));
+    }
 
     net.set_house(house)?;
     for page in net.all_zones(|_| {})? {
@@ -177,6 +200,9 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
             net.set_grid(k, &grid)?;
         }
         progress(usize::from(k));
+    }
+    for (ch, changes) in channels.into_iter().filter(|(_, c)| !c.is_empty()) {
+        net.set_channel(ch, changes)?;
     }
     for (number, mode) in ports {
         if let Some(mode) = mode {
@@ -205,6 +231,8 @@ mod tests {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
+        let channel = [("zone".to_owned(), "0".to_owned()), ("loop".to_owned(), "42.5 m".to_owned())];
+        backup.channels.insert("0".into(), channel.into());
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
@@ -218,6 +246,7 @@ mod tests {
         let text = toml::to_string(&backup).unwrap();
         assert!(text.contains("[[zone]]") && text.contains("name = \"Living room\""), "{text}");
         assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
+        assert!(text.contains("[channels.0]") && text.contains("loop = \"42.5 m\""), "{text}");
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());
         assert_eq!(parse_unit("none").unwrap(), Path::HERE);
         assert_eq!(toml::from_str::<Backup>(&text).unwrap(), backup);

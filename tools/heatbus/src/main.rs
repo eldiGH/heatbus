@@ -72,6 +72,14 @@ enum Command {
         #[arg(value_name = "KEY=VALUE")]
         changes: Vec<String>,
     },
+    /// The actuator channels of the coordinator at the port; with CHANNEL,
+    /// that one, or its settings changed as KEY=VALUE: zone=3
+    /// actuators=normally-closed loop=42.5; `default` resets one.
+    Channels {
+        channel: Option<u16>,
+        #[arg(value_name = "KEY=VALUE")]
+        changes: Vec<String>,
+    },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
     Ports { coordinator: Option<Path> },
@@ -116,12 +124,14 @@ fn main() -> Result<()> {
             let page = net.find_zone(&zone)?;
             if !changes.is_empty() {
                 net.set_zone(page.number, parse(&setting::ZONE, &changes)?)?;
+                wait_down(&mut net)?;
             }
             show_zone(&mut net, page.number)
         }
         Command::Name { zone, name } => {
             let page = net.find_zone(&zone)?;
             net.name_zone(page.number, &name)?;
+            wait_down(&mut net)?;
             println!("zone {} is now {}", page.number, if name.is_empty() { "unnamed" } else { &name });
             Ok(())
         }
@@ -129,6 +139,7 @@ fn main() -> Result<()> {
             let page = net.find_zone(&zone)?;
             let value = setting::find(&setting::ZONE, "setpoint")?.parse(&temperature)?;
             net.command(page.number, SetpointCommand::Set, Some(value), None)?;
+            wait_down(&mut net)?;
             println!("{}: set to {}", page.label(), setting::ZONE[7].show(value));
             Ok(())
         }
@@ -138,12 +149,14 @@ fn main() -> Result<()> {
             let seconds = setting::seconds(&length)?;
             ensure!((1..=65_535).contains(&seconds), "a hold lasts from 1s to 18h12m");
             net.command(page.number, SetpointCommand::Hold, Some(value), Some(u16::try_from(seconds)?))?;
+            wait_down(&mut net)?;
             println!("{}: held at {} for {length}", page.label(), setting::ZONE[7].show(value));
             Ok(())
         }
         Command::Resume { zone } => {
             let page = net.find_zone(&zone)?;
             net.command(page.number, SetpointCommand::EndHold, None, None)?;
+            wait_down(&mut net)?;
             println!("{}: hold ended", page.label());
             Ok(())
         }
@@ -152,6 +165,7 @@ fn main() -> Result<()> {
             if let Some(file) = file {
                 let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
                 net.set_grid(page.number, &week::parse(&text)?)?;
+                wait_down(&mut net)?;
             }
             let text = week::format(&net.grid(page.number)?);
             print!("{}", if text.is_empty() { "(empty: the manual setpoint all week)\n" } else { &text });
@@ -160,10 +174,12 @@ fn main() -> Result<()> {
         Command::House { changes } => {
             if !changes.is_empty() {
                 net.set_house(parse(&setting::HOUSE, &changes)?)?;
+                wait_down(&mut net)?;
             }
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
+        Command::Channels { channel, changes } => channels(&mut net, channel, &changes),
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Rollout { action } => {
@@ -284,8 +300,40 @@ fn map(net: &mut Network, unit: Path, zone: &str) -> Result<()> {
     ports(net, coordinator)
 }
 
-/// How long `map` waits for a coordinator below to hold a change, which
-/// travels one hop a sweep at worst (`child::SWEEP_MS`).
+/// Wait until what was just changed has reached every device it concerns,
+/// as the coordinator's `down_pending` shows: room units on its ports and
+/// coordinators below, each passing it on. Devices that cannot be reached
+/// are not waited for.
+fn wait_down(net: &mut Network) -> Result<()> {
+    let started = Instant::now();
+    let mut shown = false;
+    loop {
+        let bits = net.down_pending()?;
+        if bits == 0 {
+            break;
+        }
+        if shown {
+            eprint!(".");
+        } else {
+            eprint!("passing it down ({}) ", show::down(bits));
+            shown = true;
+        }
+        ensure!(
+            started.elapsed() < WAIT,
+            "still on its way down after {} s ({}): `heatbus status` shows what answers",
+            WAIT.as_secs(),
+            show::down(bits)
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if shown {
+        eprintln!(" everywhere after {} s", started.elapsed().as_secs());
+    }
+    Ok(())
+}
+
+/// How long the tool waits for a change to reach the coordinators below,
+/// which it does one hop a sweep at worst (`child::SWEEP_MS`).
 const WAIT: Duration = Duration::from_secs(90);
 
 fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
@@ -311,6 +359,25 @@ fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
     Ok(())
 }
 
+/// The board's channels, or channel `ch`, its `changes` written first.
+fn channels(net: &mut Network, ch: Option<u16>, changes: &[String]) -> Result<()> {
+    if let Some(ch) = ch.filter(|_| !changes.is_empty()) {
+        net.set_channel(ch, parse(&setting::CHANNEL, changes)?)?;
+    }
+    let pages = net.channels()?;
+    if pages.is_empty() {
+        println!("this board has no actuator channels");
+    }
+    for page in pages.iter().filter(|p| ch.is_none_or(|ch| ch == p.number)) {
+        println!("channel {}", page.number);
+        print!("{}", show::settings(&setting::CHANNEL, &page.words, page.set));
+    }
+    if let Some(ch) = ch {
+        ensure!(usize::from(ch) < pages.len(), "this board has channels 0 to {}", pages.len().saturating_sub(1));
+    }
+    Ok(())
+}
+
 /// Save the configuration to `file`.
 fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
     eprint!("reading the zones ");
@@ -322,7 +389,13 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
         toml::to_string(&backup).context("writing the backup as TOML")?
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
-    println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
+    println!(
+        "{}: the house, {} ports, {} channels, {} zones",
+        file.display(),
+        backup.ports.len(),
+        backup.channels.len(),
+        backup.zones.len()
+    );
     Ok(())
 }
 
@@ -333,6 +406,7 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     eprint!("writing the zones ");
     backup::restore(net, &backup, |_| eprint!("."))?;
     eprintln!();
+    wait_down(net)?;
     println!("restored from {}", file.display());
     Ok(())
 }

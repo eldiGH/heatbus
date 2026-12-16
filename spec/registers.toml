@@ -253,6 +253,16 @@ bits = [
 ]
 
 [[bitfield]]
+name = "DownPending"
+doc = "What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for."
+provisional = true
+bits = [
+  { name = "house", bit = 0, doc = "The house's settings, and the appearance they give the units' glass." },
+  { name = "zones", bit = 1, doc = "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
+  { name = "setpoint", bit = 2, doc = "A setpoint command (§9.4)." },
+]
+
+[[bitfield]]
 name = "InventoryStatus"
 doc = "One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry."
 provisional = true
@@ -1112,6 +1122,16 @@ provisional = true
 doc = "The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes."
 
 [[block.register]]
+addr = 0x0007
+name = "down_pending"
+type = "u16"
+access = "r"
+bitfield = "DownPending"
+since_minor = 1
+provisional = true
+doc = "What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down."
+
+[[block.register]]
 addr = 0x0010
 name = "port_count"
 type = "u16"
@@ -1740,6 +1760,17 @@ enum = "ClockStatus"
 since_minor = 1
 provisional = true
 doc = "Hot block: alias of `clock_status`."
+
+[[block.register]]
+addr = 0x0075
+name = "hot_down_pending"
+type = "u16"
+access = "r"
+alias_of = "down_pending"
+bitfield = "DownPending"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `down_pending`, so a parent sees its child's every second."
 
 [[block.register]]
 addr = 0x0100

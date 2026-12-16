@@ -70,7 +70,7 @@ use core::fmt;
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
-use heatbus_registers::bits::inventory_status;
+use heatbus_registers::bits::{down_pending, inventory_status};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
 use heatbus_registers::na;
@@ -246,13 +246,17 @@ const _: () = assert!(
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
         && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
-        && co::HOT_CLOCK_STATUS.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::HOT_DOWN_PENDING.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
         && LEN <= 125,
     "the hot block, the inventory's head, the selector's status and age, and the window, each one read"
 );
 
-/// Registers in the child's hot block.
-const HOT_LEN: u16 = 5;
+/// Registers in the child's hot block. A child of an earlier 1.1 build
+/// has 5; its sixth, `down_pending`, then reads 0, a gap.
+const HOT_LEN: u16 = 6;
+/// Where `clock_status` and `down_pending` are in the hot block.
+const HOT_CLOCK: usize = (co::HOT_CLOCK_STATUS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const HOT_PENDING: usize = (co::HOT_DOWN_PENDING.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 
 /// A zone's entry in the zone state.
 type ZoneEntry = [u16; regulate::ENTRY_LEN as usize];
@@ -463,6 +467,11 @@ pub struct ChildPoller {
     clock_at: Option<u64>,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
+    /// The child's `down_pending`, as its last hot block showed it.
+    hot_down_pending: u16,
+    /// What was written to the child since its last hot block was read
+    /// (`DownPending` bits): the child may not show it as its own yet.
+    written_since_hot: u16,
 }
 
 impl ChildPoller {
@@ -508,6 +517,8 @@ impl ChildPoller {
             clock_synced_ms: None,
             clock_at: None,
             commands: [None; ZONES],
+            hot_down_pending: 0,
+            written_since_hot: 0,
         }
     }
 
@@ -692,6 +703,7 @@ impl ChildPoller {
                 bump(&mut self.link.counters.writes);
                 self.house_written_ms = Some(now_ms);
                 self.house_verify = true;
+                self.written_since_hot |= down_pending::HOUSE;
                 // Read back at once, so the mirror shows what the child holds.
                 self.step = Step::Send(Request::Own);
                 None
@@ -817,9 +829,13 @@ impl ChildPoller {
                     self.refresh = true;
                 }
                 self.hot_config_version = Some(word(0));
+                // What it still passes down, as it shows after every write
+                // made before this read.
+                self.hot_down_pending = word(HOT_PENDING);
+                self.written_since_hot = 0;
                 // Its clock unset (it restarted with no RTC, or its RTC lost
                 // the time): written again, if not within the last moments.
-                if word(4) == ClockStatus::Unset.raw()
+                if word(HOT_CLOCK) == ClockStatus::Unset.raw()
                     && self.clock_synced_ms.is_some_and(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
                 {
                     self.clock_synced_ms = None;
@@ -931,6 +947,7 @@ impl ChildPoller {
                 }
                 bump(&mut self.link.counters.writes);
                 self.job = None;
+                self.written_since_hot |= down_pending::ZONES;
                 // Read back, so the parent sees what the child holds.
                 Step::Send(Request::ZonePage(k))
             }
@@ -946,6 +963,7 @@ impl ChildPoller {
             Request::Command(k) => {
                 bump(&mut self.link.counters.writes);
                 self.commands[usize::from(k)] = None;
+                self.written_since_hot |= down_pending::SETPOINT;
                 Step::Wait
             }
             Request::Header | Request::Own | Request::House => Step::Wait,
@@ -960,6 +978,39 @@ impl ChildPoller {
             self.house = house;
             self.house_written_ms = None;
         }
+    }
+
+    /// What the parent still has on its way down to the child and below it
+    /// (`DownPending` bits, §5.7 `down_pending`): the house's settings that
+    /// differ and were not refused; a round of zones, a zone's page or
+    /// write under way; a command waiting; what was written since the
+    /// child's last hot block, or a zone's request on the wire; and what the
+    /// child itself still passes down.
+    /// Nothing while the child is not identified: a stale child is not
+    /// waited for.
+    pub fn down_pending(&self) -> u16 {
+        if !self.identified {
+            return 0;
+        }
+        let house = self.house_differs() && self.house_refused != self.house;
+        let zone_request = matches!(
+            self.step,
+            Step::Send(Request::ZoneSelect(_) | Request::ZonePage(_) | Request::ZoneWrite(..))
+                | Step::Sent(Request::ZoneSelect(_) | Request::ZonePage(_) | Request::ZoneWrite(..))
+        );
+        let zones = self.zone_check != 0
+            || zone_request
+            || self.page_for.is_some()
+            || self.page.is_some()
+            || self.job.is_some()
+            || self.sync.iter().any(|sync| sync.verify);
+        let commands = self.commands.iter().any(Option::is_some);
+        let bit = |on: bool, bit: u16| if on { bit } else { 0 };
+        bit(house, down_pending::HOUSE)
+            | bit(zones, down_pending::ZONES)
+            | bit(commands, down_pending::SETPOINT)
+            | self.written_since_hot
+            | self.hot_down_pending
     }
 
     /// The registers that pass on zone `k`'s command, and how many.
@@ -1199,6 +1250,7 @@ impl ChildPoller {
         self.relist = false;
         self.count = 0;
         self.commands = [None; ZONES];
+        (self.hot_down_pending, self.written_since_hot) = (0, 0);
     }
 
     /// The child's own block, its first [`LEN`] registers; `None` before
