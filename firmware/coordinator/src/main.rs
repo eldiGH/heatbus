@@ -66,20 +66,22 @@ mod upstream;
 mod wifi;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
+use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
-use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, PIO1, TRNG};
+use embassy_rp::multicore::{Stack, spawn_core1};
+use embassy_rp::peripherals::{CORE1, DMA_CH0, I2C0, PIO0, PIO1, TRNG};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::trng::{self, Trng};
 use embassy_rp::watchdog::Watchdog;
 use embassy_rp::{bind_interrupts, dma};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_control::time::civil_from_days;
@@ -103,10 +105,11 @@ use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
 use heatbus_registers::room_unit as ru;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
+use heatbus_rp::sync::CoreMutex;
 use heatbus_rp::update::{Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
 use heatbus_store::entries::Settings;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 use {defmt_rtt as _, panic_probe as _};
 
 use port::Port;
@@ -324,18 +327,51 @@ struct Shared {
     answered: bool,
 }
 
-/// [`Shared`], for tasks of the thread-mode executor. Each holds it only
-/// for a synchronous step, never across an `await`.
-type SharedCell = Mutex<ThreadModeRawMutex, RefCell<Shared>>;
+/// [`Shared`], for the tasks of both cores: the bus and regulation on
+/// core 0, the network on core 1. Each holds it only for a synchronous
+/// step, never across an `await`. Flash is written under it, so it is not
+/// a critical section (`heatbus_rp::sync`).
+type SharedCell = Mutex<CoreMutex, RefCell<Shared>>;
 
 static SHARED: StaticCell<SharedCell> = StaticCell::new();
 
 /// Wakes the RTC's task: the parent set the time, for the RTC to take.
-static RTC_WAKE: Signal<ThreadModeRawMutex, ()> = Signal::new();
+static RTC_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// Wakes the room-unit port's task before its poller's next due time: the
 /// parent asked for a device's full block out of turn (`refresh_now`).
-static PORT_WAKE: Signal<ThreadModeRawMutex, ()> = Signal::new();
+static PORT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Core 1's stack: the network's tasks, a TLS handshake's arithmetic the
+/// deepest of them.
+static CORE1_STACK: ConstStaticCell<Stack<CORE1_STACK_BYTES>> = ConstStaticCell::new(Stack::new());
+
+/// The size of [`CORE1_STACK`].
+const CORE1_STACK_BYTES: usize = 64 * 1024;
+
+/// Set by core 1 where the chip the probe found did not come up after all.
+static NO_WIFI: AtomicBool = AtomicBool::new(false);
+
+/// Starts core 1 with the network on it, so that its heavy work (a TLS
+/// handshake's arithmetic, about 1.7 s) never holds up the bus or the
+/// regulation on core 0. The chip's DMA channel and the TRNG were made on
+/// core 0, so their interrupts are taken there; their wakers reach core 1
+/// through `heatbus_rp::executor`.
+fn start_network(core1: Peri<'static, CORE1>, shared: &'static SharedCell, chip: wifi::Chip) {
+    spawn_core1(core1, CORE1_STACK.take(), move || {
+        heatbus_rp::executor::run_core1(|spawner| spawner.spawn(network(spawner, shared, chip).expect("spawned once")))
+    });
+}
+
+/// Core 1's first task: the Wi-Fi chip's driver and the network's tasks,
+/// spawned here; the status LED on GP25 where the chip does not come up.
+#[embassy_executor::task]
+async fn network(spawner: Spawner, shared: &'static SharedCell, chip: wifi::Chip) {
+    if !wifi::start(spawner, shared, chip).await {
+        NO_WIFI.store(true, Ordering::Relaxed);
+        spawn_gp25_led(spawner);
+    }
+}
 
 /// The flash's NVM area.
 type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
@@ -410,7 +446,7 @@ async fn main_task(spawner: Spawner) {
         clippy::large_stack_arrays,
         reason = "built once at start on main's stack, which has all the RAM the statics leave, then moved into its static"
     )]
-    let shared = SHARED.init(Mutex::new(RefCell::new(Shared {
+    let shared: &'static SharedCell = SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator: Coordinator::new(&BOARD, config),
         ports: [port],
         save: Debounce::new(SAVE_AFTER.as_millis()),
@@ -429,14 +465,14 @@ async fn main_task(spawner: Spawner) {
     // chip's, or GP25.
     watchdog.feed(WATCHDOG);
     let chip = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
-    let has_wifi = chip.await && {
-        let dma = dma::Channel::new(p.DMA_CH0, Irqs);
-        let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
+    let chip = chip.await;
+    if chip {
         // The TLS client's random numbers.
         let rng = Trng::new(p.TRNG, Irqs, trng::Config::default());
-        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk, rng).await
-    };
-    if !has_wifi {
+        let dma = dma::Channel::new(p.DMA_CH0, Irqs);
+        let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
+        start_network(p.CORE1, shared, wifi::Chip { common, sm: sm2, irq: irq0, dma, pwr, dio, cs, clk, rng });
+    } else {
         spawn_gp25_led(spawner);
     }
     watchdog.feed(WATCHDOG);
@@ -462,7 +498,7 @@ async fn main_task(spawner: Spawner) {
                 info!("zone {=usize}: {}", k, regulator.zone(k));
             }
             // A root told to join a network, on a board that cannot.
-            if !has_wifi {
+            if !chip || NO_WIFI.load(Ordering::Relaxed) {
                 let wifi =
                     if s.coordinator.config().network.wifi().is_some() { WifiState::NoChip } else { WifiState::Off };
                 s.coordinator.set_network_status(network::Status { wifi, ..network::Status::OFF });

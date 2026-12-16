@@ -1290,6 +1290,7 @@ dependencies = [
  "defmt 1.2.0",
  "embassy-executor",
  "embassy-rp",
+ "embassy-sync",
  "embassy-time",
  "heatbus-node",
  "heatbus-protocol",

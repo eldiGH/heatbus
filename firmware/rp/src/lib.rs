@@ -2,7 +2,8 @@
 //! an executor under which core 0 sleeps when its tasks wait
 //! ([`executor`]), the die's temperature from the chip's own sensor
 //! ([`die`]), settings kept in the chip's flash ([`store`]), the reboot a
-//! parent asks for ([`reset`]), and the status LED's blink code ([`led`]).
+//! parent asks for ([`reset`]), the status LED's blink code ([`led`]), and
+//! a lock for what both cores share ([`sync`]).
 
 #![no_std]
 
@@ -11,4 +12,5 @@ pub mod executor;
 pub mod led;
 pub mod reset;
 pub mod store;
+pub mod sync;
 pub mod update;

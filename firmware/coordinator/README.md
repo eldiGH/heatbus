@@ -444,6 +444,7 @@ heatbus -d PATH network mqtt-tls=on                                   # TLS 1.3,
 
 - Release 0.34, built for size, never finished a handshake: each attempt left the bus unanswered for about 10 s (the executor blocked by the signature checks, in pieces shorter than the watchdog's 5 s), then counted the broker unreachable.
 - Release 0.35, with the crypto crates built for speed: online within 4 s of `mqtt-tls=on`. A forced reconnect (TLS off and on) left 13 reads in a row unanswered, about 1.7 s, read every 120 ms from the PC, and none after; online again.
+- Release 0.39, the network on core 1: three reconnects online each time; across a reconnect after the rollout, 251 reads in 20 s, none missed (376 of 376 in 30 s before it). Core 1's stack peaked at 41.5 KB of 64 KB. 0.37 (a 32 KB stack, the shared state under a critical section) hard-faulted core 1 on its second handshake, and deadlocked on flash writes: see `CLAUDE.md`, firmware notes.
 
 ## When it does not work
 

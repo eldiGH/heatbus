@@ -251,15 +251,19 @@ impl<const FLASH_SIZE: usize> Partition for Other<'_, FLASH_SIZE> {
 /// the flash from under the running code: a stall like a sector's erase.
 pub fn buy() -> Result<(), i32> {
     let mut workarea = [0u32; 1024];
+    // Core 1, where it runs, waits in RAM meanwhile, as embassy-rp's flash
+    // driver has it wait: paused before the critical section, which it
+    // could otherwise be waiting to enter, unable to take the pause.
+    embassy_rp::multicore::pause_core1();
     let result = critical_section::with(|_| {
         // SAFETY: the workarea is 4 KiB of RAM, word-aligned, as the call
-        // requires; interrupts are off, and no other core runs code from
-        // flash in these firmwares.
+        // requires; interrupts are off, and core 1 is paused.
         #[expect(unsafe_code, reason = "a boot ROM call")]
         unsafe {
             rom_data::explicit_buy(workarea.as_mut_ptr().cast(), 4096)
         }
     });
+    embassy_rp::multicore::resume_core1();
     if result < 0 { Err(result) } else { Ok(()) }
 }
 

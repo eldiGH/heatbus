@@ -75,7 +75,7 @@ firmware/
                       the root's Wi-Fi, NTP and MQTT)
   cyw43-firmware/     the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's Permissive Binary License)
   partition-table.json  the A/B partitions both boards boot from to take updates over the bus
-  rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
+  rp/                 what every firmware needs from the RP2350: executors under which each core sleeps, a lock both share, the die's temperature,
                       the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM
   amoled-board/       board support for Waveshare's RP2350 board with the round AMOLED: panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)

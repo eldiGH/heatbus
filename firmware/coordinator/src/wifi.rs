@@ -159,29 +159,41 @@ const HOSTNAME: &str = "heatbus";
 /// raw), and room for MQTT and the admin page.
 const SOCKETS: usize = 8;
 
+/// What the chip's driver and the network take: PIO0 (its `Common`, kept
+/// for good, as it owns the loaded programs), its state machine 2 and IRQ
+/// 0, a DMA channel, the chip's pins, and the TRNG for TLS.
+pub struct Chip {
+    /// PIO0's common part; the master line's programs are loaded already.
+    pub common: Common<'static, PIO0>,
+    /// The chip's bus's state machine.
+    pub sm: StateMachine<'static, PIO0, 2>,
+    /// The PIO interrupt the bus waits on.
+    pub irq: Irq<'static, PIO0, 0>,
+    /// The bus's DMA channel.
+    pub dma: Channel<'static>,
+    /// The chip's power.
+    pub pwr: Peri<'static, PIN_23>,
+    /// Its data line.
+    pub dio: Peri<'static, PIN_24>,
+    /// Its chip select.
+    pub cs: Peri<'static, PIN_25>,
+    /// Its clock.
+    pub clk: Peri<'static, PIN_29>,
+    /// The TLS client's random numbers.
+    pub rng: Trng<'static, TRNG>,
+}
+
 /// Start the chip's driver on PIO0's state machine 2 and `dma`, the
 /// network stack on it, and their tasks; `false` where no chip comes up
 /// within [`CHIP_TIMEOUT`], its pins then free again.
-#[expect(clippy::too_many_arguments, reason = "the chip's pins, and the PIO and DMA it runs on")]
-pub async fn start(
-    spawner: embassy_executor::Spawner,
-    shared: &'static SharedCell,
-    common: &mut Common<'static, PIO0>,
-    sm: StateMachine<'static, PIO0, 2>,
-    irq: Irq<'static, PIO0, 0>,
-    dma: Channel<'static>,
-    pwr: Peri<'static, PIN_23>,
-    dio: Peri<'static, PIN_24>,
-    cs: Peri<'static, PIN_25>,
-    clk: Peri<'static, PIN_29>,
-    rng: Trng<'static, TRNG>,
-) -> bool {
+pub async fn start(spawner: embassy_executor::Spawner, shared: &'static SharedCell, chip: Chip) -> bool {
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
     static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
+    let Chip { mut common, sm, irq, dma, pwr, dio, cs, clk, rng } = chip;
     let started = Instant::now();
     let pwr = Output::new(pwr, Level::Low);
     let cs = Output::new(cs, Level::High);
-    let spi = PioSpi::new(common, sm, RM2_CLOCK_DIVIDER, irq, cs, dio, clk, dma);
+    let spi = PioSpi::new(&mut common, sm, RM2_CLOCK_DIVIDER, irq, cs, dio, clk, dma);
     let state = STATE.init(cyw43::State::new());
     let Ok((device, mut control, runner)) =
         with_timeout(CHIP_TIMEOUT, cyw43::new(state, pwr, spi, FIRMWARE, NVRAM)).await

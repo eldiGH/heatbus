@@ -1,5 +1,6 @@
-//! The executor that every heatbus firmware runs its tasks on, so that
-//! core 0 sleeps whenever they all wait.
+//! The executors that every heatbus firmware runs its tasks on, so that
+//! a core sleeps whenever its tasks all wait: core 0's, and core 1's where
+//! a firmware runs tasks there too.
 //!
 //! embassy's thread executor never sleeps on the RP2350. It polls its
 //! tasks, then waits for an event (`wfe`), but each pass takes its run
@@ -24,14 +25,20 @@
 //! bit reads back 0 and pending it does nothing (bench, 2026-12-11), so an
 //! executor on it is never polled.
 //!
-//! The pending goes to the NVIC of the core that wakes the task, and each
-//! core has its own. So a task must be woken only from core 0: a waker
-//! called on core 1 would pend an interrupt that core 1 never takes, and
-//! the task would wait for whatever wakes core 0 next. The interface
-//! bench's second core therefore hands its work back through a channel
-//! that core 0 tries, not one that it awaits.
+//! A waker may run on either core: a task on core 1 signalling one on
+//! core 0, or an interrupt taken on core 0 waking a task of core 1's.
+//! embassy's pender pends the executor's interrupt in the NVIC of the core
+//! it runs on, and each core has its own NVIC. So each core's executor has
+//! an interrupt of its own (`SWI_IRQ_4` core 0's, `SWI_IRQ_3` core 1's),
+//! enabled on both cores, and a handler that marks its executor woken where
+//! it runs on that executor's core, and otherwise rings the other core's
+//! SIO doorbell, whose handler marks it there. Either way the woken core's
+//! `wfi` ends.
 //!
-//! Contract: [`run`] is called once, from `main`, before anything else.
+//! Contract: [`run`] is called once, from `main` on core 0, before anything
+//! else; [`run_core1`], where a firmware uses the second core for tasks,
+//! once, as the entry of `embassy_rp::multicore::spawn_core1`. Nothing else
+//! uses `SWI_IRQ_3`, `SWI_IRQ_4` or `SIO_IRQ_BELL`.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -39,37 +46,89 @@ use cortex_m::interrupt::InterruptNumber;
 use embassy_executor::{Spawner, raw};
 use embassy_rp::interrupt;
 use embassy_rp::interrupt::InterruptExt;
+use embassy_rp::multicore::{CoreId, current_core};
+use embassy_rp::pac;
 use static_cell::StaticCell;
 
-/// The executor, polled from thread mode.
-static EXECUTOR: StaticCell<raw::Executor> = StaticCell::new();
+/// Core 0's executor, polled from thread mode.
+static EXECUTOR_0: StaticCell<raw::Executor> = StaticCell::new();
 
-/// Set when a task is woken; cleared before each poll.
-static WOKEN: AtomicBool = AtomicBool::new(false);
+/// Core 1's.
+static EXECUTOR_1: StaticCell<raw::Executor> = StaticCell::new();
+
+/// Set when a task of core 0's (index 0) or core 1's is woken; cleared
+/// before each poll.
+static WOKEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// How many times core 0 has slept and woken.
 static WAKES: AtomicU32 = AtomicU32::new(0);
 
-#[interrupt]
-fn SWI_IRQ_4() {
-    WOKEN.store(true, Ordering::SeqCst);
+/// The core's index in [`WOKEN`].
+const fn index(core: CoreId) -> usize {
+    match core {
+        CoreId::Core0 => 0,
+        CoreId::Core1 => 1,
+    }
 }
 
-/// Hands the executor's spawner to `start`, which spawns the firmware's
-/// first tasks, then polls the tasks whenever one is woken and sleeps in
-/// between.
-pub fn run(start: impl FnOnce(Spawner)) -> ! {
-    let context = core::ptr::without_provenance_mut(usize::from(interrupt::SWI_IRQ_4.number()));
-    let executor = EXECUTOR.init(raw::Executor::new(context));
-    // SAFETY: the handler only sets a flag, so it breaks no critical
-    // section.
-    #[expect(unsafe_code, reason = "unmasking an interrupt")]
+/// Marks `core`'s executor woken: here, or by ringing its doorbell.
+fn wake(core: CoreId) {
+    if current_core() == core {
+        WOKEN[index(core)].store(true, Ordering::SeqCst);
+    } else {
+        pac::SIO.doorbell_out_set().write_value(pac::sio::regs::DoorbellOutSet(1));
+    }
+}
+
+#[interrupt]
+fn SWI_IRQ_4() {
+    wake(CoreId::Core0);
+}
+
+#[interrupt]
+fn SWI_IRQ_3() {
+    wake(CoreId::Core1);
+}
+
+#[interrupt]
+fn SIO_IRQ_BELL() {
+    pac::SIO.doorbell_in_clr().write_value(pac::sio::regs::DoorbellInClr(1));
+    WOKEN[index(current_core())].store(true, Ordering::SeqCst);
+}
+
+/// Enables this core's view of the executors' interrupts.
+fn enable_interrupts() {
+    // SAFETY: the handlers only set a flag or ring a doorbell, so they
+    // break no critical section.
+    #[expect(unsafe_code, reason = "unmasking interrupts")]
     unsafe {
         interrupt::SWI_IRQ_4.enable();
+        interrupt::SWI_IRQ_3.enable();
+        interrupt::SIO_IRQ_BELL.enable();
     }
+}
+
+/// Hands core 0's spawner to `start`, which spawns the firmware's first
+/// tasks, then polls the tasks whenever one is woken and sleeps in between.
+pub fn run(start: impl FnOnce(Spawner)) -> ! {
+    enable_interrupts();
+    serve(&EXECUTOR_0, CoreId::Core0, interrupt::SWI_IRQ_4.number(), start)
+}
+
+/// The same on core 1: its entry, from `spawn_core1`. Its tasks sleep
+/// and wake as core 0's do; a waker may run on either core.
+pub fn run_core1(start: impl FnOnce(Spawner)) -> ! {
+    enable_interrupts();
+    serve(&EXECUTOR_1, CoreId::Core1, interrupt::SWI_IRQ_3.number(), start)
+}
+
+/// Polls `cell`'s executor on `core`, its pender pending `irq`.
+fn serve(cell: &'static StaticCell<raw::Executor>, core: CoreId, irq: u16, start: impl FnOnce(Spawner)) -> ! {
+    let executor = cell.init(raw::Executor::new(core::ptr::without_provenance_mut(usize::from(irq))));
+    let woken = &WOKEN[index(core)];
     start(executor.spawner());
     loop {
-        WOKEN.store(false, Ordering::SeqCst);
+        woken.store(false, Ordering::SeqCst);
         // SAFETY: only this loop polls the executor, and never from within
         // a poll: the pender only pends an interrupt.
         #[expect(unsafe_code, reason = "a raw executor is polled by its owner")]
@@ -77,10 +136,12 @@ pub fn run(start: impl FnOnce(Spawner)) -> ! {
             executor.poll();
         }
         cortex_m::interrupt::free(|_| {
-            if !WOKEN.load(Ordering::SeqCst) {
+            if !woken.load(Ordering::SeqCst) {
                 cortex_m::asm::wfi();
-                // Only this loop writes it, so a load and a store suffice.
-                WAKES.store(WAKES.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+                if core == CoreId::Core0 {
+                    // Only this loop writes it, so a load and a store suffice.
+                    WAKES.store(WAKES.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+                }
             }
         });
     }
