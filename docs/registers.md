@@ -225,6 +225,8 @@ Base `0x0000`, 2560 registers.
 | `0x0903` | `wifi_rssi` | i16 | R | dBm |  |  |  | The signal of the network's access point, while `online`. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0904–0x0905` | `ip_address` | u32 | R |  |  |  |  | The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0906` | `ntp_age` | u16 | R | s |  |  |  | Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0907` | `ntp_source` | u16 | R |  |  |  |  | Where the NTP server last asked came from: the setting, the DHCP server, or the default. Enum [`NtpSource`](#ntpsource). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0908–0x0909` | `ntp_address` | u32 | R |  |  |  |  | The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -428,6 +430,17 @@ How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
 | 3 | `rolled_back` | The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts. |
 | 4 | `failed` | The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts. |
 
+### `NtpSource` *(provisional)*
+
+Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `none` | No NTP server asked yet. |
+| 1 | `setting` | The `ntp` setting: it comes first. |
+| 2 | `dhcp` | The network's DHCP server advertises it (option 42); asked again before each sync. |
+| 3 | `default` | Neither: `pool.ntp.org`. |
+
 ### `WifiState` *(provisional)*
 
 Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
@@ -438,7 +451,9 @@ Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
 | 1 | `no_chip` | The root, with a network set, on a board without a Wi-Fi chip. |
 | 2 | `joining` | Joining the network, or waiting for an address from its DHCP server. |
 | 3 | `online` | Joined, with an address (`ip_address`). |
-| 4 | `failed` | The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s. |
+| 4 | `failed` | The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s. |
+| 5 | `not_found` | The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s. |
+| 6 | `wrong_password` | The network refused the password; tried again in 30 s. |
 
 ### `ZoneMode` *(provisional)*
 
@@ -777,6 +792,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.wifi_rssi` (`0x0903`): The signal of the network's access point, while `online`.
 - `coordinator.ip_address` (`0x0904`): The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none.
 - `coordinator.ntp_age` (`0x0906`): Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.
+- `coordinator.ntp_source` (`0x0907`): Where the NTP server last asked came from: the setting, the DHCP server, or the default.
+- `coordinator.ntp_address` (`0x0908`): The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.
 - `update.update_state` (`0x0f00`): Where the update stands.
 - `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
 - `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
@@ -795,6 +812,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
 - enum `RolloutState`: Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
 - enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
+- enum `NtpSource`: Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.
 - enum `WifiState`: Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.

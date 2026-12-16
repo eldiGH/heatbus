@@ -8,7 +8,9 @@ runner = "probe-rs run --chip RP235x --no-catch-reset"
 target = "thumbv8m.main-none-eabihf"
 
 [env]
-DEFMT_LOG = "debug"
+# The Wi-Fi driver's debug lines dump its ioctls, the network's password
+# among them: never below info.
+DEFMT_LOG = "debug,cyw43=info,cyw43_pio=info"
 # With disable-blocking-mode, defmt-rtt overwrites lines the host has not
 # read yet once its ring is full, and the host loses everything since its
 # last read. probe-rs reads every few ms; the largest burst, a coordinator

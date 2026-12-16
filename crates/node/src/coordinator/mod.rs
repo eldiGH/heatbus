@@ -1044,7 +1044,7 @@ mod tests {
     use heatbus_protocol::slave::serve;
     use heatbus_protocol::units::DeciCelsius;
     use heatbus_registers::bits::{house_set, network_set, pending_flags, zone_set};
-    use heatbus_registers::enums::{Accent, Language, SetpointSource, WifiState, ZoneMode};
+    use heatbus_registers::enums::{Accent, Language, NtpSource, SetpointSource, WifiState, ZoneMode};
     use heatbus_registers::room_unit as ru;
 
     const COMMANDS: &[Command] = &[Command::Reboot];
@@ -2480,10 +2480,15 @@ mod tests {
             rssi_dbm: Some(-58),
             address: Some([10, 0, 0, 7]),
             ntp_synced_ms: Some(0),
+            ntp_server: Some((NtpSource::Dhcp, [10, 0, 0, 1])),
         });
         let mut bank = c.bank(&[], 30_000);
-        let status = read(&mut bank, co::WIFI_STATE.addr, 5).unwrap();
-        assert_eq!(status, [WifiState::Online.raw(), (-58i16).cast_unsigned(), 0x0A00, 0x0007, 30]);
+        let status = read(&mut bank, co::WIFI_STATE.addr, 8).unwrap();
+        let dhcp = NtpSource::Dhcp.raw();
+        assert_eq!(
+            status,
+            [WifiState::Online.raw(), (-58i16).cast_unsigned(), 0x0A00, 0x0007, 30, dhcp, 0x0A00, 0x0001]
+        );
 
         // A reset.
         write(&mut bank, co::ROOT.addr, &[na::U16]).unwrap();

@@ -16,11 +16,13 @@
 use heatbus_protocol::pdu::Exception;
 use heatbus_registers::bits::network_set;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::WifiState;
+use heatbus_registers::enums::{NtpSource, WifiState};
 use heatbus_registers::na;
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::stored::{self, OWN, Set};
+
+pub mod dhcp;
 use crate::text::Text;
 
 /// The bytes of a Wi-Fi network's name (802.11: at most 32).
@@ -124,9 +126,16 @@ impl Network {
             .then(|| Wifi { ssid: self.ssid.as_str(), password: self.password.as_str() })
     }
 
-    /// The NTP server to ask.
+    /// The NTP server to ask where neither the setting nor the DHCP
+    /// server names one: the setting, or [`DEFAULT_NTP_SERVER`].
     pub fn ntp_server(&self) -> &str {
-        if self.ntp_server.is_empty() { DEFAULT_NTP_SERVER } else { self.ntp_server.as_str() }
+        self.ntp_setting().unwrap_or(DEFAULT_NTP_SERVER)
+    }
+
+    /// The NTP server the `ntp` setting names, which comes before the one
+    /// the DHCP server advertises ([`dhcp`]).
+    pub fn ntp_setting(&self) -> Option<&str> {
+        (!self.ntp_server.is_empty()).then(|| self.ntp_server.as_str())
     }
 
     /// Register `addr` of the settings on the network page: `root`,
@@ -277,17 +286,24 @@ pub struct Status {
     pub address: Option<[u8; 4]>,
     /// When the clock was last set from NTP, in ms on the caller's clock.
     pub ntp_synced_ms: Option<u64>,
+    /// The NTP server last asked: where it came from, and its address.
+    pub ntp_server: Option<(NtpSource, [u8; 4])>,
 }
 
 impl Status {
     /// Off: nothing joined, nothing synced.
-    pub const OFF: Status = Status { wifi: WifiState::Off, rssi_dbm: None, address: None, ntp_synced_ms: None };
+    pub const OFF: Status =
+        Status { wifi: WifiState::Off, rssi_dbm: None, address: None, ntp_synced_ms: None, ntp_server: None };
 
     /// Register `addr` of the status on the network page, at `now_ms`;
     /// `None` elsewhere.
     pub fn word(&self, addr: u16, now_ms: u64) -> Option<u16> {
         let [o1, o2, o3, o4] = self.address.unwrap_or_default();
+        let (source, [n1, n2, n3, n4]) = self.ntp_server.unwrap_or((NtpSource::None, [0; 4]));
         match addr {
+            a if a == co::NTP_SOURCE.addr => Some(source.raw()),
+            a if a == co::NTP_ADDRESS.addr => Some(u16::from_be_bytes([n1, n2])),
+            a if a == co::NTP_ADDRESS.addr + 1 => Some(u16::from_be_bytes([n3, n4])),
             a if a == co::WIFI_STATE.addr => Some(self.wifi.raw()),
             a if a == co::WIFI_RSSI.addr => Some(self.rssi_dbm.unwrap_or(na::I16).cast_unsigned()),
             a if a == co::IP_ADDRESS.addr => Some(u16::from_be_bytes([o1, o2])),
@@ -390,7 +406,11 @@ mod tests {
             rssi_dbm: Some(-61),
             address: Some([192, 168, 1, 20]),
             ntp_synced_ms: Some(1_000),
+            ntp_server: Some((NtpSource::Setting, [192, 168, 1, 2])),
         };
+        assert_eq!(s.word(co::NTP_SOURCE.addr, 0), Some(NtpSource::Setting.raw()));
+        assert_eq!(s.word(co::NTP_ADDRESS.addr + 1, 0), Some(0x0102));
+        assert_eq!(Status::OFF.word(co::NTP_SOURCE.addr, 0), Some(NtpSource::None.raw()));
         assert_eq!(s.word(co::WIFI_STATE.addr, 0), Some(WifiState::Online.raw()));
         assert_eq!(s.word(co::WIFI_RSSI.addr, 0), Some((-61i16).cast_unsigned()));
         assert_eq!(s.word(co::IP_ADDRESS.addr, 0), Some(0xC0A8));

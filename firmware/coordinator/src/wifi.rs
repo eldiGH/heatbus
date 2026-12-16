@@ -5,9 +5,15 @@
 //! input, VBUS sense, LED and VSYS sense. One image runs on both boards
 //! (owner, 16.12.2026), so a rollout can never send the wrong one:
 //! [`present`] asks for the chip's test pattern before its driver starts,
-//! as the driver would wait for it for ever. On a plain Pico 2 the probe
-//! only lights the LED for a moment and drives the sense dividers' taps
-//! through their resistors.
+//! as the driver would wait for it for ever, and without the driver, whose
+//! PIO program and DMA a board without the chip should not run (bench,
+//! 16.12.2026: a plain Pico 2 reset 0.4 s into the driver's start). On a
+//! plain Pico 2 the probe only lights the LED for a moment and drives the
+//! sense dividers' taps through their resistors. The chip reads its data
+//! line as it powers up to choose its bus, gSPI where the line is low, so
+//! the probe holds GP24 low until it has power (bench, 16.12.2026: with
+//! the line floating the chip never answered). [`start`] still gives the
+//! driver [`CHIP_TIMEOUT`].
 //!
 //! While this coordinator is the root, with a network set
 //! (`heatbus_node::network`), [`control`] joins it and keeps it joined,
@@ -24,18 +30,20 @@ use cyw43::{JoinAuth, JoinOptions};
 use cyw43_pio::{PioSpi, RM2_CLOCK_DIVIDER};
 use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
+use embassy_net::dns::DnsQueryType;
+use embassy_net::raw::{IpProtocol, IpVersion, PacketMetadata as RawMeta, RawSocket};
 use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{DhcpConfig, IpEndpoint, Stack, StackResources};
+use embassy_net::{DhcpConfig, HardwareAddress, IpAddress, IpEndpoint, Ipv4Address, Stack, StackResources};
 use embassy_rp::Peri;
 use embassy_rp::clocks::RoscRng;
 use embassy_rp::dma::Channel;
 use embassy_rp::gpio::{Flex, Level, Output};
 use embassy_rp::peripherals::{PIN_23, PIN_24, PIN_25, PIN_29, PIO0};
 use embassy_rp::pio::{Common, Irq, StateMachine};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_node::clock::sntp;
-use heatbus_node::network::{Network, Status};
-use heatbus_registers::enums::WifiState;
+use heatbus_node::network::{DEFAULT_NTP_SERVER, Network, Status, dhcp};
+use heatbus_registers::enums::{NtpSource, WifiState};
 use static_cell::StaticCell;
 
 use crate::{RTC_WAKE, SharedCell};
@@ -53,6 +61,10 @@ static FIRMWARE: &cyw43::Aligned<cyw43::A4, [u8]> = cyw43::aligned_bytes!("../..
 static CLM: &cyw43::Aligned<cyw43::A4, [u8]> = cyw43::aligned_bytes!("../../cyw43-firmware/43439A0_clm.bin");
 static NVRAM: &cyw43::Aligned<cyw43::A4, [u8]> = cyw43::aligned_bytes!("../../cyw43-firmware/nvram_rp2040.bin");
 
+/// How long the driver has to bring the chip up, its firmware loaded,
+/// before the board counts as one without a chip.
+pub const CHIP_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// What the chip's test register reads (the driver's `FEEDBEAD`).
 const TEST_PATTERN: u32 = 0xFEED_BEAD;
 /// The test register's address in the bus function.
@@ -60,10 +72,15 @@ const TEST_REGISTER: u32 = 0x14;
 /// Half a bit of the probe's clock, in core cycles: 5 µs at 150 MHz, so
 /// 100 kHz, far below what the chip takes.
 const HALF_BIT: u32 = 750;
+/// Reads of the test register before the chip counts as absent: its
+/// driver, too, reads until the pattern comes back.
+const TEST_READS: u32 = 20;
 
 /// Whether a CYW43439 answers on GP23–25 and GP29: power it up as its
-/// driver does (off 20 ms, on 250 ms), read its test register once at a
-/// slow clock, and power it down again for the driver.
+/// driver does (off 20 ms, on 250 ms, the data line held low to choose
+/// gSPI), read its test register at a slow clock until it shows its
+/// pattern, at most [`TEST_READS`] times 2 ms apart, and power it down
+/// again for the driver.
 pub async fn present(
     pwr: Peri<'_, PIN_23>,
     dio: Peri<'_, PIN_24>,
@@ -74,16 +91,39 @@ pub async fn present(
     let mut cs = Output::new(cs, Level::High);
     let mut clk = Output::new(clk, Level::Low);
     let mut dio = Flex::new(dio);
+    dio.set_low();
+    dio.set_as_output();
     Timer::after_millis(20).await;
     pwr.set_high();
     Timer::after_millis(250).await;
+    let mut word = 0;
+    let mut found = false;
+    for read in 1..=TEST_READS {
+        word = read_test(&mut cs, &mut clk, &mut dio);
+        if word == TEST_PATTERN {
+            info!("wifi: chip found at read {=u32}", read);
+            found = true;
+            break;
+        }
+        Timer::after_millis(2).await;
+    }
+    pwr.set_low();
+    dio.set_as_input();
+    if !found {
+        info!("wifi: no chip (its test register last read {=u32:#010x})", word);
+    }
+    found
+}
 
+/// One read of the chip's test register, bit-banged as the driver's PIO
+/// program does it: the command out on the falling edges, the reply
+/// sampled on the rising ones.
+fn read_test(cs: &mut Output<'_>, clk: &mut Output<'_>, dio: &mut Flex<'_>) -> u32 {
     // A 32-bit read, incrementing, of the bus function, 4 bytes. Until the
     // driver configures it, the chip takes words as two swapped halves.
     let cmd = ((1 << 30) | (TEST_REGISTER << 11) | 4u32).rotate_left(16);
     cs.set_low();
     dio.set_as_output();
-    // The chip samples on the rising edge, and answers on the falling one.
     for bit in (0..32).rev() {
         dio.set_level(Level::from(cmd >> bit & 1 == 1));
         cortex_m::asm::delay(HALF_BIT);
@@ -101,27 +141,25 @@ pub async fn present(
         clk.set_low();
     }
     cs.set_high();
-    pwr.set_low();
-    let found = word.rotate_left(16) == TEST_PATTERN;
-    if !found {
-        info!("wifi: no chip (its test register read {=u32:#010x})", word.rotate_left(16));
-    }
-    found
+    word.rotate_left(16)
 }
 
 /// How soon a failed join is tried again.
 const JOIN_RETRY: Duration = Duration::from_secs(30);
+/// How long a join's link has to come up.
+const LINK_UP: Duration = Duration::from_secs(10);
 /// How often the signal is read while online.
 const RSSI_EVERY: Duration = Duration::from_secs(10);
 /// The name the coordinator gives the network's DHCP server: generic, as
 /// nothing of the house belongs in it.
 const HOSTNAME: &str = "heatbus";
-/// Sockets: DHCP, DNS, the NTP client's, and room for MQTT and the admin
-/// page.
-const SOCKETS: usize = 6;
+/// Sockets: DHCP, DNS, the NTP client's, the DHCPINFORM's two (UDP and
+/// raw), and room for MQTT and the admin page.
+const SOCKETS: usize = 8;
 
 /// Start the chip's driver on PIO0's state machine 2 and `dma`, the
-/// network stack on it, and their tasks.
+/// network stack on it, and their tasks; `false` where no chip comes up
+/// within [`CHIP_TIMEOUT`], its pins then free again.
 #[expect(clippy::too_many_arguments, reason = "the chip's pins, and the PIO and DMA it runs on")]
 pub async fn start(
     spawner: embassy_executor::Spawner,
@@ -134,7 +172,7 @@ pub async fn start(
     dio: Peri<'static, PIN_24>,
     cs: Peri<'static, PIN_25>,
     clk: Peri<'static, PIN_29>,
-) {
+) -> bool {
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
     static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
     let started = Instant::now();
@@ -142,7 +180,12 @@ pub async fn start(
     let cs = Output::new(cs, Level::High);
     let spi = PioSpi::new(common, sm, RM2_CLOCK_DIVIDER, irq, cs, dio, clk, dma);
     let state = STATE.init(cyw43::State::new());
-    let (device, mut control, runner) = cyw43::new(state, pwr, spi, FIRMWARE, NVRAM).await;
+    let Ok((device, mut control, runner)) =
+        with_timeout(CHIP_TIMEOUT, cyw43::new(state, pwr, spi, FIRMWARE, NVRAM)).await
+    else {
+        info!("wifi: no chip came up within {=u64} ms", CHIP_TIMEOUT.as_millis());
+        return false;
+    };
     spawner.spawn(driver(runner).expect("spawned once"));
     control.init(CLM).await;
     control.set_power_management(cyw43::PowerManagementMode::PowerSave).await;
@@ -156,6 +199,7 @@ pub async fn start(
     spawner.spawn(net(runner).expect("spawned once"));
     spawner.spawn(self::control(control, stack, shared).expect("spawned once"));
     spawner.spawn(ntp(stack, shared).expect("spawned once"));
+    true
 }
 
 /// The chip's driver: its bus, its events, its packets.
@@ -180,6 +224,8 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
     // The settings it joined with.
     let mut joined: Option<Network> = None;
     let mut retry_at = Instant::MIN;
+    // Why the last join failed, shown until the next attempt.
+    let mut failure = WifiState::Failed;
     let mut rssi_at = Instant::MIN;
     let mut rssi = None;
     loop {
@@ -205,19 +251,35 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
                 report(shared, |s| *s = Status { wifi: WifiState::Joining, ..*s });
                 info!("wifi: joining {=str}", wifi.ssid);
                 match control.join(wifi.ssid, options(wifi.password)).await {
-                    Ok(()) => {
+                    // The join returns once authenticated; the link comes up
+                    // a moment later (bench, 16.12.2026: 60 ms). Taken for a
+                    // loss before then, a second join collided with the
+                    // first, and the driver panicked on its IOCTL error.
+                    Ok(()) if with_timeout(LINK_UP, stack.wait_link_up()).await.is_ok() => {
                         info!("wifi: joined {=str}; asking for an address", wifi.ssid);
                         joined = Some(network);
                         WifiState::Joining
                     }
+                    Ok(()) => {
+                        warn!("wifi: joined {=str}, but its link never came up", wifi.ssid);
+                        control.leave().await;
+                        retry_at = Instant::now() + JOIN_RETRY;
+                        failure = WifiState::Failed;
+                        failure
+                    }
                     Err(e) => {
                         warn!("wifi: joining {=str} failed: {}", wifi.ssid, e);
                         retry_at = Instant::now() + JOIN_RETRY;
-                        WifiState::Failed
+                        failure = match e {
+                            cyw43::JoinError::NetworkNotFound => WifiState::NotFound,
+                            cyw43::JoinError::AuthenticationFailure => WifiState::WrongPassword,
+                            cyw43::JoinError::JoinFailure(_) => WifiState::Failed,
+                        };
+                        failure
                     }
                 }
             }
-            (None, Some(_)) => WifiState::Failed,
+            (None, Some(_)) => failure,
             (None, None) => WifiState::Off,
             (Some(_), _) if stack.config_v4().is_some() => WifiState::Online,
             (Some(_), _) => WifiState::Joining,
@@ -270,28 +332,37 @@ async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
     loop {
         stack.wait_config_up().await;
         let network = shared.lock(|s| s.borrow().coordinator.config().network);
+        let server = server(stack, &network).await;
         let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
-        let wait = match ask(stack, &mut socket, network.ntp_server()).await {
-            Ok((received_ms, utc_ms)) => {
+        let asked = match server {
+            Ok((_, address)) => ask(&mut socket, address).await,
+            Err(why) => Err(why),
+        };
+        let wait = match (server, asked) {
+            (Ok((source, address)), Ok((received_ms, utc_ms))) => {
                 shared.lock(|s| {
                     let coordinator = &mut s.borrow_mut().coordinator;
                     let was = coordinator.clock().utc_ms(received_ms);
                     coordinator.clock_mut().set_ms(received_ms, utc_ms);
                     let mut status = *coordinator.network_status();
                     status.ntp_synced_ms = Some(received_ms);
+                    status.ntp_server = Some((source, address.octets()));
                     coordinator.set_network_status(status);
                     if let Some(was) = was {
                         let ahead = was.cast_signed() - utc_ms.cast_signed();
-                        info!("ntp: {=str}: the clock was {=i64} ms ahead", network.ntp_server(), ahead);
+                        info!("ntp: {} ({}): the clock was {=i64} ms ahead", address, source, ahead);
                     } else {
-                        info!("ntp: {=str}: the clock set", network.ntp_server());
+                        info!("ntp: {} ({}): the clock set", address, source);
                     }
                 });
                 RTC_WAKE.signal(());
                 sntp::INTERVAL_MS
             }
-            Err(why) => {
-                warn!("ntp: {=str}: {=str}", network.ntp_server(), why);
+            (server, asked) => {
+                if let Ok((source, address)) = server {
+                    report(shared, |s| s.ntp_server = Some((source, address.octets())));
+                }
+                warn!("ntp: {=str}", server.and(asked).err().unwrap_or("?"));
                 sntp::RETRY_MS
             }
         };
@@ -302,13 +373,11 @@ async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
 
 /// Ask `server` for the time on `socket`: when the reply came, on the
 /// platform's clock, and UTC then; or why there is none.
-async fn ask(stack: Stack<'static>, socket: &mut UdpSocket<'_>, server: &str) -> Result<(u64, u64), &'static str> {
-    let addresses = stack.dns_query(server, embassy_net::dns::DnsQueryType::A).await.map_err(|_| "no address")?;
-    let address = *addresses.first().ok_or("no address")?;
+async fn ask(socket: &mut UdpSocket<'_>, address: Ipv4Address) -> Result<(u64, u64), &'static str> {
     socket.bind(0).map_err(|_| "no socket")?;
     let nonce = RoscRng.next_u64();
     let sent_ms = Instant::now().as_millis();
-    socket.send_to(&sntp::request(nonce), IpEndpoint::new(address, sntp::PORT)).await.map_err(|_| "not sent")?;
+    socket.send_to(&sntp::request(nonce), IpEndpoint::new(address.into(), sntp::PORT)).await.map_err(|_| "not sent")?;
     let mut reply = [0; sntp::LEN];
     let mut timeout = Timer::after_millis(sntp::TIMEOUT_MS);
     loop {
@@ -322,6 +391,72 @@ async fn ask(stack: Stack<'static>, socket: &mut UdpSocket<'_>, server: &str) ->
             }
             Either::First(Err(_)) => return Err("a reply too long"),
             Either::Second(()) => return Err("no reply"),
+        }
+    }
+}
+
+/// The NTP server to ask and where it came from: the `ntp` setting, else
+/// the one the DHCP server advertises, asked afresh, else the default.
+async fn server(stack: Stack<'static>, network: &Network) -> Result<(NtpSource, Ipv4Address), &'static str> {
+    if let Some(name) = network.ntp_setting() {
+        return Ok((NtpSource::Setting, resolve(stack, name).await?));
+    }
+    if let Some(address) = advertised(stack).await {
+        return Ok((NtpSource::Dhcp, address));
+    }
+    Ok((NtpSource::Default, resolve(stack, DEFAULT_NTP_SERVER).await?))
+}
+
+/// `host`'s IPv4 address: itself, or through DNS.
+async fn resolve(stack: Stack<'static>, host: &str) -> Result<Ipv4Address, &'static str> {
+    let addresses = stack.dns_query(host, DnsQueryType::A).await.map_err(|_| "no address for the NTP server")?;
+    match addresses.first() {
+        Some(IpAddress::Ipv4(address)) => Ok(*address),
+        None => Err("no address for the NTP server"),
+    }
+}
+
+/// The NTP server the network's DHCP server advertises, if it names one:
+/// a DHCPINFORM from this address (`heatbus_node::network::dhcp`), its
+/// reply caught on a raw socket before the DHCP client takes it.
+async fn advertised(stack: Stack<'static>) -> Option<Ipv4Address> {
+    let own = stack.config_v4()?.address.address();
+    let HardwareAddress::Ethernet(mac) = stack.hardware_address();
+    // It only listens: every UDP packet, two at a time.
+    let (mut caught_meta, mut caught) = ([RawMeta::EMPTY; 2], [0; 2 * 600]);
+    let (mut unsent_meta, mut unsent) = ([RawMeta::EMPTY; 1], [0; 1]);
+    let raw = RawSocket::new(
+        stack,
+        Some(IpVersion::Ipv4),
+        Some(IpProtocol::Udp),
+        &mut caught_meta,
+        &mut caught,
+        &mut unsent_meta,
+        &mut unsent,
+    );
+    let (mut rx_meta, mut rx) = ([PacketMetadata::EMPTY; 1], [0; 1]);
+    let (mut tx_meta, mut tx) = ([PacketMetadata::EMPTY; 1], [0; dhcp::LEN]);
+    let mut udp = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
+    udp.bind(dhcp::CLIENT_PORT).ok()?;
+    let xid = RoscRng.next_u32();
+    let inform = dhcp::inform(xid, mac.0, own.octets());
+    let to = IpEndpoint::new(Ipv4Address::BROADCAST.into(), dhcp::SERVER_PORT);
+    udp.send_to(&inform, to).await.ok()?;
+    let mut packet = [0; 600];
+    let mut timeout = Timer::after_millis(dhcp::TIMEOUT_MS);
+    loop {
+        match select(raw.recv(&mut packet), &mut timeout).await {
+            Either::First(Ok(n)) => {
+                if let Some(address) = dhcp::udp_payload(&packet[..n]).and_then(|reply| dhcp::ntp_server(reply, xid)) {
+                    return Some(Ipv4Address::from(address));
+                }
+            }
+            // Too long for the buffer: not the reply.
+            Either::First(Err(_)) => {}
+            Either::Second(()) => {
+                info!("ntp: the DHCP server advertises no NTP server");
+                return None;
+            }
         }
     }
 }

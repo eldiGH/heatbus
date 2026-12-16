@@ -205,6 +205,17 @@ values = [
 # ---------------------------------------------------------------- bitfields
 
 [[enum]]
+name = "NtpSource"
+doc = "Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`."
+provisional = true
+values = [
+  { name = "none", value = 0, doc = "No NTP server asked yet." },
+  { name = "setting", value = 1, doc = "The `ntp` setting: it comes first." },
+  { name = "dhcp", value = 2, doc = "The network's DHCP server advertises it (option 42); asked again before each sync." },
+  { name = "default", value = 3, doc = "Neither: `pool.ntp.org`." },
+]
+
+[[enum]]
 name = "WifiState"
 doc = "Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902)."
 provisional = true
@@ -213,7 +224,9 @@ values = [
   { name = "no_chip", value = 1, doc = "The root, with a network set, on a board without a Wi-Fi chip." },
   { name = "joining", value = 2, doc = "Joining the network, or waiting for an address from its DHCP server." },
   { name = "online", value = 3, doc = "Joined, with an address (`ip_address`)." },
-  { name = "failed", value = 4, doc = "The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s." },
+  { name = "failed", value = 4, doc = "The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s." },
+  { name = "not_found", value = 5, doc = "The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s." },
+  { name = "wrong_password", value = 6, doc = "The network refused the password; tried again in 30 s." },
 ]
 
 [[bitfield]]
@@ -2255,6 +2268,25 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time."
+
+[[block.register]]
+addr = 0x0907
+name = "ntp_source"
+type = "u16"
+access = "r"
+enum = "NtpSource"
+since_minor = 1
+provisional = true
+doc = "Where the NTP server last asked came from: the setting, the DHCP server, or the default."
+
+[[block.register]]
+addr = 0x0908
+name = "ntp_address"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first."
 
 [[block.range]]
 first = 0x0000

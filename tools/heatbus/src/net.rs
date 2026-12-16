@@ -18,7 +18,9 @@ use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
-use heatbus_registers::enums::{ActuatorType, DeviceType, PortMode, SelectorStatus, SetpointCommand, WifiState};
+use heatbus_registers::enums::{
+    ActuatorType, DeviceType, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
+};
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
 use crate::setting::{self, Setting};
@@ -467,7 +469,7 @@ impl Network {
     /// The root's network page.
     pub fn network(&mut self) -> Result<NetworkPage> {
         let m = &mut self.master;
-        let head = read(m, co::ROOT.addr, 7)?;
+        let head = read(m, co::ROOT.addr, 10)?;
         let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
         let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
         let address = u32::from(head[4]) << 16 | u32::from(head[5]);
@@ -478,6 +480,9 @@ impl Network {
             rssi_dbm: Some(head[3].cast_signed()).filter(|&r| r != na::I16),
             address: (address != 0).then(|| std::net::Ipv4Addr::from(address)),
             ntp_age_s: Some(head[6]).filter(|&a| a != na::U16),
+            ntp_used: NtpSource::from_raw(head[7])
+                .filter(|&s| s != NtpSource::None)
+                .map(|source| (source, std::net::Ipv4Addr::from(u32::from(head[8]) << 16 | u32::from(head[9])))),
             ssid: text_of(&ssid),
             ntp_server: text_of(&ntp),
         })
@@ -533,6 +538,8 @@ pub struct NetworkPage {
     pub address: Option<std::net::Ipv4Addr>,
     /// Seconds since NTP last set the clock.
     pub ntp_age_s: Option<u16>,
+    /// The NTP server last asked: where it came from, and its address.
+    pub ntp_used: Option<(NtpSource, std::net::Ipv4Addr)>,
 }
 
 impl NetworkPage {

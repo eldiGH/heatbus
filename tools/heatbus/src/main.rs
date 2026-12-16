@@ -91,8 +91,10 @@ enum Command {
         room_unit: Path,
         zone: String,
     },
-    /// The root's network: show it, or change it as KEY=VALUE
-    /// (`heatbus network --help` lists them). Only the root joins one.
+    /// The root's connection to your home network: it joins an existing
+    /// 2.4 GHz Wi-Fi as a client, as a phone would, takes an address by
+    /// DHCP and the time by NTP. It creates no network of its own. Show
+    /// it, or change it as KEY=VALUE (`heatbus network --help` lists them).
     #[command(after_help = network_help())]
     Network {
         #[arg(value_name = "KEY=VALUE")]
@@ -467,9 +469,23 @@ const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
 const NETWORK_HELP: [(&str, &str, &str); 3] = [
-    ("root", "on, off", "whether this coordinator is the root, the one that joins the network; default off"),
-    ("wifi", "a name, up to 32 bytes", "the Wi-Fi network to join (WPA2 or WPA3); default none"),
-    ("ntp", "a host name or address", "where the time comes from; default pool.ntp.org"),
+    (
+        "root",
+        "on, off",
+        "whether this coordinator is the root: the top of the tree, and the only one that goes on the network; \
+         default off",
+    ),
+    (
+        "wifi",
+        "a network's name (SSID), up to 32 bytes",
+        "your existing Wi-Fi, which the root joins as a client: 2.4 GHz (the chip has no 5 GHz), open, WPA2 or \
+         WPA3; default none",
+    ),
+    (
+        "ntp",
+        "a host name or address",
+        "the time server; default the one your DHCP server advertises (option 42), else pool.ntp.org",
+    ),
 ];
 
 /// The heading of each command's list of settings.
@@ -503,7 +519,11 @@ fn house_help() -> String {
 /// `heatbus network --help`'s list.
 fn network_help() -> String {
     format!(
-        "{}\nExamples:\n  heatbus network root=on wifi=home --password\n  heatbus network ntp=default",
+        "{}\nThe coordinator does not create a network or an access point of its own (one for setting up a \
+         root\nwithout a network is planned, not built yet). `heatbus network` shows whether it joined, and if \
+         not, why.\n\nExamples:\n  heatbus network root=on wifi=MyHomeWifi --password   \
+         join your Wi-Fi; asks for its password\n  heatbus network ntp=default                           \
+         back to DHCP's NTP server, or pool.ntp.org",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }

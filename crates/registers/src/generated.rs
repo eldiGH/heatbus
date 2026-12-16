@@ -982,6 +982,70 @@ pub mod enums {
         }
     }
 
+    /// Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum NtpSource {
+        /// No NTP server asked yet.
+        None = 0,
+        /// The `ntp` setting: it comes first.
+        Setting = 1,
+        /// The network's DHCP server advertises it (option 42); asked again before each sync.
+        Dhcp = 2,
+        /// Neither: `pool.ntp.org`.
+        Default = 3,
+    }
+
+    impl NtpSource {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "NtpSource",
+            doc: "Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "none", value: 0, doc: "No NTP server asked yet." },
+                crate::EnumValue { name: "setting", value: 1, doc: "The `ntp` setting: it comes first." },
+                crate::EnumValue { name: "dhcp", value: 2, doc: "The network's DHCP server advertises it (option 42); asked again before each sync." },
+                crate::EnumValue { name: "default", value: 3, doc: "Neither: `pool.ntp.org`." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::None),
+                1 => Some(Self::Setting),
+                2 => Some(Self::Dhcp),
+                3 => Some(Self::Default),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Setting => "setting",
+                Self::Dhcp => "dhcp",
+                Self::Default => "default",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for NtpSource {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -995,8 +1059,12 @@ pub mod enums {
         Joining = 2,
         /// Joined, with an address (`ip_address`).
         Online = 3,
-        /// The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s.
+        /// The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s.
         Failed = 4,
+        /// The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s.
+        NotFound = 5,
+        /// The network refused the password; tried again in 30 s.
+        WrongPassword = 6,
     }
 
     impl WifiState {
@@ -1010,7 +1078,9 @@ pub mod enums {
                 crate::EnumValue { name: "no_chip", value: 1, doc: "The root, with a network set, on a board without a Wi-Fi chip." },
                 crate::EnumValue { name: "joining", value: 2, doc: "Joining the network, or waiting for an address from its DHCP server." },
                 crate::EnumValue { name: "online", value: 3, doc: "Joined, with an address (`ip_address`)." },
-                crate::EnumValue { name: "failed", value: 4, doc: "The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s." },
+                crate::EnumValue { name: "failed", value: 4, doc: "The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s." },
+                crate::EnumValue { name: "not_found", value: 5, doc: "The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s." },
+                crate::EnumValue { name: "wrong_password", value: 6, doc: "The network refused the password; tried again in 30 s." },
             ],
         };
 
@@ -1022,6 +1092,8 @@ pub mod enums {
                 2 => Some(Self::Joining),
                 3 => Some(Self::Online),
                 4 => Some(Self::Failed),
+                5 => Some(Self::NotFound),
+                6 => Some(Self::WrongPassword),
                 _ => None,
             }
         }
@@ -1039,6 +1111,8 @@ pub mod enums {
                 Self::Joining => "joining",
                 Self::Online => "online",
                 Self::Failed => "failed",
+                Self::NotFound => "not_found",
+                Self::WrongPassword => "wrong_password",
             }
         }
     }
@@ -5875,6 +5949,48 @@ pub mod coordinator {
         doc: "Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.",
     };
 
+    /// `0x0907` `ntp_source`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the NTP server last asked came from: the setting, the DHCP server, or the default.
+    pub const NTP_SOURCE: crate::Reg = crate::Reg {
+        name: "ntp_source",
+        addr: 0x0907,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::NtpSource::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the NTP server last asked came from: the setting, the DHCP server, or the default.",
+    };
+
+    /// `0x0908` `ntp_address`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.
+    pub const NTP_ADDRESS: crate::Reg = crate::Reg {
+        name: "ntp_address",
+        addr: 0x0908,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -5992,6 +6108,8 @@ pub mod coordinator {
         WIFI_RSSI,
         IP_ADDRESS,
         NTP_AGE,
+        NTP_SOURCE,
+        NTP_ADDRESS,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).

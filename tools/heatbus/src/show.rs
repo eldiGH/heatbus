@@ -7,7 +7,8 @@ use heatbus_modbus_cli::ZoneEntry;
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError, WifiState, ZoneMode,
+    ClockStatus, DeviceType, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError, WifiState,
+    ZoneMode,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
@@ -169,7 +170,8 @@ pub fn network(page: &NetworkPage) -> String {
         given(&page.ssid, "none"),
         if page.has_password() { "password set" } else { "no password (open)" }
     );
-    let _ = writeln!(out, "ntp:      {}", given(&page.ntp_server, "pool.ntp.org (default)"));
+    let ntp = given(&page.ntp_server, "the DHCP server's, else pool.ntp.org");
+    let _ = writeln!(out, "ntp:      {ntp}");
     let state = match page.wifi {
         Some(WifiState::Off) => "off".to_owned(),
         Some(WifiState::NoChip) => "this board has no Wi-Fi chip".to_owned(),
@@ -179,12 +181,35 @@ pub fn network(page: &NetworkPage) -> String {
             let rssi = page.rssi_dbm.map_or_else(String::new, |r| format!(", signal {r} dBm"));
             format!("online at {address}{rssi}")
         }
-        Some(WifiState::Failed) => "could not join; trying again".to_owned(),
+        Some(WifiState::Failed) => "could not join; trying again every 30 s".to_owned(),
+        Some(WifiState::NotFound) => {
+            "no network of that name in range on 2.4 GHz (the chip has no 5 GHz); trying again every 30 s".to_owned()
+        }
+        Some(WifiState::WrongPassword) => {
+            "the network refused the password (`--password` sets it again); trying again every 30 s".to_owned()
+        }
         None => "?".to_owned(),
     };
     let _ = writeln!(out, "state:    {state}");
-    if let Some(s) = page.ntp_age_s {
-        let _ = writeln!(out, "time:     from NTP {} ago", age(u64::from(s)));
+    let server = page.ntp_used.map(|(source, address)| {
+        let from = match source {
+            NtpSource::Setting => "the `ntp` setting",
+            NtpSource::Dhcp => "advertised by DHCP",
+            NtpSource::Default | NtpSource::None => "the default, as DHCP advertises none",
+        };
+        format!("{address} ({from})")
+    });
+    match (page.ntp_age_s, server) {
+        (Some(s), Some(server)) => {
+            let _ = writeln!(out, "time:     set by NTP {} ago, from {server}", age(u64::from(s)));
+        }
+        (None, Some(server)) => {
+            let _ = writeln!(out, "time:     not set by NTP yet; asked {server}");
+        }
+        (Some(s), None) => {
+            let _ = writeln!(out, "time:     set by NTP {} ago", age(u64::from(s)));
+        }
+        (None, None) => {}
     }
     out
 }

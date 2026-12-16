@@ -319,6 +319,16 @@ fn main() -> ! {
 
 /// Sets the coordinator up, spawns the port tasks, and feeds the watchdog
 /// while the room-unit port lives.
+/// The status LED on GP25, on a board without the Wi-Fi chip.
+fn spawn_gp25_led(spawner: Spawner) {
+    // SAFETY: GP25 was only reborrowed by the probe, or moved into the
+    // driver, which gave up within its timeout and dropped the bus that
+    // held it: nothing else owns GP25.
+    #[expect(unsafe_code, reason = "GP25 back from a driver that found no chip")]
+    let led = unsafe { embassy_rp::peripherals::PIN_25::steal() };
+    spawner.spawn(heatbus_rp::led::run(Output::new(led, Level::Low)).expect("spawned once"));
+}
+
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
     let mut p = embassy_rp::init(embassy_rp::config::Config::default());
@@ -382,14 +392,14 @@ async fn main_task(spawner: Spawner) {
     // The Wi-Fi chip, where the board has one, and the status LED: the
     // chip's, or GP25.
     watchdog.feed(WATCHDOG);
-    let wifi = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
-    let has_wifi = wifi.await;
-    if has_wifi {
+    let chip = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
+    let has_wifi = chip.await && {
         let dma = dma::Channel::new(p.DMA_CH0, Irqs);
         let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
-        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk).await;
-    } else {
-        spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("spawned once"));
+        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk).await
+    };
+    if !has_wifi {
+        spawn_gp25_led(spawner);
     }
     watchdog.feed(WATCHDOG);
 
