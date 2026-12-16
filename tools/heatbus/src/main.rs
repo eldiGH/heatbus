@@ -10,7 +10,7 @@ use heatbus::net::{Network, ZonePage, split_unit};
 use heatbus::setting::{self, Setting};
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
-use heatbus_node::config::Actuators;
+use heatbus_node::config::{Actuators, House, Zone};
 use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::enums::SetpointCommand;
@@ -21,7 +21,7 @@ use heatbus_serial::Port;
 /// settings, ports, weeks, updates and backups, through the coordinator a
 /// USB ↔ RS-485 adapter is plugged into (usually the root's free port).
 #[derive(Parser)]
-#[command(version)]
+#[command(version, after_help = EXAMPLES)]
 struct Args {
     /// The adapter's serial port.
     #[arg(long, short, default_value = "/dev/ttyUSB0", global = true)]
@@ -48,10 +48,8 @@ enum Command {
         all: bool,
     },
     /// Show a zone, by number or name; or change its settings, as
-    /// KEY=VALUE: mode=manual setpoint=21.5 min=16 max=24 hold=2h
-    /// forever=on guard=on margin=5; VALUE `default` resets one. Its
-    /// actuators: board=1,1 (or here) channels=0,2 other=2 (those of the
-    /// other type than the house's) loop=38.5; actuators=none or default.
+    /// KEY=VALUE (`heatbus zone --help` lists them).
+    #[command(after_help = zone_help())]
     Zone {
         zone: String,
         #[arg(value_name = "KEY=VALUE")]
@@ -70,8 +68,9 @@ enum Command {
     /// "mon-fri 06:30-08:00 21.0  22:00-06:30 18.0"; the rest of the week
     /// is the manual setpoint.
     Schedule { zone: String, file: Option<PathBuf> },
-    /// Show the house's settings, or change them as KEY=VALUE:
-    /// language=english accent=blue utc-offset=+01:00; `default` resets.
+    /// Show the house's settings, or change them as KEY=VALUE
+    /// (`heatbus house --help` lists them).
+    #[command(after_help = house_help())]
     House {
         #[arg(value_name = "KEY=VALUE")]
         changes: Vec<String>,
@@ -92,15 +91,15 @@ enum Command {
         room_unit: Path,
         zone: String,
     },
-    /// The root's network (§4.9): show it, or change it as KEY=VALUE:
-    /// root=on wifi=NAME ntp=HOST; `default` resets one. The Wi-Fi's
-    /// password is never an argument: --password asks for it (or reads
-    /// stdin's first line where stdin is no terminal), and
-    /// --no-password clears it. Only the root joins a network.
+    /// The root's network: show it, or change it as KEY=VALUE
+    /// (`heatbus network --help` lists them). Only the root joins one.
+    #[command(after_help = network_help())]
     Network {
         #[arg(value_name = "KEY=VALUE")]
         changes: Vec<String>,
-        /// Ask for the Wi-Fi's password.
+        /// Ask for the Wi-Fi's password, without echo (or read stdin's
+        /// first line where stdin is no terminal). It is never an argument,
+        /// which a shell would keep in its history.
         #[arg(long, conflicts_with = "no_password")]
         password: bool,
         /// Clear the Wi-Fi's password, for an open network.
@@ -457,6 +456,66 @@ fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
 
 /// The keys of a zone's actuators, beside its page's settings.
 const ACTUATOR_KEYS: [&str; 5] = ["board", "channels", "other", "loop", "actuators"];
+
+/// What each of [`ACTUATOR_KEYS`] but `loop` takes and does, for `--help`.
+const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
+    ("board", "here, or a path: 1, 2,1", "the coordinator whose channels drive the zone, from this one"),
+    ("channels", "channel numbers: 0,2", "the channels that drive the zone (`heatbus channels` shows them)"),
+    ("other", "channel numbers: 2", "those of them whose actuators are of the other type than the house's"),
+    ("actuators", "none, default", "none: no actuators; default: forget them, and learn them from below"),
+];
+
+/// The network's keys, for `--help`; [`set_network`] takes them.
+const NETWORK_HELP: [(&str, &str, &str); 3] = [
+    ("root", "on, off", "whether this coordinator is the root, the one that joins the network; default off"),
+    ("wifi", "a name, up to 32 bytes", "the Wi-Fi network to join (WPA2 or WPA3); default none"),
+    ("ntp", "a host name or address", "where the time comes from; default pool.ntp.org"),
+];
+
+/// The heading of each command's list of settings.
+const SETTINGS: &str = "Settings, as KEY=VALUE (VALUE `default` resets one to the firmware's default)";
+
+/// Rows of a fixed table, for [`setting::help`].
+fn rows(table: &[(&str, &str, &str)]) -> Vec<setting::HelpRow> {
+    table.iter().map(|&(k, v, a)| (k.to_owned(), a.to_owned(), vec![v.to_owned()])).collect()
+}
+
+/// `heatbus zone --help`'s list.
+fn zone_help() -> String {
+    let mut actuators = rows(&ACTUATOR_HELP);
+    actuators.extend(setting::help_rows(&[setting::LOOP], &[]));
+    format!(
+        "{}\n{}\nExamples:\n  heatbus zone salon mode=manual setpoint=21.5\n  \
+         heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 loop=38.5",
+        setting::help(SETTINGS, &setting::help_rows(&setting::ZONE, &Zone::DEFAULT.words())),
+        setting::help("Its actuators", &actuators),
+    )
+}
+
+/// `heatbus house --help`'s list.
+fn house_help() -> String {
+    format!(
+        "{}\nExamples:\n  heatbus house language=english accent=blue\n  heatbus house utc-offset=+00:00 summer-adds=60",
+        setting::help(SETTINGS, &setting::help_rows(&setting::HOUSE, &House::DEFAULT.words()))
+    )
+}
+
+/// `heatbus network --help`'s list.
+fn network_help() -> String {
+    format!(
+        "{}\nExamples:\n  heatbus network root=on wifi=home --password\n  heatbus network ntp=default",
+        setting::help(SETTINGS, &rows(&NETWORK_HELP))
+    )
+}
+
+/// Examples under `heatbus --help`.
+const EXAMPLES: &str = "Examples:
+  heatbus -d /dev/ttyUSB0 status         the coordinator and everything below it
+  heatbus zones                          the zones in use
+  heatbus zone salon                     one zone in full
+  heatbus zone --help                    a zone's settings, with their values
+  heatbus hold salon 23 2h               23 °C for two hours
+  heatbus rollout                        where an update stands";
 
 /// Write zone `page`'s actuators and loop length as `changes` (KEY=VALUE
 /// of [`ACTUATOR_KEYS`]) say, the rest of the actuators as they are.

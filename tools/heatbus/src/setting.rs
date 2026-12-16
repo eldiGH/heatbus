@@ -122,7 +122,7 @@ pub const HOUSE: [Setting; 12] = [
         key: "actuators",
         reg: &co::ACTUATOR_TYPE,
         shape: Shape::Choice,
-        about: "which way the actuators work, unless a channel says otherwise",
+        about: "which way the actuators work; a zone's `other` channels work the other way",
     },
 ];
 
@@ -160,7 +160,76 @@ pub fn find(settings: &'static [Setting], key: &str) -> Result<&'static Setting>
     })
 }
 
+/// One entry of a command's list of settings: its key, what it does
+/// (with its default), and the values it takes, a line each.
+pub type HelpRow = (String, String, Vec<String>);
+
+/// The entries of `settings`, whose defaults are `defaults`, word for
+/// word (the firmware's default configuration), for [`help`].
+pub fn help_rows(settings: &[Setting], defaults: &[u16]) -> Vec<HelpRow> {
+    settings
+        .iter()
+        .zip(defaults.iter().map(Some).chain(core::iter::repeat(None)))
+        .map(|(s, default)| {
+            let about = match default {
+                Some(&word) => format!("{}; default {}", s.about, s.show(word).replace('_', "-")),
+                None => s.about.to_owned(),
+            };
+            (s.key.to_owned(), about, s.values())
+        })
+        .collect()
+}
+
+/// A command's list of settings under `title`: each key with what it
+/// does, and below it the values it takes.
+pub fn help(title: &str, rows: &[HelpRow]) -> String {
+    let key_w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+    let mut out = format!("{title}:\n");
+    for (key, about, values) in rows {
+        let _ = writeln!(out, "  {key:<key_w$}  {about}");
+        for line in values {
+            let _ = writeln!(out, "  {:key_w$}    {line}", "");
+        }
+    }
+    out
+}
+
 impl Setting {
+    /// The values it takes, a line each, for `--help`.
+    pub fn values(&self) -> Vec<String> {
+        let range = |unit: &str| {
+            self.reg.range.map_or_else(
+                || format!("a number, {unit}"),
+                |(lo, hi)| format!("{} to {} {unit}", tenths(i64::from(lo)), tenths(i64::from(hi))),
+            )
+        };
+        let one = |line: &str| vec![line.to_owned()];
+        match self.shape {
+            Shape::Temperature => vec![range("°C")],
+            Shape::Difference => vec![range("K")],
+            Shape::Metres => vec![range("m")],
+            Shape::Duration => one("forever, or a length: 30m, 2h, 1h30m"),
+            Shape::Switch => one("on, off"),
+            Shape::Choice => match self.reg.kind {
+                Kind::Enum(def) => {
+                    let w = def.values.iter().map(|v| v.name.len()).max().unwrap_or(0);
+                    def.values
+                        .iter()
+                        .map(|v| {
+                            let doc = v.doc.split(". ").next().unwrap_or(v.doc).trim_end_matches('.');
+                            format!("{:<w$}  {doc}", v.name.replace('_', "-"))
+                        })
+                        .collect()
+                }
+                _ => one("a name"),
+            },
+            Shape::Offset => one("+HH:MM or -HH:MM"),
+            Shape::TimeOfDay => one("HH:MM"),
+            Shape::Minutes => one("minutes: 60"),
+            Shape::Rule => one("M<month>.<week>.<weekday>, week 5 the month's last, weekday 0 Sunday: M10.5.0"),
+        }
+    }
+
     /// `word` in human terms.
     pub fn show(&self, word: u16) -> String {
         let reg = self.reg;
