@@ -22,6 +22,7 @@ use heatbus_protocol::rtu::{Adu, MAX_ADU};
 use heatbus_registers::enums::{UpdateControl, UpdateError, UpdateState};
 use heatbus_registers::{room_unit as ru, update as up};
 
+use super::image::Image;
 use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK};
 use crate::poll::Failure;
 
@@ -144,7 +145,7 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Sender<'a> {
     unit: u8,
-    image: &'a [u8],
+    image: Image<'a>,
     announced: Announced,
     step: Step,
     /// The next chunk's offset.
@@ -163,15 +164,14 @@ pub struct Sender<'a> {
 }
 
 impl<'a> Sender<'a> {
-    /// Send `image`, whose `fw_version` is `version` and SHA-256 `sha256`,
-    /// to the device at `unit`. `image` is even in length and flagged for
-    /// try before you buy ([`super::image`]).
-    pub fn new(unit: u8, image: &'a [u8], version: u16, sha256: [u8; 32]) -> Sender<'a> {
+    /// Send `image`, whose `fw_version` is `version`, to the device at
+    /// `unit`.
+    pub fn new(unit: u8, image: Image<'a>, version: u16) -> Sender<'a> {
         let size = u32::try_from(image.len()).unwrap_or(u32::MAX);
         Sender {
             unit,
             image,
-            announced: Announced { size, version, sha256 },
+            announced: Announced { size, version, sha256: image.sha256() },
             step: Step::Identify,
             offset: 0,
             lost: 0,
@@ -242,10 +242,10 @@ impl<'a> Sender<'a> {
         })
     }
 
-    /// The image's bytes in the chunk at the offset.
-    fn data(&self) -> &[u8] {
+    /// Where the chunk at the offset lies in the image.
+    fn data(&self) -> core::ops::Range<usize> {
         let start = usize::try_from(self.offset).unwrap_or(usize::MAX).min(self.image.len());
-        &self.image[start..(start + MAX_CHUNK).min(self.image.len())]
+        start..(start + MAX_CHUNK).min(self.image.len())
     }
 
     /// The chunk at the offset as registers, into `words`: the offset, then
@@ -255,10 +255,11 @@ impl<'a> Sender<'a> {
         words[0] = u16::from_be_bytes([a, b]);
         words[1] = u16::from_be_bytes([c, d]);
         let data = self.data();
-        for (w, pair) in words[2..].iter_mut().zip(data.chunks(2)) {
-            *w = u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0xFF)]);
+        let count = data.len() / 2;
+        for (w, at) in words[2..2 + count].iter_mut().zip(data.step_by(2)) {
+            *w = u16::from_be_bytes([self.image.byte(at), self.image.byte(at + 1)]);
         }
-        2 + data.len().div_ceil(2)
+        2 + count
     }
 
     /// The reply to the last request, or why none came, at `now_ms`.
@@ -425,7 +426,6 @@ mod tests {
     use super::*;
     use crate::update::Receiver;
     use crate::update::tests::{Device, adu};
-    use sha2::{Digest, Sha256};
 
     const NEW: u16 = 0x0002;
 
@@ -520,12 +520,19 @@ mod tests {
         }
     }
 
+    /// An image of `len` bytes, its `IMAGE_DEF` first, flagged already, so
+    /// that what is sent is the image itself.
     fn image(len: usize) -> Vec<u8> {
-        (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+        let mut image: Vec<u8> = (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        let block: [u32; 5] = [0xFFFF_DED3, 0x9021_0142, 0x0000_01FF, 0, 0xAB12_3579];
+        for (i, w) in block.iter().enumerate() {
+            image[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        image
     }
 
     fn sender(image: &[u8]) -> Sender<'_> {
-        Sender::new(1, image, NEW, Sha256::digest(image).into())
+        Sender::new(1, Image::new(image).unwrap(), NEW)
     }
 
     #[test]
@@ -580,12 +587,12 @@ mod tests {
         assert_eq!(bench.chunks, 21 - had / 240, "only the chunks it lacked");
 
         let mut other = image(5_000);
-        other[0] ^= 1;
+        other[100] ^= 1;
         bench.device.update.set_trial(false);
         bench.device.header.fw_version = 0x0001;
         bench.chunks = 0;
         bench.drop = |n| n > 1000;
-        let mut third = Sender::new(1, &other, NEW, Sha256::digest(&other).into());
+        let mut third = sender(&other);
         assert_eq!(bench.run(&mut third), Outcome::Confirmed);
         assert_eq!(bench.chunks, 21, "another image begins from 0");
     }

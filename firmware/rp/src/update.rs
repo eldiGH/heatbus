@@ -297,3 +297,32 @@ pub fn reboot_into(slot: Slot) -> ! {
     // Only if the boot ROM refused: reset, into the image that runs now.
     cortex_m::peripheral::SCB::sys_reset()
 }
+
+/// The image this firmware runs, as its flash holds it: from the start of
+/// its partition (or the flash's, without a partition table) to the end of
+/// the initial values of its statics, the last of what `rust-objcopy -O
+/// binary` puts in the release's file. A coordinator sends it to a child
+/// coordinator, flagged for try before you buy as it is sent
+/// (`heatbus_node::update::image::Image`).
+pub fn running_image() -> &'static [u8] {
+    // SAFETY: symbols the linker script defines; only their addresses are
+    // taken.
+    #[expect(unsafe_code, reason = "the linker's symbols")]
+    unsafe extern "C" {
+        /// Where `.data`'s initial values lie in the flash (cortex-m-rt).
+        static __sidata: u8;
+        /// `.data`'s bounds in RAM (cortex-m-rt).
+        static __sdata: u8;
+        static __edata: u8;
+    }
+    let data = (&raw const __edata).addr() - (&raw const __sdata).addr();
+    let end = (&raw const __sidata).addr() + data;
+    let len = end - XIP_BASE as usize;
+    // SAFETY: the image is mapped at `XIP_BASE` and runs to `end`; flash
+    // that the firmware never writes while it runs (updates go to the other
+    // partition, settings to the NVM area past the partitions).
+    #[expect(unsafe_code, reason = "the image's own bytes, read through XIP")]
+    unsafe {
+        core::slice::from_raw_parts(XIP_BASE as *const u8, len)
+    }
+}

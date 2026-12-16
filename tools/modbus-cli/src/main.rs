@@ -7,9 +7,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
-    ChildSession, Device, Image, Master, Session, Target, baseline, clock_offset, fw_version, hold, inventory, read,
-    read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid, write_name,
-    zones,
+    ChildSession, Device, Master, Session, Target, baseline, clock_offset, firmware_image, fw_version, hold, inventory,
+    read, read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid,
+    write_name, zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -196,9 +196,9 @@ fn main() -> Result<()> {
             anyhow::ensure!(args.path.is_none(), "an update goes to the device at the port");
             let version = fw_version(&version)?;
             let bytes = std::fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
-            let image = Image::new(bytes)?;
-            println!("{} bytes, SHA-256 {}", image.bytes.len(), hex(&image.sha256));
-            let outcome = update(&mut master, &image, version, |s| match s.step() {
+            let image = firmware_image(&bytes)?;
+            println!("{} bytes, SHA-256 {}", image.len(), hex(&image.sha256()));
+            let outcome = update(&mut master, image, version, |s| match s.step() {
                 Step::Chunk => {
                     if s.offset() % (16 * 240) == 0 {
                         println!("  {:>7} / {} bytes", s.offset(), s.size());

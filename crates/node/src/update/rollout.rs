@@ -13,7 +13,9 @@
 //!   rather than 10 minutes of uptime);
 //! - the device has not failed this image before: one that returned to its
 //!   old image, or refused it, is not offered it again until the
-//!   coordinator restarts (with a new release, say).
+//!   coordinator restarts (with a new release, say). Each port's device is
+//!   a device of its own: a room unit's image on one port, the
+//!   coordinator's own on another, where a child coordinator is.
 //! - [`SETTLE_MS`] have passed since the last offer ended, so the mirror
 //!   shows what the device now runs; a sender that finds the device already
 //!   at the version ends at once ([`Outcome::Current`]).
@@ -48,8 +50,9 @@ pub const SETTLE_MS: u64 = 60 * 1000;
 pub struct Rollout {
     /// The image's `fw_version`.
     version: u16,
-    /// The device failed the image: it is not offered again.
-    failed: bool,
+    /// The ports whose device failed the image, bit p for port p: not
+    /// offered it again.
+    failed: u16,
     /// When the last offer ended, in ms since the coordinator's boot.
     ended_ms: Option<u64>,
     /// When the coordinator was last seen unhealthy: since then it counts
@@ -98,7 +101,7 @@ impl Rollout {
     pub const fn new(version: u16) -> Rollout {
         Rollout {
             version,
-            failed: false,
+            failed: 0,
             ended_ms: None,
             unhealthy_ms: 0,
             failed_polls: None,
@@ -130,22 +133,22 @@ impl Rollout {
     }
 
     /// Whether to send the image now, at `now_ms` since the coordinator's
-    /// boot, to a device that runs `running` (`None` while it is not
-    /// known), the coordinator `confirmed` its own image, the rollout
-    /// `paused` or not.
-    pub const fn offer(&self, now_ms: u64, confirmed: bool, running: Option<u16>, paused: bool) -> bool {
-        matches!(self.waits(now_ms, confirmed, running, paused), RolloutState::Sending)
+    /// boot, to the device on `port` that runs `running` (`None` while it
+    /// is not known), the coordinator `confirmed` its own image, the
+    /// rollout `paused` or not.
+    pub const fn offer(&self, now_ms: u64, confirmed: bool, port: u8, running: Option<u16>, paused: bool) -> bool {
+        matches!(self.waits(now_ms, confirmed, port, running, paused), RolloutState::Sending)
     }
 
     /// What the rollout waits for, or [`RolloutState::Sending`] where it
     /// would offer the image now.
-    const fn waits(&self, now_ms: u64, confirmed: bool, running: Option<u16>, paused: bool) -> RolloutState {
+    const fn waits(&self, now_ms: u64, confirmed: bool, port: u8, running: Option<u16>, paused: bool) -> RolloutState {
         let settled = match self.ended_ms {
             Some(ended) => now_ms >= ended + SETTLE_MS,
             None => true,
         };
         match running {
-            Some(running) if running != self.version && !self.failed => {
+            Some(running) if running != self.version && !self.failed(port) => {
                 if paused {
                     RolloutState::Paused
                 } else if !confirmed {
@@ -171,8 +174,11 @@ impl Rollout {
     /// An offer ended with `outcome` at `now_ms`.
     pub const fn ended(&mut self, now_ms: u64, outcome: Outcome) {
         self.ended_ms = Some(now_ms);
-        if !matches!(outcome, Outcome::Confirmed | Outcome::Current) {
-            self.failed = true;
+        if !matches!(outcome, Outcome::Confirmed | Outcome::Current)
+            && let Some(port) = self.device.first()
+            && port < 16
+        {
+            self.failed |= 1 << port;
         }
         self.last = match outcome {
             Outcome::Confirmed => RolloutOutcome::Confirmed,
@@ -189,6 +195,7 @@ impl Rollout {
         &self,
         now_ms: u64,
         confirmed: bool,
+        port: u8,
         running: Option<u16>,
         paused: bool,
         sending: Option<(u32, u32)>,
@@ -201,7 +208,7 @@ impl Rollout {
             state: if sending.is_some() {
                 RolloutState::Sending
             } else {
-                self.waits(now_ms, confirmed, running, paused)
+                self.waits(now_ms, confirmed, port, running, paused)
             },
             version: self.version,
             stable_in_s: u16::try_from(self.stable_in_ms(now_ms).div_ceil(1_000)).unwrap_or(u16::MAX),
@@ -211,9 +218,9 @@ impl Rollout {
         }
     }
 
-    /// Whether the device failed the image.
-    pub const fn failed(&self) -> bool {
-        self.failed
+    /// Whether the device on `port` failed the image.
+    pub const fn failed(&self, port: u8) -> bool {
+        port < 16 && self.failed & (1 << port) != 0
     }
 }
 
@@ -222,15 +229,19 @@ mod tests {
     use super::*;
     use crate::update::sender::SendError;
 
+    fn port(p: u8) -> Path {
+        Path::from_hops(&[p]).unwrap()
+    }
+
     #[test]
     fn an_image_is_offered_to_a_device_of_another_version_once_the_coordinator_is_stable() {
         let r = Rollout::new(0x0102);
-        assert!(r.offer(STABLE_MS, true, Some(0x0101), false), "older");
-        assert!(r.offer(STABLE_MS, true, Some(0x0103), false), "newer: a rollback spreads too");
-        assert!(!r.offer(STABLE_MS, true, Some(0x0102), false), "the same");
-        assert!(!r.offer(STABLE_MS, true, None, false), "not known yet");
-        assert!(!r.offer(STABLE_MS - 1, true, Some(0x0101), false), "the coordinator not stable yet");
-        assert!(!r.offer(STABLE_MS, false, Some(0x0101), false), "the coordinator on trial");
+        assert!(r.offer(STABLE_MS, true, 1, Some(0x0101), false), "older");
+        assert!(r.offer(STABLE_MS, true, 1, Some(0x0103), false), "newer: a rollback spreads too");
+        assert!(!r.offer(STABLE_MS, true, 1, Some(0x0102), false), "the same");
+        assert!(!r.offer(STABLE_MS, true, 1, None, false), "not known yet");
+        assert!(!r.offer(STABLE_MS - 1, true, 1, Some(0x0101), false), "the coordinator not stable yet");
+        assert!(!r.offer(STABLE_MS, false, 1, Some(0x0101), false), "the coordinator on trial");
     }
 
     #[test]
@@ -241,24 +252,27 @@ mod tests {
         assert_eq!(r.stable_in_ms(60_000), STABLE_MS - 60_000, "failures before the first watch count for nothing");
         r.watch(90_000, 5, false);
         assert_eq!(r.stable_in_ms(90_000), STABLE_MS, "a poll failed");
-        assert!(!r.offer(90_000 + STABLE_MS - 1, true, Some(0x0101), false));
-        assert!(r.offer(90_000 + STABLE_MS, true, Some(0x0101), false));
+        assert!(!r.offer(90_000 + STABLE_MS - 1, true, 1, Some(0x0101), false));
+        assert!(r.offer(90_000 + STABLE_MS, true, 1, Some(0x0101), false));
         r.watch(400_000, 5, true);
-        assert!(!r.offer(400_000 + STABLE_MS - 1, true, Some(0x0101), false), "a fault raised");
-        assert!(r.offer(400_000 + STABLE_MS, true, Some(0x0101), false));
+        assert!(!r.offer(400_000 + STABLE_MS - 1, true, 1, Some(0x0101), false), "a fault raised");
+        assert!(r.offer(400_000 + STABLE_MS, true, 1, Some(0x0101), false));
     }
 
     #[test]
     fn a_device_that_failed_the_image_is_not_offered_it_again() {
         for outcome in [Outcome::RolledBack, Outcome::Failed(SendError::NotUpdatable)] {
             let mut r = Rollout::new(0x0102);
+            r.started(port(1));
             r.ended(STABLE_MS, outcome);
-            assert!(r.failed());
-            assert!(!r.offer(STABLE_MS, true, Some(0x0101), false));
+            assert!(r.failed(1));
+            assert!(!r.failed(2), "only that port's device");
+            assert!(r.offer(STABLE_MS + SETTLE_MS, true, 2, Some(0x0101), false), "another port's is offered it");
+            assert!(!r.offer(STABLE_MS, true, 1, Some(0x0101), false));
         }
         let mut r = Rollout::new(0x0102);
         r.ended(STABLE_MS, Outcome::Confirmed);
-        assert!(!r.failed());
+        assert!(!r.failed(1));
     }
 
     #[test]
@@ -268,28 +282,29 @@ mod tests {
         for outcome in [Outcome::Confirmed, Outcome::Current] {
             let mut r = Rollout::new(0x0102);
             r.ended(STABLE_MS, outcome);
-            assert!(!r.offer(STABLE_MS + SETTLE_MS - 1, true, Some(0x0101), false));
-            assert!(r.offer(STABLE_MS + SETTLE_MS, true, Some(0x0101), false), "{outcome:?}");
+            assert!(!r.offer(STABLE_MS + SETTLE_MS - 1, true, 1, Some(0x0101), false));
+            assert!(r.offer(STABLE_MS + SETTLE_MS, true, 1, Some(0x0101), false), "{outcome:?}");
         }
     }
 
     #[test]
     fn the_view_says_what_the_rollout_waits_for_and_a_pause_holds_it() {
         let mut r = Rollout::new(0x0102);
-        let state = |r: &Rollout, now, confirmed, running, paused| r.view(now, confirmed, running, paused, None).state;
+        let state =
+            |r: &Rollout, now, confirmed, running, paused| r.view(now, confirmed, 1, running, paused, None).state;
         assert_eq!(state(&r, 0, false, Some(0x0101), false), RolloutState::Unconfirmed);
-        let view = r.view(60_000, true, Some(0x0101), false, None);
+        let view = r.view(60_000, true, 1, Some(0x0101), false, None);
         assert_eq!((view.state, view.stable_in_s, view.version), (RolloutState::Stabilising, 120, 0x0102));
         assert_eq!(state(&r, STABLE_MS, true, Some(0x0101), true), RolloutState::Paused);
-        assert!(!r.offer(STABLE_MS, true, Some(0x0101), true), "paused: nothing starts");
+        assert!(!r.offer(STABLE_MS, true, 1, Some(0x0101), true), "paused: nothing starts");
         assert_eq!(state(&r, STABLE_MS, true, Some(0x0102), false), RolloutState::Done, "the device runs it");
 
         let unit = Path::from_hops(&[1]).unwrap();
         r.started(unit);
-        let view = r.view(STABLE_MS, true, Some(0x0101), true, Some((30_000, 60_000)));
+        let view = r.view(STABLE_MS, true, 1, Some(0x0101), true, Some((30_000, 60_000)));
         assert_eq!((view.state, view.progress_pct, view.device), (RolloutState::Sending, Some(50), unit), "under way");
         r.ended(STABLE_MS + 80_000, Outcome::RolledBack);
-        let view = r.view(STABLE_MS + 80_000, true, Some(0x0101), false, None);
+        let view = r.view(STABLE_MS + 80_000, true, 1, Some(0x0101), false, None);
         assert_eq!(
             (view.state, view.outcome, view.progress_pct),
             (RolloutState::Done, RolloutOutcome::RolledBack, None)

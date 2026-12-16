@@ -7,10 +7,14 @@
 //! boots it returns to its old image unless the new one confirms itself.
 //! An image flashed by hand at the flash's start must not: the boot ROM
 //! will not boot an image so flagged except as a flash update. The flag is
-//! therefore set on the image as it is sent ([`try_before_you_buy`]), not
-//! at build time.
+//! therefore set on the image as it is sent ([`Image`]), not at build time:
+//! a coordinator sends its own running image to a child coordinator
+//! straight from its flash, which it cannot change, and which the boot ROM
+//! rewrote without the flag when the image was confirmed.
 
 use core::fmt;
+
+use sha2::{Digest, Sha256};
 
 /// Where the boot ROM looks for the first block.
 const SEARCH: usize = 4096;
@@ -85,26 +89,75 @@ fn flags(image: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([low, high])
 }
 
-/// Flag `image` for try before you buy, if it is an RP2350 executable.
-pub fn try_before_you_buy(image: &mut [u8]) -> Result<(), ImageError> {
-    let at = image_type(image)?;
-    let flags = self::flags(image, at);
-    if flags & KIND_MASK != KIND_EXE || flags & CHIP_MASK != CHIP_RP2350 {
-        return Err(ImageError::NotExecutable);
-    }
-    image[at + 2..at + 4].copy_from_slice(&(flags | TBYB).to_le_bytes());
-    Ok(())
+/// An image as it is sent: the bytes of a binary from the flash's start
+/// (as `rust-objcopy -O binary` makes from the firmware's ELF, or as the
+/// firmware finds itself in its flash), flagged for try before you buy and
+/// padded with 0xFF to an even length as they are read, and their SHA-256
+/// so read. The bytes themselves are not changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image<'a> {
+    bytes: &'a [u8],
+    /// Where the image type's flags lie.
+    flags_at: usize,
+    /// The flags, with try before you buy.
+    flags: [u8; 2],
+    sha256: [u8; 32],
 }
 
-/// Whether `image` is flagged for try before you buy.
-pub fn is_try_before_you_buy(image: &[u8]) -> Result<bool, ImageError> {
-    let at = image_type(image)?;
-    Ok(flags(image, at) & TBYB != 0)
+impl<'a> Image<'a> {
+    /// The image of `bytes`, if they are an RP2350 executable. Hashes
+    /// them: about 60 ms for 260 KB on the RP2350 at 150 MHz.
+    pub fn new(bytes: &'a [u8]) -> Result<Image<'a>, ImageError> {
+        let at = image_type(bytes)?;
+        let flags = self::flags(bytes, at);
+        if flags & KIND_MASK != KIND_EXE || flags & CHIP_MASK != CHIP_RP2350 {
+            return Err(ImageError::NotExecutable);
+        }
+        let mut image = Image { bytes, flags_at: at + 2, flags: (flags | TBYB).to_le_bytes(), sha256: [0; 32] };
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes[..image.flags_at]);
+        hasher.update(image.flags);
+        hasher.update(&bytes[image.flags_at + 2..]);
+        if bytes.len() % 2 == 1 {
+            hasher.update([0xFF]);
+        }
+        image.sha256 = hasher.finalize().into();
+        Ok(image)
+    }
+
+    /// Its length as sent: even.
+    pub const fn len(&self) -> usize {
+        self.bytes.len().next_multiple_of(2)
+    }
+
+    /// Whether it is empty, which an executable never is.
+    pub const fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Its SHA-256 as sent.
+    pub const fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// Byte `i` as sent: 0xFF past the end.
+    pub fn byte(&self, i: usize) -> u8 {
+        match i.checked_sub(self.flags_at) {
+            Some(j @ 0..=1) => self.flags[j],
+            _ => self.bytes.get(i).copied().unwrap_or(0xFF),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `image` is flagged for try before you buy.
+    fn is_try_before_you_buy(image: &[u8]) -> Result<bool, ImageError> {
+        let at = image_type(image)?;
+        Ok(flags(image, at) & TBYB != 0)
+    }
 
     /// An image as embassy-rp lays it out: a vector table, then the
     /// `IMAGE_DEF` block (marker, image type, last, link, end marker).
@@ -117,27 +170,43 @@ mod tests {
         image
     }
 
+    /// The image as sent, byte by byte.
+    fn sent(image: &Image<'_>) -> Vec<u8> {
+        (0..image.len()).map(|i| image.byte(i)).collect()
+    }
+
     #[test]
-    fn the_flag_is_set_in_the_image_type_and_nowhere_else() {
-        let mut img = image();
-        assert_eq!(is_try_before_you_buy(&img), Ok(false));
-        let before = img.clone();
-        try_before_you_buy(&mut img).unwrap();
-        assert_eq!(is_try_before_you_buy(&img), Ok(true));
-        let changed: Vec<usize> = (0..img.len()).filter(|&i| img[i] != before[i]).collect();
+    fn the_flag_is_set_in_the_image_type_and_nowhere_else_and_the_hash_is_of_what_is_sent() {
+        let bytes = image();
+        assert_eq!(is_try_before_you_buy(&bytes), Ok(false));
+        let img = Image::new(&bytes).unwrap();
+        let sent = sent(&img);
+        assert_eq!(is_try_before_you_buy(&sent), Ok(true));
+        let changed: Vec<usize> = (0..sent.len()).filter(|&i| sent[i] != bytes[i]).collect();
         assert_eq!(changed, [0x117], "the image type's high byte");
-        assert_eq!(img[0x117], 0x90);
+        assert_eq!(sent[0x117], 0x90);
+        assert_eq!(img.sha256(), <[u8; 32]>::from(Sha256::digest(&sent)));
+        assert_eq!(Image::new(&sent).unwrap().sha256(), img.sha256(), "one flagged already is sent the same");
+    }
+
+    #[test]
+    fn an_odd_image_is_padded_with_0xff() {
+        let mut bytes = image();
+        bytes.push(0x42);
+        let img = Image::new(&bytes).unwrap();
+        assert_eq!((img.len(), img.byte(0x200), img.byte(0x201)), (0x202, 0x42, 0xFF));
+        assert_eq!(img.sha256(), <[u8; 32]>::from(Sha256::digest(sent(&img))));
     }
 
     #[test]
     fn an_image_without_an_executable_image_def_is_refused() {
-        assert_eq!(try_before_you_buy(&mut [0; 64]), Err(ImageError::NoImageDef));
+        assert_eq!(Image::new(&[0; 64]), Err(ImageError::NoImageDef));
         let mut elf = image();
         elf[..4].copy_from_slice(b"\x7fELF");
         elf.drain(..0x200);
-        assert_eq!(try_before_you_buy(&mut elf), Err(ImageError::NoImageDef));
+        assert_eq!(Image::new(&elf), Err(ImageError::NoImageDef));
         let mut data = image();
         data[0x116] = 0x02;
-        assert_eq!(try_before_you_buy(&mut data), Err(ImageError::NotExecutable));
+        assert_eq!(Image::new(&data), Err(ImageError::NotExecutable));
     }
 }

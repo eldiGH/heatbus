@@ -23,8 +23,6 @@ pub mod week;
 
 use std::time::{Duration, Instant};
 
-use sha2::Digest;
-
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_node::config::ZONES;
@@ -397,27 +395,12 @@ pub fn clock_offset(master: &mut Master, ticks: usize) -> Result<Vec<i64>> {
     Ok(offsets)
 }
 
-/// A firmware image, as it is sent: a binary from the flash's start (as
-/// `rust-objcopy -O binary` makes from the firmware's ELF), padded to an
-/// even length, flagged for try before you buy.
-pub struct Image {
-    /// The bytes sent.
-    pub bytes: Vec<u8>,
-    /// Their SHA-256.
-    pub sha256: [u8; 32],
-}
-
-impl Image {
-    /// The image `bytes`, a binary, made ready to send.
-    pub fn new(mut bytes: Vec<u8>) -> Result<Image> {
-        ensure!(!bytes.starts_with(b"\x7fELF"), "an ELF file: convert it with `rust-objcopy -O binary ELF BIN`");
-        if bytes.len() % 2 == 1 {
-            bytes.push(0xFF);
-        }
-        image::try_before_you_buy(&mut bytes)?;
-        let sha256 = sha2::Sha256::digest(&bytes).into();
-        Ok(Image { bytes, sha256 })
-    }
+/// A firmware image as it is sent, from `bytes`: a binary from the flash's
+/// start, as `rust-objcopy -O binary` makes from the firmware's ELF, padded
+/// and flagged for try before you buy as it is sent.
+pub fn firmware_image(bytes: &[u8]) -> Result<image::Image<'_>> {
+    ensure!(!bytes.starts_with(b"\x7fELF"), "an ELF file: convert it with `rust-objcopy -O binary ELF BIN`");
+    Ok(image::Image::new(bytes)?)
 }
 
 /// `fw_version` from `major.minor`: `0.2`.
@@ -432,11 +415,11 @@ pub fn fw_version(text: &str) -> Result<u16> {
 /// is told of every step and every chunk.
 pub fn update(
     master: &mut Master,
-    image: &Image,
+    image: image::Image<'_>,
     version: u16,
     mut progress: impl FnMut(&Sender<'_>),
 ) -> Result<Outcome> {
-    let mut sender = Sender::new(master.unit(), &image.bytes, version, image.sha256);
+    let mut sender = Sender::new(master.unit(), image, version);
     let started = Instant::now();
     let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut out = [0u8; MAX_ADU];

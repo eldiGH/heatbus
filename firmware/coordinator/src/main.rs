@@ -32,8 +32,12 @@
 //!
 //! It carries the room unit's image of its release (`build.rs`,
 //! [`ROOM_UNIT_IMAGE`]), and sends it to its unit when the unit runs another
-//! version (`heatbus_node::update::rollout`): between the poller's
-//! transactions, so the unit is polled throughout.
+//! version (`heatbus_node::update::rollout`); to a child coordinator it
+//! sends its own image, as its flash holds it, the room unit's inside
+//! (`heatbus_rp::update::running_image`): between the poller's
+//! transactions, so the device is polled throughout. Hop by hop, a
+//! release spreads down the tree: each coordinator passes it on once it
+//! runs it healthily itself.
 //!
 //! Bench wiring (Pico 2 + two Waveshare 4777s): the room-unit port on the
 //! room unit's pins, the upstream port on the next three. These are bench
@@ -83,6 +87,7 @@ use heatbus_node::led::Fault;
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::stored::Set;
+use heatbus_node::update::image::Image;
 use heatbus_node::update::rollout::Rollout;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
@@ -159,13 +164,62 @@ const MASTER_PORT_HOP: u8 = MASTER_PORT as u8;
 /// The upstream line's port number.
 const UPSTREAM_PORT: usize = 2;
 /// The room unit's image of this release, which the coordinator passes
-/// down (§12.7), flagged for try before you buy: empty unless the build was
-/// given one (`build.rs`). Its `fw_version` is the release's, [`FW_VERSION`].
+/// down (§12.7): empty unless the build was given one (`build.rs`). Its
+/// `fw_version` is the release's, [`FW_VERSION`].
 static ROOM_UNIT_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/room-unit.bin"));
 
-/// What `build.rs` worked out about [`ROOM_UNIT_IMAGE`].
-mod room_unit_image {
-    include!(concat!(env!("OUT_DIR"), "/room_unit_image.rs"));
+/// What a release is passed down to: the device a port polls.
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+enum Target {
+    RoomUnit,
+    Coordinator,
+}
+
+/// The images the coordinator passes down, hashed once at start-up.
+struct Images {
+    /// The room unit's of this release, where the build carries one.
+    room_unit: Option<Image<'static>>,
+    /// Its own, for a child coordinator.
+    coordinator: Option<Image<'static>>,
+}
+
+impl Images {
+    /// Hash both: about 75 ms.
+    fn new() -> Images {
+        let image = |bytes: &'static [u8], what: &str| {
+            if bytes.is_empty() {
+                return None;
+            }
+            match Image::new(bytes) {
+                Ok(image) => {
+                    info!("update: carrying {=str} of {=u16:#06x}, {=usize} bytes", what, FW_VERSION, image.len());
+                    Some(image)
+                }
+                Err(e) => {
+                    warn!("update: {=str}: {}", what, e);
+                    None
+                }
+            }
+        };
+        Images {
+            room_unit: image(ROOM_UNIT_IMAGE, "the room unit's image"),
+            coordinator: image(heatbus_rp::update::running_image(), "its own image"),
+        }
+    }
+
+    /// What the device `port` polls is, the image for it, and the version
+    /// it runs, where it is known.
+    fn for_port(&self, port: &poll::Port) -> Option<(Target, Image<'static>, Option<u16>)> {
+        let fw = usize::from(ru::FW_VERSION.addr);
+        match port {
+            poll::Port::RoomUnit(unit) => Some((Target::RoomUnit, self.room_unit?, unit.mirror().map(|m| m[fw]))),
+            poll::Port::Coordinator(child) => {
+                let running = child.own().filter(|_| !child.is_stale()).map(|own| own[fw]);
+                Some((Target::Coordinator, self.coordinator?, running))
+            }
+            poll::Port::Listening(_) | poll::Port::Off => None,
+        }
+    }
 }
 
 /// After writing the RTC, read it back this soon.
@@ -583,22 +637,22 @@ impl Shared {
 }
 
 /// The master port's next transaction and the next save, when due; and
-/// whether to offer the room unit the image now. Shows where the rollout
-/// stands on the coordinator's rollout page.
+/// what to send the port's device now, if anything. Shows where the
+/// rollout stands on the coordinator's rollout page.
 fn watch_rollout(
     s: &mut Shared,
     rollout: &mut Rollout,
+    images: &Images,
     sender: Option<&Sender<'static>>,
     now: Instant,
-) -> (Option<u64>, Option<u64>, bool) {
-    let (due, running) = match &s.ports[0] {
-        poll::Port::RoomUnit(unit) => (Some(unit.due_ms()), unit.mirror().map(|m| m[usize::from(ru::FW_VERSION.addr)])),
-        poll::Port::Coordinator(child) => (Some(child.due_ms()), None),
-        poll::Port::Listening(prober) => {
-            (s.coordinator.may_probe(MASTER_PORT, now.as_millis()).then(|| prober.due_ms()), None)
-        }
-        poll::Port::Off => (None, None),
+) -> (Option<u64>, Option<u64>, Option<(Target, Image<'static>)>) {
+    let due = match &s.ports[0] {
+        poll::Port::RoomUnit(unit) => Some(unit.due_ms()),
+        poll::Port::Coordinator(child) => Some(child.due_ms()),
+        poll::Port::Listening(prober) => s.coordinator.may_probe(MASTER_PORT, now.as_millis()).then(|| prober.due_ms()),
+        poll::Port::Off => None,
     };
+    let target = images.for_port(&s.ports[0]);
     let confirmed = s.update.state() != UpdateState::Trial;
     let failed_polls = match &s.ports[0] {
         poll::Port::RoomUnit(unit) => unit.counters().failed_polls,
@@ -607,11 +661,15 @@ fn watch_rollout(
     };
     rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
     let paused = s.coordinator.rollout_paused();
-    if !ROOM_UNIT_IMAGE.is_empty() {
+    let running = target.and_then(|(_, _, running)| running);
+    if target.is_some() || sender.is_some() {
         let sending = sender.map(|u| (u.offset(), u.size()));
-        s.coordinator.set_rollout(rollout.view(now.as_millis(), confirmed, running, paused, sending));
+        s.coordinator.set_rollout(rollout.view(now.as_millis(), confirmed, MASTER_PORT_HOP, running, paused, sending));
     }
-    (due, s.save.due(), rollout.offer(now.as_millis(), confirmed, running, paused))
+    let offer = target
+        .filter(|_| rollout.offer(now.as_millis(), confirmed, MASTER_PORT_HOP, running, paused))
+        .map(|(target, image, _)| (target, image));
+    (due, s.save.due(), offer)
 }
 
 /// What the master port's poller asked for.
@@ -632,14 +690,8 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
     let mut rollout = Rollout::new(FW_VERSION);
-    let mut sender: Option<Sender<'static>> = None;
-    if !ROOM_UNIT_IMAGE.is_empty() {
-        info!(
-            "update: carrying the room unit's image of {=u16:#06x}, {=usize} bytes",
-            FW_VERSION,
-            ROOM_UNIT_IMAGE.len()
-        );
-    }
+    let images = Images::new();
+    let mut sender: Option<(Target, Sender<'static>)> = None;
     loop {
         let now = Instant::now();
         PORT_ALIVE_MS.store(low_ms(now), Ordering::Relaxed);
@@ -658,34 +710,39 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                 }
             });
         }
-        let (due, save_due, offer) =
-            shared.lock(|s| watch_rollout(&mut s.borrow_mut(), &mut rollout, sender.as_ref(), now));
-        if sender.is_none() && offer && !ROOM_UNIT_IMAGE.is_empty() {
-            info!("update: sending the room unit the image of {=u16:#06x}", FW_VERSION);
-            sender = Some(Sender::new(UNIT, ROOM_UNIT_IMAGE, FW_VERSION, room_unit_image::SHA256));
+        let (due, save_due, offer) = shared.lock(|s| {
+            let sending = sender.as_ref().map(|(_, update)| update);
+            watch_rollout(&mut s.borrow_mut(), &mut rollout, &images, sending, now)
+        });
+        if sender.is_none()
+            && let Some((target, image)) = offer
+        {
+            info!("update: sending the {} on port {=usize} the image of {=u16:#06x}", target, MASTER_PORT, FW_VERSION);
+            sender = Some((target, Sender::new(UNIT, image, FW_VERSION)));
             rollout.started(Path::from_hops(&[MASTER_PORT_HOP]).expect("one hop is a path"));
         }
         if due.is_none_or(|due| due > now.as_millis()) {
             // Between the poller's transactions, the update's, while the
-            // port still polls a room unit.
-            if let Some(update) = sender.as_mut()
+            // port still polls a device of the kind it was meant for.
+            if let Some((target, update)) = sender.as_mut()
                 && update.due_ms() <= now.as_millis()
             {
-                if shared.lock(|s| s.borrow().ports[0].room_unit().is_none()) {
-                    info!("update: the port no longer polls a room unit; dropped");
+                let still = shared.lock(|s| images.for_port(&s.borrow().ports[0]).map(|(t, ..)| t));
+                if still != Some(*target) {
+                    info!("update: the port no longer polls the {}; dropped", target);
                     sender = None;
                     continue;
                 }
                 send(&mut port, update, &mut req).await;
                 if let Some(outcome) = update.outcome() {
-                    info!("update: the room unit: {}", outcome);
+                    info!("update: the {}: {}", target, outcome);
                     rollout.ended(Instant::now().as_millis(), outcome);
                     sender = None;
                 }
                 continue;
             }
             let save_at = save_due.map(|at| Instant::from_millis(at).max(now + SAVE_RETRY));
-            let update_at = sender.as_ref().map_or(Instant::MAX, |u| Instant::from_millis(u.due_ms()));
+            let update_at = sender.as_ref().map_or(Instant::MAX, |(_, u)| Instant::from_millis(u.due_ms()));
             // A port that polls nothing still comes round its loop, for the
             // watchdog.
             let due_at = due.map_or(now + IDLE, Instant::from_millis);
@@ -762,7 +819,7 @@ fn log_stats(polled: &poll::Port, framing_errors: u32, now: Instant) {
     }
 }
 
-/// One transaction of the room unit's update, and its progress in the log.
+/// One transaction of an update, and its progress in the log.
 async fn send(port: &mut Port, update: &mut Sender<'static>, req: &mut [u8; MAX_ADU]) {
     let before = (update.step(), update.offset());
     let Some(n) = update.request(Instant::now().as_millis(), req) else {
