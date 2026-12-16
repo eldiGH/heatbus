@@ -17,13 +17,19 @@ pub fn set(fault: Fault, present: bool) {
     let _ = FAULTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, update);
 }
 
+/// Whether the LED is on at `now_ms`, and when that next changes, in ms:
+/// for an LED that is not a GPIO of the board's own (the Pico 2 W's is its
+/// Wi-Fi chip's).
+pub fn level(now_ms: u64) -> (bool, u64) {
+    led::at(Faults::from_bits(FAULTS.load(Ordering::Relaxed)), now_ms)
+}
+
 /// Drive the LED on `pin` (high = on) for good. It wakes only at the
 /// pattern's edges: twice in [`led::PERIOD_MS`] while all is well.
 #[embassy_executor::task]
 pub async fn run(mut pin: Output<'static>) -> ! {
     loop {
-        let faults = Faults::from_bits(FAULTS.load(Ordering::Relaxed));
-        let (on, until) = led::at(faults, Instant::now().as_millis());
+        let (on, until) = level(Instant::now().as_millis());
         pin.set_level(on.into());
         Timer::at(Instant::from_millis(until)).await;
     }

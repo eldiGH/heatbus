@@ -972,6 +972,75 @@ pub mod enums {
         }
     }
 
+    /// Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum WifiState {
+        /// Not the root, or no network set: the chip, if any, stays off the air.
+        Off = 0,
+        /// The root, with a network set, on a board without a Wi-Fi chip.
+        NoChip = 1,
+        /// Joining the network, or waiting for an address from its DHCP server.
+        Joining = 2,
+        /// Joined, with an address (`ip_address`).
+        Online = 3,
+        /// The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s.
+        Failed = 4,
+    }
+
+    impl WifiState {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "WifiState",
+            doc: "Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no network set: the chip, if any, stays off the air." },
+                crate::EnumValue { name: "no_chip", value: 1, doc: "The root, with a network set, on a board without a Wi-Fi chip." },
+                crate::EnumValue { name: "joining", value: 2, doc: "Joining the network, or waiting for an address from its DHCP server." },
+                crate::EnumValue { name: "online", value: 3, doc: "Joined, with an address (`ip_address`)." },
+                crate::EnumValue { name: "failed", value: 4, doc: "The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Off),
+                1 => Some(Self::NoChip),
+                2 => Some(Self::Joining),
+                3 => Some(Self::Online),
+                4 => Some(Self::Failed),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::NoChip => "no_chip",
+                Self::Joining => "joining",
+                Self::Online => "online",
+                Self::Failed => "failed",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for WifiState {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1627,6 +1696,31 @@ pub mod bits {
                 crate::Bit { name: "zone_mode", bit: 6, doc: "`zone_mode`." },
                 crate::Bit { name: "manual_setpoint", bit: 7, doc: "`manual_setpoint`." },
                 crate::Bit { name: "zone_unit", bit: 9, doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
+            ],
+        };
+    }
+
+    /// `NetworkSet`: Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x0901); the others are at the firmware's defaults.
+    pub mod network_set {
+        /// `root`.
+        pub const ROOT: u16 = 0x0001; // bit 0
+        /// The Wi-Fi network's name, 0x0910–0x091F.
+        pub const WIFI_SSID: u16 = 0x0002; // bit 1
+        /// The Wi-Fi network's password, 0x0920–0x093F.
+        pub const WIFI_PASSWORD: u16 = 0x0004; // bit 2
+        /// The NTP server, 0x0940–0x095F.
+        pub const NTP_SERVER: u16 = 0x0008; // bit 3
+
+        /// The bitfield as the spec describes it.
+        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
+            name: "NetworkSet",
+            doc: "Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x0901); the others are at the firmware's defaults.",
+            provisional: true,
+            bits: &[
+                crate::Bit { name: "root", bit: 0, doc: "`root`." },
+                crate::Bit { name: "wifi_ssid", bit: 1, doc: "The Wi-Fi network's name, 0x0910–0x091F." },
+                crate::Bit { name: "wifi_password", bit: 2, doc: "The Wi-Fi network's password, 0x0920–0x093F." },
+                crate::Bit { name: "ntp_server", bit: 3, doc: "The NTP server, 0x0940–0x095F." },
             ],
         };
     }
@@ -3321,12 +3415,12 @@ pub mod room_unit {
     }
 }
 
-/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.
+/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.
 pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
     /// The block's length, in registers.
-    pub const LEN: u16 = 0x0900;
+    pub const LEN: u16 = 0x0a00;
 
     /// `0x0000` `protocol_version`: u16, R.
     ///
@@ -5533,6 +5627,132 @@ pub mod coordinator {
         doc: "1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.",
     };
 
+    /// `0x0900` `root`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// 1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.
+    pub const ROOT: crate::Reg = crate::Reg {
+        name: "root",
+        addr: 0x0900,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: Some((0, 1)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.",
+    };
+
+    /// `0x0901` `network_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of the network settings were set; the others are at the firmware's defaults. The password reads 0, so this is how a tool sees that one is set.
+    pub const NETWORK_SET: crate::Reg = crate::Reg {
+        name: "network_set",
+        addr: 0x0901,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Bits(&crate::bits::network_set::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which of the network settings were set; the others are at the firmware's defaults. The password reads 0, so this is how a tool sees that one is set.",
+    };
+
+    /// `0x0902` `wifi_state`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the Wi-Fi stands.
+    pub const WIFI_STATE: crate::Reg = crate::Reg {
+        name: "wifi_state",
+        addr: 0x0902,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::WifiState::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the Wi-Fi stands.",
+    };
+
+    /// `0x0903` `wifi_rssi`: i16, R, dBm, since protocol 1.1, provisional.
+    ///
+    /// The signal of the network's access point, while `online`.
+    pub const WIFI_RSSI: crate::Reg = crate::Reg {
+        name: "wifi_rssi",
+        addr: 0x0903,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "dBm",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The signal of the network's access point, while `online`.",
+    };
+
+    /// `0x0904` `ip_address`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none.
+    pub const IP_ADDRESS: crate::Reg = crate::Reg {
+        name: "ip_address",
+        addr: 0x0904,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none.",
+    };
+
+    /// `0x0906` `ntp_age`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.
+    pub const NTP_AGE: crate::Reg = crate::Reg {
+        name: "ntp_age",
+        addr: 0x0906,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -5640,6 +5860,12 @@ pub mod coordinator {
         ROLLOUT_DEVICE,
         ROLLOUT_PROGRESS,
         ROLLOUT_PAUSE,
+        ROOT,
+        NETWORK_SET,
+        WIFI_STATE,
+        WIFI_RSSI,
+        IP_ADDRESS,
+        NTP_AGE,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
@@ -5698,6 +5924,14 @@ pub mod coordinator {
         doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
+    /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).
+    pub const RANGE_NETWORK: crate::RangeDef = crate::RangeDef {
+        name: "network",
+        first: 0x0900,
+        last: 0x09ff,
+        doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
@@ -5707,13 +5941,14 @@ pub mod coordinator {
         RANGE_WINDOW,
         RANGE_INVENTORY,
         RANGE_ROLLOUT,
+        RANGE_NETWORK,
     ];
 
     /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",
-        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.",
+        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

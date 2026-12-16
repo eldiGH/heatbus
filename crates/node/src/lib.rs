@@ -45,11 +45,13 @@ pub mod coordinator;
 pub mod errors;
 pub mod led;
 pub mod name;
+pub mod network;
 pub mod poll;
 pub mod regulate;
 pub mod request;
 pub mod room_unit;
 pub mod stored;
+pub mod text;
 pub mod update;
 pub mod uplink;
 

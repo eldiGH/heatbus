@@ -7,10 +7,10 @@ use heatbus_modbus_cli::ZoneEntry;
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, ZoneMode,
+    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, WifiState, ZoneMode,
 };
 
-use crate::net::{DeviceInfo, HousePage, Own, PortInfo, ZonePage};
+use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
 use heatbus_node::config::Actuators;
 
@@ -154,6 +154,38 @@ pub fn own(own: &Own, local: &str) -> String {
         if count > 0 { format!(" ({count} since start)") } else { String::new() }
     );
     let _ = write!(out, "\nupdates: {}", rollout(&own.rollout));
+    out
+}
+
+/// The root's network in words.
+pub fn network(page: &NetworkPage) -> String {
+    let given = |text: &str, default: &str| {
+        if text.is_empty() { default.to_owned() } else { format!("{text:?}") }
+    };
+    let mut out = format!("root:     {}\n", if page.root { "yes" } else { "no" });
+    let _ = writeln!(
+        out,
+        "wifi:     {}, {}",
+        given(&page.ssid, "none"),
+        if page.has_password() { "password set" } else { "no password (open)" }
+    );
+    let _ = writeln!(out, "ntp:      {}", given(&page.ntp_server, "pool.ntp.org (default)"));
+    let state = match page.wifi {
+        Some(WifiState::Off) => "off".to_owned(),
+        Some(WifiState::NoChip) => "this board has no Wi-Fi chip".to_owned(),
+        Some(WifiState::Joining) => "joining".to_owned(),
+        Some(WifiState::Online) => {
+            let address = page.address.map_or_else(|| "no address".to_owned(), |a| a.to_string());
+            let rssi = page.rssi_dbm.map_or_else(String::new, |r| format!(", signal {r} dBm"));
+            format!("online at {address}{rssi}")
+        }
+        Some(WifiState::Failed) => "could not join; trying again".to_owned(),
+        None => "?".to_owned(),
+    };
+    let _ = writeln!(out, "state:    {state}");
+    if let Some(s) = page.ntp_age_s {
+        let _ = writeln!(out, "time:     from NTP {} ago", age(u64::from(s)));
+    }
     out
 }
 

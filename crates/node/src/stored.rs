@@ -57,6 +57,13 @@ pub const ZONE_ACTUATORS: u16 = ITEMS + 7;
 /// A zone's loops' length (§10.6), u16 in 0.1 m as `zone_loop_length`. A
 /// coordinator's zone region.
 pub const ZONE_LOOP_LENGTH: u16 = ITEMS + 8;
+/// The root's Wi-Fi network's name ([`crate::network`]), its bytes padding
+/// included; stored only where it has one. A coordinator's network region.
+pub const WIFI_SSID: u16 = ITEMS + 9;
+/// The root's Wi-Fi network's password, as [`WIFI_SSID`].
+pub const WIFI_PASSWORD: u16 = ITEMS + 10;
+/// The root's NTP server's host name, as [`WIFI_SSID`].
+pub const NTP_SERVER: u16 = ITEMS + 11;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

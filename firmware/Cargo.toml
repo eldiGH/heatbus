@@ -38,6 +38,10 @@ defmt-rtt = { version = "1.3", features = ["disable-blocking-mode"] }
 # heatbus-rp's executor instead (rp/src/executor.rs), which sleeps with
 # `wfi`; `executor-interrupt` gives it the pender that pends an interrupt,
 # and runs the ring's reader in the interface bench.
+cyw43 = { version = "0.7.0", features = ["defmt"] }
+cyw43-pio = { version = "0.10.0", features = ["defmt"] }
+heapless = { version = "0.9", default-features = false }
+embassy-net = { version = "0.9.1", features = ["defmt", "proto-ipv4", "medium-ethernet", "dhcpv4", "dhcpv4-hostname", "dns", "udp", "tcp"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-interrupt", "defmt"] }
 embassy-futures = "0.1.2"
 embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }

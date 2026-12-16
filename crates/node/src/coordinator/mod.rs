@@ -55,6 +55,7 @@
 //!   [`Coordinator::take_refresh`]: the ports whose poller is to
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
+use crate::network::{self, Network};
 use heatbus_control::schedule::{self, Ahead};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
@@ -153,6 +154,8 @@ pub struct Coordinator {
     rollout: rollout::View,
     /// `rollout_pause`.
     rollout_paused: bool,
+    /// Where the network stands, as the firmware reports it.
+    network: network::Status,
 }
 
 /// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
@@ -207,17 +210,23 @@ pub struct Changes {
     own: bool,
     house: bool,
     zones: u64,
+    network: bool,
 }
 
 const _: () = assert!(ZONES <= u64::BITS as usize, "a zone's change is one bit");
 
 impl Changes {
     /// Nothing changed.
-    pub const NONE: Changes = Changes { own: false, house: false, zones: 0 };
+    pub const NONE: Changes = Changes { own: false, house: false, zones: 0, network: false };
 
     /// Whether nothing changed.
     pub const fn is_empty(&self) -> bool {
-        !self.own && !self.house && self.zones == 0
+        !self.own && !self.house && self.zones == 0 && !self.network
+    }
+
+    /// Whether the root's network settings changed (§12.8 region 2).
+    pub const fn network(&self) -> bool {
+        self.network
     }
 
     /// Whether the coordinator's own settings changed: its ports' modes and
@@ -238,7 +247,12 @@ impl Changes {
 
     /// Everything either changed.
     pub const fn union(self, other: Changes) -> Changes {
-        Changes { own: self.own || other.own, house: self.house || other.house, zones: self.zones | other.zones }
+        Changes {
+            own: self.own || other.own,
+            house: self.house || other.house,
+            zones: self.zones | other.zones,
+            network: self.network || other.network,
+        }
     }
 
     /// What of it goes down the tree, as `DownPending` bits.
@@ -276,7 +290,18 @@ impl Coordinator {
             errors: Errors::NONE,
             rollout: rollout::View::NONE,
             rollout_paused: false,
+            network: network::Status::OFF,
         }
+    }
+
+    /// Where the network stands now (§4.9), for the network page.
+    pub const fn set_network_status(&mut self, status: network::Status) {
+        self.network = status;
+    }
+
+    /// Where the network stands, as last reported.
+    pub const fn network_status(&self) -> &network::Status {
+        &self.network
     }
 
     /// A frame addressed to this coordinator came in on `port`, numbered
@@ -340,6 +365,15 @@ impl Coordinator {
 
     /// Record `changes` made through the bank: to store, and on their way
     /// down until the pollers have seen them.
+    /// Take `network` as the root's network settings, where they differ.
+    fn set_network(&mut self, network: Network) {
+        if network != self.config.network {
+            self.config.network = network;
+            self.config_version = self.config_version.wrapping_add(1);
+            self.record(Changes { network: true, ..Changes::NONE });
+        }
+    }
+
     const fn record(&mut self, changes: Changes) {
         self.changes = self.changes.union(changes);
         self.down_changed |= changes.down();
@@ -674,6 +708,10 @@ impl Bank<'_> {
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
             return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
         }
+        if co::RANGE_NETWORK.contains(addr) {
+            let c = &self.coordinator;
+            return Ok(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
+        }
         if !co::BLOCK.contains(addr) {
             return Err(Exception::IllegalDataAddress);
         }
@@ -772,6 +810,7 @@ impl RegisterBank for Bank<'_> {
         let c = &*self.coordinator;
         let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
         let mut pause = None;
+        let mut root = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -807,6 +846,7 @@ impl RegisterBank for Bank<'_> {
                 }
                 // Within its range, 0–1.
                 a if a == co::ROLLOUT_PAUSE.addr => pause = Some(word != 0),
+                a if a == co::ROOT.addr => root = Some(bits),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -830,6 +870,9 @@ impl RegisterBank for Bank<'_> {
         }
         c.refresh |= refresh;
         c.rollout_paused = pause.unwrap_or(c.rollout_paused);
+        if let Some(bits) = root {
+            c.set_network(c.config.network.with_root(bits));
+        }
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)
         {
@@ -908,7 +951,8 @@ impl Bank<'_> {
         } else if name_offset(start).is_some() {
             Some(self.write_name(start, values))
         } else {
-            None
+            let written = self.coordinator.config.network.written(start, values)?;
+            Some(written.map(|network| self.coordinator.set_network(network)))
         }
     }
 
@@ -974,8 +1018,8 @@ mod tests {
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
     use heatbus_protocol::units::DeciCelsius;
-    use heatbus_registers::bits::{house_set, pending_flags, zone_set};
-    use heatbus_registers::enums::{Accent, Language, SetpointSource, ZoneMode};
+    use heatbus_registers::bits::{house_set, network_set, pending_flags, zone_set};
+    use heatbus_registers::enums::{Accent, Language, SetpointSource, WifiState, ZoneMode};
     use heatbus_registers::room_unit as ru;
 
     const COMMANDS: &[Command] = &[Command::Reboot];
@@ -2340,6 +2384,54 @@ mod tests {
         assert_eq!(exception(write(&mut bank, co::UPTIME.addr, &[0, 0])), Exception::IllegalDataAddress, "read only");
         assert_eq!(c.take_command(), Some(Command::Reboot));
         assert_eq!(c.take_command(), None);
+    }
+
+    /// `text` as `len` registers, padded with 0 bytes.
+    fn text_words(text: &str, len: usize) -> Vec<u16> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.resize(2 * len, 0);
+        bytes.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect()
+    }
+
+    #[test]
+    fn the_network_page_sets_the_root_and_its_wifi_and_never_reads_the_password_back() {
+        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut bank = c.bank(&[], 0);
+        let version = read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap()[0];
+        write(&mut bank, co::ROOT.addr, &[1]).unwrap();
+        write(&mut bank, network::SSID, &text_words("home", 16)).unwrap();
+        write(&mut bank, network::PASSWORD, &text_words("correct horse", 32)).unwrap();
+        assert_eq!(read(&mut bank, network::SSID, 2).unwrap(), text_words("home", 2));
+        assert_eq!(read(&mut bank, network::PASSWORD, 32).unwrap(), [0; 32], "write-only");
+        let set = network_set::ROOT | network_set::WIFI_SSID | network_set::WIFI_PASSWORD;
+        assert_eq!(read(&mut bank, co::ROOT.addr, 2).unwrap(), [1, set]);
+        assert_eq!(read(&mut bank, co::CONFIG_VERSION.addr, 1).unwrap()[0], version.wrapping_add(3));
+        assert_eq!(
+            exception(write(&mut bank, network::PASSWORD, &text_words("short", 32))),
+            Exception::IllegalDataValue
+        );
+        assert_eq!(exception(write(&mut bank, co::ROOT.addr, &[2])), Exception::IllegalDataValue, "out of range");
+        assert_eq!(exception(write(&mut bank, co::WIFI_STATE.addr, &[0])), Exception::IllegalDataAddress, "read only");
+        assert_eq!(c.config().network.wifi().map(|w| (w.ssid, w.password)), Some(("home", "correct horse")));
+        assert!(c.take_changes().network());
+
+        // What the firmware reports.
+        c.set_network_status(network::Status {
+            wifi: WifiState::Online,
+            rssi_dbm: Some(-58),
+            address: Some([10, 0, 0, 7]),
+            ntp_synced_ms: Some(0),
+        });
+        let mut bank = c.bank(&[], 30_000);
+        let status = read(&mut bank, co::WIFI_STATE.addr, 5).unwrap();
+        assert_eq!(status, [WifiState::Online.raw(), (-58i16).cast_unsigned(), 0x0A00, 0x0007, 30]);
+
+        // A reset.
+        write(&mut bank, co::ROOT.addr, &[na::U16]).unwrap();
+        assert_eq!(
+            read(&mut bank, co::ROOT.addr, 2).unwrap(),
+            [0, network_set::WIFI_SSID | network_set::WIFI_PASSWORD]
+        );
     }
 
     /// The house's settings and `house_set`.

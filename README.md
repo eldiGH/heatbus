@@ -62,13 +62,16 @@ tools/
   node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
   modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, zones and schedules, the coordinator's poll loop,
                       the PC as a coordinator's parent, a coordinator's clock, and firmware updates
-  heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates, backups
+  heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates,
+                      the root's Wi-Fi, backups
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls a room unit or a child coordinator as its port's mode says,
-                      serves its parent, keeps its configuration, passes its release on to its unit)
+                      serves its parent, keeps its configuration, passes its release on to its unit; on a Pico 2 W,
+                      the root's Wi-Fi and NTP)
+  cyw43-firmware/     the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's Permissive Binary License)
   partition-table.json  the A/B partitions both boards boot from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,
                       the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM
@@ -192,6 +195,6 @@ Licensed under either of
 
 at your option.
 
-One file is under a different licence: `crates/sensors/src/gas_index.rs` is ported from Sensirion's gas index algorithm and keeps its BSD-3-Clause notice.
+Two parts are under other licences: `crates/sensors/src/gas_index.rs` is ported from Sensirion's gas index algorithm and keeps its BSD-3-Clause notice, and `firmware/cyw43-firmware/` holds Infineon's firmware for the Pico 2 W's Wi-Fi chip, as embassy distributes it, under the Permissive Binary License in its `LICENSE`.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

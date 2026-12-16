@@ -5,8 +5,8 @@
 //! its reads the clock counts on from the platform's milliseconds: each
 //! read taken as the RTC's second ticks over pins the clock to it, so it
 //! is right to the millisecond or so, however far the platform's crystal
-//! drifts. A time set (the parent writing `utc_time`, later SNTP) holds at
-//! once, and goes to the RTC at the next whole second.
+//! drifts. A time set (the parent writing `utc_time`, or the root's SNTP,
+//! [`sntp`]) holds at once, and goes to the RTC at the next whole second.
 //!
 //! # Platform contract
 //!
@@ -21,6 +21,7 @@
 //! - Local time is [`Clock::wall`], for the units' `local_time`.
 
 pub mod ds3231;
+pub mod sntp;
 
 use heatbus_control::time::{LocalTime, TimeZone};
 use heatbus_registers::enums::ClockStatus;
@@ -125,7 +126,14 @@ impl Clock {
     /// `now_ms`. The RTC follows at the next whole second.
     pub const fn set(&mut self, now_ms: u64, utc_s: u32) {
         // u32 → u64 widens; `From` is not const.
-        self.base = Some((utc_s as u64 * 1000, now_ms));
+        self.set_ms(now_ms, utc_s as u64 * 1000);
+    }
+
+    /// Set the time to the millisecond, as SNTP gives it: `utc_ms` ms since
+    /// 2000-01-01 00:00 UTC, as of `now_ms`. The RTC follows at the next
+    /// whole second.
+    pub const fn set_ms(&mut self, now_ms: u64, utc_ms: u64) {
+        self.base = Some((utc_ms, now_ms));
         self.write = true;
     }
 

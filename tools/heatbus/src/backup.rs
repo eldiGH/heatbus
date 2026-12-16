@@ -1,8 +1,9 @@
 //! A backup of the house's configuration as the coordinator at the port
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
-//! zone's settings, name, room unit, actuators and week, and the
-//! coordinator's ports' modes.
+//! zone's settings, name, room unit, actuators and week, the
+//! coordinator's ports' modes, and the root's network without the Wi-Fi's
+//! password, which a restore leaves as it is (a file is no place for it).
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,
@@ -20,7 +21,9 @@ use anyhow::{Context, Result};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
 use heatbus_node::config::Actuators;
+use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
+use heatbus_registers::bits::network_set;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
 
@@ -36,9 +39,26 @@ pub struct Backup {
     /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
+    /// The root's network, where anything of it was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkBackup>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
+}
+
+/// The root's network in a backup, without the password.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkBackup {
+    /// Whether the coordinator is the root, where that was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<bool>,
+    /// The Wi-Fi network's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wifi: String,
+    /// The NTP server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntp: String,
 }
 
 /// A port in a backup.
@@ -129,6 +149,11 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
+    let network = net.network()?;
+    let root = (network.set & network_set::ROOT != 0).then_some(network.root);
+    if root.is_some() || !network.ssid.is_empty() || !network.ntp_server.is_empty() {
+        backup.network = Some(NetworkBackup { root, wifi: network.ssid, ntp: network.ntp_server });
+    }
     for page in net.all_zones(progress)? {
         let grid = net.grid(page.number)?;
         if !page.is_used() && grid == Grid::EMPTY {
@@ -206,6 +231,17 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     }
 
     net.set_house(house)?;
+    let network = net.network()?;
+    let wanted_network = backup.network.clone().unwrap_or_default();
+    if wanted_network.root != (network.set & network_set::ROOT != 0).then_some(network.root) {
+        net.set_root(wanted_network.root)?;
+    }
+    if wanted_network.wifi != network.ssid {
+        net.set_network_text(node_network::SSID, node_network::SSID_BYTES, &wanted_network.wifi, "the Wi-Fi's name")?;
+    }
+    if wanted_network.ntp != network.ntp_server {
+        net.set_network_text(node_network::NTP_SERVER, node_network::NTP_BYTES, &wanted_network.ntp, "the NTP server")?;
+    }
     for page in net.all_zones(|_| {})? {
         let k = page.number;
         let from_file = zones.iter().find(|(z, ..)| z.number == k);
@@ -267,6 +303,7 @@ mod tests {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
+        backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ntp: String::new() });
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
@@ -287,6 +324,7 @@ mod tests {
         assert!(text.contains("[[zone]]") && text.contains("name = \"Living room\""), "{text}");
         assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
         assert!(text.contains("loop = \"42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
+        assert!(text.contains("[network]\nroot = true\nwifi = \"home\"\n"), "{text}");
         let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
         assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());

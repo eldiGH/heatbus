@@ -17,11 +17,15 @@ heatbus-store.workspace = true
 
 cortex-m.workspace = true
 cortex-m-rt.workspace = true
+cyw43.workspace = true
+cyw43-pio.workspace = true
 defmt.workspace = true
 # Never block on a full log buffer (see the room unit's Cargo.toml).
 defmt-rtt.workspace = true
 embassy-executor.workspace = true
 embassy-futures.workspace = true
+embassy-net.workspace = true
+heapless.workspace = true
 embassy-rp.workspace = true
 embassy-sync.workspace = true
 embassy-time.workspace = true

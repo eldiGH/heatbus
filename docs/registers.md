@@ -104,9 +104,9 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int16 -r 7 /dev/ttyUSB0 215     # 
 
 ## Coordinator (`coordinator`)
 
-The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory and the rollout.
+The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.
 
-Base `0x0000`, 2304 registers.
+Base `0x0000`, 2560 registers.
 
 | Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -215,6 +215,12 @@ Base `0x0000`, 2304 registers.
 | `0x0804–0x0805` | `rollout_device` | u32 | R |  |  |  |  | The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0806` | `rollout_progress` | u16 | R | % |  |  |  | How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0807` | `rollout_pause` | u16 | R/W |  |  | 0 | 0 … 1 | 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0900` | `root` | u16 | R/W |  |  | 0 | 0 … 1 | 1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0901` | `network_set` | u16 | R |  |  |  |  | Which of the network settings were set; the others are at the firmware's defaults. The password reads 0, so this is how a tool sees that one is set. Bitfield [`NetworkSet`](#networkset). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0902` | `wifi_state` | u16 | R |  |  |  |  | Where the Wi-Fi stands. Enum [`WifiState`](#wifistate). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0903` | `wifi_rssi` | i16 | R | dBm |  |  |  | The signal of the network's access point, while `online`. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0904–0x0905` | `ip_address` | u32 | R |  |  |  |  | The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0906` | `ntp_age` | u16 | R | s |  |  |  | Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -225,6 +231,7 @@ Base `0x0000`, 2304 registers.
 | `0x0600–0x067c` | `window` | Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
 | `0x0800–0x08ff` | `rollout` | The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout). |
+| `0x0900–0x09ff` | `network` | The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password). |
 
 ## Firmware update (`update`)
 
@@ -415,6 +422,18 @@ How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
 | 3 | `rolled_back` | The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts. |
 | 4 | `failed` | The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts. |
 
+### `WifiState` *(provisional)*
+
+Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `off` | Not the root, or no network set: the chip, if any, stays off the air. |
+| 1 | `no_chip` | The root, with a network set, on a board without a Wi-Fi chip. |
+| 2 | `joining` | Joining the network, or waiting for an address from its DHCP server. |
+| 3 | `online` | Joined, with an address (`ip_address`). |
+| 4 | `failed` | The last attempt to join failed (no such network, a wrong password, no answer); tried again in 30 s. |
+
 ### `ZoneMode` *(provisional)*
 
 Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
@@ -600,6 +619,17 @@ Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0
 | 7 | `0x0080` | `manual_setpoint` | `manual_setpoint`. |
 | 9 | `0x0200` | `zone_unit` | `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it. |
 
+### `NetworkSet` *(provisional)*
+
+Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x0901); the others are at the firmware's defaults.
+
+| Bit | Mask | Name | Meaning |
+|---|---|---|---|
+| 0 | `0x0001` | `root` | `root`. |
+| 1 | `0x0002` | `wifi_ssid` | The Wi-Fi network's name, 0x0910–0x091F. |
+| 2 | `0x0004` | `wifi_password` | The Wi-Fi network's password, 0x0920–0x093F. |
+| 3 | `0x0008` | `ntp_server` | The NTP server, 0x0940–0x095F. |
+
 ## Provisional choices
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
@@ -725,6 +755,12 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.rollout_device` (`0x0804`): The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer.
 - `coordinator.rollout_progress` (`0x0806`): How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise.
 - `coordinator.rollout_pause` (`0x0807`): 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.
+- `coordinator.root` (`0x0900`): 1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.
+- `coordinator.network_set` (`0x0901`): Which of the network settings were set; the others are at the firmware's defaults. The password reads 0, so this is how a tool sees that one is set.
+- `coordinator.wifi_state` (`0x0902`): Where the Wi-Fi stands.
+- `coordinator.wifi_rssi` (`0x0903`): The signal of the network's access point, while `online`.
+- `coordinator.ip_address` (`0x0904`): The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none.
+- `coordinator.ntp_age` (`0x0906`): Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.
 - `update.update_state` (`0x0f00`): Where the update stands.
 - `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
 - `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
@@ -743,6 +779,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
 - enum `RolloutState`: Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
 - enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
+- enum `WifiState`: Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
 - enum `SetpointCommand`: A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.
@@ -750,3 +787,4 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - bitfield `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.
 - bitfield `ZoneFlags`: One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.
 - bitfield `ZoneActuatorsSet`: Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.
+- bitfield `NetworkSet`: Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x0901); the others are at the firmware's defaults.

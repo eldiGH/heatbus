@@ -11,6 +11,7 @@ use heatbus::setting::{self, Setting};
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
 use heatbus_node::config::Actuators;
+use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::enums::SetpointCommand;
 use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
@@ -90,6 +91,21 @@ enum Command {
         #[arg(value_name = "UNIT")]
         room_unit: Path,
         zone: String,
+    },
+    /// The root's network (§4.9): show it, or change it as KEY=VALUE:
+    /// root=on wifi=NAME ntp=HOST; `default` resets one. The Wi-Fi's
+    /// password is never an argument: --password asks for it (or reads
+    /// stdin's first line where stdin is no terminal), and
+    /// --no-password clears it. Only the root joins a network.
+    Network {
+        #[arg(value_name = "KEY=VALUE")]
+        changes: Vec<String>,
+        /// Ask for the Wi-Fi's password.
+        #[arg(long, conflicts_with = "no_password")]
+        password: bool,
+        /// Clear the Wi-Fi's password, for an open network.
+        #[arg(long)]
+        no_password: bool,
     },
     /// Updates of the devices below: show, `pause` or `resume`.
     Rollout { action: Option<RolloutAction> },
@@ -186,6 +202,11 @@ fn main() -> Result<()> {
         Command::Channels { coordinator } => channels(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
+        Command::Network { changes, password, no_password } => {
+            set_network(&mut net, &changes, password, no_password)?;
+            print!("{}", show::network(&net.network()?));
+            Ok(())
+        }
         Command::Rollout { action } => {
             if let Some(action) = action {
                 net.pause_rollout(matches!(action, RolloutAction::Pause))?;
@@ -206,6 +227,73 @@ fn main() -> Result<()> {
         Command::Backup { file } => save(&mut net, &file),
         Command::Restore { file } => load(&mut net, &file),
     }
+}
+
+/// Change the root's network as `changes` say, and its password as
+/// `password` (ask for it) or `no_password` (clear it) say.
+fn set_network(net: &mut Network, changes: &[String], password: bool, no_password: bool) -> Result<()> {
+    for c in changes {
+        let Some((key, value)) = c.split_once('=') else { bail!("{c:?}: expected KEY=VALUE") };
+        let value = value.trim();
+        let reset = value == "default";
+        match key.trim() {
+            "root" => net.set_root(if reset { None } else { Some(on_off(value)?) })?,
+            "wifi" => net.set_network_text(
+                node_network::SSID,
+                node_network::SSID_BYTES,
+                if reset { "" } else { value },
+                "the Wi-Fi's name",
+            )?,
+            "ntp" => net.set_network_text(
+                node_network::NTP_SERVER,
+                node_network::NTP_BYTES,
+                if reset { "" } else { value },
+                "the NTP server",
+            )?,
+            "password" => bail!("the password is never an argument, which a shell would keep: use --password"),
+            other => bail!("{other:?}: the network's settings are root, wifi and ntp"),
+        }
+    }
+    if password || no_password {
+        let text = if password { ask_password()? } else { String::new() };
+        net.set_network_text(node_network::PASSWORD, node_network::PASSWORD_BYTES, &text, "the Wi-Fi's password")
+            .context("a password is 8 to 63 printable ASCII characters, or 64 hex digits")?;
+    }
+    Ok(())
+}
+
+/// `on` or `off`.
+fn on_off(text: &str) -> Result<bool> {
+    match text {
+        "on" | "yes" | "true" | "1" => Ok(true),
+        "off" | "no" | "false" | "0" => Ok(false),
+        _ => bail!("root: on or off"),
+    }
+}
+
+/// The Wi-Fi's password, typed without echo at a terminal, else stdin's
+/// first line.
+fn ask_password() -> Result<String> {
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    let mut line = String::new();
+    if terminal {
+        eprint!("the Wi-Fi's password: ");
+        std::io::stderr().flush().context("writing the prompt")?;
+        let was = tcgetattr(&stdin).context("reading the terminal's settings")?;
+        let mut quiet = was.clone();
+        quiet.local_flags.remove(LocalFlags::ECHO);
+        tcsetattr(&stdin, SetArg::TCSANOW, &quiet).context("turning echo off")?;
+        let read = stdin.lock().read_line(&mut line);
+        tcsetattr(&stdin, SetArg::TCSANOW, &was).context("turning echo back on")?;
+        eprintln!();
+        read.context("reading the password")?;
+    } else {
+        stdin.lock().read_line(&mut line).context("reading the password")?;
+    }
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// `KEY=VALUE` assignments to `settings`: `(index, word)`.
@@ -450,6 +538,9 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
     println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
+    if backup.network.as_ref().is_some_and(|n| !n.wifi.is_empty()) {
+        println!("the Wi-Fi's password is not in it: a restore leaves the coordinator's as it is");
+    }
     Ok(())
 }
 

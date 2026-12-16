@@ -61,6 +61,7 @@ mod port;
 mod rs485;
 mod rtc;
 mod upstream;
+mod wifi;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -68,12 +69,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
-use embassy_rp::peripherals::{I2C0, PIO0, PIO1};
+use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, PIO1};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::watchdog::Watchdog;
+use embassy_rp::{bind_interrupts, dma};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
@@ -85,6 +86,7 @@ use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
+use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::update::image::Image;
@@ -95,7 +97,7 @@ use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
-use heatbus_registers::enums::{Command, PortMode, UpdateState};
+use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
 use heatbus_registers::room_unit as ru;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::update::{Other, Slot, Trial};
@@ -126,6 +128,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
     PIO1_IRQ_0 => InterruptHandler<PIO1>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
@@ -231,9 +234,11 @@ const FLASH_SIZE: usize = 4 * 1024 * 1024;
 /// keeps its place and slot size for good (§12.8).
 const OWN: Region<1024> = Region::new(0);
 /// The house's configuration, which the root replicates down (§8.4):
-/// region 1, in 1 KiB slots. Region 2 is the root's network settings, not
-/// stored yet.
+/// region 1, in 1 KiB slots.
 const HOUSE: Region<1024> = Region::new(1);
+/// The root's network settings (§4.9): region 2, in 2 KiB slots, room for
+/// the MQTT broker's and the admin page's to come.
+const NETWORK: Region<2048> = Region::new(2);
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
 const FIRST_ZONE: usize = 16;
@@ -302,6 +307,7 @@ type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
 struct Stores {
     own: Store<1024>,
     house: Store<1024>,
+    network: Store<2048>,
     zones: [Store<ZONE_SLOT>; ZONES],
 }
 
@@ -314,7 +320,7 @@ fn main() -> ! {
 /// while the room-unit port lives.
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
-    let p = embassy_rp::init(embassy_rp::config::Config::default());
+    let mut p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
         "heatbus coordinator {=str}: polling room unit {=u8} on PIO0, serving its parent as unit {=u8} on PIO1, \
          {=u32} 8N1",
@@ -334,13 +340,12 @@ async fn main_task(spawner: Spawner) {
     // Receive mode before the PIOs start, so neither transceiver drives its
     // bus by accident.
     let de = Output::new(p.PIN_10, Level::Low);
-    let Pio { mut common, irq_flags, sm0, sm1, .. } = Pio::new(p.PIO0, Irqs);
+    let Pio { mut common, irq_flags, irq0, sm0, sm1, sm2, .. } = Pio::new(p.PIO0, Irqs);
     let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, baud::SLOW);
     let up_de = Output::new(p.PIN_13, Level::Low);
     let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
     let up_line =
         Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, baud::SLOW);
-    let led = Output::new(p.PIN_25, Level::Low);
     let mut i2c_config = i2c::Config::default();
     i2c_config.frequency = 100_000;
     let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
@@ -369,9 +374,22 @@ async fn main_task(spawner: Spawner) {
         answered: false,
     })));
     spawner.spawn(master_port(Port::new(line), shared).expect("spawned once"));
-    spawner.spawn(heatbus_rp::led::run(led).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
     spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
+
+    // The Wi-Fi chip, where the board has one, and the status LED: the
+    // chip's, or GP25.
+    watchdog.feed(WATCHDOG);
+    let wifi = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
+    let has_wifi = wifi.await;
+    if has_wifi {
+        let dma = dma::Channel::new(p.DMA_CH0, Irqs);
+        let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
+        wifi::start(spawner, shared, &mut common, sm2, irq0, dma, pwr, dio, cs, clk).await;
+    } else {
+        spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("spawned once"));
+    }
+    watchdog.feed(WATCHDOG);
 
     // Feed the watchdog only while the master port's task is alive
     // (§12.4: only when every task has reported alive; the upstream task
@@ -392,6 +410,12 @@ async fn main_task(spawner: Spawner) {
                 && let Some(k) = s.coordinator.config().zone_on(MASTER_PORT)
             {
                 info!("zone {=usize}: {}", k, regulator.zone(k));
+            }
+            // A root told to join a network, on a board that cannot.
+            if !has_wifi {
+                let wifi =
+                    if s.coordinator.config().network.wifi().is_some() { WifiState::NoChip } else { WifiState::Off };
+                s.coordinator.set_network_status(network::Status { wifi, ..network::Status::OFF });
             }
             // The same conditions as `port_link` and `port_incompatible`.
             heatbus_rp::led::set(Fault::Link, s.ports.iter().any(poll::Port::is_unreachable));
@@ -428,8 +452,16 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
     } else {
         info!("house: none stored; the defaults: {}", House::DEFAULT);
     }
-    let mut config =
-        Config { ports: own.ports, house: house.map_or(House::DEFAULT, |(house, _)| house), ..Config::DEFAULT };
+    let (network_store, network) = open::<_, Network>(nvm, NETWORK);
+    if let Some((network, seq)) = &network {
+        info!("network: record {=u32}: {}", seq, network);
+    }
+    let mut config = Config {
+        ports: own.ports,
+        house: house.map_or(House::DEFAULT, |(house, _)| house),
+        network: network.map_or(Network::DEFAULT, |(network, _)| network),
+        ..Config::DEFAULT
+    };
     let zones = core::array::from_fn(|k| {
         let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
         if let Some((zone, seq)) = zone {
@@ -439,7 +471,7 @@ fn load(nvm: &mut Nvm) -> (Stores, Config) {
         store
     });
     info!("zones with no record: the defaults: {}", Zone::DEFAULT);
-    (Stores { own: own_store, house: house_store, zones }, config)
+    (Stores { own: own_store, house: house_store, network: network_store, zones }, config)
 }
 
 /// Zone `k`'s region.
@@ -463,6 +495,7 @@ fn open<const SLOT: usize, T: Settings>(nvm: &mut Nvm, region: Region<SLOT>) -> 
 enum Record {
     Own,
     House,
+    Network,
     Zone(usize),
 }
 
@@ -475,6 +508,9 @@ fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -
     }
     if changes.house() {
         ok &= report(Record::House, nvm.save(&mut stores.house, &config.house));
+    }
+    if changes.network() {
+        ok &= report(Record::Network, nvm.save(&mut stores.network, &config.network));
     }
     for (k, store) in stores.zones.iter_mut().enumerate().filter(|&(k, _)| changes.zone(k)) {
         ok &= report(Record::Zone(k), nvm.save(store, &config.zones[k]));

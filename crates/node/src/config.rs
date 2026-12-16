@@ -28,6 +28,7 @@
 //! 0.0–10.0 K, 5.0 K by default; 48 zones a house (§12.8: one NVM region
 //! each).
 
+use crate::network::Network;
 use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
@@ -66,6 +67,8 @@ pub struct Config {
     /// Each zone, by its number in the house. The root holds every zone
     /// (§12.8); a coordinator further down, those it regulates.
     pub zones: [Zone; ZONES],
+    /// The root's network (§4.9), its own region (§12.8 region 2).
+    pub network: Network,
 }
 
 impl Config {
@@ -74,7 +77,12 @@ impl Config {
         clippy::large_stack_arrays,
         reason = "48 zones' grids, 16 KiB, which a coordinator holds in its static state; built once at boot"
     )]
-    pub const DEFAULT: Config = Config { ports: Ports::DEFAULT, house: House::DEFAULT, zones: [Zone::DEFAULT; ZONES] };
+    pub const DEFAULT: Config = Config {
+        ports: Ports::DEFAULT,
+        house: House::DEFAULT,
+        zones: [Zone::DEFAULT; ZONES],
+        network: Network::DEFAULT,
+    };
 }
 
 impl Config {

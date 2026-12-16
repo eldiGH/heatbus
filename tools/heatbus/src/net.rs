@@ -15,9 +15,10 @@ use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, w
 use heatbus_node::config::{Actuators, UNIT, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_REGISTERS, Name};
+use heatbus_node::network;
 use heatbus_protocol::path::Path;
-use heatbus_registers::bits::zone_actuators_set;
-use heatbus_registers::enums::{ActuatorType, DeviceType, PortMode, SelectorStatus, SetpointCommand};
+use heatbus_registers::bits::{network_set, zone_actuators_set};
+use heatbus_registers::enums::{ActuatorType, DeviceType, PortMode, SelectorStatus, SetpointCommand, WifiState};
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
 use crate::setting::{self, Setting};
@@ -463,10 +464,81 @@ impl Network {
         Ok(read(&mut self.master, co::DOWN_PENDING.addr, 1)?[0])
     }
 
+    /// The root's network page.
+    pub fn network(&mut self) -> Result<NetworkPage> {
+        let m = &mut self.master;
+        let head = read(m, co::ROOT.addr, 7)?;
+        let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
+        let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
+        let address = u32::from(head[4]) << 16 | u32::from(head[5]);
+        Ok(NetworkPage {
+            root: head[0] == 1,
+            set: head[1],
+            wifi: WifiState::from_raw(head[2]),
+            rssi_dbm: Some(head[3].cast_signed()).filter(|&r| r != na::I16),
+            address: (address != 0).then(|| std::net::Ipv4Addr::from(address)),
+            ntp_age_s: Some(head[6]).filter(|&a| a != na::U16),
+            ssid: text_of(&ssid),
+            ntp_server: text_of(&ntp),
+        })
+    }
+
+    /// Make the coordinator the root (`Some(true)`), not (`Some(false)`), or
+    /// reset that (`None`).
+    pub fn set_root(&mut self, root: Option<bool>) -> Result<()> {
+        let word = root.map_or(na::U16, u16::from);
+        write_words(&mut self.master, co::ROOT.addr, &[word]).context("writing root")
+    }
+
+    /// Write `text` to the network page's text at `start`, of `bytes`;
+    /// empty resets it.
+    pub fn set_network_text(&mut self, start: u16, bytes: usize, text: &str, what: &str) -> Result<()> {
+        ensure!(text.len() <= bytes, "{what}: at most {bytes} bytes");
+        ensure!(!text.contains('\0'), "{what}: no 0 bytes");
+        let mut padded = text.as_bytes().to_vec();
+        padded.resize(bytes, 0);
+        let words: Vec<u16> = padded.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        write_words(&mut self.master, start, &words).with_context(|| format!("writing {what}"))
+    }
+
     /// Hold the rollout, or let it go on.
     pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
         write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
     }
+}
+
+/// The root's network settings and where its network stands (§4.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkPage {
+    /// Whether the coordinator is the root.
+    pub root: bool,
+    /// The Wi-Fi network's name; empty for none.
+    pub ssid: String,
+    /// The NTP server; empty for the firmware's default.
+    pub ntp_server: String,
+    /// `network_set`'s bits.
+    pub set: u16,
+    /// `wifi_state`.
+    pub wifi: Option<WifiState>,
+    /// The signal, in dBm.
+    pub rssi_dbm: Option<i16>,
+    /// The address its DHCP server gave.
+    pub address: Option<std::net::Ipv4Addr>,
+    /// Seconds since NTP last set the clock.
+    pub ntp_age_s: Option<u16>,
+}
+
+impl NetworkPage {
+    /// Whether a password is set.
+    pub const fn has_password(&self) -> bool {
+        self.set & network_set::WIFI_PASSWORD != 0
+    }
+}
+
+/// The text `words` hold, up to its first 0 byte.
+fn text_of(words: &[u16]) -> String {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).take_while(|&b| b != 0).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The room unit at `unit`: its coordinator's path, and its port there.
