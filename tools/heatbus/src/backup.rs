@@ -28,6 +28,7 @@ use heatbus_registers::bits::network_set;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
 
+use crate::cert;
 use crate::net::Network;
 use crate::setting::{self, Setting};
 
@@ -69,6 +70,12 @@ pub struct NetworkBackup {
     /// Whether to talk to the broker over TLS, where set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt_tls: Option<bool>,
+    /// Whether to check the broker's certificate, where set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_tls_check: Option<bool>,
+    /// The owner's root certificate for the broker, as PEM.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mqtt_ca: String,
     /// The MQTT user.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mqtt_user: String,
@@ -169,6 +176,8 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     let root = (network.set & network_set::ROOT != 0).then_some(network.root);
     let mqtt_port = network.mqtt_port_set().then_some(network.mqtt_port);
     let mqtt_tls = network.mqtt_tls_set().then_some(network.mqtt_tls);
+    let mqtt_tls_check = network.mqtt_tls_check_set().then_some(!network.mqtt_tls_insecure);
+    let mqtt_ca = if network.mqtt_ca.is_empty() { String::new() } else { cert::to_pem(&network.mqtt_ca) };
     let wanted = NetworkBackup {
         root,
         wifi: network.ssid,
@@ -176,6 +185,8 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
         mqtt: network.mqtt_host,
         mqtt_port,
         mqtt_tls,
+        mqtt_tls_check,
+        mqtt_ca,
         mqtt_user: network.mqtt_user,
         mqtt_prefix: network.mqtt_prefix,
     };
@@ -345,6 +356,17 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
     }
     if wanted.mqtt_tls != network.mqtt_tls_set().then_some(network.mqtt_tls) {
         net.set_mqtt_tls(wanted.mqtt_tls)?;
+    }
+    if wanted.mqtt_tls_check != network.mqtt_tls_check_set().then_some(!network.mqtt_tls_insecure) {
+        net.set_mqtt_tls_check(wanted.mqtt_tls_check)?;
+    }
+    let ca = if wanted.mqtt_ca.is_empty() {
+        Vec::new()
+    } else {
+        cert::checked(cert::from_pem(&wanted.mqtt_ca)?).context("the backup's mqtt_ca")?
+    };
+    if ca != network.mqtt_ca {
+        net.set_mqtt_ca(&ca)?;
     }
     Ok(())
 }

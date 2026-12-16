@@ -72,6 +72,9 @@ pub const MQTT_USER: u16 = ITEMS + 13;
 pub const MQTT_PASSWORD: u16 = ITEMS + 14;
 /// The root's MQTT topics' prefix, as [`WIFI_SSID`].
 pub const MQTT_PREFIX: u16 = ITEMS + 15;
+/// The owner's root certificate for the MQTT broker (DER, up to 1 KiB),
+/// in the network's region.
+pub const MQTT_CA: u16 = ITEMS + 16;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

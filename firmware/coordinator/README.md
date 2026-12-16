@@ -429,6 +429,8 @@ mosquitto_pub -h BROKER … -t heatbus/zone/0/setpoint/set -m 21.5
 mosquitto_pub -h BROKER … -t heatbus/zone/0/hold/set -m '{"setpoint": 19, "minutes": 90}'   # or -m end
 mosquitto_pub -h BROKER … -t heatbus/zone/0/mode/set -m heat                                  # or auto
 heatbus -d PATH network mqtt-tls=on                                   # TLS 1.3, port 8883 unless mqtt-port is set
+heatbus -d PATH network mqtt-ca=my-ca.pem                              # trust your own CA (ECDSA) beside Let's Encrypt
+heatbus -d PATH network mqtt-tls-check=off                             # encrypted, the certificate unchecked
 ```
 
 `heatbus network` shows where the link stands: waiting for the network (and, over TLS, the clock), connecting, online, unreachable (tried again every 10 s), refused (every 60 s), or TLS failed (every 60 s; the log says why: `mqtt: HOST refused over TLS: …`). A broker on a PC needs its port open in the PC's firewall. Over TLS the broker's certificate must be valid for the host name set, now, and lead to ISRG Root X2 (Let's Encrypt's ECDSA chain); a self-signed one is refused.
@@ -444,7 +446,8 @@ heatbus -d PATH network mqtt-tls=on                                   # TLS 1.3,
 
 - Release 0.34, built for size, never finished a handshake: each attempt left the bus unanswered for about 10 s (the executor blocked by the signature checks, in pieces shorter than the watchdog's 5 s), then counted the broker unreachable.
 - Release 0.35, with the crypto crates built for speed: online within 4 s of `mqtt-tls=on`. A forced reconnect (TLS off and on) left 13 reads in a row unanswered, about 1.7 s, read every 120 ms from the PC, and none after; online again.
-- Release 0.39, the network on core 1: three reconnects online each time; across a reconnect after the rollout, 251 reads in 20 s, none missed (376 of 376 in 30 s before it). Core 1's stack peaked at 41.5 KB of 64 KB. 0.37 (a 32 KB stack, the shared state under a critical section) hard-faulted core 1 on its second handshake, and deadlocked on flash writes: see `CLAUDE.md`, firmware notes.
+- Release 0.39, the network on core 1: three reconnects online each time; across a reconnect after the rollout, 251 reads in 20 s, none missed (376 of 376 in 30 s before it). Core 1's stack peaked at 41.5 KB of 64 KB.
+- Release 0.40 (the certificate check a switch, a root of one's own): the broker by its IP address refused with the check on (`tls_failed`: no name to match) and online with `mqtt-tls-check=off`; by name online, with a test root added beside ISRG Root X2 too; an RSA root refused by `heatbus network` before it is sent. During 0.40's transfer to K1 (127 s, TLS on) K1's log showed no MQTT disconnect; its polls of K2 meanwhile had 9 malformed replies and 2 timeouts, all retried, no failed poll (a reply arriving during a sector's 34 ms erase). 0.37 (a 32 KB stack, the shared state under a critical section) hard-faulted core 1 on its second handshake, and deadlocked on flash writes: see `CLAUDE.md`, firmware notes.
 
 ## When it does not work
 

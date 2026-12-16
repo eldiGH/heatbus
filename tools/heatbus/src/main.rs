@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use heatbus::backup::{self, Backup};
+use heatbus::cert;
 use heatbus::net::{Network, ZonePage, split_unit};
 use heatbus::setting::{self, Setting};
 use heatbus::show;
@@ -295,6 +296,11 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
                 net.set_mqtt_port(port)?;
             }
             "mqtt-tls" => net.set_mqtt_tls(if reset { None } else { Some(on_off(value)?) })?,
+            "mqtt-tls-check" => net.set_mqtt_tls_check(if reset { None } else { Some(on_off(value)?) })?,
+            "mqtt-ca" => {
+                let der = if reset || value == "none" { Vec::new() } else { cert::load(value)? };
+                net.set_mqtt_ca(&der)?;
+            }
             "mqtt-user" => net.set_network_text(
                 node_network::MQTT_USER,
                 node_network::MQTT_BYTES,
@@ -528,7 +534,7 @@ const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
 ];
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
-const NETWORK_HELP: [(&str, &str, &str); 8] = [
+const NETWORK_HELP: [(&str, &str, &str); 10] = [
     (
         "root",
         "on, off",
@@ -551,10 +557,17 @@ const NETWORK_HELP: [(&str, &str, &str); 8] = [
         "a host name or address, or off",
         "the MQTT broker the root publishes to, for Home Assistant; default off",
     ),
+    ("mqtt-tls", "on, off", "TLS 1.3 to the broker, encrypted; default off"),
     (
-        "mqtt-tls",
+        "mqtt-tls-check",
         "on, off",
-        "TLS 1.3 to the broker, which must show a certificate for its name from Let's Encrypt (ECDSA); default off",
+        "over TLS, take only a broker whose certificate is for its name and leads to Let's Encrypt's ECDSA root or \
+         mqtt-ca; off takes any broker, encrypted but unchecked; default on",
+    ),
+    (
+        "mqtt-ca",
+        "a PEM or DER file, or none",
+        "your own CA's root certificate (ECDSA, up to 1 KiB), trusted beside Let's Encrypt's; default none",
     ),
     ("mqtt-port", "1 to 65534", "the broker's port; default 1883, or 8883 over TLS"),
     ("mqtt-user", "a name, up to 64 bytes", "the broker's user (--mqtt-password asks for its password); default none"),
@@ -615,7 +628,9 @@ fn network_help() -> String {
          heatbus network mqtt=broker.lan mqtt-user=heatbus --mqtt-password\n                                                        \
          publish to your MQTT broker; asks for its password\n  \
          heatbus network mqtt-tls=on                           \
-         over TLS, on port 8883 unless mqtt-port says",
+         over TLS, on port 8883 unless mqtt-port says\n  \
+         heatbus network mqtt-ca=my-ca.pem                     \
+         trust your own CA for the broker's certificate",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }

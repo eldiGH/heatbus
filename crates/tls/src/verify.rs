@@ -5,6 +5,12 @@
 //! [`Verifier`] does both for `embedded-tls`, [`Provider`] gives it to the
 //! handshake with the random numbers.
 //!
+//! Whom it trusts is a [`Trust`]: certificates leading to given roots,
+//! or, where the owner turns the check off (a broker on the LAN with a
+//! certificate of its own, 16.12.2026), anyone, the connection then only
+//! encrypted: a server on the network that pretends to be the broker is
+//! not told apart.
+//!
 //! The handshake calls the verifier as the messages arrive; the
 //! certificate's record may be gone by the signature's, so the verifier
 //! keeps a copy of the leaf certificate ([`LEAF_BYTES`]) and the
@@ -112,7 +118,8 @@ impl From<webpki::Error> for Rejected {
 
 /// Check `chain`, the server's certificates with its own first, for
 /// `host` at `now_s` (Unix seconds): a path from it through the others to
-/// one of `roots` (DER; [`crate::roots::ALL`]), each certificate valid
+/// one of `roots` (DER; [`crate::roots::ALL`], at most [`ROOTS`]; any
+/// that is no certificate is left out), each certificate valid
 /// then, each issuer a CA, the leaf for servers and for `host`.
 pub fn check_chain(chain: &[&[u8]], host: &str, now_s: u64, roots: &[&[u8]]) -> Result<(), Rejected> {
     let (leaf, rest) = chain.split_first().ok_or(Rejected::Malformed)?;
@@ -120,8 +127,10 @@ pub fn check_chain(chain: &[&[u8]], host: &str, now_s: u64, roots: &[&[u8]]) -> 
     let leaf = EndEntityCert::try_from(&leaf)?;
     let intermediates: Vec<CertificateDer<'_>, CHAIN> = rest.iter().map(|&der| CertificateDer::from(der)).collect();
     let roots: Vec<CertificateDer<'_>, ROOTS> = roots.iter().map(|&der| CertificateDer::from(der)).collect();
+    // A root that is no certificate (an owner's file gone wrong) vouches
+    // for nothing, and leaves the others trusted.
     let anchors: Vec<TrustAnchor<'_>, ROOTS> =
-        roots.iter().map(webpki::anchor_from_trusted_cert).collect::<Result<_, _>>()?;
+        roots.iter().filter_map(|root| webpki::anchor_from_trusted_cert(root).ok()).collect();
     let now = UnixTime::since_unix_epoch(Duration::from_secs(now_s));
     leaf.verify_for_usage(ecdsa::ALL, &anchors, &intermediates, now, KeyUsage::server_auth(), None, None)?;
     let name = ServerName::try_from(host).map_err(|_| Rejected::WrongName)?;
@@ -152,9 +161,21 @@ pub fn check_signature(
     leaf.verify_signature(algorithm, &signed, signature).map_err(|_| Rejected::NotItsKey)
 }
 
+/// Whom a [`Verifier`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust<'r> {
+    /// A server whose chain leads to one of these roots (DER), for the
+    /// host asked for.
+    Roots(&'r [&'r [u8]]),
+    /// Any server that holds the key of the certificate it sends, whoever
+    /// issued it and for whatever name: the connection is encrypted, but
+    /// whom it is with is not checked.
+    Anyone,
+}
+
 /// The server's checker for `embedded-tls`, for one handshake.
-pub struct Verifier<CipherSuite> {
-    roots: &'static [&'static [u8]],
+pub struct Verifier<'r, CipherSuite> {
+    trust: Trust<'r>,
     host: heapless::String<HOST_BYTES>,
     now_s: u64,
     leaf: Option<Vec<u8, LEAF_BYTES>>,
@@ -164,13 +185,12 @@ pub struct Verifier<CipherSuite> {
     suite: PhantomData<CipherSuite>,
 }
 
-impl<CipherSuite> Verifier<CipherSuite> {
-    /// A checker of a server for `host` at `now_s` (Unix seconds), whose
-    /// chain must lead to one of `roots` ([`crate::roots::ALL`]); `None`
-    /// for a host longer than [`HOST_BYTES`].
-    pub fn new(host: &str, now_s: u64, roots: &'static [&'static [u8]]) -> Option<Self> {
+impl<'r, CipherSuite> Verifier<'r, CipherSuite> {
+    /// A checker of a server for `host` at `now_s` (Unix seconds), taking
+    /// whom `trust` says; `None` for a host longer than [`HOST_BYTES`].
+    pub fn new(host: &str, now_s: u64, trust: Trust<'r>) -> Option<Self> {
         Some(Verifier {
-            roots,
+            trust,
             host: heapless::String::try_from(host).ok()?,
             now_s,
             leaf: None,
@@ -200,7 +220,7 @@ impl<CipherSuite> Verifier<CipherSuite> {
     }
 }
 
-impl<CipherSuite: TlsCipherSuite> TlsVerifier<CipherSuite> for Verifier<CipherSuite> {
+impl<CipherSuite: TlsCipherSuite> TlsVerifier<CipherSuite> for Verifier<'_, CipherSuite> {
     /// The name `embedded-tls` sends in the handshake must be the one
     /// checked.
     fn set_hostname_verification(&mut self, hostname: &str) -> Result<(), TlsError> {
@@ -224,7 +244,7 @@ impl<CipherSuite: TlsCipherSuite> TlsVerifier<CipherSuite> for Verifier<CipherSu
     }
 }
 
-impl<CipherSuite: TlsCipherSuite> Verifier<CipherSuite> {
+impl<CipherSuite: TlsCipherSuite> Verifier<'_, CipherSuite> {
     /// Check `cert`, and keep its leaf and `transcript`'s hash for the
     /// signature.
     fn keep(&mut self, transcript: &CipherSuite::Hash, cert: &CertificateRef) -> Result<(), Rejected> {
@@ -236,7 +256,9 @@ impl<CipherSuite: TlsCipherSuite> Verifier<CipherSuite> {
             let CertificateEntryRef::X509(der) = entry else { return Err(Rejected::Malformed) };
             chain.push(der).map_err(|_| Rejected::Malformed)?;
         }
-        check_chain(&chain, &self.host, self.now_s, self.roots)?;
+        if let Trust::Roots(roots) = self.trust {
+            check_chain(&chain, &self.host, self.now_s, roots)?;
+        }
         let leaf = chain.first().ok_or(Rejected::Malformed)?;
         self.leaf = Some(Vec::from_slice(leaf).map_err(|_| Rejected::TooLarge)?);
         self.transcript = Vec::from_slice(&transcript.clone().finalize()).map_err(|_| Rejected::Malformed)?;
@@ -246,15 +268,15 @@ impl<CipherSuite: TlsCipherSuite> Verifier<CipherSuite> {
 
 /// What `embedded-tls` asks of the platform for a handshake: random
 /// numbers, and the [`Verifier`].
-pub struct Provider<Rng, CipherSuite> {
+pub struct Provider<'r, Rng, CipherSuite> {
     rng: Rng,
-    verifier: Verifier<CipherSuite>,
+    verifier: Verifier<'r, CipherSuite>,
 }
 
-impl<Rng, CipherSuite> Provider<Rng, CipherSuite> {
+impl<'r, Rng, CipherSuite> Provider<'r, Rng, CipherSuite> {
     /// Random numbers from `rng` (a true random source), the server checked
     /// by `verifier`.
-    pub const fn new(rng: Rng, verifier: Verifier<CipherSuite>) -> Self {
+    pub const fn new(rng: Rng, verifier: Verifier<'r, CipherSuite>) -> Self {
         Provider { rng, verifier }
     }
 
@@ -270,7 +292,7 @@ impl<Rng, CipherSuite> Provider<Rng, CipherSuite> {
     }
 }
 
-impl<Rng: CryptoRngCore, CipherSuite: TlsCipherSuite> CryptoProvider for Provider<Rng, CipherSuite> {
+impl<Rng: CryptoRngCore, CipherSuite: TlsCipherSuite> CryptoProvider for Provider<'_, Rng, CipherSuite> {
     type CipherSuite = CipherSuite;
     type Signature = &'static [u8];
 
@@ -362,7 +384,11 @@ mod tests {
 
     /// The handshake's calls: the certificate message `chain` with the
     /// transcript so far, then the signature over that transcript.
-    fn handshake(v: &mut Verifier<Aes128GcmSha256>, chain: &[&'static [u8]], signature: &[u8]) -> Result<(), TlsError> {
+    fn handshake(
+        v: &mut Verifier<'_, Aes128GcmSha256>,
+        chain: &[&'static [u8]],
+        signature: &[u8],
+    ) -> Result<(), TlsError> {
         TlsVerifier::<Aes128GcmSha256>::set_hostname_verification(v, HOST)?;
         let transcript = Sha256::new_with_prefix(b"ClientHello ServerHello Certificate");
         let mut cert = CertificateRef::with_context(&[]);
@@ -379,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_server_with_a_good_chain_and_its_key_is_verified() {
-        let mut v = Verifier::new(HOST, NOW, TEST_ROOTS).unwrap();
+        let mut v = Verifier::new(HOST, NOW, Trust::Roots(TEST_ROOTS)).unwrap();
         assert!(!v.verified(), "nothing checked yet");
         let signature = signed(&transcript());
         assert!(handshake(&mut v, &[LEAF, INTERMEDIATE], signature.as_bytes()).is_ok());
@@ -392,23 +418,53 @@ mod tests {
     #[test]
     fn a_server_is_not_verified_by_a_copied_certificate_or_a_wrong_turn() {
         // The real server's certificate, sent by one that does not hold its key.
-        let mut v = Verifier::new(HOST, NOW, TEST_ROOTS).unwrap();
+        let mut v = Verifier::new(HOST, NOW, Trust::Roots(TEST_ROOTS)).unwrap();
         let other = signed(&[0u8; 32]);
         assert!(handshake(&mut v, &[LEAF, INTERMEDIATE], other.as_bytes()).is_err());
         assert_eq!((v.verified(), v.rejected()), (false, Some(Rejected::NotItsKey)));
 
-        let mut v = Verifier::new(HOST, NOW, roots::ALL).unwrap();
+        let mut v = Verifier::new(HOST, NOW, Trust::Roots(roots::ALL)).unwrap();
         let signature = signed(&transcript());
         assert!(handshake(&mut v, &[LEAF, INTERMEDIATE], signature.as_bytes()).is_err());
         assert_eq!((v.verified(), v.rejected()), (false, Some(Rejected::UnknownIssuer)), "not under a real root");
 
-        let mut v = Verifier::<Aes128GcmSha256>::new(HOST, NOW, TEST_ROOTS).unwrap();
+        let mut v = Verifier::<Aes128GcmSha256>::new(HOST, NOW, Trust::Roots(TEST_ROOTS)).unwrap();
         let early = CertificateVerifyRef { signature_scheme: P256, signature: signature.as_bytes() };
         assert!(TlsVerifier::<Aes128GcmSha256>::verify_signature(&mut v, early).is_err());
         assert_eq!(v.rejected(), Some(Rejected::OutOfTurn), "a signature before a certificate");
 
-        let mut v = Verifier::new(HOST, NOW, TEST_ROOTS).unwrap();
+        let mut v = Verifier::new(HOST, NOW, Trust::Roots(TEST_ROOTS)).unwrap();
         assert!(TlsVerifier::<Aes128GcmSha256>::set_hostname_verification(&mut v, "other.test").is_err());
-        assert!(Verifier::<Aes128GcmSha256>::new(&"x".repeat(HOST_BYTES + 1), NOW, TEST_ROOTS).is_none());
+        assert!(Verifier::<Aes128GcmSha256>::new(&"x".repeat(HOST_BYTES + 1), NOW, Trust::Roots(TEST_ROOTS)).is_none());
+    }
+
+    #[test]
+    fn an_owners_root_is_trusted_beside_the_others_and_a_bad_one_vouches_for_nothing() {
+        let with_own: &[&[u8]] = &[roots::ISRG_ROOT_X2, ROOT];
+        assert_eq!(check_chain(&[LEAF, INTERMEDIATE], HOST, NOW, with_own), Ok(()));
+        let broken: &[&[u8]] = &[b"not a certificate", ROOT];
+        assert_eq!(check_chain(&[LEAF, INTERMEDIATE], HOST, NOW, broken), Ok(()), "the good root still counts");
+        let only_broken: &[&[u8]] = &[b"not a certificate"];
+        assert_eq!(check_chain(&[LEAF, INTERMEDIATE], HOST, NOW, only_broken), Err(Rejected::UnknownIssuer));
+    }
+
+    #[test]
+    fn trusting_anyone_skips_the_chain_but_not_the_key() {
+        let signature = signed(&transcript());
+        // A chain under no trusted root, for another name: taken.
+        let mut v = Verifier::new("anything.test", NOW, Trust::Anyone).unwrap();
+        TlsVerifier::<Aes128GcmSha256>::set_hostname_verification(&mut v, "anything.test").unwrap();
+        let transcript = Sha256::new_with_prefix(b"ClientHello ServerHello Certificate");
+        let mut cert = CertificateRef::with_context(&[]);
+        cert.add(CertificateEntryRef::X509(LEAF)).unwrap();
+        v.verify_certificate(&transcript, cert).unwrap();
+        let verify = CertificateVerifyRef { signature_scheme: P256, signature: signature.as_bytes() };
+        TlsVerifier::<Aes128GcmSha256>::verify_signature(&mut v, verify).unwrap();
+        assert!(v.verified());
+        // A server without the certificate's key: still refused.
+        let mut v = Verifier::new(HOST, NOW, Trust::Anyone).unwrap();
+        let other = signed(&[0u8; 32]);
+        assert!(handshake(&mut v, &[LEAF], other.as_bytes()).is_err());
+        assert_eq!((v.verified(), v.rejected()), (false, Some(Rejected::NotItsKey)));
     }
 }

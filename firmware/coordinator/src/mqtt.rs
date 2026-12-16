@@ -41,8 +41,12 @@ use heatbus_node::mqtt::publish::{Buffers, PAYLOAD_BYTES, Publisher, TOPIC_BYTES
 use heatbus_node::network::{Mqtt, Network, Status};
 use heatbus_registers::enums::MqttState;
 use heatbus_tls::roots;
-use heatbus_tls::verify::{Provider, Rejected, Verifier};
+use heatbus_tls::verify::{self, Provider, Rejected, Trust, Verifier};
 use static_cell::{ConstStaticCell, StaticCell};
+
+// The trusted roots are collected into a list of `verify::ROOTS`, which
+// would panic past it.
+const _: () = assert!(roots::ALL.len() < verify::ROOTS, "room for the owner's root beside the firmware's");
 
 use crate::SharedCell;
 use crate::wifi::{report, resolve};
@@ -211,7 +215,11 @@ async fn session(stack: Stack<'static>, shared: &'static SharedCell, state: &mut
     let (input, output) = (Mutex::new(input), Mutex::new(output));
     let mut tls: TlsConnection<'_, Duplex<'_, '_>, Suite> =
         TlsConnection::new(Duplex { input: &input, output: &output }, tls_read, tls_write);
-    let verifier = Verifier::new(broker.host, now_s, roots::ALL).ok_or(Ended::Off(MqttState::Off))?;
+    // The firmware's root and the owner's, unless the owner turned the
+    // check off.
+    let trusted: heapless::Vec<&[u8], { verify::ROOTS }> = roots::ALL.iter().copied().chain(broker.ca).collect();
+    let trust = if broker.insecure { Trust::Anyone } else { Trust::Roots(&trusted) };
+    let verifier = Verifier::new(broker.host, now_s, trust).ok_or(Ended::Off(MqttState::Off))?;
     let mut provider = Provider::new(&mut *rng, verifier);
     // No server name sent for an address, which TLS does not allow there.
     let config = TlsConfig::new();
@@ -219,7 +227,8 @@ async fn session(stack: Stack<'static>, shared: &'static SharedCell, state: &mut
     let started = Instant::now();
     match with_timeout(ANSWER, tls.open(TlsContext::new(&config, &mut provider))).await {
         Ok(Ok(())) if provider.verified() => {
-            info!("mqtt: TLS with {=str} in {=u64} ms", broker.host, started.elapsed().as_millis());
+            let checked = if broker.insecure { ", its certificate unchecked" } else { "" };
+            info!("mqtt: TLS with {=str} in {=u64} ms{=str}", broker.host, started.elapsed().as_millis(), checked);
         }
         Ok(Ok(())) => {
             warn!("mqtt: {=str} finished the TLS handshake without proving who it is", broker.host);

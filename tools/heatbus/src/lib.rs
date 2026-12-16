@@ -8,9 +8,11 @@
 //! - [`net`]: the coordinator at the port and what it holds: zones by
 //!   number or name, the house, ports, the devices below, commands;
 //! - [`backup`]: the configuration as a TOML file, and back;
+//! - [`cert`]: the owner's root certificate for the broker, from files;
 //! - [`show`]: what the commands print.
 
 pub mod backup;
+pub mod cert;
 pub mod net;
 pub mod setting;
 pub mod show;

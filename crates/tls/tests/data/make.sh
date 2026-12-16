@@ -9,6 +9,8 @@
 #   attacker.der      mallory.test under the intermediate, not a CA
 #   forged.der        *.example.test signed by attacker.der's key
 #   other-root.der    a root nothing here is under
+#   rsa-root.der      not made here: ISRG Root X1 (RSA), from the system trust store
+#                     (openssl x509 -outform der), SHA-256 96:BC:EC:06…:08:C6
 #
 # Valid for ten years from the day they were made (16.12.2026).
 set -eu

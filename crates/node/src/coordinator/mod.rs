@@ -718,7 +718,7 @@ impl Bank<'_> {
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
             return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
         }
-        if co::RANGE_NETWORK.contains(addr) {
+        if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) {
             let c = &self.coordinator;
             return Ok(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
         }
@@ -818,6 +818,7 @@ impl RegisterBank for Bank<'_> {
         let mut root = None;
         let mut mqtt_port = None;
         let mut mqtt_tls = None;
+        let mut mqtt_tls_insecure = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -858,6 +859,7 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::ROOT.addr => root = Some(bits),
                 a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
                 a if a == co::MQTT_TLS.addr => mqtt_tls = Some(bits),
+                a if a == co::MQTT_TLS_INSECURE.addr => mqtt_tls_insecure = Some(bits),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -891,6 +893,9 @@ impl RegisterBank for Bank<'_> {
         }
         if let Some(bits) = mqtt_tls {
             c.set_network(&c.config.network.with_mqtt_tls(bits));
+        }
+        if let Some(bits) = mqtt_tls_insecure {
+            c.set_network(&c.config.network.with_mqtt_tls_insecure(bits));
         }
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)

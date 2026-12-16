@@ -224,6 +224,15 @@ pub fn network(page: &NetworkPage) -> String {
         };
         let prefix = if page.mqtt_prefix.is_empty() { "heatbus" } else { &page.mqtt_prefix };
         let _ = writeln!(out, "mqtt:     {}:{port}{tls}, {user}, topics under {prefix}/", page.mqtt_host);
+        if page.mqtt_tls && page.mqtt_tls_insecure {
+            let _ = writeln!(
+                out,
+                "          the broker's certificate is NOT checked: encrypted, but any server may pose as it"
+            );
+        }
+        if !page.mqtt_ca.is_empty() {
+            let _ = writeln!(out, "          trusting your root, SHA-256 {}", crate::cert::fingerprint(&page.mqtt_ca));
+        }
         let state = match page.mqtt {
             Some(MqttState::Off) => "off: not the root",
             Some(MqttState::Waiting) if page.mqtt_tls => "waiting for the network and the time (TLS needs it)",

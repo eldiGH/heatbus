@@ -16,6 +16,7 @@ use heatbus_node::config::{Actuators, UNIT, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
+use heatbus_node::network::ca::{self, CA_BYTES, Ca};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
 use heatbus_registers::enums::{
@@ -472,13 +473,19 @@ impl Network {
         let head = read(m, co::ROOT.addr, 10)?;
         let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
         let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
-        let mqtt = read(m, co::MQTT_STATE.addr, 3)?;
+        let mqtt = read(m, co::MQTT_STATE.addr, 4)?;
         let mqtt_text = |m: &mut _, start, bytes: usize| -> Result<String> {
             Ok(text_of(&read(m, start, u16::try_from(bytes / 2)?)?))
         };
         let mqtt_host = mqtt_text(m, network::MQTT_HOST, network::MQTT_BYTES)?;
         let mqtt_user = mqtt_text(m, network::MQTT_USER, network::MQTT_BYTES)?;
         let mqtt_prefix = mqtt_text(m, network::MQTT_PREFIX, network::PREFIX_BYTES)?;
+        let mut ca = Ca::NONE;
+        for (k, chunk) in (0..CA_BYTES / 2).collect::<Vec<_>>().chunks(CA_READ).enumerate() {
+            let start = ca::MQTT_CA + u16::try_from(k * CA_READ)?;
+            let words = read(m, start, u16::try_from(chunk.len())?)?;
+            ca = ca.written(k * CA_READ, &words).ok_or_else(|| anyhow!("the certificate's range is shorter"))?;
+        }
         let address = u32::from(head[4]) << 16 | u32::from(head[5]);
         Ok(NetworkPage {
             root: head[0] == 1,
@@ -495,6 +502,8 @@ impl Network {
             mqtt: MqttState::from_raw(mqtt[0]),
             mqtt_port: mqtt[1],
             mqtt_tls: mqtt[2] == 1,
+            mqtt_tls_insecure: mqtt[3] == 1,
+            mqtt_ca: ca.stored().to_vec(),
             mqtt_host,
             mqtt_user,
             mqtt_prefix,
@@ -520,6 +529,27 @@ impl Network {
         write_words(&mut self.master, co::MQTT_TLS.addr, &[tls.map_or(na::U16, u16::from)]).context("writing mqtt_tls")
     }
 
+    /// Check the broker's certificate (`Some(true)`), take any
+    /// (`Some(false)`), or reset that to checking (`None`).
+    pub fn set_mqtt_tls_check(&mut self, check: Option<bool>) -> Result<()> {
+        let word = check.map_or(na::U16, |check| u16::from(!check));
+        write_words(&mut self.master, co::MQTT_TLS_INSECURE.addr, &[word]).context("writing mqtt_tls_insecure")
+    }
+
+    /// Write the owner's root certificate for the broker (DER), or clear it
+    /// (empty), in requests of [`CA_READ`] registers.
+    pub fn set_mqtt_ca(&mut self, der: &[u8]) -> Result<()> {
+        ensure!(der.len() <= CA_BYTES, "the certificate: at most {CA_BYTES} bytes, this one has {}", der.len());
+        let mut padded = der.to_vec();
+        padded.resize(CA_BYTES, 0);
+        let words: Vec<u16> = padded.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        for (k, chunk) in words.chunks(CA_READ).enumerate() {
+            let start = ca::MQTT_CA + u16::try_from(k * CA_READ)?;
+            write_words(&mut self.master, start, chunk).context("writing the broker's root certificate")?;
+        }
+        Ok(())
+    }
+
     /// Write `text` to the network page's text at `start`, of `bytes`;
     /// empty resets it.
     pub fn set_network_text(&mut self, start: u16, bytes: usize, text: &str, what: &str) -> Result<()> {
@@ -543,6 +573,10 @@ impl Network {
         write_words(&mut self.master, co::ROLLOUT_RETRY.addr, &[retry.wrapping_add(1)])
     }
 }
+
+/// Registers a request of the owner's certificate takes: within a read's
+/// and a write's most (125, 123).
+const CA_READ: usize = 120;
 
 /// The root's network settings and where its network stands (§4.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -571,6 +605,11 @@ pub struct NetworkPage {
     pub mqtt_port: u16,
     /// `mqtt_tls`.
     pub mqtt_tls: bool,
+    /// `mqtt_tls_insecure`: the broker's certificate unchecked.
+    pub mqtt_tls_insecure: bool,
+    /// The owner's root certificate for the broker, as stored (DER, its
+    /// trailing 0 bytes left out); empty for none.
+    pub mqtt_ca: Vec<u8>,
     /// The MQTT broker's host; empty for none, MQTT off.
     pub mqtt_host: String,
     /// The MQTT user; empty for none.
@@ -598,6 +637,11 @@ impl NetworkPage {
     /// Whether TLS to the broker was set, on or off.
     pub const fn mqtt_tls_set(&self) -> bool {
         self.set & network_set::MQTT_TLS != 0
+    }
+
+    /// Whether checking the broker's certificate was set, on or off.
+    pub const fn mqtt_tls_check_set(&self) -> bool {
+        self.set & network_set::MQTT_TLS_INSECURE != 0
     }
 
     /// The broker's port: the one set, or MQTT's own for TCP or TLS.
