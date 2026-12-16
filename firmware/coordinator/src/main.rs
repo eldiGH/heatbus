@@ -90,7 +90,7 @@ use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::update::image::Image;
-use heatbus_node::update::rollout::Rollout;
+use heatbus_node::update::rollout::{Rollout, Sending};
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::{Receiver, WithUpdate};
 use heatbus_protocol::path::Path;
@@ -703,7 +703,7 @@ fn watch_rollout(
     let paused = s.coordinator.rollout_paused();
     let running = target.and_then(|(_, _, running)| running);
     if target.is_some() || sender.is_some() {
-        let sending = sender.map(|u| (u.offset(), u.size()));
+        let sending = sender.map(|u| Sending { sent: u.offset(), size: u.size(), held: u.held() });
         s.coordinator.set_rollout(rollout.view(now.as_millis(), confirmed, MASTER_PORT_HOP, running, paused, sending));
     }
     let offer = target
@@ -780,7 +780,18 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
         }
         if due.is_none_or(|due| due > now.as_millis()) {
             // Between the poller's transactions, the update's, while the
-            // port still polls a device of the kind it was meant for.
+            // port still polls a device of the kind it was meant for. The
+            // device boots the image only once this coordinator has run it
+            // healthily (§12.7).
+            let may_apply =
+                shared.lock(|s| rollout.may_apply(now.as_millis(), s.borrow().coordinator.rollout_paused()));
+            if let Some((target, update)) = sender.as_mut() {
+                let was = update.held();
+                update.set_hold(now.as_millis(), !may_apply);
+                if was && !update.held() {
+                    info!("update: this coordinator ran healthily; the {} boots the image", target);
+                }
+            }
             if let Some((target, update)) = sender.as_mut()
                 && update.due_ms() <= now.as_millis()
             {

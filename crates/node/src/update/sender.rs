@@ -18,6 +18,14 @@
 //! 9600 for the rest of the transfer. The reboot after `apply` brings the
 //! device back to 9600 by itself.
 //!
+//! The caller may hold `apply` back ([`Sender::set_hold`]): the image is
+//! sent, and once it arrived intact the device is put back to 9600 baud and
+//! left holding it, `ready` and running its old image, until the hold is
+//! lifted. A coordinator sends its release while it is still making sure the
+//! release runs well on itself, and has the device boot it only once it does
+//! (§12.7, owner 16.12.2026). A device that lost the image meanwhile (a
+//! restart) refuses `apply`, and the transfer begins again.
+//!
 //! After `apply`, the device reboots into the image on trial. The sender
 //! reads its `fw_version` and `update_state` once a second: the new
 //! version, no longer on trial, means [`Outcome::Confirmed`]; the old one
@@ -145,6 +153,10 @@ pub enum Step {
     Chunk,
     /// Reading whether the whole image arrived intact.
     Check,
+    /// Putting the device back to 9600 baud, to hold the image.
+    Slow,
+    /// Holding the image on the device, `ready`, until the hold is lifted.
+    Held,
     /// Telling the device to boot it.
     Apply,
     /// Leaving the device to reboot.
@@ -179,6 +191,8 @@ pub struct Sender<'a> {
     due_ms: u64,
     /// Whether the line runs at 115200 baud.
     fast: bool,
+    /// Whether `apply` waits.
+    hold: bool,
 }
 
 impl<'a> Sender<'a> {
@@ -199,7 +213,40 @@ impl<'a> Sender<'a> {
             applied_ms: 0,
             due_ms: 0,
             fast: false,
+            hold: false,
         }
+    }
+
+    /// Hold `apply` back, or let it go, at `now_ms`: the image is sent and
+    /// left `ready` on the device while held.
+    pub const fn set_hold(&mut self, now_ms: u64, hold: bool) {
+        self.hold = hold;
+        if !hold && matches!(self.step, Step::Held) {
+            self.step = Step::Apply;
+            self.due_ms = now_ms;
+        }
+    }
+
+    /// Whether the device holds the image, `ready`, until the hold is lifted.
+    pub const fn held(&self) -> bool {
+        matches!(self.step, Step::Held)
+    }
+
+    /// Where to go once the device holds the whole image: `apply`, or hold
+    /// it, at 9600 baud.
+    const fn ready(&self) -> Step {
+        match (self.hold, self.fast) {
+            (false, _) => Step::Apply,
+            (true, true) => Step::Slow,
+            (true, false) => Step::Held,
+        }
+    }
+
+    /// Hold the image on the device, the line back at 9600 baud.
+    const fn hold_image(&mut self) {
+        self.fast = false;
+        self.lost = 0;
+        self.step = Step::Held;
     }
 
     /// The speed the line should run at for the next request: 115200 baud
@@ -237,9 +284,10 @@ impl<'a> Sender<'a> {
         self.previous
     }
 
-    /// When to ask for the next request, in ms on the caller's clock.
+    /// When to ask for the next request, in ms on the caller's clock:
+    /// never while the image is held.
     pub const fn due_ms(&self) -> u64 {
-        self.due_ms
+        if matches!(self.step, Step::Held) { u64::MAX } else { self.due_ms }
     }
 
     /// The next request, into `out`, and its length; `None` before
@@ -252,6 +300,7 @@ impl<'a> Sender<'a> {
         Some(match self.step {
             Step::Identify | Step::Version => master::read_holding(unit, ru::FW_VERSION.addr, 1, out),
             Step::Fast => master::write_single(unit, ru::CMD.addr, Command::Baud115200.raw(), out),
+            Step::Slow => master::write_single(unit, ru::CMD.addr, Command::Baud9600.raw(), out),
             Step::Status => master::read_holding(unit, up::BASE, STATUS_LEN, out),
             Step::Check | Step::Trial => master::read_holding(unit, up::UPDATE_STATE.addr, 2, out),
             Step::Begin => master::write_multiple(unit, up::UPDATE_SIZE.addr, &self.announced.begin_words(), out)?,
@@ -265,7 +314,7 @@ impl<'a> Sender<'a> {
                 self.step = Step::Version;
                 return self.request(now_ms, out);
             }
-            Step::Done(_) => return None,
+            Step::Held | Step::Done(_) => return None,
         })
     }
 
@@ -305,6 +354,8 @@ impl<'a> Sender<'a> {
                     self.due_ms = now_ms + SWITCH_MS;
                 })
             }
+            Step::Slow => master::write_single_response(adu, self.unit, ru::CMD.addr, Command::Baud9600.raw())
+                .map(|()| self.hold_image()),
             Step::Status => master::read_response(adu, self.unit, STATUS_LEN).map(|w| self.status(&w)),
             Step::Check | Step::Trial => master::read_response(adu, self.unit, 2).map(|w| self.state(now_ms, &w)),
             Step::Begin => master::write_multiple_response(adu, self.unit, up::UPDATE_SIZE.addr, BEGIN).map(|()| {
@@ -320,7 +371,7 @@ impl<'a> Sender<'a> {
                 master::write_single_response(adu, self.unit, up::UPDATE_CONTROL.addr, apply)
                     .map(|()| self.applied(now_ms))
             }
-            Step::Rebooting | Step::Done(_) => Ok(()),
+            Step::Held | Step::Rebooting | Step::Done(_) => Ok(()),
         };
         match checked {
             Ok(()) => self.lost = 0,
@@ -335,6 +386,8 @@ impl<'a> Sender<'a> {
             Step::Version | Step::Trial => self.confirm_later(now_ms),
             // The reply to `apply` may be lost to the reboot it started.
             Step::Apply => self.applied(now_ms),
+            // The device goes back to 9600 by itself, without requests.
+            Step::Slow => self.hold_image(),
             // The device may have switched: talk to it at 9600 once it is
             // back there for sure.
             Step::Fast => self.slow_again(now_ms, Step::Status),
@@ -356,6 +409,7 @@ impl<'a> Sender<'a> {
             Step::Version | Step::Trial => self.confirm_later(now_ms),
             // A device from before the switch: the image goes at 9600.
             Step::Fast => self.step = Step::Status,
+            Step::Slow => self.hold_image(),
             _ => self.step = Step::Done(Outcome::Failed(SendError::Refused(e))),
         }
     }
@@ -411,7 +465,7 @@ impl<'a> Sender<'a> {
                 self.offset = received;
                 if received == self.announced.size { Step::Check } else { Step::Chunk }
             }
-            Some(UpdateState::Ready) if same => Step::Apply,
+            Some(UpdateState::Ready) if same => self.ready(),
             _ => Step::Begin,
         };
     }
@@ -431,7 +485,7 @@ impl<'a> Sender<'a> {
         let error = UpdateError::from_raw(words.get(1).unwrap_or(0)).unwrap_or(UpdateError::None);
         if self.step == Step::Check {
             match state {
-                Some(UpdateState::Ready) => self.step = Step::Apply,
+                Some(UpdateState::Ready) => self.step = self.ready(),
                 Some(UpdateState::Failed) if self.restarts >= RESTARTS => {
                     self.step = Step::Done(Outcome::Failed(SendError::Failed(error)));
                 }
@@ -445,7 +499,7 @@ impl<'a> Sender<'a> {
         match state {
             Some(UpdateState::Trial) => self.confirm_later(now_ms),
             // `apply` never arrived: the device still holds the image.
-            Some(UpdateState::Ready) if old => self.step = Step::Apply,
+            Some(UpdateState::Ready) if old => self.step = self.ready(),
             Some(_) if new => self.step = Step::Done(Outcome::Confirmed),
             Some(_) if old => self.step = Step::Done(Outcome::RolledBack),
             _ => self.confirm_later(now_ms),
@@ -509,6 +563,13 @@ mod tests {
         fast_works: fn(u32) -> bool,
         /// Chunks sent at 115200.
         fast_chunks: u32,
+        /// `apply` is held until then, on the sender's clock.
+        hold_until: u64,
+        /// What the device was found doing while the image was held: its
+        /// update state and line speed.
+        while_held: Option<(UpdateState, u32)>,
+        /// Whether the device restarts while it holds the image.
+        restart_while_held: bool,
     }
 
     impl Bench {
@@ -524,6 +585,9 @@ mod tests {
                 speed: Speed::new(),
                 fast_works: |_| true,
                 fast_chunks: 0,
+                hold_until: 0,
+                while_held: None,
+                restart_while_held: false,
             }
         }
 
@@ -541,6 +605,19 @@ mod tests {
             while now < 3_600_000 {
                 if let Some(outcome) = sender.outcome() {
                     return outcome;
+                }
+                sender.set_hold(now, now < self.hold_until);
+                if sender.held() {
+                    // Back at 9600 at once: told so, not by its fallback.
+                    self.speed.tick(now + SWITCH_MS);
+                    let seen = (self.device.update.state(), self.speed.baud());
+                    self.while_held.get_or_insert(seen);
+                    if self.restart_while_held {
+                        self.device.update = Receiver::new();
+                        self.restart_while_held = false;
+                    }
+                    now = self.hold_until;
+                    continue;
                 }
                 let baud = sender.baud();
                 let Some(n) = sender.request(now, &mut out) else {
@@ -623,6 +700,31 @@ mod tests {
         assert_eq!(bench.fast_chunks, bench.chunks, "every chunk at 115200");
         assert_eq!(s.baud(), SLOW);
         assert_eq!(bench.speed.baud(), SLOW);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_held_image_waits_on_the_device_at_9600_until_the_hold_is_lifted() {
+        let img = image(5_000);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        bench.hold_until = 600_000;
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.while_held, Some((UpdateState::Ready, SLOW)), "ready, and back at 9600");
+        assert_eq!(bench.fast_chunks, bench.chunks, "the image itself went at 115200");
+        assert!(s.applied_ms >= 600_000, "applied once released");
+    }
+
+    #[test]
+    fn a_device_that_lost_a_held_image_gets_it_again() {
+        let img = image(5_000);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        bench.hold_until = 600_000;
+        bench.restart_while_held = true;
+        let mut s = sender(&img);
+        let chunks = img.len().div_ceil(MAX_CHUNK);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.chunks as usize, 2 * chunks, "sent twice, the second time after the hold");
         assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
     }
 

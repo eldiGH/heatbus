@@ -199,6 +199,10 @@ pub fn rollout(page: &[u16; 8]) -> String {
         Some(RolloutState::None) => "carries no release for the devices below".to_owned(),
         Some(RolloutState::Done) => format!("every device below runs {release}"),
         Some(RolloutState::Unconfirmed) => "its own release is on trial".to_owned(),
+        Some(RolloutState::Stabilising) if progress == 100 => format!(
+            "{device} holds {release}, and boots it once this coordinator has run healthily {} more",
+            age(u64::from(stable_in))
+        ),
         Some(RolloutState::Stabilising) => {
             format!("passes {release} on once it has run healthily {} more", age(u64::from(stable_in)))
         }

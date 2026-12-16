@@ -1,16 +1,10 @@
 //! When a coordinator offers the image it carries to a device below it
 //! (§12.7): releases spread down the tree by themselves, with safeguards.
 //!
-//! A device is offered the image when
+//! A device is sent the image when
 //! - its `fw_version` differs from the image's, older or newer, so that a
 //!   root rolled back rolls the house back the same way;
-//! - the coordinator has confirmed its own release and run it healthily
-//!   for [`STABLE_MS`]: no restart, no poll of its ports failed, no error
-//!   condition raised ([`Rollout::watch`]); it passes on only what runs
-//!   well on itself. A release that resets the board, hangs a task or
-//!   loses its bus shows within a minute or two; longer would not catch
-//!   the slow faults either (owner, 15.12.2026: 3 minutes and health,
-//!   rather than 10 minutes of uptime);
+//! - the coordinator has confirmed its own release;
 //! - the device has not failed this image before: one that returned to its
 //!   old image, or refused it, is not offered it again until the
 //!   coordinator restarts (with a new release, say). Each port's device is
@@ -20,8 +14,19 @@
 //!   shows what the device now runs; a sender that finds the device already
 //!   at the version ends at once ([`Outcome::Current`]).
 //!
-//! - the rollout is not paused (`rollout_pause`, §12.7's pause from HA): a
-//!   pause stops offers starting, and lets one under way go on to its end.
+//! - the rollout is not paused (`rollout_pause`, §12.7's pause from HA).
+//!
+//! It boots it ([`Rollout::may_apply`]) only once the coordinator has run
+//! its release healthily for [`STABLE_MS`]: no restart, no poll of its
+//! ports failed, no error condition raised ([`Rollout::watch`]); it passes
+//! on only what runs well on itself. A release that resets the board, hangs
+//! a task or loses its bus shows within a minute or two; longer would not
+//! catch the slow faults either (owner, 15.12.2026: 3 minutes and health,
+//! rather than 10 minutes of uptime). Until then the device holds the image,
+//! `ready`, and runs its old one: the transfer overlaps the coordinator's
+//! own minutes, so a hop costs those minutes and no more (owner, 16.12.2026).
+//! A pause stops transfers starting and holds `apply` back; a transfer
+//! under way goes on to its end.
 //!
 //! One device at a time: the caller runs one [`super::sender::Sender`]
 //! at a time, and asks again once it has ended. Where it stands is shown on
@@ -66,7 +71,20 @@ pub struct Rollout {
     device: Path,
 }
 
-/// What the coordinator shows of its rollout, on its rollout page.
+/// An offer under way, for the rollout page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Sending {
+    /// The bytes the device has.
+    pub sent: u32,
+    /// The image's size.
+    pub size: u32,
+    /// Whether the device holds the whole image until it may boot it.
+    pub held: bool,
+}
+
+/// What the coordinator shows of its rollout, on its rollout page: while a
+/// device holds the image, [`RolloutState::Stabilising`] at 100 %.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct View {
@@ -132,6 +150,13 @@ impl Rollout {
         (self.unhealthy_ms + STABLE_MS).saturating_sub(now_ms)
     }
 
+    /// Whether a device that holds the image may boot it, at `now_ms`, the
+    /// rollout `paused` or not: once the coordinator has run its release
+    /// healthily for [`STABLE_MS`].
+    pub const fn may_apply(&self, now_ms: u64, paused: bool) -> bool {
+        !paused && self.stable_in_ms(now_ms) == 0
+    }
+
     /// Whether to send the image now, at `now_ms` since the coordinator's
     /// boot, to the device on `port` that runs `running` (`None` while it
     /// is not known), the coordinator `confirmed` its own image, the
@@ -153,8 +178,6 @@ impl Rollout {
                     RolloutState::Paused
                 } else if !confirmed {
                     RolloutState::Unconfirmed
-                } else if self.stable_in_ms(now_ms) > 0 {
-                    RolloutState::Stabilising
                 } else if !settled {
                     RolloutState::Settling
                 } else {
@@ -189,8 +212,7 @@ impl Rollout {
     }
 
     /// Where it stands at `now_ms`, as [`Rollout::offer`] takes its
-    /// arguments, with `sending`, the bytes sent and the image's size while
-    /// an offer is under way.
+    /// arguments, with `sending` while an offer is under way.
     pub fn view(
         &self,
         now_ms: u64,
@@ -198,17 +220,18 @@ impl Rollout {
         port: u8,
         running: Option<u16>,
         paused: bool,
-        sending: Option<(u32, u32)>,
+        sending: Option<Sending>,
     ) -> View {
-        let progress_pct = sending.map(|(sent, size)| {
-            let pct = u64::from(sent) * 100 / u64::from(size.max(1));
+        let progress_pct = sending.map(|s| {
+            let pct = u64::from(s.sent) * 100 / u64::from(s.size.max(1));
             u16::try_from(pct.min(100)).unwrap_or(100)
         });
         View {
-            state: if sending.is_some() {
-                RolloutState::Sending
-            } else {
-                self.waits(now_ms, confirmed, port, running, paused)
+            state: match sending {
+                Some(Sending { held: true, .. }) if paused => RolloutState::Paused,
+                Some(Sending { held: true, .. }) => RolloutState::Stabilising,
+                Some(_) => RolloutState::Sending,
+                None => self.waits(now_ms, confirmed, port, running, paused),
             },
             version: self.version,
             stable_in_s: u16::try_from(self.stable_in_ms(now_ms).div_ceil(1_000)).unwrap_or(u16::MAX),
@@ -234,14 +257,16 @@ mod tests {
     }
 
     #[test]
-    fn an_image_is_offered_to_a_device_of_another_version_once_the_coordinator_is_stable() {
+    fn an_image_is_sent_once_the_coordinator_confirmed_it_and_booted_once_it_is_stable() {
         let r = Rollout::new(0x0102);
-        assert!(r.offer(STABLE_MS, true, 1, Some(0x0101), false), "older");
-        assert!(r.offer(STABLE_MS, true, 1, Some(0x0103), false), "newer: a rollback spreads too");
-        assert!(!r.offer(STABLE_MS, true, 1, Some(0x0102), false), "the same");
-        assert!(!r.offer(STABLE_MS, true, 1, None, false), "not known yet");
-        assert!(!r.offer(STABLE_MS - 1, true, 1, Some(0x0101), false), "the coordinator not stable yet");
+        assert!(r.offer(0, true, 1, Some(0x0101), false), "older, while the coordinator is not stable yet");
+        assert!(r.offer(0, true, 1, Some(0x0103), false), "newer: a rollback spreads too");
+        assert!(!r.offer(0, true, 1, Some(0x0102), false), "the same");
+        assert!(!r.offer(0, true, 1, None, false), "not known yet");
         assert!(!r.offer(STABLE_MS, false, 1, Some(0x0101), false), "the coordinator on trial");
+        assert!(!r.may_apply(STABLE_MS - 1, false), "booted only once the coordinator is stable");
+        assert!(r.may_apply(STABLE_MS, false));
+        assert!(!r.may_apply(STABLE_MS, true), "nor while paused");
     }
 
     #[test]
@@ -252,11 +277,11 @@ mod tests {
         assert_eq!(r.stable_in_ms(60_000), STABLE_MS - 60_000, "failures before the first watch count for nothing");
         r.watch(90_000, 5, false);
         assert_eq!(r.stable_in_ms(90_000), STABLE_MS, "a poll failed");
-        assert!(!r.offer(90_000 + STABLE_MS - 1, true, 1, Some(0x0101), false));
-        assert!(r.offer(90_000 + STABLE_MS, true, 1, Some(0x0101), false));
+        assert!(!r.may_apply(90_000 + STABLE_MS - 1, false));
+        assert!(r.may_apply(90_000 + STABLE_MS, false));
         r.watch(400_000, 5, true);
-        assert!(!r.offer(400_000 + STABLE_MS - 1, true, 1, Some(0x0101), false), "a fault raised");
-        assert!(r.offer(400_000 + STABLE_MS, true, 1, Some(0x0101), false));
+        assert!(!r.may_apply(400_000 + STABLE_MS - 1, false), "a fault raised");
+        assert!(r.may_apply(400_000 + STABLE_MS, false));
     }
 
     #[test]
@@ -293,15 +318,22 @@ mod tests {
         let state =
             |r: &Rollout, now, confirmed, running, paused| r.view(now, confirmed, 1, running, paused, None).state;
         assert_eq!(state(&r, 0, false, Some(0x0101), false), RolloutState::Unconfirmed);
-        let view = r.view(60_000, true, 1, Some(0x0101), false, None);
-        assert_eq!((view.state, view.stable_in_s, view.version), (RolloutState::Stabilising, 120, 0x0102));
+        let held = Some(Sending { sent: 60_000, size: 60_000, held: true });
+        let view = r.view(60_000, true, 1, Some(0x0101), false, held);
+        assert_eq!(
+            (view.state, view.stable_in_s, view.version, view.progress_pct),
+            (RolloutState::Stabilising, 120, 0x0102, Some(100)),
+            "sent, held until the coordinator is stable"
+        );
+        assert_eq!(r.view(60_000, true, 1, Some(0x0101), true, held).state, RolloutState::Paused);
         assert_eq!(state(&r, STABLE_MS, true, Some(0x0101), true), RolloutState::Paused);
         assert!(!r.offer(STABLE_MS, true, 1, Some(0x0101), true), "paused: nothing starts");
         assert_eq!(state(&r, STABLE_MS, true, Some(0x0102), false), RolloutState::Done, "the device runs it");
 
         let unit = Path::from_hops(&[1]).unwrap();
         r.started(unit);
-        let view = r.view(STABLE_MS, true, 1, Some(0x0101), true, Some((30_000, 60_000)));
+        let view =
+            r.view(STABLE_MS, true, 1, Some(0x0101), true, Some(Sending { sent: 30_000, size: 60_000, held: false }));
         assert_eq!((view.state, view.progress_pct, view.device), (RolloutState::Sending, Some(50), unit), "under way");
         r.ended(STABLE_MS + 80_000, Outcome::RolledBack);
         let view = r.view(STABLE_MS + 80_000, true, 1, Some(0x0101), false, None);
