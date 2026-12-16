@@ -122,6 +122,18 @@ impl ZoneCommand {
         })
     }
 
+    /// The command as `command_zone` to `command_length` carry it, for
+    /// zone `k`: as many of the four as it takes.
+    pub fn registers(self, k: u8) -> ([u16; 4], usize) {
+        match self {
+            ZoneCommand::Set(value) => ([k.into(), SetpointCommand::Set.raw(), value.0.cast_unsigned(), 0], 3),
+            ZoneCommand::Hold { value, seconds } => {
+                ([k.into(), SetpointCommand::Hold.raw(), value.0.cast_unsigned(), seconds], 4)
+            }
+            ZoneCommand::EndHold => ([k.into(), SetpointCommand::EndHold.raw(), 0, 0], 2),
+        }
+    }
+
     /// Carry the command out on `zone` and its `unit` at `now` (`None`
     /// while the time is not valid): whether it changed the zone's
     /// configuration (its manual setpoint, [`takes_manual`]).
@@ -204,5 +216,37 @@ impl Keeper {
             return Some(held);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use heatbus_registers::coordinator as co;
+
+    use super::*;
+
+    #[test]
+    fn a_commands_registers_are_the_ones_it_takes_and_read_back_as_the_command() {
+        let commands = [
+            ZoneCommand::Set(DeciCelsius(215)),
+            ZoneCommand::Hold { value: DeciCelsius(180), seconds: 7_200 },
+            ZoneCommand::EndHold,
+        ];
+        for command in commands {
+            let (registers, n) = command.registers(7);
+            assert_eq!(registers[0], 7);
+            let written = |i: usize| (i < n).then_some(registers[i]);
+            let kind = SetpointCommand::from_raw(registers[1]).unwrap();
+            let value = written(2).map(|v| DeciCelsius(v.cast_signed()));
+            assert_eq!(ZoneCommand::of(kind, value, written(3)), Some(command));
+            // Each written value within its register's range.
+            for (i, reg) in [co::COMMAND_ZONE, co::SETPOINT_COMMAND, co::COMMAND_VALUE, co::COMMAND_LENGTH]
+                .iter()
+                .enumerate()
+                .take(n)
+            {
+                assert!(reg.accepts(registers[i].into()), "{command:?}: {}", reg.name);
+            }
+        }
     }
 }

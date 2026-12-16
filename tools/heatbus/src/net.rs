@@ -373,7 +373,9 @@ impl Network {
         words.extend(value);
         words.extend(length);
         write_words(&mut self.master, co::COMMAND_ZONE.addr, &words).with_context(|| {
-            format!("zone {k}: its room unit must be on a port of the coordinator at the port, and answering")
+            format!(
+                "zone {k}: its room unit must be reachable from the coordinator at the port, below it or on its ports"
+            )
         })
     }
 

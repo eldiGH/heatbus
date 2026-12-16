@@ -343,6 +343,15 @@ impl Coordinator {
                 // and the zones below each child, on its children.
                 child.want_house(Some(&self.config.house));
                 child.want_clock(&self.clock, now_ms);
+                // Commands for zones whose unit lies below it.
+                for (k, zone) in self.config.zones.iter().enumerate() {
+                    if zone.unit.first() == u8::try_from(i + 1).ok()
+                        && !zone.unit.rest().is_here()
+                        && let Some(command) = self.zone_commands[k].take()
+                    {
+                        child.command(k, command);
+                    }
+                }
                 if let Ok(hop) = u8::try_from(i + 1) {
                     zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms);
                 }
@@ -836,9 +845,15 @@ impl Bank<'_> {
         };
         let value = value.map(|v| DeciCelsius(v.cast_signed()));
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
-        let port = self.coordinator.config.port_of(zone).ok_or(Exception::GatewayPathUnavailable)?;
-        self.ports.get(port - 1).and_then(Port::room_unit).ok_or(Exception::GatewayPathUnavailable)?;
-        Ok(Some((zone, command)))
+        // The unit on a port of this coordinator's that polls it, or below
+        // a child coordinator, which passes the command on.
+        let unit = self.coordinator.config.zones.get(zone).map_or(Path::HERE, |z| z.unit);
+        let port = unit.first().and_then(|hop| self.ports.get(usize::from(hop).checked_sub(1)?));
+        match port {
+            Some(Port::RoomUnit(_)) if unit.rest().is_here() => Ok(Some((zone, command))),
+            Some(Port::Coordinator(_)) if !unit.rest().is_here() => Ok(Some((zone, command))),
+            _ => Err(Exception::GatewayPathUnavailable),
+        }
     }
 
     /// A write to the selected zone's name or grid, which take bytes rather
@@ -1663,6 +1678,28 @@ mod tests {
             (two.policy, two.name, two.grid, two.manual_setpoint),
             (one.policy, one.name, one.grid, DeciCelsius(190))
         );
+    }
+
+    #[test]
+    fn a_setpoint_command_for_a_zone_below_a_child_goes_down_to_the_coordinator_with_its_unit() {
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        // Zone 5's unit is nowhere K1 knows: refused at once.
+        let set = |k: u16, value: u16| [k, SetpointCommand::Set.raw(), value];
+        let refused = write(&mut k1.bank(&k1_ports, 0), co::COMMAND_ZONE.addr, &set(5, 190));
+        assert_eq!(exception(refused), Exception::GatewayPathUnavailable);
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 10_000, 0));
+        assert_eq!(k1.config().zones[0].unit, Path::from_hops(&[1, 1]).unwrap(), "learnt from K2");
+
+        // Zone 0's unit is below K2: K1 takes the command and passes it on.
+        // A set where the grid is empty is the manual setpoint, kept by K2,
+        // the coordinator with the unit, and come up to K1 from there.
+        write(&mut k1.bank(&k1_ports, 10_000), co::COMMAND_ZONE.addr, &set(0, 190)).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (10_000, 20_000, 0));
+        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(190), "carried out by K2");
+        assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190), "and come up");
     }
 
     #[test]

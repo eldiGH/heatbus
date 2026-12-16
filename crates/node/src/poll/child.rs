@@ -43,6 +43,11 @@
 //! accepts but does not hold is tried again after [`KEEP_RETRY_MS`] at the
 //! soonest ([`Event::ChildNotHeld`]).
 //!
+//! Setpoint commands for a zone whose unit lies below the child go down
+//! the same way ([`ChildPoller::command`]): written to the child's own
+//! command registers before its next cycle, and passed on by the child,
+//! until the coordinator with the unit's port carries them out.
+//!
 //! The parent also keeps its clock on the child (§8.1; owner, 15.12.2026:
 //! only the root is trusted for the time, which it may take from SNTP or
 //! its admin page; every coordinator has an RTC, and each takes its
@@ -70,6 +75,7 @@ use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
 use heatbus_registers::na;
 
+use crate::baseline::ZoneCommand;
 use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
 use crate::regulate;
@@ -123,6 +129,8 @@ pub enum Kept {
     Zone(u8),
     /// The parent's clock (§8.1).
     Clock,
+    /// A setpoint command for a zone below the child: its number.
+    Command(u8),
 }
 
 impl fmt::Display for Kept {
@@ -131,6 +139,7 @@ impl fmt::Display for Kept {
             Kept::House => f.write_str("the house's settings"),
             Kept::Zone(k) => write!(f, "zone {k}'s configuration"),
             Kept::Clock => f.write_str("the clock"),
+            Kept::Command(k) => write!(f, "zone {k}'s setpoint command"),
         }
     }
 }
@@ -292,6 +301,8 @@ pub enum Request {
     /// Write the parent's time to `utc_time`, landing as its second ticks
     /// over.
     Clock,
+    /// Pass on a setpoint command for zone `k`.
+    Command(u8),
 }
 
 impl fmt::Display for Request {
@@ -312,6 +323,7 @@ impl fmt::Display for Request {
             Request::ZonePage(k) => write!(f, "zone {k}'s page"),
             Request::ZoneWrite(k, i) => write!(f, "zone {k}: write {i}"),
             Request::Clock => f.write_str("clock"),
+            Request::Command(k) => write!(f, "zone {k}: setpoint command"),
         }
     }
 }
@@ -449,6 +461,8 @@ pub struct ChildPoller {
     clock_synced_ms: Option<u64>,
     /// When the next clock write is to start, the platform's ms.
     clock_at: Option<u64>,
+    /// Setpoint commands to pass on, by zone.
+    commands: [Option<ZoneCommand>; ZONES],
 }
 
 impl ChildPoller {
@@ -493,6 +507,7 @@ impl ChildPoller {
             clock: None,
             clock_synced_ms: None,
             clock_at: None,
+            commands: [None; ZONES],
         }
     }
 
@@ -511,10 +526,13 @@ impl ChildPoller {
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
         let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
+        let command = self.commands.iter().position(Option::is_some).filter(|_| self.identified);
         let request = match self.step {
             Step::Sent(_) => return None,
             Step::Send(request) => request,
             Step::Wait if clock_now => Request::Clock,
+            // A command goes before the next cycle.
+            Step::Wait if let Some(k) = command => Request::Command(u8::try_from(k).expect("48 zones")),
             // The clock's write is near: the cycle waits for it.
             Step::Wait if self.clock_at.is_some_and(|at| at <= self.next_cycle_ms + CLOCK_HOLD_MS) => return None,
             Step::Wait if now_ms < self.next_cycle_ms => return None,
@@ -558,6 +576,12 @@ impl ChildPoller {
             Request::ZoneSelect(k) => master::write_single(self.unit, co::ZONE.addr, k.into(), out),
             #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
             Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
+            Request::Command(k) => {
+                let (registers, n) = self.command_registers(k);
+                self.link.next_request();
+                master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
+                    .expect("four registers fit any request")
+            }
             Request::Clock => {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
@@ -607,7 +631,10 @@ impl ChildPoller {
             // A definite answer from a coordinator that is there: not a
             // failed poll, and not worth asking again.
             Err(p @ Problem::Exception(code))
-                if matches!(request, Request::House | Request::ZoneWrite(..) | Request::Clock) =>
+                if matches!(
+                    request,
+                    Request::House | Request::ZoneWrite(..) | Request::Clock | Request::Command(_)
+                ) =>
             {
                 self.link.problem(p);
                 self.link.next_request();
@@ -680,7 +707,8 @@ impl ChildPoller {
             | Request::ZoneSelect(_)
             | Request::ZonePage(_)
             | Request::ZoneWrite(..)
-            | Request::Clock => {
+            | Request::Clock
+            | Request::Command(_) => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -704,6 +732,10 @@ impl ChildPoller {
             }
             Request::Select(_) => master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2),
             Request::Clock => master::write_multiple_response(adu, self.unit, co::UTC_TIME.addr, 2),
+            Request::Command(k) => {
+                let n = u16::try_from(self.command_registers(k).1).expect("at most four");
+                master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
+            }
             _ => return None,
         })
     }
@@ -712,6 +744,12 @@ impl ChildPoller {
     /// definite answer from a coordinator that is there: not a failed poll,
     /// and not worth asking again until what is wanted changes.
     fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
+        if let Request::Command(k) = request {
+            // The child cannot reach the zone's unit, or will not take it.
+            self.commands[usize::from(k)] = None;
+            self.step = Step::Wait;
+            return Event::ChildRefused { kept: Kept::Command(k), code };
+        }
         if request == Request::Clock {
             // Not again before the next sync.
             self.clock_synced_ms = Some(now_ms);
@@ -746,7 +784,8 @@ impl ChildPoller {
             | Request::House
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
-            | Request::Clock => 0,
+            | Request::Clock
+            | Request::Command(_) => 0,
         }
     }
 
@@ -760,7 +799,8 @@ impl ChildPoller {
             | Request::House
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
-            | Request::Clock => {}
+            | Request::Clock
+            | Request::Command(_) => {}
             Request::ZonePage(k) => {
                 let mut page = [0; PAGE_LEN];
                 let _ = words.copy_to(&mut page);
@@ -903,6 +943,11 @@ impl ChildPoller {
                 self.clock_synced_ms = Some(now_ms);
                 Step::Wait
             }
+            Request::Command(k) => {
+                bump(&mut self.link.counters.writes);
+                self.commands[usize::from(k)] = None;
+                Step::Wait
+            }
             Request::Header | Request::Own | Request::House => Step::Wait,
         }
     }
@@ -914,6 +959,21 @@ impl ChildPoller {
         if house != self.house {
             self.house = house;
             self.house_written_ms = None;
+        }
+    }
+
+    /// The registers that pass on zone `k`'s command, and how many.
+    fn command_registers(&self, k: u8) -> ([u16; 4], usize) {
+        self.commands.get(usize::from(k)).copied().flatten().map_or(([0; 4], 0), |command| command.registers(k))
+    }
+
+    /// Pass `command` for zone `k` on to the child, whose subtree holds the
+    /// zone's unit: before its next cycle, a newer one for the zone
+    /// replacing it. It waits while the child is stale, and is dropped if
+    /// the child is removed or refuses it ([`Event::ChildRefused`]).
+    pub fn command(&mut self, k: usize, command: ZoneCommand) {
+        if let Some(slot) = self.commands.get_mut(k) {
+            *slot = Some(command);
         }
     }
 
@@ -1138,6 +1198,7 @@ impl ChildPoller {
         self.sync = [ZoneSync::NONE; ZONES];
         self.relist = false;
         self.count = 0;
+        self.commands = [None; ZONES];
     }
 
     /// The child's own block, its first [`LEN`] registers; `None` before
