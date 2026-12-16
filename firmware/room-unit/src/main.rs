@@ -52,6 +52,7 @@ use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
+use heatbus_node::baud::{self, Speed};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit, nvm};
@@ -91,13 +92,12 @@ bind_interrupts!(struct Irqs {
     ADC_IRQ_FIFO => adc::InterruptHandler;
 });
 
-const BAUD: u32 = 9600;
 /// The GPIO of UART1 RX, for its pad pull-up.
 const RX_GPIO: usize = 9;
 
 const CONFIG: Config = Config {
     fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
-    commands: &[Command::Reboot],
+    commands: &[Command::Reboot, Command::Baud115200, Command::Baud9600],
 };
 
 /// Silence after which a partial frame is dropped. The UART raises its
@@ -152,7 +152,7 @@ async fn main_task(spawner: Spawner) {
         "heatbus room unit {=str}, Modbus RTU unit {=u8} at {=u32} 8N1",
         env!("CARGO_PKG_VERSION"),
         DEFAULT_UNIT_ID,
-        BAUD
+        baud::SLOW
     );
 
     let mut watchdog = Watchdog::new(p.WATCHDOG);
@@ -170,10 +170,11 @@ async fn main_task(spawner: Spawner) {
     // transceiver's RO may float and the UART would read a stray byte.
     let rse = Output::new(p.PIN_10, Level::Low);
     let mut cfg = uart::Config::default();
-    cfg.baudrate = BAUD;
+    cfg.baudrate = baud::SLOW;
     let uart =
         BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
-    let mut port = Port::new(uart, rse, RX_GPIO, BAUD).await;
+    let mut port = Port::new(uart, rse, RX_GPIO, baud::SLOW).await;
+    let mut speed = Speed::new();
 
     spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("the LED task is spawned once"));
     spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
@@ -191,22 +192,20 @@ async fn main_task(spawner: Spawner) {
     let mut last_rx = Instant::now();
 
     loop {
-        let deadline = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
-        let deadline = save.due().map_or(deadline, |due| deadline.min(Instant::from_millis(due).max(last_rx + QUIET)));
+        let deadline = wake_at(&rx, next_tick, last_rx, &save, &speed);
         match select3(port.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
             Either3::First(Ok(n)) => {
                 last_rx = Instant::now();
                 for &byte in &buf[..n] {
-                    let reply = match rx.push(byte) {
-                        None => continue,
-                        Some(frame) => handle(frame, &mut unit, &mut update, &mut Other::new(&mut nvm, slot), &mut out),
-                    };
+                    let Some(frame) = rx.push(byte) else { continue };
+                    let partition = &mut Other::new(&mut nvm, slot);
+                    let reply = handle(frame, &mut unit, &mut update, partition, &mut speed, &mut out);
                     if let Some(len) = reply {
                         answered = true;
                         port.transmit(&out[..len]).await;
                         rx.clear();
                     }
-                    after_reply(&mut unit, &mut update, slot).await;
+                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed).await;
                 }
             }
             Either3::First(Err(e)) => {
@@ -222,13 +221,16 @@ async fn main_task(spawner: Spawner) {
                 if rx.in_frame() && now >= last_rx + RESYNC {
                     // Silence closes a frame of unknown length or drops a truncated one.
                     let partition = &mut Other::new(&mut nvm, slot);
-                    let reply = rx.idle().and_then(|frame| handle(frame, &mut unit, &mut update, partition, &mut out));
+                    let reply = rx
+                        .idle()
+                        .and_then(|frame| handle(frame, &mut unit, &mut update, partition, &mut speed, &mut out));
                     if let Some(len) = reply {
                         port.transmit(&out[..len]).await;
                     }
                     rx.clear();
-                    after_reply(&mut unit, &mut update, slot).await;
+                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed).await;
                 }
+                fall_back(&mut port, &mut speed, now);
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
                     persist(&mut nvm, &mut settings, &mut unit);
                 }
@@ -253,6 +255,22 @@ async fn main_task(spawner: Spawner) {
         if unit.take_persist_request() {
             save.changed(Instant::now().as_millis());
         }
+    }
+}
+
+/// When the main loop has something to do without input: the next tick,
+/// closing a frame cut off, a save due, or a fast line falling back.
+fn wake_at(rx: &Receiver, next_tick: Instant, last_rx: Instant, save: &Debounce, speed: &Speed) -> Instant {
+    let at = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
+    let at = save.due().map_or(at, |due| at.min(Instant::from_millis(due).max(last_rx + QUIET)));
+    speed.fallback_ms().map_or(at, |fallback| at.min(Instant::from_millis(fallback)))
+}
+
+/// Back to 9600 baud once a fast line has heard nothing for a while (§5.5).
+fn fall_back(port: &mut Port, speed: &mut Speed, now: Instant) {
+    if let Some(baud) = speed.tick(now.as_millis()) {
+        info!("line: no request for {=u64} ms; back to {=u32} baud", baud::FALLBACK_MS, baud);
+        port.set_baud(baud);
     }
 }
 
@@ -286,13 +304,14 @@ async fn bench_knob(mut pin: Input<'static>) {
 }
 
 /// Serve one frame from the unit's registers and the firmware update's,
-/// whose image goes to `partition`, or count why it was dropped. Returns
-/// the reply length.
+/// whose image goes to `partition`, or count why it was dropped; a request
+/// answered keeps a fast line fast (`speed`). Returns the reply length.
 fn handle(
     frame: Result<Adu<'_>, FrameError>,
     unit: &mut RoomUnit,
     update: &mut Update,
     partition: &mut Other<'_, FLASH_SIZE>,
+    speed: &mut Speed,
     out: &mut [u8; MAX_ADU],
 ) -> Option<usize> {
     match frame {
@@ -300,6 +319,7 @@ fn handle(
             let served = serve(DEFAULT_UNIT_ID, adu, &mut WithUpdate { device: unit, update, partition }, out);
             if !served.ignored {
                 unit.heard();
+                speed.heard(Instant::now().as_millis());
                 match served.exception {
                     None => debug!("fn {=u8:#04x} {=u16:#06x}+{=u16} ok", served.function, served.start, served.count),
                     Some(e) => {
@@ -351,9 +371,15 @@ fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
 }
 
 /// Act on what the last request asked for, now that its reply is out.
-async fn after_reply(unit: &mut RoomUnit, update: &mut Update, slot: Slot) {
+async fn after_reply(unit: &mut RoomUnit, update: &mut Update, slot: Slot, port: &mut Port, speed: &mut Speed) {
     match unit.take_command() {
         Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
+        Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
+            if let Some(baud) = speed.command(cmd, Instant::now().as_millis()) {
+                info!("line: {=u32} baud", baud);
+                port.set_baud(baud);
+            }
+        }
         Some(other) => warn!("command {} not supported", other),
         None => {}
     }

@@ -439,6 +439,10 @@ pub(crate) mod tests {
     /// `protocol_version`, `device_type`, `fw_version`. Writes are refused.
     pub(crate) struct Header {
         pub(crate) fw_version: u16,
+        /// Whether it takes `cmd` = `baud_115200` and `baud_9600` (§5.5).
+        pub(crate) takes_baud: bool,
+        /// A command it took, until the bench acts on it.
+        pub(crate) command: Option<heatbus_registers::enums::Command>,
     }
 
     impl RegisterBank for Header {
@@ -450,8 +454,16 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn write(&mut self, _: u16, _: &[u16]) -> Result<(), Exception> {
-            Err(Exception::IllegalDataAddress)
+        fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+            use heatbus_registers::enums::Command;
+            match (start, values) {
+                (start, &[raw]) if start == heatbus_registers::room_unit::CMD.addr && self.takes_baud => {
+                    let cmd = Command::from_raw(raw).filter(|c| matches!(c, Command::Baud115200 | Command::Baud9600));
+                    self.command = Some(cmd.ok_or(Exception::IllegalDataValue)?);
+                    Ok(())
+                }
+                _ => Err(Exception::IllegalDataAddress),
+            }
         }
     }
 
@@ -464,7 +476,11 @@ pub(crate) mod tests {
 
     impl Device {
         pub(crate) fn new(capacity: usize) -> Device {
-            Device { header: Header { fw_version: 0x0001 }, update: Receiver::new(), partition: Ram::new(capacity) }
+            Device {
+                header: Header { fw_version: 0x0001, takes_baud: false, command: None },
+                update: Receiver::new(),
+                partition: Ram::new(capacity),
+            }
         }
 
         /// Answer the request `frame`, through `serve`.

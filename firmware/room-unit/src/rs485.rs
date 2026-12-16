@@ -32,17 +32,29 @@ impl Port {
             w.set_pue(true);
             w.set_pde(false);
         });
-        let mut port = Port {
-            uart,
-            rse,
-            char: Duration::from_micros(timing::char_us(baud, timing::BITS_8N1).into()),
-            t35: Duration::from_micros(timing::t35_us(baud, timing::BITS_8N1).into()),
-        };
+        let (char, t35) = Self::timing(baud);
+        let mut port = Port { uart, rse, char, t35 };
         // Anything a glitch during init produced: let it finish (one
         // character) and reach the buffer (the 32-bit RX timeout), then drop it.
         Timer::after(port.char * 5).await;
         port.discard_input();
         port
+    }
+
+    /// One character and t3.5 at `baud`.
+    fn timing(baud: u32) -> (Duration, Duration) {
+        (
+            Duration::from_micros(timing::char_us(baud, timing::BITS_8N1).into()),
+            Duration::from_micros(timing::t35_us(baud, timing::BITS_8N1).into()),
+        )
+    }
+
+    /// Run the line at `baud` from now on (§5.5). Call it between frames:
+    /// a character on its way is lost.
+    pub fn set_baud(&mut self, baud: u32) {
+        self.uart.set_baudrate(baud);
+        (self.char, self.t35) = Self::timing(baud);
+        self.discard_input();
     }
 
     /// Wait for received bytes and copy them into `buf`. Cancel-safe: bytes

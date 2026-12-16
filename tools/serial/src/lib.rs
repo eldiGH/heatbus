@@ -45,17 +45,9 @@ impl Port {
             .custom_flags(nix::libc::O_NOCTTY)
             .open(path)
             .with_context(|| format!("opening {path}"))?;
-        let rate = match baud {
-            9600 => BaudRate::B9600,
-            19_200 => BaudRate::B19200,
-            38_400 => BaudRate::B38400,
-            57_600 => BaudRate::B57600,
-            115_200 => BaudRate::B115200,
-            _ => bail!("unsupported baud rate {baud}"),
-        };
         let mut t = termios::tcgetattr(file.as_fd())?;
         termios::cfmakeraw(&mut t);
-        termios::cfsetspeed(&mut t, rate)?;
+        termios::cfsetspeed(&mut t, rate(baud)?)?;
         t.control_flags &= !(ControlFlags::PARENB | ControlFlags::CSTOPB | ControlFlags::CSIZE | ControlFlags::CRTSCTS);
         t.control_flags |= ControlFlags::CS8 | ControlFlags::CLOCAL | ControlFlags::CREAD;
         t.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
@@ -63,6 +55,18 @@ impl Port {
         termios::tcsetattr(file.as_fd(), SetArg::TCSANOW, &t)?;
         termios::tcflush(file.as_fd(), termios::FlushArg::TCIOFLUSH)?;
         Ok(Port { file, _slave: None, name: PathBuf::from(path) })
+    }
+
+    /// Run the port at `baud` from now on, what was received at the old
+    /// speed dropped (§5.5). A pty ignores it.
+    pub fn set_baud(&mut self, baud: u32) -> Result<()> {
+        let fd = self.file.as_fd();
+        let mut t = termios::tcgetattr(fd).with_context(|| format!("reading {}'s settings", self.name.display()))?;
+        termios::cfsetspeed(&mut t, rate(baud)?)?;
+        // TCSADRAIN: what is being sent goes out at the old speed first.
+        termios::tcsetattr(fd, SetArg::TCSADRAIN, &t).with_context(|| format!("setting {baud} baud"))?;
+        self.discard_input()?;
+        Ok(())
     }
 
     /// The path clients open: the pty's slave, or the device itself.
@@ -106,4 +110,16 @@ impl Port {
             }
         }
     }
+}
+
+/// The termios speed for `baud`.
+fn rate(baud: u32) -> Result<BaudRate> {
+    Ok(match baud {
+        9600 => BaudRate::B9600,
+        19_200 => BaudRate::B19200,
+        38_400 => BaudRate::B38400,
+        57_600 => BaudRate::B57600,
+        115_200 => BaudRate::B115200,
+        _ => bail!("unsupported baud rate {baud}"),
+    })
 }

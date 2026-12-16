@@ -68,9 +68,7 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         de: Output<'d>,
         baud: u32,
     ) -> Self {
-        // 8 PIO cycles per bit. The divider has 8 fractional bits.
-        #[expect(clippy::cast_possible_truncation, reason = "the bauds `cmd` offers give dividers far inside u32")]
-        let divider = FixedU32::<U8>::from_bits(((u64::from(clk_sys_freq()) * 256) / (8 * u64::from(baud))) as u32);
+        let divider = Self::divider(baud);
 
         let tx_program = pio::pio_asm!(
             r#"
@@ -144,10 +142,41 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         });
         rx.set_enable(true);
 
-        let bit = Duration::from_micros(1_000_000u64.div_ceil(u64::from(baud)));
+        let bit = Self::bit(baud);
         let line = Rs485 { tx, rx, rx_start: rx_program.origin, irq, de, baud, bit, framing_errors: 0 };
         line.irq.clear(Self::FRAMING_FLAG);
         line
+    }
+
+    /// The state machines' clock divider for `baud`: 8 PIO cycles a bit.
+    /// The divider has 8 fractional bits.
+    fn divider(baud: u32) -> FixedU32<U8> {
+        #[expect(clippy::cast_possible_truncation, reason = "the bauds `cmd` offers give dividers far inside u32")]
+        FixedU32::<U8>::from_bits(((u64::from(clk_sys_freq()) * 256) / (8 * u64::from(baud))) as u32)
+    }
+
+    /// One bit time at `baud`, rounded up.
+    fn bit(baud: u32) -> Duration {
+        Duration::from_micros(1_000_000u64.div_ceil(u64::from(baud)))
+    }
+
+    /// The line's speed.
+    pub const fn baud(&self) -> u32 {
+        self.baud
+    }
+
+    /// Run the line at `baud` from now on (§5.5). Call it between frames,
+    /// with nothing being sent: a character on its way is lost.
+    pub fn set_baud(&mut self, baud: u32) {
+        let divider = Self::divider(baud);
+        self.tx.set_clock_divider(divider);
+        self.rx.set_clock_divider(divider);
+        self.tx.clkdiv_restart();
+        self.rx.clkdiv_restart();
+        self.baud = baud;
+        self.bit = Self::bit(baud);
+        self.discard_input();
+        self.irq.clear(Self::FRAMING_FLAG);
     }
 
     /// Send one frame. The driver is on from one bit time before the first

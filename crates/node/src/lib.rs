@@ -33,10 +33,12 @@
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
 //!   listening port promoting itself (§4.8).
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
-//!   and the parent's.
+//!   and the parent's, and [`baud`]: the line's speed while one is sent
+//!   (§5.5).
 #![cfg_attr(not(test), no_std)]
 
 pub mod baseline;
+pub mod baud;
 pub mod clock;
 pub mod config;
 pub mod coordinator;

@@ -201,10 +201,10 @@ fn main() -> Result<()> {
             let outcome = update(&mut master, image, version, |s| match s.step() {
                 Step::Chunk => {
                     if s.offset() % (16 * 240) == 0 {
-                        println!("  {:>7} / {} bytes", s.offset(), s.size());
+                        println!("  {:>7} / {} bytes at {} baud", s.offset(), s.size(), s.baud());
                     }
                 }
-                Step::Identify => {}
+                Step::Identify | Step::Fast => {}
                 step => println!("{step:?} (the device ran {}.{})", s.previous() >> 8, s.previous() & 0xFF),
             })?;
             println!("{outcome}");

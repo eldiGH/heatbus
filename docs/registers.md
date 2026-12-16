@@ -277,7 +277,7 @@ Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts 
 | 1 | `reboot` | Reboot. |
 | 2 | `bootloader` | Enter the bootloader. |
 | 3 | `co2_recalibrate` | Force CO₂ recalibration. |
-| 4 | `baud_115200` | Switch to 115200 baud in 1 s (§5.5). |
+| 4 | `baud_115200` | Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5). |
 | 5 | `baud_9600` | Restore 9600 baud. |
 
 ### `ErrorCode`

@@ -131,7 +131,7 @@ pub mod enums {
         Bootloader = 2,
         /// Force CO₂ recalibration.
         Co2Recalibrate = 3,
-        /// Switch to 115200 baud in 1 s (§5.5).
+        /// Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5).
         Baud115200 = 4,
         /// Restore 9600 baud.
         Baud9600 = 5,
@@ -147,7 +147,7 @@ pub mod enums {
                 crate::EnumValue { name: "reboot", value: 1, doc: "Reboot." },
                 crate::EnumValue { name: "bootloader", value: 2, doc: "Enter the bootloader." },
                 crate::EnumValue { name: "co2_recalibrate", value: 3, doc: "Force CO₂ recalibration." },
-                crate::EnumValue { name: "baud_115200", value: 4, doc: "Switch to 115200 baud in 1 s (§5.5)." },
+                crate::EnumValue { name: "baud_115200", value: 4, doc: "Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5)." },
                 crate::EnumValue { name: "baud_9600", value: 5, doc: "Restore 9600 baud." },
             ],
         };

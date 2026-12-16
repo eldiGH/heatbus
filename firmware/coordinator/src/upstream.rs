@@ -59,16 +59,25 @@ pub struct Upstream {
 }
 
 impl Upstream {
-    /// The port on `line`, at `baud`.
-    pub fn new(line: Line, baud: u32) -> Upstream {
+    /// The port on `line`, at the line's speed.
+    pub fn new(line: Line) -> Upstream {
+        let quiet = Self::quiet(line.baud());
+        Upstream { line, rx: Receiver::new(Direction::Request), quiet, last_byte: Instant::now() }
+    }
+
+    /// t3.5 and a character at `baud`.
+    fn quiet(baud: u32) -> Duration {
         let char_us = timing::char_us(baud, timing::BITS_8N1);
         let t35_us = timing::t35_us(baud, timing::BITS_8N1);
-        Upstream {
-            line,
-            rx: Receiver::new(Direction::Request),
-            quiet: Duration::from_micros(u64::from(t35_us + char_us)),
-            last_byte: Instant::now(),
-        }
+        Duration::from_micros(u64::from(t35_us + char_us))
+    }
+
+    /// Run the line at `baud` from now on (§5.5): call it once a reply is
+    /// out, and a request in part is dropped.
+    pub fn set_baud(&mut self, baud: u32) {
+        self.line.set_baud(baud);
+        self.quiet = Self::quiet(baud);
+        self.rx.clear();
     }
 
     /// The next request, whoever it is addressed to, or why one was

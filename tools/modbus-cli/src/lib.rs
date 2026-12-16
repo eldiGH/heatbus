@@ -54,6 +54,7 @@ pub const GAP: Duration = Duration::from_millis(50);
 pub struct Master {
     port: Port,
     unit: u8,
+    baud: u32,
     char_time: Duration,
     t35: Duration,
     /// Assembles the reply, and holds it until the next request.
@@ -68,11 +69,28 @@ impl Master {
         Master {
             port,
             unit,
+            baud,
             char_time: Duration::from_micros(u64::from(timing::char_us(baud, timing::BITS_8N1))),
             t35: Duration::from_micros(u64::from(timing::t35_us(baud, timing::BITS_8N1))),
             rx: Receiver::new(Direction::Response),
             busy_until: Instant::now(),
         }
+    }
+
+    /// Run the line at `baud` (§5.5), where it runs at another.
+    pub fn set_baud(&mut self, baud: u32) -> Result<()> {
+        if baud != self.baud {
+            self.port.set_baud(baud)?;
+            self.baud = baud;
+            self.char_time = Duration::from_micros(u64::from(timing::char_us(baud, timing::BITS_8N1)));
+            self.t35 = Duration::from_micros(u64::from(timing::t35_us(baud, timing::BITS_8N1)));
+        }
+        Ok(())
+    }
+
+    /// The line's speed.
+    pub const fn baud(&self) -> u32 {
+        self.baud
     }
 
     /// The unit id it asks.
@@ -411,8 +429,9 @@ pub fn fw_version(text: &str) -> Result<u16> {
 }
 
 /// Send `image`, whose `fw_version` is `version`, to the device at the port,
-/// have it boot the image on trial, and wait for the verdict. `progress`
-/// is told of every step and every chunk.
+/// have it boot the image on trial, and wait for the verdict, at 115200
+/// baud where the device takes it (§5.5). `progress` is told of every step
+/// and every chunk.
 pub fn update(
     master: &mut Master,
     image: image::Image<'_>,
@@ -426,6 +445,7 @@ pub fn update(
     let mut last = (sender.step(), sender.offset());
     loop {
         if let Some(outcome) = sender.outcome() {
+            master.set_baud(sender.baud())?;
             return Ok(outcome);
         }
         let Some(n) = sender.request(now_ms(), &mut out) else {
@@ -433,6 +453,7 @@ pub fn update(
             std::thread::sleep(Duration::from_millis(wait.max(1)));
             continue;
         };
+        master.set_baud(sender.baud())?;
         let outcome = master.transact(&out[..n])?;
         sender.reply(now_ms(), outcome);
         if (sender.step(), sender.offset()) != last {

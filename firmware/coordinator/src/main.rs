@@ -67,7 +67,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
-use embassy_futures::select::select;
+use embassy_futures::select::{Either, select};
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
@@ -79,7 +79,8 @@ use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_control::time::civil_from_days;
-use heatbus_node::clock::{RESYNC_MS, Synced};
+use heatbus_node::baud::{self, Speed};
+use heatbus_node::clock::{Clock, RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
@@ -128,7 +129,6 @@ bind_interrupts!(struct Irqs {
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
-const BAUD: u32 = 9600;
 /// The GPIO of the room-unit port's RX, for its pad pull-up.
 const PORT_RX_GPIO: usize = 9;
 /// The GPIO of the upstream port's RX, for its pad pull-up.
@@ -145,7 +145,7 @@ const UNIT: u8 = DEFAULT_UNIT_ID;
 /// This firmware's version, `major << 8 | minor`, from the crate's.
 const FW_VERSION: u16 = heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
 /// What `cmd` can ask of this coordinator.
-const COMMANDS: &[Command] = &[Command::Reboot];
+const COMMANDS: &[Command] = &[Command::Reboot, Command::Baud115200, Command::Baud9600];
 /// The bench board: port 1 is the master line on PIO0, port 2 the line to
 /// the parent on PIO1 (§4.2). Each line's task decides what it can do.
 static BOARD: Board = Board {
@@ -321,7 +321,7 @@ async fn main_task(spawner: Spawner) {
         env!("CARGO_PKG_VERSION"),
         UNIT,
         UNIT,
-        BAUD
+        baud::SLOW
     );
 
     let mut watchdog = Watchdog::new(p.WATCHDOG);
@@ -335,10 +335,11 @@ async fn main_task(spawner: Spawner) {
     // bus by accident.
     let de = Output::new(p.PIN_10, Level::Low);
     let Pio { mut common, irq_flags, sm0, sm1, .. } = Pio::new(p.PIO0, Irqs);
-    let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, BAUD);
+    let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, baud::SLOW);
     let up_de = Output::new(p.PIN_13, Level::Low);
     let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
-    let up_line = Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, BAUD);
+    let up_line =
+        Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, baud::SLOW);
     let led = Output::new(p.PIN_25, Level::Low);
     let mut i2c_config = i2c::Config::default();
     i2c_config.frequency = 100_000;
@@ -367,9 +368,9 @@ async fn main_task(spawner: Spawner) {
         slot,
         answered: false,
     })));
-    spawner.spawn(master_port(Port::new(line, BAUD), shared).expect("spawned once"));
+    spawner.spawn(master_port(Port::new(line), shared).expect("spawned once"));
     spawner.spawn(heatbus_rp::led::run(led).expect("spawned once"));
-    spawner.spawn(upstream_port(Upstream::new(up_line, BAUD), shared).expect("spawned once"));
+    spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
     spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
 
     // Feed the watchdog only while the master port's task is alive
@@ -509,8 +510,21 @@ const fn low_ms(t: Instant) -> u32 {
 #[embassy_executor::task]
 async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
     let mut out = [0u8; MAX_ADU];
+    let mut speed = Speed::new();
     loop {
-        let reply = match upstream.request().await {
+        let fallback = speed.fallback_ms().map_or(Instant::MAX, Instant::from_millis);
+        let request = match select(upstream.request(), Timer::at(fallback)).await {
+            Either::First(request) => request,
+            Either::Second(()) => {
+                if let Some(baud) = speed.tick(Instant::now().as_millis()) {
+                    info!("up: no request for {=u64} ms; back to {=u32} baud", baud::FALLBACK_MS, baud);
+                    upstream.set_baud(baud);
+                }
+                continue;
+            }
+        };
+        let mut heard = false;
+        let reply = match request {
             Ok(frame) => shared.lock(|s| {
                 let s = &mut *s.borrow_mut();
                 let now = Instant::now();
@@ -528,6 +542,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 let served = serve(UNIT, frame, &mut bank, &mut out);
                 if !served.ignored {
                     s.answered = true;
+                    heard = true;
                     match served.exception {
                         None => debug!(
                             "up: fn {=u8:#04x} {=u16:#06x}+{=u16} ok",
@@ -542,19 +557,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     }
                 }
                 s.configured(now);
-                let clock = s.coordinator.clock();
-                if *clock != clock_before
-                    && let Some(set) = clock.utc_ms(now.as_millis())
-                {
-                    if let Some(was) = clock_before.utc_ms(now.as_millis()) {
-                        info!(
-                            "clock: set by the parent; it was {=i64} ms ahead",
-                            was.cast_signed() - set.cast_signed()
-                        );
-                    } else {
-                        info!("clock: set by the parent");
-                    }
-                }
+                log_clock_set(&clock_before, s.coordinator.clock(), now);
                 if s.coordinator.clock().rtc_write(now.as_millis()).is_some() {
                     RTC_WAKE.signal(());
                 }
@@ -575,8 +578,17 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
         if let Some(len) = reply {
             upstream.reply(&out[..len]).await;
         }
+        if heard {
+            speed.heard(Instant::now().as_millis());
+        }
         match shared.lock(|s| s.borrow_mut().coordinator.take_command()) {
             Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
+            Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
+                if let Some(baud) = speed.command(cmd, Instant::now().as_millis()) {
+                    info!("up: {=u32} baud", baud);
+                    upstream.set_baud(baud);
+                }
+            }
             Some(other) => warn!("command {} not supported", other),
             None => {}
         }
@@ -672,6 +684,20 @@ enum Asked {
     Probe,
 }
 
+/// Log the parent setting the clock, `before` its request, at `now`.
+fn log_clock_set(before: &Clock, after: &Clock, now: Instant) {
+    if after == before {
+        return;
+    }
+    match (before.utc_ms(now.as_millis()), after.utc_ms(now.as_millis())) {
+        (Some(was), Some(set)) => {
+            info!("clock: set by the parent; it was {=i64} ms ahead", was.cast_signed() - set.cast_signed());
+        }
+        (None, Some(_)) => info!("clock: set by the parent"),
+        _ => {}
+    }
+}
+
 /// The master port: poll what its mode says (a room unit, a child
 /// coordinator, or nothing), keep its mirror and the zone's configuration
 /// on a room unit, save the configuration between its transactions, and
@@ -687,6 +713,9 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
     loop {
         let now = Instant::now();
         PORT_ALIVE_MS.store(low_ms(now), Ordering::Relaxed);
+        // The line runs at the speed an update asks for, and at 9600 otherwise
+        // (§5.5): the poller's requests between chunks go at the same speed.
+        port.set_baud(sender.as_ref().map_or(baud::SLOW, |(_, update)| update.baud()));
         if now >= next_stats {
             next_stats += STATS;
             shared.lock(|s| log_stats(&s.borrow().ports[0], port.framing_errors(), now));

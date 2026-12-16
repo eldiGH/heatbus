@@ -10,6 +10,14 @@
 //! again, up to [`RESTARTS`] times. A transfer of the same image found
 //! under way, by its size, version and SHA-256, goes on where it stands.
 //!
+//! Before the transfer it asks the device for 115200 baud (§5.5,
+//! [`crate::baud`]), and [`Sender::baud`] says what the line should run at;
+//! a device that refuses (one from before the switch) or whose reply is
+//! lost gets the image at 9600, the second after the device's own fallback.
+//! At 115200, [`FAST_RETRIES`] lost replies in a row drop the line back to
+//! 9600 for the rest of the transfer. The reboot after `apply` brings the
+//! device back to 9600 by itself.
+//!
 //! After `apply`, the device reboots into the image on trial. The sender
 //! reads its `fw_version` and `update_state` once a second: the new
 //! version, no longer on trial, means [`Outcome::Confirmed`]; the old one
@@ -19,15 +27,21 @@ use core::fmt;
 
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, MAX_ADU};
-use heatbus_registers::enums::{UpdateControl, UpdateError, UpdateState};
+use heatbus_registers::enums::{Command, UpdateControl, UpdateError, UpdateState};
 use heatbus_registers::{room_unit as ru, update as up};
 
 use super::image::Image;
 use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK};
+use crate::baud::{FALLBACK_MS, FAST, SLOW, SWITCH_MS};
 use crate::poll::Failure;
 
 /// Requests whose replies may be lost in a row before the sender gives up.
 pub const RETRIES: u8 = 5;
+/// Replies lost in a row at 115200 baud before the line drops back to 9600.
+pub const FAST_RETRIES: u8 = 3;
+/// How long to wait before talking at 9600 to a device that may still be
+/// at 115200: its fallback, and a second's margin.
+pub const SLOW_AGAIN_MS: u64 = FALLBACK_MS + 1_000;
 /// Transfers begun again, at most, after the device lost or failed one.
 pub const RESTARTS: u8 = 3;
 /// How long to leave a device that was told to apply before reading it:
@@ -121,6 +135,8 @@ impl core::error::Error for SendError {}
 pub enum Step {
     /// Reading the device's `fw_version`.
     Identify,
+    /// Asking the device for 115200 baud.
+    Fast,
     /// Reading the transfer's state.
     Status,
     /// Describing the image and beginning its transfer.
@@ -161,6 +177,8 @@ pub struct Sender<'a> {
     applied_ms: u64,
     /// When to ask for the next request.
     due_ms: u64,
+    /// Whether the line runs at 115200 baud.
+    fast: bool,
 }
 
 impl<'a> Sender<'a> {
@@ -180,7 +198,15 @@ impl<'a> Sender<'a> {
             running: 0,
             applied_ms: 0,
             due_ms: 0,
+            fast: false,
         }
+    }
+
+    /// The speed the line should run at for the next request: 115200 baud
+    /// once the device took the switch, until `apply`, a fallback, or the
+    /// end.
+    pub const fn baud(&self) -> u32 {
+        if self.fast && !matches!(self.step, Step::Done(_)) { FAST } else { SLOW }
     }
 
     /// Where it stands.
@@ -225,6 +251,7 @@ impl<'a> Sender<'a> {
         let unit = self.unit;
         Some(match self.step {
             Step::Identify | Step::Version => master::read_holding(unit, ru::FW_VERSION.addr, 1, out),
+            Step::Fast => master::write_single(unit, ru::CMD.addr, Command::Baud115200.raw(), out),
             Step::Status => master::read_holding(unit, up::BASE, STATUS_LEN, out),
             Step::Check | Step::Trial => master::read_holding(unit, up::UPDATE_STATE.addr, 2, out),
             Step::Begin => master::write_multiple(unit, up::UPDATE_SIZE.addr, &self.announced.begin_words(), out)?,
@@ -271,6 +298,13 @@ impl<'a> Sender<'a> {
         };
         let checked = match self.step {
             Step::Identify | Step::Version => master::read_response(adu, self.unit, 1).map(|w| self.version(&w)),
+            Step::Fast => {
+                master::write_single_response(adu, self.unit, ru::CMD.addr, Command::Baud115200.raw()).map(|()| {
+                    self.fast = true;
+                    self.step = Step::Status;
+                    self.due_ms = now_ms + SWITCH_MS;
+                })
+            }
             Step::Status => master::read_response(adu, self.unit, STATUS_LEN).map(|w| self.status(&w)),
             Step::Check | Step::Trial => master::read_response(adu, self.unit, 2).map(|w| self.state(now_ms, &w)),
             Step::Begin => master::write_multiple_response(adu, self.unit, up::UPDATE_SIZE.addr, BEGIN).map(|()| {
@@ -301,6 +335,10 @@ impl<'a> Sender<'a> {
             Step::Version | Step::Trial => self.confirm_later(now_ms),
             // The reply to `apply` may be lost to the reboot it started.
             Step::Apply => self.applied(now_ms),
+            // The device may have switched: talk to it at 9600 once it is
+            // back there for sure.
+            Step::Fast => self.slow_again(now_ms, Step::Status),
+            _ if self.fast && self.lost + 1 >= FAST_RETRIES => self.slow_again(now_ms, self.step),
             _ => {
                 self.lost += 1;
                 if self.lost >= RETRIES {
@@ -316,8 +354,19 @@ impl<'a> Sender<'a> {
             // Sent ahead of the device's state: read it, and go on from there.
             Step::Chunk | Step::Apply if e.exception().is_some() => self.restart(Step::Status),
             Step::Version | Step::Trial => self.confirm_later(now_ms),
+            // A device from before the switch: the image goes at 9600.
+            Step::Fast => self.step = Step::Status,
             _ => self.step = Step::Done(Outcome::Failed(SendError::Refused(e))),
         }
+    }
+
+    /// Back to 9600 baud for the rest of the transfer, at `step`, once the
+    /// device is back there too.
+    const fn slow_again(&mut self, now_ms: u64, step: Step) {
+        self.fast = false;
+        self.lost = 0;
+        self.step = step;
+        self.due_ms = now_ms + SLOW_AGAIN_MS;
     }
 
     /// Go to `step`, counting the restart.
@@ -335,7 +384,7 @@ impl<'a> Sender<'a> {
         let version = words.get(0).unwrap_or(0);
         if self.step == Step::Identify {
             self.previous = version;
-            self.step = if version == self.announced.version { Step::Done(Outcome::Current) } else { Step::Status };
+            self.step = if version == self.announced.version { Step::Done(Outcome::Current) } else { Step::Fast };
         } else {
             self.running = version;
             self.step = Step::Trial;
@@ -405,6 +454,8 @@ impl<'a> Sender<'a> {
 
     /// `apply` was accepted, or its reply lost.
     const fn applied(&mut self, now_ms: u64) {
+        // The device restarts at 9600.
+        self.fast = false;
         self.applied_ms = now_ms;
         self.step = Step::Rebooting;
         self.due_ms = now_ms + REBOOT_MS;
@@ -424,6 +475,7 @@ impl<'a> Sender<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::baud::Speed;
     use crate::update::Receiver;
     use crate::update::tests::{Device, adu};
 
@@ -451,6 +503,12 @@ mod tests {
         chunks: u32,
         /// Requests left before the device on trial confirms itself.
         trial_left: Option<u32>,
+        /// The device's line speed; a request at another is lost.
+        speed: Speed,
+        /// Whether a request at 115200 gets through, by the chunks sent.
+        fast_works: fn(u32) -> bool,
+        /// Chunks sent at 115200.
+        fast_chunks: u32,
     }
 
     impl Bench {
@@ -463,7 +521,17 @@ mod tests {
                 requests: 0,
                 chunks: 0,
                 trial_left: None,
+                speed: Speed::new(),
+                fast_works: |_| true,
+                fast_chunks: 0,
             }
+        }
+
+        /// A device that takes the switch to 115200 baud.
+        fn fast(boot: Boot) -> Bench {
+            let mut bench = Bench::new(boot);
+            bench.device.header.takes_baud = true;
+            bench
         }
 
         /// Run `sender` to its end, at most an hour of its clock.
@@ -474,20 +542,30 @@ mod tests {
                 if let Some(outcome) = sender.outcome() {
                     return outcome;
                 }
+                let baud = sender.baud();
                 let Some(n) = sender.request(now, &mut out) else {
                     now = sender.due_ms().max(now + 1);
                     continue;
                 };
                 self.requests += 1;
                 now += 300;
+                self.speed.tick(now);
                 if out[1] == 0x10 && u16::from_be_bytes([out[2], out[3]]) == up::UPDATE_OFFSET.addr {
                     self.chunks += 1;
+                    if baud == FAST {
+                        self.fast_chunks += 1;
+                    }
                 }
-                if (self.drop)(self.requests) {
+                let mismatch = baud != self.speed.baud();
+                if (self.drop)(self.requests) || mismatch || (baud == FAST && !(self.fast_works)(self.chunks)) {
                     sender.reply(now, Err(Failure::Timeout));
                     continue;
                 }
                 let reply = self.device.serve(&out[..n]);
+                self.speed.heard(now);
+                if let Some(cmd) = self.device.header.command.take() {
+                    self.speed.command(cmd, now);
+                }
                 self.after_request();
                 if (self.lose)(self.requests) {
                     sender.reply(now, Err(Failure::Timeout));
@@ -503,6 +581,7 @@ mod tests {
         fn after_request(&mut self) {
             if self.device.update.take_apply() {
                 self.device.update = Receiver::new();
+                self.speed = Speed::new();
                 if let Boot::Confirms(after) = self.boot {
                     self.device.header.fw_version = NEW;
                     self.device.update.set_trial(true);
@@ -533,6 +612,52 @@ mod tests {
 
     fn sender(image: &[u8]) -> Sender<'_> {
         Sender::new(1, Image::new(image).unwrap(), NEW)
+    }
+
+    #[test]
+    fn a_device_that_takes_the_switch_gets_the_image_at_115200_and_restarts_at_9600() {
+        let img = image(5_000);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fast_chunks, bench.chunks, "every chunk at 115200");
+        assert_eq!(s.baud(), SLOW);
+        assert_eq!(bench.speed.baud(), SLOW);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_device_from_before_the_switch_gets_the_image_at_9600() {
+        let img = image(5_000);
+        let mut bench = Bench::new(Boot::Confirms(3));
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fast_chunks, 0);
+        assert!(bench.chunks > 0);
+    }
+
+    #[test]
+    fn a_lost_reply_to_the_switch_waits_for_the_devices_fallback_then_goes_on_at_9600() {
+        let img = image(5_000);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        // Identify, then the switch: the device switches, its reply is lost.
+        bench.lose = |n| n == 2;
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fast_chunks, 0);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_fast_line_that_fails_drops_back_to_9600_and_finishes_there() {
+        let img = image(5_000);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        bench.fast_works = |chunks| chunks < 5;
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fast_chunks, 4 + u32::from(FAST_RETRIES), "four through, then the losses at 115200");
+        assert!(bench.chunks > bench.fast_chunks);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
     }
 
     #[test]

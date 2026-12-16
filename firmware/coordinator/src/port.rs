@@ -30,18 +30,27 @@ pub struct Port {
 }
 
 impl Port {
-    /// The port on `line`, at `baud`.
-    pub fn new(line: Line, baud: u32) -> Port {
+    /// The port on `line`, at the line's speed.
+    pub fn new(line: Line) -> Port {
+        let (quiet, gap) = Self::timing(line.baud());
+        Port { line, rx: Receiver::new(Direction::Response), quiet, gap, busy_until: Instant::now() }
+    }
+
+    /// The silence before a request and the gap that ends a reply, at
+    /// `baud`. The silence is t3.5 from the end of the last stop bit: a
+    /// received byte is handed over in the middle of its stop bit, and the
+    /// wake-up adds a little, so one character more keeps the margin.
+    fn timing(baud: u32) -> (Duration, Duration) {
         let char_us = u64::from(timing::char_us(baud, timing::BITS_8N1));
-        Port {
-            line,
-            rx: Receiver::new(Direction::Response),
-            // t3.5 from the end of the last stop bit. A received byte is
-            // handed over in the middle of its stop bit, and the wake-up
-            // adds a little: one character more keeps the margin.
-            quiet: Duration::from_micros(u64::from(timing::t35_us(baud, timing::BITS_8N1)) + char_us),
-            gap: Duration::from_micros(char_us * GAP_CHARS),
-            busy_until: Instant::now(),
+        let t35_us = u64::from(timing::t35_us(baud, timing::BITS_8N1));
+        (Duration::from_micros(t35_us + char_us), Duration::from_micros(char_us * GAP_CHARS))
+    }
+
+    /// Run the line at `baud` (§5.5), where it runs at another.
+    pub fn set_baud(&mut self, baud: u32) {
+        if baud != self.line.baud() {
+            self.line.set_baud(baud);
+            (self.quiet, self.gap) = Self::timing(baud);
         }
     }
 
