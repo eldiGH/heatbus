@@ -215,8 +215,8 @@ pub fn network(page: &NetworkPage) -> String {
 }
 
 /// The rollout page in words.
-pub fn rollout(page: &[u16; 10]) -> String {
-    let [state, ver, stable_in, outcome, dev_hi, dev_lo, progress, paused, _retry, error] = *page;
+pub fn rollout(page: &[u16; 11]) -> String {
+    let [state, ver, _retired, outcome, dev_hi, dev_lo, progress, paused, _retry, go, error] = *page;
     let release = version(ver);
     let device = heatbus_protocol::path::Path::from_raw(u32::from(dev_hi) << 16 | u32::from(dev_lo))
         .map_or_else(|_| "?".to_owned(), |p| p.to_string());
@@ -226,13 +226,8 @@ pub fn rollout(page: &[u16; 10]) -> String {
             format!("every device on its ports runs {release}")
         }
         Some(RolloutState::Done) => format!("done with {release}"),
-        Some(RolloutState::Unconfirmed) => "its own release is on trial".to_owned(),
-        Some(RolloutState::Stabilising) if progress == 100 => format!(
-            "{device} holds {release}, and boots it once this coordinator has run healthily {} more",
-            age(u64::from(stable_in))
-        ),
-        Some(RolloutState::Stabilising) => {
-            format!("passes {release} on once it has run healthily {} more", age(u64::from(stable_in)))
+        Some(RolloutState::Holding) => {
+            format!("{device} holds {release}, and boots it once the root has confirmed {release} itself")
         }
         Some(RolloutState::Settling) => format!("{device} booted {release}; waiting to see it run"),
         Some(RolloutState::Sending) => format!("sending {release} to {device}: {progress} %"),
@@ -256,6 +251,9 @@ pub fn rollout(page: &[u16; 10]) -> String {
     }
     if paused == 1 && RolloutState::from_raw(state) != Some(RolloutState::Paused) {
         out += ", paused";
+    }
+    if go != 0 {
+        let _ = write!(out, "; the parent lets {} boot", version(go));
     }
     out
 }

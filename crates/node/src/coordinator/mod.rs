@@ -84,7 +84,7 @@ mod settings;
 mod subtree;
 
 /// The hot block's registers (§5.4), each a copy of another.
-const HOT: [&Reg; 8] = [
+const HOT: [&Reg; 9] = [
     &co::HOT_CONFIG_VERSION,
     &co::HOT_INVENTORY_VERSION,
     &co::HOT_ZONE_STATE_VERSION,
@@ -93,6 +93,7 @@ const HOT: [&Reg; 8] = [
     &co::HOT_DOWN_PENDING,
     &co::HOT_ROLLOUT_PAUSE,
     &co::HOT_ROLLOUT_RETRY,
+    &co::HOT_ROLLOUT_GO,
 ];
 
 /// What a coordinator's board is and can do.
@@ -158,6 +159,8 @@ pub struct Coordinator {
     rollout_paused: bool,
     /// `rollout_retry`: the parent's retry counter (§12.7).
     rollout_retry: u16,
+    /// `rollout_go`: the version the parent let boot, 0 for none (§12.7).
+    rollout_go: u16,
     /// Where the network stands, as the firmware reports it.
     network: network::Status,
 }
@@ -295,6 +298,7 @@ impl Coordinator {
             rollout: rollout::View::NONE,
             rollout_paused: false,
             rollout_retry: 0,
+            rollout_go: 0,
             network: network::Status::OFF,
         }
     }
@@ -503,13 +507,13 @@ impl Coordinator {
         match addr {
             a if a == co::ROLLOUT_STATE.addr => r.state.raw(),
             a if a == co::ROLLOUT_VERSION.addr => r.version,
-            a if a == co::ROLLOUT_STABLE_IN.addr => r.stable_in_s,
             a if a == co::ROLLOUT_OUTCOME.addr => r.outcome.raw(),
             a if a == co::ROLLOUT_DEVICE.addr => r.device.to_words()[0],
             a if a == co::ROLLOUT_DEVICE.addr + 1 => r.device.to_words()[1],
             a if a == co::ROLLOUT_PROGRESS.addr => r.progress_pct.unwrap_or(na::U16),
             a if a == co::ROLLOUT_PAUSE.addr => u16::from(self.rollout_paused),
             a if a == co::ROLLOUT_RETRY.addr => self.rollout_retry,
+            a if a == co::ROLLOUT_GO.addr => self.rollout_go,
             a if a == co::ROLLOUT_ERROR.addr => r.error.raw(),
             _ => 0,
         }
@@ -518,6 +522,12 @@ impl Coordinator {
     /// `rollout_retry`: a change asks the rollout to forget its failures.
     pub const fn rollout_retry(&self) -> u16 {
         self.rollout_retry
+    }
+
+    /// `rollout_go`: the version the parent lets devices boot, 0 for none
+    /// (§12.7, [`rollout::go`]).
+    pub const fn rollout_go(&self) -> u16 {
+        self.rollout_go
     }
 
     /// `error_flags` (§13.7): the conditions raised now.
@@ -833,6 +843,7 @@ impl RegisterBank for Bank<'_> {
         let (mut selector, mut command, mut refresh, mut utc) = (None, None, 0, None);
         let mut pause = None;
         let mut retry = None;
+        let mut go = None;
         let mut root = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
@@ -870,6 +881,7 @@ impl RegisterBank for Bank<'_> {
                 // Within its range, 0–1.
                 a if a == co::ROLLOUT_PAUSE.addr => pause = Some(word != 0),
                 a if a == co::ROLLOUT_RETRY.addr => retry = Some(word),
+                a if a == co::ROLLOUT_GO.addr => go = Some(word),
                 a if a == co::ROOT.addr => root = Some(bits),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
@@ -895,6 +907,7 @@ impl RegisterBank for Bank<'_> {
         c.refresh |= refresh;
         c.rollout_paused = pause.unwrap_or(c.rollout_paused);
         c.rollout_retry = retry.unwrap_or(c.rollout_retry);
+        c.rollout_go = go.unwrap_or(c.rollout_go);
         if let Some(bits) = root {
             c.set_network(c.config.network.with_root(bits));
         }
@@ -1468,13 +1481,17 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_keeps_its_rollout_pause_and_retry_on_its_child_and_sees_its_halt() {
+    fn a_parent_keeps_its_rollout_pause_retry_and_go_on_its_child_and_sees_its_halt() {
         let mut k2 = Coordinator::new(&BOARD, mapped());
         let k2_ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
         let mut child = ChildPoller::new(1);
-        child.want_rollout(true, 3);
+        child.want_rollout(true, 3, 0x0102);
         run_child(&mut child, &mut k2, &k2_ports, (0, 2_200), false);
-        assert_eq!((k2.rollout_paused(), k2.rollout_retry()), (true, 3), "a pause and a retry travel down");
+        assert_eq!(
+            (k2.rollout_paused(), k2.rollout_retry(), k2.rollout_go()),
+            (true, 3, 0x0102),
+            "a pause, a retry and a go travel down"
+        );
         let writes = child.counters().writes;
         run_child(&mut child, &mut k2, &k2_ports, (2_200, 5_000), false);
         assert_eq!(child.counters().writes, writes, "held: not written again");
@@ -1487,10 +1504,10 @@ mod tests {
 
         // A retry: until K2 has taken it, its flag is not taken for a new
         // failure; once taken, K2 lifts it.
-        child.want_rollout(false, 4);
+        child.want_rollout(false, 4, 0);
         assert!(!child.update_failed(), "the retry not yet on K2");
         run_child(&mut child, &mut k2, &k2_ports, (7_000, 9_000), false);
-        assert_eq!((k2.rollout_paused(), k2.rollout_retry()), (false, 4));
+        assert_eq!((k2.rollout_paused(), k2.rollout_retry(), k2.rollout_go()), (false, 4, 0));
         k2.set_condition(Condition::UpdateFailed, false);
         run_child(&mut child, &mut k2, &k2_ports, (9_000, 11_000), false);
         assert!(!child.update_failed());
@@ -2023,11 +2040,11 @@ mod tests {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
         assert_eq!(read(&mut bank, co::ROLLOUT_STATE.addr, 8).unwrap(), [0, 0, 0, 0, 0, 0, na::U16, 0], "none carried");
+        assert_eq!(read(&mut bank, co::ROLLOUT_GO.addr, 1).unwrap(), [0], "no go");
         let device = Path::from_hops(&[1]).unwrap();
         c.set_rollout(View {
             state: RolloutState::Sending,
             version: 0x0102,
-            stable_in_s: 0,
             outcome: RolloutOutcome::Confirmed,
             device,
             progress_pct: Some(40),
@@ -2039,11 +2056,11 @@ mod tests {
         write(&mut bank, co::ROLLOUT_PAUSE.addr, &[1]).unwrap();
         assert_eq!(exception(write(&mut bank, co::ROLLOUT_PAUSE.addr, &[2])), Exception::IllegalDataValue);
         assert_eq!(read(&mut bank, co::ROLLOUT_PAUSE.addr, 1).unwrap(), [1]);
-        write(&mut bank, co::ROLLOUT_RETRY.addr, &[7]).unwrap();
-        assert_eq!(read(&mut bank, co::ROLLOUT_RETRY.addr, 2).unwrap(), [7, UpdateError::TrialPort.raw()]);
-        assert_eq!(read(&mut bank, co::HOT_ROLLOUT_PAUSE.addr, 2).unwrap(), [1, 7], "both in the hot block");
+        write(&mut bank, co::ROLLOUT_RETRY.addr, &[7, 0x0102]).unwrap();
+        assert_eq!(read(&mut bank, co::ROLLOUT_RETRY.addr, 3).unwrap(), [7, 0x0102, UpdateError::TrialPort.raw()]);
+        assert_eq!(read(&mut bank, co::HOT_ROLLOUT_PAUSE.addr, 3).unwrap(), [1, 7, 0x0102], "all in the hot block");
         assert!(c.rollout_paused());
-        assert_eq!(c.rollout_retry(), 7);
+        assert_eq!((c.rollout_retry(), c.rollout_go()), (7, 0x0102));
         assert!(c.take_changes().is_empty(), "not configuration: not stored");
     }
 

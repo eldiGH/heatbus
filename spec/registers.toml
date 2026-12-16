@@ -182,8 +182,7 @@ provisional = true
 values = [
   { name = "none", value = 0, doc = "It carries no image for the devices below it." },
   { name = "done", value = 1, doc = "Every device it could update runs the image's version, or was offered it and failed it." },
-  { name = "unconfirmed", value = 2, doc = "It runs its own release on trial: it passes on nothing until it confirms it." },
-  { name = "stabilising", value = 3, doc = "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then." },
+  { name = "holding", value = 3, doc = "`rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026)." },
   { name = "settling", value = 4, doc = "It waits a minute after the last offer, until its mirror shows what the device now runs." },
   { name = "sending", value = 5, doc = "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
   { name = "paused", value = 6, doc = "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
@@ -1802,6 +1801,16 @@ provisional = true
 doc = "Hot block: alias of `rollout_retry`, likewise."
 
 [[block.register]]
+addr = 0x0078
+name = "hot_rollout_go"
+type = "u16"
+access = "r"
+alias_of = "rollout_go"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `rollout_go`, likewise."
+
+[[block.register]]
 addr = 0x0100
 name = "zone"
 type = "u16"
@@ -2133,17 +2142,7 @@ access = "r"
 version = true
 since_minor = 1
 provisional = true
-doc = "The `fw_version` of the image it passes down: its own release's; 0 where it carries none."
-
-[[block.register]]
-addr = 0x0802
-name = "rollout_stable_in"
-type = "u16"
-access = "r"
-unit = "s"
-since_minor = 1
-provisional = true
-doc = "Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535."
+doc = "The `fw_version` of the image it passes down: one it holds, received from its parent and not booted yet, where it holds one; else its own release's; 0 where it carries none."
 
 [[block.register]]
 addr = 0x0803
@@ -2198,6 +2197,17 @@ doc = "A counter: a write that changes it lifts the halt and forgets which devic
 
 [[block.register]]
 addr = 0x0809
+name = "rollout_go"
+type = "u16"
+access = "rw"
+default = 0
+version = true
+since_minor = 1
+provisional = true
+doc = "The go (§12.7; owner, 16.12.2026): the `fw_version` that devices holding its image may boot, 0 for none. The parent writes it, and keeps it on its child coordinators: its own go where its parent gave one, else its own release once it has confirmed it, so the root's confirmation reaches the whole tree within a second a level. Kept in RAM, so a restart forgets it until the parent writes it again; reads what the parent wrote, not this coordinator's own go."
+
+[[block.register]]
+addr = 0x080A
 name = "rollout_error"
 type = "u16"
 access = "r"
@@ -2292,7 +2302,7 @@ doc = "The NTP server last asked, by its IPv4 address, the first octet in the hi
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
+doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
 
 [[block.range]]
 first = 0x0100
@@ -2328,7 +2338,7 @@ doc = "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 
 first = 0x0800
 last = 0x08FF
 name = "rollout"
-doc = "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout)."
+doc = "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout)."
 
 [[block.range]]
 first = 0x0900

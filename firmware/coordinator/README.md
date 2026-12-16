@@ -389,7 +389,7 @@ rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
 cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update /tmp/release.bin --fw-version 0.2
 ```
 
-It prints each step, ends with the verdict, and fails unless the coordinator confirmed the image. The coordinator then runs the release healthily for 3 minutes (10 minutes until 0.11) and passes the room unit's image on to its unit, between its polls; its log shows `update:` lines. A transfer cut short goes on where it stopped when the same command is run again.
+It prints each step, ends with the verdict, and fails unless the coordinator confirmed the image. The coordinator sends the release on at once, between its polls (a child coordinator the image it holds, before it boots it), and its devices hold it until the go: once the root has run its trial 45 s and confirmed, every device boots it (from 0.31; until then each coordinator ran its release healthily for 3 minutes first, 10 minutes until 0.11). Its log shows `update:` lines. A transfer cut short goes on where it stopped when the same command is run again.
 
 ### Results, 2026-12-15
 

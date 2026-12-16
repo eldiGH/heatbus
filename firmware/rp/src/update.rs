@@ -29,10 +29,13 @@
 //! flash's start, runs as before: it reports no partition, and takes no
 //! image (capacity 0).
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{info, warn};
 use embassy_rp::rom_data;
 use embassy_time::{Duration, Instant};
-use heatbus_node::update::{Partition, PartitionError, SECTOR};
+
+use heatbus_node::update::image::{Image, ImageError};
+use heatbus_node::update::{Announced, Partition, PartitionError, SECTOR};
 use heatbus_registers::enums::UpdateError;
 
 use crate::store::Nvm;
@@ -40,8 +43,19 @@ use crate::store::Nvm;
 /// How long a new image has to confirm itself (§12.7: about a minute).
 pub const TRIAL: Duration = Duration::from_secs(60);
 
+/// How long a new image runs on trial before it may confirm itself: most of
+/// [`TRIAL`], so that a release which resets the board or stops a task
+/// within its first minute returns the board to its old image by itself,
+/// rather than once confirmed (owner, 16.12.2026: confirm at the end of a
+/// healthy trial; 0.28 confirmed in 3 s and then reset every 38 s). The 15 s
+/// left give the line to its parent time to fall quiet for the boot ROM.
+pub const CONFIRM_AFTER: Duration = Duration::from_secs(45);
+
 /// Where the flash appears, cached and translated.
 const XIP_BASE: u32 = 0x1000_0000;
+/// Where the flash appears as stored, uncached and untranslated (RP2350
+/// datasheet §4.4): the other partition is read there.
+const UNTRANSLATED: usize = 0x1C00_0000;
 /// `get_sys_info`'s flag for the boot's information.
 const SYS_INFO_BOOT_INFO: u32 = 0x0040;
 /// `get_partition_table_info`'s flags: the table as a whole, one partition's
@@ -250,7 +264,7 @@ pub fn buy() -> Result<(), i32> {
 }
 
 /// A new image's trial, as a firmware runs it: once a second, [`Trial::tick`]
-/// confirms the image once it works, and says whether to feed the
+/// confirms the image once it works past [`CONFIRM_AFTER`], and says whether to feed the
 /// watchdog, which it no longer does once [`TRIAL`] has passed unconfirmed.
 /// Meanwhile it keeps why it has not confirmed yet in the [`Record`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
@@ -392,6 +406,7 @@ impl Trial {
             return false;
         }
         let why = match blocked {
+            None if now.as_millis() < CONFIRM_AFTER.as_millis() => UpdateError::TrialReset,
             None => match buy() {
                 Ok(()) => {
                     info!("update: the new image confirmed itself after {=u64} ms", now.as_millis());
@@ -421,6 +436,37 @@ pub fn reboot_into(slot: Slot) -> ! {
     rom_data::reboot(REBOOT_FLASH_UPDATE | REBOOT_NO_RETURN, 100, XIP_BASE + slot.start, 0);
     // Only if the boot ROM refused: reset, into the image that runs now.
     cortex_m::peripheral::SCB::sys_reset()
+}
+
+/// Where the other partition lies, for [`held_byte`]: its start and size.
+static HELD: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The image received into `slot` and held there, ready, not booted yet,
+/// as `transfer` announced it: a coordinator passes it on to its children
+/// before it boots it (§12.7; owner, 16.12.2026). Each byte is read through
+/// the flash's untranslated window as it is sent, as the settings are.
+pub fn held_image(slot: Slot, transfer: &Announced) -> Result<Image<'static>, ImageError> {
+    HELD[0].store(slot.start, Ordering::Relaxed);
+    HELD[1].store(slot.size, Ordering::Relaxed);
+    let len = usize::try_from(transfer.size.min(slot.size)).unwrap_or(0);
+    Image::received(len, held_byte, transfer.sha256)
+}
+
+/// Byte `i` of the other partition; 0xFF past its end. Volatile, as the
+/// parent may write the partition again meanwhile: the device the bytes go
+/// to then finds the image's hash wrong.
+fn held_byte(i: usize) -> u8 {
+    let (start, size) = (HELD[0].load(Ordering::Relaxed), HELD[1].load(Ordering::Relaxed));
+    if i >= size as usize {
+        return 0xFF;
+    }
+    // SAFETY: the window maps the whole flash for reading, and the
+    // partition, `start` to `start + size`, lies within it, as the boot
+    // ROM's partition table says.
+    #[expect(unsafe_code, reason = "the other partition, read through the untranslated window")]
+    unsafe {
+        core::ptr::read_volatile((UNTRANSLATED + start as usize + i) as *const u8)
+    }
 }
 
 /// The image this firmware runs, as its flash holds it: from the start of

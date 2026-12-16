@@ -127,7 +127,7 @@ pub struct Own {
     /// `error_flags`, `error_count`, `last_error_code`, `last_error_age`.
     pub errors: [u16; 4],
     /// The rollout page, 0x0800–0x0807.
-    pub rollout: [u16; 10],
+    pub rollout: [u16; 11],
 }
 
 /// What one of this board's actuator channels drives, as it shows.
@@ -174,7 +174,7 @@ impl Network {
         let header = read(m, co::PROTOCOL_VERSION.addr, 7)?.try_into().expect("7 words");
         let clock = read(m, co::UTC_TIME.addr, 3)?;
         let errors = read(m, co::ERROR_FLAGS.addr, 4)?.try_into().expect("4 words");
-        let rollout = read(m, co::ROLLOUT_STATE.addr, 10)?.try_into().expect("10 words");
+        let rollout = read(m, co::ROLLOUT_STATE.addr, 11)?.try_into().expect("11 words");
         Ok(Own { header, clock: (u32::from(clock[0]) << 16 | u32::from(clock[1]), clock[2]), errors, rollout })
     }
 

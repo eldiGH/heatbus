@@ -83,10 +83,50 @@ fn image_type(image: &[u8]) -> Result<usize, ImageError> {
     Err(ImageError::NoImageDef)
 }
 
+/// Where the image type's flags lie in `head`, the image's first bytes,
+/// and the flags as sent, with try before you buy; if it is an RP2350
+/// executable.
+fn executable(head: &[u8]) -> Result<(usize, [u8; 2]), ImageError> {
+    let at = image_type(head)?;
+    let flags = self::flags(head, at);
+    if flags & KIND_MASK != KIND_EXE || flags & CHIP_MASK != CHIP_RP2350 {
+        return Err(ImageError::NotExecutable);
+    }
+    Ok((at + 2, (flags | TBYB).to_le_bytes()))
+}
+
 /// The image type's flags.
 fn flags(image: &[u8], at: usize) -> u16 {
     let [_, _, low, high] = word(image, at).expect("the item lies in the image").to_le_bytes();
     u16::from_le_bytes([low, high])
+}
+
+/// Where an image's bytes are read from.
+#[derive(Clone, Copy, Debug)]
+enum Bytes<'a> {
+    /// Bytes that stay as they are while the image is sent: a file, or the
+    /// firmware's own image in its flash.
+    Slice(&'a [u8]),
+    /// Bytes that may change under the sender (a partition the parent may
+    /// begin to write again), each read by `read`; `len` of them.
+    Read { len: usize, read: fn(usize) -> u8 },
+}
+
+impl Bytes<'_> {
+    const fn len(&self) -> usize {
+        match self {
+            Bytes::Slice(bytes) => bytes.len(),
+            Bytes::Read { len, .. } => *len,
+        }
+    }
+
+    /// Byte `i`; `None` past the end.
+    fn get(&self, i: usize) -> Option<u8> {
+        match self {
+            Bytes::Slice(bytes) => bytes.get(i).copied(),
+            Bytes::Read { len, read } => (i < *len).then(|| read(i)),
+        }
+    }
 }
 
 /// An image as it is sent: the bytes of a binary from the flash's start
@@ -94,9 +134,9 @@ fn flags(image: &[u8], at: usize) -> u16 {
 /// firmware finds itself in its flash), flagged for try before you buy and
 /// padded with 0xFF to an even length as they are read, and their SHA-256
 /// so read. The bytes themselves are not changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Image<'a> {
-    bytes: &'a [u8],
+    bytes: Bytes<'a>,
     /// Where the image type's flags lie.
     flags_at: usize,
     /// The flags, with try before you buy.
@@ -108,12 +148,8 @@ impl<'a> Image<'a> {
     /// The image of `bytes`, if they are an RP2350 executable. Hashes
     /// them: about 60 ms for 260 KB on the RP2350 at 150 MHz.
     pub fn new(bytes: &'a [u8]) -> Result<Image<'a>, ImageError> {
-        let at = image_type(bytes)?;
-        let flags = self::flags(bytes, at);
-        if flags & KIND_MASK != KIND_EXE || flags & CHIP_MASK != CHIP_RP2350 {
-            return Err(ImageError::NotExecutable);
-        }
-        let mut image = Image { bytes, flags_at: at + 2, flags: (flags | TBYB).to_le_bytes(), sha256: [0; 32] };
+        let (flags_at, flags) = executable(bytes)?;
+        let mut image = Image { bytes: Bytes::Slice(bytes), flags_at, flags, sha256: [0; 32] };
         let mut hasher = Sha256::new();
         hasher.update(&bytes[..image.flags_at]);
         hasher.update(image.flags);
@@ -125,6 +161,22 @@ impl<'a> Image<'a> {
         Ok(image)
     }
 
+    /// The image a coordinator received and holds, to pass on before it
+    /// boots it (§12.7): `len` bytes as they were sent to it, flagged and
+    /// padded already, each read by `read` (the partition may be written
+    /// again while it is sent, which the receiving device's hash check then
+    /// catches), whose SHA-256 the transfer checked as it arrived, `sha256`.
+    /// Not hashed again: that would hold the processor for most of a
+    /// second, reading the flash uncached.
+    pub fn received(len: usize, read: fn(usize) -> u8, sha256: [u8; 32]) -> Result<Image<'static>, ImageError> {
+        let mut head = [0xFF; SEARCH];
+        for (i, byte) in head.iter_mut().enumerate().take(len) {
+            *byte = read(i);
+        }
+        let (flags_at, flags) = executable(&head[..len.min(SEARCH)])?;
+        Ok(Image { bytes: Bytes::Read { len, read }, flags_at, flags, sha256 })
+    }
+
     /// Its length as sent: even.
     pub const fn len(&self) -> usize {
         self.bytes.len().next_multiple_of(2)
@@ -132,7 +184,7 @@ impl<'a> Image<'a> {
 
     /// Whether it is empty, which an executable never is.
     pub const fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.bytes.len() == 0
     }
 
     /// Its SHA-256 as sent.
@@ -144,7 +196,7 @@ impl<'a> Image<'a> {
     pub fn byte(&self, i: usize) -> u8 {
         match i.checked_sub(self.flags_at) {
             Some(j @ 0..=1) => self.flags[j],
-            _ => self.bytes.get(i).copied().unwrap_or(0xFF),
+            _ => self.bytes.get(i).unwrap_or(0xFF),
         }
     }
 }
@@ -177,6 +229,7 @@ mod tests {
 
     #[test]
     fn the_flag_is_set_in_the_image_type_and_nowhere_else_and_the_hash_is_of_what_is_sent() {
+        static HELD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
         let bytes = image();
         assert_eq!(is_try_before_you_buy(&bytes), Ok(false));
         let img = Image::new(&bytes).unwrap();
@@ -187,6 +240,10 @@ mod tests {
         assert_eq!(sent[0x117], 0x90);
         assert_eq!(img.sha256(), <[u8; 32]>::from(Sha256::digest(&sent)));
         assert_eq!(Image::new(&sent).unwrap().sha256(), img.sha256(), "one flagged already is sent the same");
+        // A coordinator holding the image passes it on as it came.
+        HELD.set(sent.clone()).unwrap();
+        let held = Image::received(sent.len(), |i| HELD.get().unwrap()[i], img.sha256()).unwrap();
+        assert_eq!((self::sent(&held), held.sha256()), (sent, img.sha256()));
     }
 
     #[test]
@@ -200,13 +257,13 @@ mod tests {
 
     #[test]
     fn an_image_without_an_executable_image_def_is_refused() {
-        assert_eq!(Image::new(&[0; 64]), Err(ImageError::NoImageDef));
+        assert_eq!(Image::new(&[0; 64]).err(), Some(ImageError::NoImageDef));
         let mut elf = image();
         elf[..4].copy_from_slice(b"\x7fELF");
         elf.drain(..0x200);
-        assert_eq!(Image::new(&elf), Err(ImageError::NoImageDef));
+        assert_eq!(Image::new(&elf).err(), Some(ImageError::NoImageDef));
         let mut data = image();
         data[0x116] = 0x02;
-        assert_eq!(Image::new(&data), Err(ImageError::NotExecutable));
+        assert_eq!(Image::new(&data).err(), Some(ImageError::NotExecutable));
     }
 }

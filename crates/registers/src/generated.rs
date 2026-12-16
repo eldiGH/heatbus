@@ -838,10 +838,8 @@ pub mod enums {
         None = 0,
         /// Every device it could update runs the image's version, or was offered it and failed it.
         Done = 1,
-        /// It runs its own release on trial: it passes on nothing until it confirms it.
-        Unconfirmed = 2,
-        /// It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then.
-        Stabilising = 3,
+        /// `rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026).
+        Holding = 3,
         /// It waits a minute after the last offer, until its mirror shows what the device now runs.
         Settling = 4,
         /// It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`).
@@ -861,8 +859,7 @@ pub mod enums {
             values: &[
                 crate::EnumValue { name: "none", value: 0, doc: "It carries no image for the devices below it." },
                 crate::EnumValue { name: "done", value: 1, doc: "Every device it could update runs the image's version, or was offered it and failed it." },
-                crate::EnumValue { name: "unconfirmed", value: 2, doc: "It runs its own release on trial: it passes on nothing until it confirms it." },
-                crate::EnumValue { name: "stabilising", value: 3, doc: "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then." },
+                crate::EnumValue { name: "holding", value: 3, doc: "`rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026)." },
                 crate::EnumValue { name: "settling", value: 4, doc: "It waits a minute after the last offer, until its mirror shows what the device now runs." },
                 crate::EnumValue { name: "sending", value: 5, doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
                 crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
@@ -875,8 +872,7 @@ pub mod enums {
             match raw {
                 0 => Some(Self::None),
                 1 => Some(Self::Done),
-                2 => Some(Self::Unconfirmed),
-                3 => Some(Self::Stabilising),
+                3 => Some(Self::Holding),
                 4 => Some(Self::Settling),
                 5 => Some(Self::Sending),
                 6 => Some(Self::Paused),
@@ -895,8 +891,7 @@ pub mod enums {
             match self {
                 Self::None => "none",
                 Self::Done => "done",
-                Self::Unconfirmed => "unconfirmed",
-                Self::Stabilising => "stabilising",
+                Self::Holding => "holding",
                 Self::Settling => "settling",
                 Self::Sending => "sending",
                 Self::Paused => "paused",
@@ -4920,6 +4915,27 @@ pub mod coordinator {
         doc: "Hot block: alias of `rollout_retry`, likewise.",
     };
 
+    /// `0x0078` `hot_rollout_go`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `rollout_go`, likewise.
+    pub const HOT_ROLLOUT_GO: crate::Reg = crate::Reg {
+        name: "hot_rollout_go",
+        addr: 0x0078,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&ROLLOUT_GO),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `rollout_go`, likewise.",
+    };
+
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.
@@ -5657,7 +5673,7 @@ pub mod coordinator {
 
     /// `0x0801` `rollout_version`: u16, R, since protocol 1.1, provisional.
     ///
-    /// The `fw_version` of the image it passes down: its own release's; 0 where it carries none.
+    /// The `fw_version` of the image it passes down: one it holds, received from its parent and not booted yet, where it holds one; else its own release's; 0 where it carries none.
     pub const ROLLOUT_VERSION: crate::Reg = crate::Reg {
         name: "rollout_version",
         addr: 0x0801,
@@ -5673,28 +5689,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The `fw_version` of the image it passes down: its own release's; 0 where it carries none.",
-    };
-
-    /// `0x0802` `rollout_stable_in`: u16, R, s, since protocol 1.1, provisional.
-    ///
-    /// Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535.
-    pub const ROLLOUT_STABLE_IN: crate::Reg = crate::Reg {
-        name: "rollout_stable_in",
-        addr: 0x0802,
-        ty: crate::Type::U16,
-        access: crate::Access::Read,
-        unit: "s",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: None,
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        doc: "Seconds until it has run its release healthily for 3 minutes, the period before it passes the release on (§12.7): no restart, no failed poll of its ports, no error condition, each of which starts the period again. 0 once it has; saturates at 65535.",
+        doc: "The `fw_version` of the image it passes down: one it holds, received from its parent and not booted yet, where it holds one; else its own release's; 0 where it carries none.",
     };
 
     /// `0x0803` `rollout_outcome`: u16, R, since protocol 1.1, provisional.
@@ -5802,12 +5797,33 @@ pub mod coordinator {
         doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too.",
     };
 
-    /// `0x0809` `rollout_error`: u16, R, since protocol 1.1, provisional.
+    /// `0x0809` `rollout_go`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The go (§12.7; owner, 16.12.2026): the `fw_version` that devices holding its image may boot, 0 for none. The parent writes it, and keeps it on its child coordinators: its own go where its parent gave one, else its own release once it has confirmed it, so the root's confirmation reaches the whole tree within a second a level. Kept in RAM, so a restart forgets it until the parent writes it again; reads what the parent wrote, not this coordinator's own go.
+    pub const ROLLOUT_GO: crate::Reg = crate::Reg {
+        name: "rollout_go",
+        addr: 0x0809,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Version,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The go (§12.7; owner, 16.12.2026): the `fw_version` that devices holding its image may boot, 0 for none. The parent writes it, and keeps it on its child coordinators: its own go where its parent gave one, else its own release once it has confirmed it, so the root's confirmation reaches the whole tree within a second a level. Kept in RAM, so a restart forgets it until the parent writes it again; reads what the parent wrote, not this coordinator's own go.",
+    };
+
+    /// `0x080a` `rollout_error`: u16, R, since protocol 1.1, provisional.
     ///
     /// Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say.
     pub const ROLLOUT_ERROR: crate::Reg = crate::Reg {
         name: "rollout_error",
-        addr: 0x0809,
+        addr: 0x080a,
         ty: crate::Type::U16,
         access: crate::Access::Read,
         unit: "",
@@ -6059,6 +6075,7 @@ pub mod coordinator {
         HOT_DOWN_PENDING,
         HOT_ROLLOUT_PAUSE,
         HOT_ROLLOUT_RETRY,
+        HOT_ROLLOUT_GO,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,
@@ -6095,12 +6112,12 @@ pub mod coordinator {
         INVENTORY_VERSION,
         ROLLOUT_STATE,
         ROLLOUT_VERSION,
-        ROLLOUT_STABLE_IN,
         ROLLOUT_OUTCOME,
         ROLLOUT_DEVICE,
         ROLLOUT_PROGRESS,
         ROLLOUT_PAUSE,
         ROLLOUT_RETRY,
+        ROLLOUT_GO,
         ROLLOUT_ERROR,
         ROOT,
         NETWORK_SET,
@@ -6112,12 +6129,12 @@ pub mod coordinator {
         NTP_ADDRESS,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0074. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
@@ -6160,12 +6177,12 @@ pub mod coordinator {
         doc: "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.",
     };
 
-    /// `0x0800–0x08ff`: The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout).
+    /// `0x0800–0x08ff`: The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout).
     pub const RANGE_ROLLOUT: crate::RangeDef = crate::RangeDef {
         name: "rollout",
         first: 0x0800,
         last: 0x08ff,
-        doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout).",
+        doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
     /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).
