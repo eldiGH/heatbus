@@ -657,12 +657,20 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     return None;
                 }
                 let clock_before = *s.coordinator.clock();
+                let was_ready = s.update.state() == UpdateState::Ready;
                 let mut bank = WithUpdate {
                     device: &mut s.coordinator.bank(&s.ports, now.as_millis()),
                     update: &mut s.update,
                     partition: &mut Other::new(&mut s.nvm, s.slot),
+                    may_stall: port::idle(),
                 };
                 let served = serve(UNIT, frame, &mut bank, &mut out);
+                if !was_ready && s.update.state() == UpdateState::Ready {
+                    info!(
+                        "update: image in flash, {=u32} sectors written while a port waited for a reply",
+                        s.update.forced()
+                    );
+                }
                 if !served.ignored {
                     s.answered = true;
                     heard = true;

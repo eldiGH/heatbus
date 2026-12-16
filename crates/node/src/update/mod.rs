@@ -16,12 +16,21 @@
 //!    (the RP2350 boot ROM's try before you buy), and confirms it once it
 //!    works, or returns to the image it ran before.
 //!
-//! The model is sans-I/O but for the flash, which a chunk's write must have
-//! programmed before its reply says so: the platform passes the partition
-//! in as a [`Partition`], and erases and programs it synchronously, inside
-//! the request. A sector is erased just before the first chunk that reaches
-//! it, so a request may stall the device for one erase (about 34 ms on the
-//! RP2350, while its parent waits for the reply).
+//! The model is sans-I/O but for the flash: the platform passes the
+//! partition in as a [`Partition`], and erases and programs it
+//! synchronously, inside a request, while the parent waits for the reply.
+//! Writing a sector stalls the device about 40 ms (an erase of 34 ms and
+//! 4 KiB programmed, on the RP2350), and a coordinator's own ports must
+//! not be waiting for a reply meanwhile: one arriving during the stall
+//! overflows the line's receive FIFO (bench, 16.12.2026: 11 garbled or
+//! lost replies from a child during one transfer). So the chunks are
+//! gathered in RAM, two sectors of them ([`SECTOR`]), and a sector goes to
+//! flash in the first request whose [`WithUpdate::may_stall`] says the
+//! device's own ports are idle; only where both sectors are full first is
+//! one written regardless ([`Receiver::forced`]). The last chunk writes
+//! what is left, so `ready` means the whole image is in flash. A chunk's
+//! reply thus says it was taken, not that it is in flash: the transfer
+//! lives in RAM anyway, and a restart begins it again.
 //!
 //! The platform's contract:
 //! - serve the device's requests through [`WithUpdate`], which routes the
@@ -146,10 +155,16 @@ pub struct Receiver {
     transfer: Announced,
     state: UpdateState,
     error: UpdateError,
-    /// Bytes received and programmed.
+    /// Bytes received: taken into RAM or flash.
     received: u32,
-    /// Bytes from the partition's start erased since the transfer began.
-    erased: u32,
+    /// Bytes from the partition's start written to flash, a whole number
+    /// of sectors until the last.
+    written: u32,
+    /// The received bytes not written yet, `[written, received)`: sector
+    /// `n` of the partition in buffer `n % 2`.
+    sectors: Sectors,
+    /// Sectors written while the ports were busy, both buffers full.
+    forced: u32,
     hasher: Sha256,
     trial: bool,
     apply: bool,
@@ -170,7 +185,9 @@ impl Receiver {
             state: UpdateState::Idle,
             error: UpdateError::None,
             received: 0,
-            erased: 0,
+            written: 0,
+            sectors: Sectors([[0; SECTOR as usize]; 2]),
+            forced: 0,
             hasher: Sha256::new(),
             trial: false,
             apply: false,
@@ -190,6 +207,12 @@ impl Receiver {
     /// Bytes received so far.
     pub const fn received(&self) -> u32 {
         self.received
+    }
+
+    /// Sectors of this transfer written while the device's ports were busy,
+    /// as both buffers were full: each may have cost a port's reply.
+    pub const fn forced(&self) -> u32 {
+        self.forced
     }
 
     /// The image being received, or received.
@@ -238,9 +261,17 @@ impl Receiver {
 
     /// Write `values` from `start`, an address in the `update` block: all
     /// of them or, on error, none. A chunk is programmed into `partition`.
-    pub fn write(&mut self, start: u16, values: &[u16], partition: &mut impl Partition) -> Result<(), Exception> {
+    /// `may_stall` says whether the device's own ports are idle, so that a
+    /// gathered sector may be written now.
+    pub fn write(
+        &mut self,
+        start: u16,
+        values: &[u16],
+        partition: &mut impl Partition,
+        may_stall: bool,
+    ) -> Result<(), Exception> {
         if start == up::UPDATE_OFFSET.addr {
-            return self.chunk(values, partition);
+            return self.chunk(values, partition, may_stall);
         }
         let mut announced = self.announced;
         let mut control = None;
@@ -291,12 +322,13 @@ impl Receiver {
         self.state = UpdateState::Receiving;
         self.error = UpdateError::None;
         self.received = 0;
-        self.erased = 0;
+        self.written = 0;
+        self.forced = 0;
         self.hasher = Sha256::new();
     }
 
     /// A chunk: its offset, then its data.
-    fn chunk(&mut self, values: &[u16], partition: &mut impl Partition) -> Result<(), Exception> {
+    fn chunk(&mut self, values: &[u16], partition: &mut impl Partition, may_stall: bool) -> Result<(), Exception> {
         let [high, low, data @ ..] = values else {
             return Err(Exception::IllegalDataAddress);
         };
@@ -322,13 +354,12 @@ impl Receiver {
             pair.copy_from_slice(&word.to_be_bytes());
         }
         let bytes = &bytes[..2 * data.len()];
-        if self.program(offset, end, bytes, partition).is_err() {
+        if self.take(end, bytes, partition, may_stall).is_err() {
             self.state = UpdateState::Failed;
             self.error = UpdateError::Flash;
             return Err(Exception::ServerDeviceFailure);
         }
         self.hasher.update(bytes);
-        self.received = end;
         if end == self.transfer.size {
             let sha256: [u8; 32] = self.hasher.clone().finalize().into();
             if sha256 == self.transfer.sha256 {
@@ -341,20 +372,60 @@ impl Receiver {
         Ok(())
     }
 
-    /// Erase what `[offset, end)` reaches that is not erased yet, and
-    /// program `bytes` there.
-    fn program(
+    /// Take `bytes`, the received ones up to `end`: while `may_stall`,
+    /// write one full sector gathered; write the oldest regardless where
+    /// they would not fit beside the two gathered; put them in their
+    /// buffers; and write all that is left at the image's end.
+    fn take(
         &mut self,
-        offset: u32,
         end: u32,
         bytes: &[u8],
         partition: &mut impl Partition,
+        may_stall: bool,
     ) -> Result<(), PartitionError> {
-        while self.erased < end {
-            partition.erase(self.erased)?;
-            self.erased += SECTOR;
+        // At most one sector a request while the ports are idle: written
+        // before the chunk goes in, or after, where it fills one.
+        let wrote = may_stall && self.received - self.written >= SECTOR;
+        if wrote {
+            self.write_sector(partition)?;
         }
-        partition.program(offset, bytes)
+        if end - self.written > 2 * SECTOR {
+            self.forced += 1;
+            self.write_sector(partition)?;
+        }
+        for (at, &b) in (self.received..).zip(bytes) {
+            self.sectors.0[(at / SECTOR % 2) as usize][(at % SECTOR) as usize] = b;
+        }
+        self.received = end;
+        if may_stall && !wrote && self.received - self.written >= SECTOR {
+            self.write_sector(partition)?;
+        }
+        if end == self.transfer.size {
+            while self.written < end {
+                self.write_sector(partition)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Erase the sector at `written` and program what is gathered for it.
+    fn write_sector(&mut self, partition: &mut impl Partition) -> Result<(), PartitionError> {
+        let len = (self.received - self.written).min(SECTOR);
+        partition.erase(self.written)?;
+        let buffer = &self.sectors.0[(self.written / SECTOR % 2) as usize];
+        partition.program(self.written, &buffer[..len as usize])?;
+        self.written += len;
+        Ok(())
+    }
+}
+
+/// The two sectors' buffers, shown in `Debug` only by their size.
+#[derive(Clone)]
+struct Sectors([[u8; SECTOR as usize]; 2]);
+
+impl fmt::Debug for Sectors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Sectors(2 × 4 KiB)")
     }
 }
 
@@ -367,6 +438,10 @@ pub struct WithUpdate<'a, B, P> {
     pub update: &'a mut Receiver,
     /// The partition an image goes to.
     pub partition: &'a mut P,
+    /// Whether the device's own ports are idle, none waiting for a reply,
+    /// so that writing the flash may stall the device now (always, on a
+    /// device with no ports of its own).
+    pub may_stall: bool,
 }
 
 impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
@@ -386,7 +461,7 @@ impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         if up::BLOCK.contains(start) {
-            self.update.write(start, values, self.partition)
+            self.update.write(start, values, self.partition, self.may_stall)
         } else {
             self.device.write(start, values)
         }
@@ -479,6 +554,8 @@ pub(crate) mod tests {
         pub(crate) header: Header,
         pub(crate) update: Receiver,
         pub(crate) partition: Ram,
+        /// Whether its ports are idle, as `WithUpdate::may_stall`.
+        pub(crate) may_stall: bool,
     }
 
     impl Device {
@@ -487,13 +564,18 @@ pub(crate) mod tests {
                 header: Header { fw_version: 0x0001, takes_baud: false, command: None },
                 update: Receiver::new(),
                 partition: Ram::new(capacity),
+                may_stall: true,
             }
         }
 
         /// Answer the request `frame`, through `serve`.
         pub(crate) fn serve(&mut self, frame: &[u8]) -> Vec<u8> {
-            let mut bank =
-                WithUpdate { device: &mut self.header, update: &mut self.update, partition: &mut self.partition };
+            let mut bank = WithUpdate {
+                device: &mut self.header,
+                update: &mut self.update,
+                partition: &mut self.partition,
+                may_stall: self.may_stall,
+            };
             let mut out = [0; MAX_ADU];
             let served = serve(1, adu(frame), &mut bank, &mut out);
             out[..served.reply.unwrap()].to_vec()
@@ -598,7 +680,9 @@ pub(crate) mod tests {
         d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
         assert_eq!(d.update.error(), UpdateError::None);
         d.partition.fail = Some(PartitionError::Verify);
-        assert_eq!(d.chunk(0, &img[..240]), exception(Exception::ServerDeviceFailure));
+        d.chunk(0, &img[..240]).unwrap();
+        // The flash is written at the image's end, here its last chunk.
+        assert_eq!(d.chunk(240, &img[240..]), exception(Exception::ServerDeviceFailure));
         assert_eq!((state(&mut d), d.update.error()), (UpdateState::Failed, UpdateError::Flash));
         assert_eq!(d.chunk(0, &img[..240]), exception(Exception::IllegalDataValue), "nothing taken now");
         d.partition.fail = None;
@@ -606,6 +690,37 @@ pub(crate) mod tests {
         d.chunk(0, &img[..240]).unwrap();
         d.chunk(240, &img[240..]).unwrap();
         assert_eq!(state(&mut d), UpdateState::Ready, "the sector erased again after the new begin");
+    }
+
+    #[test]
+    fn a_sector_goes_to_flash_only_while_the_ports_are_idle_unless_both_buffers_are_full() {
+        let mut d = Device::new(64 * 1024);
+        let img = image(5 * 4096 + 1000);
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        let send = |d: &mut Device, from: usize, to: usize| {
+            for at in (from..to).step_by(240) {
+                d.chunk(u32::try_from(at).unwrap(), &img[at..(at + 240).min(img.len())]).unwrap();
+            }
+        };
+        // Ports busy: two sectors gathered, nothing written.
+        d.may_stall = false;
+        send(&mut d, 0, 2 * 4080);
+        assert!(d.partition.erased.is_empty());
+        // A third sector does not fit beside them: the first goes, forced.
+        send(&mut d, 2 * 4080, 3 * 4080);
+        assert_eq!((d.partition.erased.as_slice(), d.update.forced()), (&[0][..], 1));
+        // Ports idle: one full sector a request, as the chunks come.
+        d.may_stall = true;
+        send(&mut d, 3 * 4080, 3 * 4080 + 480);
+        assert_eq!(d.partition.erased, [0, 4096, 8192]);
+        send(&mut d, 3 * 4080 + 480, 85 * 240);
+        // The last chunk writes the rest, busy or not; the flash holds the image.
+        d.may_stall = false;
+        send(&mut d, 85 * 240, img.len());
+        assert_eq!(state(&mut d), UpdateState::Ready);
+        assert_eq!(d.partition.erased, [0, 4096, 8192, 12288, 16384, 20480]);
+        assert_eq!(&d.partition.bytes[..img.len()], &img[..]);
+        assert_eq!(d.update.forced(), 1);
     }
 
     #[test]

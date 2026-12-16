@@ -318,7 +318,8 @@ fn handle(
 ) -> Option<usize> {
     match frame {
         Ok(adu) => {
-            let served = serve(DEFAULT_UNIT_ID, adu, &mut WithUpdate { device: unit, update, partition }, out);
+            let served =
+                serve(DEFAULT_UNIT_ID, adu, &mut WithUpdate { device: unit, update, partition, may_stall: true }, out);
             if !served.ignored {
                 unit.heard();
                 speed.heard(Instant::now().as_millis());

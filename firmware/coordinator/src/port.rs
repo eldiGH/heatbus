@@ -1,6 +1,8 @@
 //! The master's end of a room-unit port: one request, one reply, following
 //! the platform contract of `heatbus_node::poll`.
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use embassy_rp::peripherals::PIO0;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::poll::{Failure, REPLY_TIMEOUT_MS};
@@ -15,6 +17,36 @@ pub type Line = Rs485<'static, PIO0, 0, 1>;
 /// this only gives up on one cut short. Modbus allows 1.5 characters between
 /// the characters of a frame; this is ten.
 const GAP_CHARS: u64 = 10;
+
+/// How many of the coordinator's ports are in a transaction: a request
+/// sent and its reply awaited. Flash is written only while none is, as a
+/// write stalls the chip for about 40 ms, and a reply arriving meanwhile
+/// would overflow its line's receive FIFO (`heatbus_node::update`).
+static IN_TRANSACTION: AtomicU8 = AtomicU8::new(0);
+
+/// Whether every port is idle: none waits for a reply. Ports run on core 0,
+/// as does whoever asks, so none can start a transaction until the asker
+/// yields.
+pub fn idle() -> bool {
+    IN_TRANSACTION.load(Ordering::Relaxed) == 0
+}
+
+/// Counts a port in [`IN_TRANSACTION`] while it lives, so a transaction
+/// dropped part-way is not left counted.
+struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        IN_TRANSACTION.fetch_add(1, Ordering::Relaxed);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        IN_TRANSACTION.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// A room-unit port: the line, and the reply being assembled.
 pub struct Port {
@@ -67,6 +99,7 @@ impl Port {
         if stray > 0 {
             defmt::debug!("dropped {=usize} stray bytes before the request", stray);
         }
+        let busy = Busy::new();
         self.line.transmit(request).await;
         self.rx.clear();
 
@@ -88,6 +121,7 @@ impl Port {
             while self.line.receive(Instant::now() + self.gap).await.is_some() {}
         }
         self.busy_until = Instant::now();
+        drop(busy);
         outcome.map(|()| self.rx.frame().expect("the receiver holds the frame it just completed"))
     }
 
