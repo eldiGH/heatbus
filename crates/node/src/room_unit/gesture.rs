@@ -10,9 +10,12 @@
 //!   turns the ring: clockwise is warmer, [`DETENTS_PER_TURN`] detents to
 //!   the turn;
 //! - a drag that starts inside that band (anywhere, with [`Ring::Knob`])
-//!   and ends at least [`SWIPE_PX`] further left or right, more across than
+//!   and goes at least [`SWIPE_PX`] further left or right, more across than
 //!   up or down, is a swipe between pages: right to left for the next page,
-//!   as on a phone.
+//!   as on a phone. With [`Ring::Knob`] it is reported the moment the finger
+//!   gets that far, so the page moves while the finger still does (bench,
+//!   17.12.2026: at the lift, a swipe felt late); with [`Ring::Glass`] only
+//!   when it lifts, as a drag round the band heads across before it curves.
 //!
 //! The drag round the edge is a bench stand-in for the ring where no
 //! encoder is fitted. The design rejects touch as the only input (§9.5), so
@@ -80,6 +83,8 @@ enum Kind {
     Ring { residue_urad: i64 },
     /// Dragging inside the ring band.
     Swipe,
+    /// The swipe has been reported; the rest of the drag does nothing.
+    Swiped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +130,7 @@ impl Gestures {
                 Kind::Still if lifted.start.y >= BUTTON_FROM_Y_PX => Some(Input::Button),
                 Kind::Still => Some(Input::Press),
                 Kind::Swipe => swipe(lifted.start, lifted.last),
-                Kind::Held | Kind::Ring { .. } => None,
+                Kind::Held | Kind::Ring { .. } | Kind::Swiped => None,
             };
         };
         let Some(contact) = &mut self.contact else {
@@ -150,7 +155,14 @@ impl Gestures {
                 Some(Input::LongPress)
             }
             Kind::Ring { .. } => turn(&mut contact.kind, last, point),
-            Kind::Still | Kind::Held | Kind::Swipe => None,
+            Kind::Swipe if self.ring == Ring::Knob => {
+                let swiped = swipe(contact.start, point);
+                if swiped.is_some() {
+                    contact.kind = Kind::Swiped;
+                }
+                swiped
+            }
+            Kind::Still | Kind::Held | Kind::Swipe | Kind::Swiped => None,
         }
     }
 }
@@ -320,6 +332,18 @@ mod tests {
     }
 
     #[test]
+    fn a_swipe_turns_the_page_once_far_enough_before_the_finger_lifts() {
+        let mut g = Gestures::new(Ring::Knob);
+        let mut at = |ms, x| g.sample(ms, Some(p(x, 240)));
+        assert_eq!(at(0, 360), None);
+        assert_eq!(at(20, 330), None, "dragging, not far enough");
+        assert_eq!(at(40, 285), None, "75 px, short of 80");
+        assert_eq!(at(60, 280), Some(Input::Swipe(Swipe::Next)), "80 px: the page turns with the finger down");
+        assert_eq!(at(80, 200), None, "the rest of the drag turns no second page");
+        assert_eq!(g.sample(100, None), None, "nor does the lift");
+    }
+
+    #[test]
     fn a_short_or_steep_drag_in_the_middle_is_nothing() {
         let mut g = Gestures::new(Ring::Glass);
         assert_eq!(line(&mut g, p(260, 233), p(200, 233)), [], "too short");
@@ -337,7 +361,8 @@ mod tests {
     fn with_a_real_ring_a_drag_from_the_edge_is_a_swipe() {
         let mut g = Gestures::new(Ring::Knob);
         assert_eq!(line(&mut g, p(450, 240), p(280, 250)), [Input::Swipe(Swipe::Next)], "starting at the edge");
-        assert_eq!(drag(&mut g, 0, 93, 200.0), [], "round the edge: nothing");
+        let arc = drag(&mut g, 0, 93, 200.0);
+        assert_eq!(arc, [Input::Swipe(Swipe::Previous)], "round the edge heads right first: a page, once");
         assert_eq!(line(&mut g, p(320, 240), p(150, 260)), [Input::Swipe(Swipe::Next)], "across the middle");
     }
 
