@@ -97,6 +97,7 @@ use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
+use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
 use heatbus_registers::room_unit as ru;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
@@ -358,6 +359,7 @@ async fn main_task(spawner: Spawner) {
     }
     let mut update = Receiver::new();
     update.set_trial(boot.trial);
+    heatbus_rp::update::report_last_trial(&mut update, FW_VERSION);
     #[expect(
         clippy::large_stack_arrays,
         reason = "built once at start on main's stack, which has all the RAM the statics leave, then moved into its static"
@@ -395,7 +397,7 @@ async fn main_task(spawner: Spawner) {
     // (§12.4: only when every task has reported alive; the upstream task
     // only waits for its parent). The PIOs' `Common`s, which own the loaded
     // programs, stay alive here: main never returns.
-    let mut trial = Trial::new(&boot);
+    let mut trial = Trial::new(&boot, FW_VERSION);
     let mut zone_state_version = None;
     loop {
         Timer::after_secs(1).await;
@@ -426,8 +428,9 @@ async fn main_task(spawner: Spawner) {
         // A new image works once its master port runs and its parent has
         // been answered; it confirms itself while the upstream line is
         // quiet, as the boot ROM stalls the chip as an erase does.
-        let works = alive && shared.lock(|s| s.borrow().answered) && upstream::quiet(now, QUIET);
-        let trial_ok = trial.tick(now, works);
+        let answered = shared.lock(|s| s.borrow().answered);
+        let blocked = heatbus_rp::update::blocked(alive, answered, upstream::quiet(now, QUIET));
+        let trial_ok = trial.tick(now, blocked);
         shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
         if !alive {
             warn!("the port task stopped; the watchdog will reset");
@@ -699,7 +702,18 @@ fn watch_rollout(
         poll::Port::Coordinator(child) => child.counters().failed_polls,
         poll::Port::Listening(_) | poll::Port::Off => 0,
     };
-    rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() != 0);
+    // Its own halt is no ill health: a retry then waits no 3 minutes more.
+    rollout.watch(now.as_millis(), failed_polls, s.coordinator.error_flags() & !error_flags::UPDATE_FAILED != 0);
+    // Halt and alert (§12.7): a failure below a child halts this rollout
+    // too; the pause, or a halt, and the retry go down to the child.
+    rollout.retry(s.coordinator.rollout_retry());
+    if let poll::Port::Coordinator(child) = &mut s.ports[0] {
+        if child.update_failed() {
+            rollout.halt();
+        }
+        child.want_rollout(s.coordinator.rollout_paused() || rollout.halted(), s.coordinator.rollout_retry());
+    }
+    s.coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
     let paused = s.coordinator.rollout_paused();
     let running = target.and_then(|(_, _, running)| running);
     if target.is_some() || sender.is_some() {

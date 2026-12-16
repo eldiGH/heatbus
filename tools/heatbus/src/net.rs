@@ -125,7 +125,7 @@ pub struct Own {
     /// `error_flags`, `error_count`, `last_error_code`, `last_error_age`.
     pub errors: [u16; 4],
     /// The rollout page, 0x0800–0x0807.
-    pub rollout: [u16; 8],
+    pub rollout: [u16; 10],
 }
 
 /// What one of this board's actuator channels drives, as it shows.
@@ -172,7 +172,7 @@ impl Network {
         let header = read(m, co::PROTOCOL_VERSION.addr, 7)?.try_into().expect("7 words");
         let clock = read(m, co::UTC_TIME.addr, 3)?;
         let errors = read(m, co::ERROR_FLAGS.addr, 4)?.try_into().expect("4 words");
-        let rollout = read(m, co::ROLLOUT_STATE.addr, 8)?.try_into().expect("8 words");
+        let rollout = read(m, co::ROLLOUT_STATE.addr, 10)?.try_into().expect("10 words");
         Ok(Own { header, clock: (u32::from(clock[0]) << 16 | u32::from(clock[1]), clock[2]), errors, rollout })
     }
 
@@ -504,6 +504,13 @@ impl Network {
     /// Hold the rollout, or let it go on.
     pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
         write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
+    }
+
+    /// Lift a halted rollout: add one to `rollout_retry`, so every device
+    /// that failed the image is offered it again, down the whole tree.
+    pub fn retry_rollout(&mut self) -> Result<()> {
+        let retry = read(&mut self.master, co::ROLLOUT_RETRY.addr, 1)?[0];
+        write_words(&mut self.master, co::ROLLOUT_RETRY.addr, &[retry.wrapping_add(1)])
     }
 }
 

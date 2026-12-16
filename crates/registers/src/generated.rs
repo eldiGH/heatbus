@@ -208,6 +208,8 @@ pub mod enums {
         PortLink = 5,
         /// A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls.
         PortIncompatible = 6,
+        /// A coordinator: a device at or below it failed a firmware update (§12.7).
+        UpdateFailed = 7,
     }
 
     impl ErrorCode {
@@ -224,6 +226,7 @@ pub mod enums {
                 crate::EnumValue { name: "bus_frame", value: 4, doc: "A malformed frame arrived (bad CRC, overflow)." },
                 crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
                 crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
+                crate::EnumValue { name: "update_failed", value: 7, doc: "A coordinator: a device at or below it failed a firmware update (§12.7)." },
             ],
         };
 
@@ -237,6 +240,7 @@ pub mod enums {
                 4 => Some(Self::BusFrame),
                 5 => Some(Self::PortLink),
                 6 => Some(Self::PortIncompatible),
+                7 => Some(Self::UpdateFailed),
                 _ => None,
             }
         }
@@ -256,6 +260,7 @@ pub mod enums {
                 Self::BusFrame => "bus_frame",
                 Self::PortLink => "port_link",
                 Self::PortIncompatible => "port_incompatible",
+                Self::UpdateFailed => "update_failed",
             }
         }
     }
@@ -835,14 +840,16 @@ pub mod enums {
         Done = 1,
         /// It runs its own release on trial: it passes on nothing until it confirms it.
         Unconfirmed = 2,
-        /// It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`).
+        /// It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then.
         Stabilising = 3,
         /// It waits a minute after the last offer, until its mirror shows what the device now runs.
         Settling = 4,
         /// It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`).
         Sending = 5,
-        /// `rollout_pause` holds it: no offer starts. One under way goes on to its end.
+        /// `rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end.
         Paused = 6,
+        /// A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert).
+        Halted = 7,
     }
 
     impl RolloutState {
@@ -855,10 +862,11 @@ pub mod enums {
                 crate::EnumValue { name: "none", value: 0, doc: "It carries no image for the devices below it." },
                 crate::EnumValue { name: "done", value: 1, doc: "Every device it could update runs the image's version, or was offered it and failed it." },
                 crate::EnumValue { name: "unconfirmed", value: 2, doc: "It runs its own release on trial: it passes on nothing until it confirms it." },
-                crate::EnumValue { name: "stabilising", value: 3, doc: "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`)." },
+                crate::EnumValue { name: "stabilising", value: 3, doc: "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then." },
                 crate::EnumValue { name: "settling", value: 4, doc: "It waits a minute after the last offer, until its mirror shows what the device now runs." },
                 crate::EnumValue { name: "sending", value: 5, doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
-                crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts. One under way goes on to its end." },
+                crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
+                crate::EnumValue { name: "halted", value: 7, doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },
             ],
         };
 
@@ -872,6 +880,7 @@ pub mod enums {
                 4 => Some(Self::Settling),
                 5 => Some(Self::Sending),
                 6 => Some(Self::Paused),
+                7 => Some(Self::Halted),
                 _ => None,
             }
         }
@@ -891,6 +900,7 @@ pub mod enums {
                 Self::Settling => "settling",
                 Self::Sending => "sending",
                 Self::Paused => "paused",
+                Self::Halted => "halted",
             }
         }
     }
@@ -1298,6 +1308,16 @@ pub mod enums {
         Flash = 1,
         /// The whole image arrived, but its SHA-256 is not the one `update_begin` announced.
         Hash = 2,
+        /// The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional).
+        TrialNotAnswered = 3,
+        /// As `trial_not_answered`, but its master port's task stopped (a coordinator).
+        TrialPort = 4,
+        /// As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in.
+        TrialLineBusy = 5,
+        /// As `trial_not_answered`, but the boot ROM refused to confirm it.
+        TrialRefused = 6,
+        /// As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog.
+        TrialReset = 7,
     }
 
     impl UpdateError {
@@ -1310,6 +1330,11 @@ pub mod enums {
                 crate::EnumValue { name: "none", value: 0, doc: "No failure since the last `update_begin`." },
                 crate::EnumValue { name: "flash", value: 1, doc: "The flash refused an erase or a program, or what was programmed did not read back." },
                 crate::EnumValue { name: "hash", value: 2, doc: "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
+                crate::EnumValue { name: "trial_not_answered", value: 3, doc: "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
+                crate::EnumValue { name: "trial_port", value: 4, doc: "As `trial_not_answered`, but its master port's task stopped (a coordinator)." },
+                crate::EnumValue { name: "trial_line_busy", value: 5, doc: "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
+                crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
+                crate::EnumValue { name: "trial_reset", value: 7, doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
             ],
         };
 
@@ -1319,6 +1344,11 @@ pub mod enums {
                 0 => Some(Self::None),
                 1 => Some(Self::Flash),
                 2 => Some(Self::Hash),
+                3 => Some(Self::TrialNotAnswered),
+                4 => Some(Self::TrialPort),
+                5 => Some(Self::TrialLineBusy),
+                6 => Some(Self::TrialRefused),
+                7 => Some(Self::TrialReset),
                 _ => None,
             }
         }
@@ -1334,6 +1364,11 @@ pub mod enums {
                 Self::None => "none",
                 Self::Flash => "flash",
                 Self::Hash => "hash",
+                Self::TrialNotAnswered => "trial_not_answered",
+                Self::TrialPort => "trial_port",
+                Self::TrialLineBusy => "trial_line_busy",
+                Self::TrialRefused => "trial_refused",
+                Self::TrialReset => "trial_reset",
             }
         }
     }
@@ -1466,6 +1501,8 @@ pub mod bits {
         pub const PORT_LINK: u16 = 0x0010; // bit 4
         /// A coordinator: a port's device cannot be used, until a compatible one answers.
         pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
+        /// A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it.
+        pub const UPDATE_FAILED: u16 = 0x0040; // bit 6
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1479,6 +1516,7 @@ pub mod bits {
                 crate::Bit { name: "bus_errors", bit: 3, doc: "A malformed frame arrived in the last 60 s." },
                 crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
                 crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
+                crate::Bit { name: "update_failed", bit: 6, doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
             ],
         };
     }
@@ -4766,6 +4804,48 @@ pub mod coordinator {
         doc: "Hot block: alias of `down_pending`, so a parent sees its child's every second.",
     };
 
+    /// `0x0076` `hot_rollout_pause`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `rollout_pause`, so a parent sees every second whether its child holds what it keeps there.
+    pub const HOT_ROLLOUT_PAUSE: crate::Reg = crate::Reg {
+        name: "hot_rollout_pause",
+        addr: 0x0076,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&ROLLOUT_PAUSE),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `rollout_pause`, so a parent sees every second whether its child holds what it keeps there.",
+    };
+
+    /// `0x0077` `hot_rollout_retry`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `rollout_retry`, likewise.
+    pub const HOT_ROLLOUT_RETRY: crate::Reg = crate::Reg {
+        name: "hot_rollout_retry",
+        addr: 0x0077,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&ROLLOUT_RETRY),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `rollout_retry`, likewise.",
+    };
+
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.
@@ -5608,7 +5688,7 @@ pub mod coordinator {
 
     /// `0x0807` `rollout_pause`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// 1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.
+    /// 1 holds the rollout: no offer starts (§12.7's pause from HA), no device boots an image it holds, and a transfer under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it. A parent keeps its own on its child coordinators, as 1 also while its rollout is halted, so a pause or a halt at the root holds the whole tree.
     pub const ROLLOUT_PAUSE: crate::Reg = crate::Reg {
         name: "rollout_pause",
         addr: 0x0807,
@@ -5624,7 +5704,49 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators.",
+        doc: "1 holds the rollout: no offer starts (§12.7's pause from HA), no device boots an image it holds, and a transfer under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it. A parent keeps its own on its child coordinators, as 1 also while its rollout is halted, so a pause or a halt at the root holds the whole tree.",
+    };
+
+    /// `0x0808` `rollout_retry`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too.
+    pub const ROLLOUT_RETRY: crate::Reg = crate::Reg {
+        name: "rollout_retry",
+        addr: 0x0808,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too.",
+    };
+
+    /// `0x0809` `rollout_error`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say.
+    pub const ROLLOUT_ERROR: crate::Reg = crate::Reg {
+        name: "rollout_error",
+        addr: 0x0809,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::UpdateError::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say.",
     };
 
     /// `0x0900` `root`: u16, R/W, since protocol 1.1, provisional.
@@ -5819,6 +5941,8 @@ pub mod coordinator {
         HOT_ERROR_FLAGS,
         HOT_CLOCK_STATUS,
         HOT_DOWN_PENDING,
+        HOT_ROLLOUT_PAUSE,
+        HOT_ROLLOUT_RETRY,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,
@@ -5860,6 +5984,8 @@ pub mod coordinator {
         ROLLOUT_DEVICE,
         ROLLOUT_PROGRESS,
         ROLLOUT_PAUSE,
+        ROLLOUT_RETRY,
+        ROLLOUT_ERROR,
         ROOT,
         NETWORK_SET,
         WIFI_STATE,
@@ -5916,12 +6042,12 @@ pub mod coordinator {
         doc: "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.",
     };
 
-    /// `0x0800–0x08ff`: The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout).
+    /// `0x0800–0x08ff`: The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout).
     pub const RANGE_ROLLOUT: crate::RangeDef = crate::RangeDef {
         name: "rollout",
         first: 0x0800,
         last: 0x08ff,
-        doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout).",
+        doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
     /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).

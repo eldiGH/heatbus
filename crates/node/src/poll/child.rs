@@ -70,7 +70,7 @@ use core::fmt;
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
-use heatbus_registers::bits::{down_pending, inventory_status};
+use heatbus_registers::bits::{down_pending, error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
 use heatbus_registers::na;
@@ -131,6 +131,8 @@ pub enum Kept {
     Clock,
     /// A setpoint command for a zone below the child: its number.
     Command(u8),
+    /// The rollout's pause and retry counter (§12.7).
+    Rollout,
 }
 
 impl fmt::Display for Kept {
@@ -140,6 +142,7 @@ impl fmt::Display for Kept {
             Kept::Zone(k) => write!(f, "zone {k}'s configuration"),
             Kept::Clock => f.write_str("the clock"),
             Kept::Command(k) => write!(f, "zone {k}'s setpoint command"),
+            Kept::Rollout => f.write_str("the rollout's pause and retry"),
         }
     }
 }
@@ -249,17 +252,21 @@ const _: () = assert!(
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
         && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
-        && co::HOT_DOWN_PENDING.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::HOT_ROLLOUT_RETRY.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::ROLLOUT_RETRY.addr == co::ROLLOUT_PAUSE.addr + 1
         && LEN <= 125,
     "the hot block, the inventory's head, the selector's status and age, and the window, each one read"
 );
 
 /// Registers in the child's hot block. A child of an earlier 1.1 build
-/// has 5; its sixth, `down_pending`, then reads 0, a gap.
-const HOT_LEN: u16 = 6;
-/// Where `clock_status` and `down_pending` are in the hot block.
+/// has fewer; the rest then read 0, gaps.
+const HOT_LEN: u16 = 8;
+/// Where registers are in the hot block.
+const HOT_ERRORS: usize = (co::HOT_ERROR_FLAGS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_CLOCK: usize = (co::HOT_CLOCK_STATUS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PENDING: usize = (co::HOT_DOWN_PENDING.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const HOT_PAUSE: usize = (co::HOT_ROLLOUT_PAUSE.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const HOT_RETRY: usize = (co::HOT_ROLLOUT_RETRY.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 
 /// A zone's entry in the zone state.
 type ZoneEntry = [u16; regulate::ENTRY_LEN as usize];
@@ -310,6 +317,8 @@ pub enum Request {
     Clock,
     /// Pass on a setpoint command for zone `k`.
     Command(u8),
+    /// Write `rollout_pause` and `rollout_retry`.
+    Rollout,
 }
 
 impl fmt::Display for Request {
@@ -331,6 +340,7 @@ impl fmt::Display for Request {
             Request::ZoneWrite(k, i) => write!(f, "zone {k}: write {i}"),
             Request::Clock => f.write_str("clock"),
             Request::Command(k) => write!(f, "zone {k}: setpoint command"),
+            Request::Rollout => f.write_str("rollout pause and retry"),
         }
     }
 }
@@ -472,6 +482,14 @@ pub struct ChildPoller {
     commands: [Option<ZoneCommand>; ZONES],
     /// The child's `down_pending`, as its last hot block showed it.
     hot_down_pending: u16,
+    /// The child's `error_flags`, `rollout_pause` and `rollout_retry`, as
+    /// its last hot block showed them.
+    hot_error_flags: u16,
+    hot_rollout: (u16, u16),
+    /// The pause and retry counter to keep on the child (§12.7).
+    rollout: (u16, u16),
+    /// What the child refused of them, not asked again until it changes.
+    rollout_refused: Option<(u16, u16)>,
     /// What was written to the child since its last hot block was read
     /// (`DownPending` bits): the child may not show it as its own yet.
     written_since_hot: u16,
@@ -522,6 +540,10 @@ impl ChildPoller {
             commands: [None; ZONES],
             hot_down_pending: 0,
             written_since_hot: 0,
+            hot_error_flags: 0,
+            hot_rollout: (0, 0),
+            rollout: (0, 0),
+            rollout_refused: None,
         }
     }
 
@@ -596,6 +618,11 @@ impl ChildPoller {
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
                     .expect("four registers fit any request")
             }
+            Request::Rollout => {
+                self.link.next_request();
+                master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &[self.rollout.0, self.rollout.1], out)
+                    .expect("two registers fit any request")
+            }
             Request::Clock => {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
@@ -647,7 +674,7 @@ impl ChildPoller {
             Err(p @ Problem::Exception(code))
                 if matches!(
                     request,
-                    Request::House | Request::ZoneWrite(..) | Request::Clock | Request::Command(_)
+                    Request::House | Request::ZoneWrite(..) | Request::Clock | Request::Command(_) | Request::Rollout
                 ) =>
             {
                 self.link.problem(p);
@@ -690,6 +717,8 @@ impl ChildPoller {
                 self.identified = true;
                 self.compatible = true;
                 self.clock_synced_ms = None;
+                // Perhaps of another release now.
+                self.rollout_refused = None;
                 self.step = Step::Send(Request::Base);
                 None
             }
@@ -723,7 +752,8 @@ impl ChildPoller {
             | Request::ZonePage(_)
             | Request::ZoneWrite(..)
             | Request::Clock
-            | Request::Command(_) => {
+            | Request::Command(_)
+            | Request::Rollout => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -747,6 +777,7 @@ impl ChildPoller {
             }
             Request::Select(_) => master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2),
             Request::Clock => master::write_multiple_response(adu, self.unit, co::UTC_TIME.addr, 2),
+            Request::Rollout => master::write_multiple_response(adu, self.unit, co::ROLLOUT_PAUSE.addr, 2),
             Request::Command(k) => {
                 let n = u16::try_from(self.command_registers(k).1).expect("at most four");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
@@ -759,6 +790,12 @@ impl ChildPoller {
     /// definite answer from a coordinator that is there: not a failed poll,
     /// and not worth asking again until what is wanted changes.
     fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
+        if request == Request::Rollout {
+            // A child of a release without them.
+            self.rollout_refused = Some(self.rollout);
+            self.step = self.zone_state_or_sweep(now_ms);
+            return Event::ChildRefused { kept: Kept::Rollout, code };
+        }
         if let Request::Command(k) = request {
             // The child cannot reach the zone's unit, or will not take it.
             self.commands[usize::from(k)] = None;
@@ -800,7 +837,8 @@ impl ChildPoller {
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
             | Request::Clock
-            | Request::Command(_) => 0,
+            | Request::Command(_)
+            | Request::Rollout => 0,
         }
     }
 
@@ -815,7 +853,8 @@ impl ChildPoller {
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
             | Request::Clock
-            | Request::Command(_) => {}
+            | Request::Command(_)
+            | Request::Rollout => {}
             Request::ZonePage(k) => {
                 let mut page = [0; PAGE_LEN];
                 let _ = words.copy_to(&mut page);
@@ -836,6 +875,8 @@ impl ChildPoller {
                 // made before this read.
                 self.hot_down_pending = word(HOT_PENDING);
                 self.written_since_hot = 0;
+                self.hot_error_flags = word(HOT_ERRORS);
+                self.hot_rollout = (word(HOT_PAUSE), word(HOT_RETRY));
                 // Its clock unset (it restarted with no RTC, or its RTC lost
                 // the time): written again, if not within the last moments.
                 if word(HOT_CLOCK) == ClockStatus::Unset.raw()
@@ -922,6 +963,13 @@ impl ChildPoller {
     fn after(&mut self, request: Request, now_ms: u64) -> Step {
         match request {
             Request::Base => Step::Send(Request::Inventory),
+            Request::Hot if self.rollout_due() => Step::Send(Request::Rollout),
+            Request::Rollout => {
+                bump(&mut self.link.counters.writes);
+                // Shown by the next hot block.
+                self.hot_rollout = self.rollout;
+                self.zone_state_or_sweep(now_ms)
+            }
             Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
             Request::Hot => self.zone_state_or_sweep(now_ms),
             Request::Inventory if self.relist && self.announced > 0 => Step::Send(Request::Entries(0)),
@@ -971,6 +1019,29 @@ impl ChildPoller {
             }
             Request::Header | Request::Own | Request::House => Step::Wait,
         }
+    }
+
+    /// Keep the rollout's pause and retry counter on the child (§12.7): the
+    /// parent's own pause, or 1 while its rollout is halted, and its own
+    /// `rollout_retry`, so a pause, a halt or a retry at the root reaches
+    /// the whole tree.
+    pub fn want_rollout(&mut self, paused: bool, retry: u16) {
+        self.rollout = (u16::from(paused), retry);
+    }
+
+    /// Whether the child shows `update_failed`, having taken the parent's
+    /// retry counter: a device at or below it failed the image, and not
+    /// before a retry the child has yet to see.
+    pub const fn update_failed(&self) -> bool {
+        self.identified
+            && self.hot_error_flags & error_flags::UPDATE_FAILED != 0
+            && self.hot_rollout.1 == self.rollout.1
+    }
+
+    /// Whether the pause or retry counter is to be written: the child shows
+    /// others, and did not refuse these.
+    fn rollout_due(&self) -> bool {
+        self.hot_rollout != self.rollout && self.rollout_refused != Some(self.rollout)
     }
 
     /// Keep `house` on the child (§8.4), or nothing where `None`: a parent
@@ -1261,6 +1332,7 @@ impl ChildPoller {
         self.count = 0;
         self.commands = [None; ZONES];
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
+        (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, (0, 0), None);
     }
 
     /// The child's own block, its first [`LEN`] registers; `None` before

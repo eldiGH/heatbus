@@ -35,6 +35,9 @@ pub enum Condition {
     PortLink,
     /// A coordinator: a port's device cannot be used.
     PortIncompatible,
+    /// A coordinator: a device at or below it failed a firmware update, and
+    /// its rollout is halted (§12.7).
+    UpdateFailed,
 }
 
 impl Condition {
@@ -46,6 +49,7 @@ impl Condition {
             Condition::SupplyLow => error_flags::SUPPLY_LOW,
             Condition::PortLink => error_flags::PORT_LINK,
             Condition::PortIncompatible => error_flags::PORT_INCOMPATIBLE,
+            Condition::UpdateFailed => error_flags::UPDATE_FAILED,
         }
     }
 
@@ -57,6 +61,7 @@ impl Condition {
             Condition::SupplyLow => ErrorCode::SupplyLow,
             Condition::PortLink => ErrorCode::PortLink,
             Condition::PortIncompatible => ErrorCode::PortIncompatible,
+            Condition::UpdateFailed => ErrorCode::UpdateFailed,
         }
     }
 }

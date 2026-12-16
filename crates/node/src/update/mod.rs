@@ -197,6 +197,13 @@ impl Receiver {
         &self.transfer
     }
 
+    /// At start-up, where the board returned from an image on trial to this
+    /// one: why that image did not confirm itself, shown in `update_error`
+    /// until the next `begin`, for the parent to read with the rollback.
+    pub const fn trial_failed(&mut self, why: UpdateError) {
+        self.error = why;
+    }
+
     /// The running image is on trial (`true`), or has confirmed itself.
     pub const fn set_trial(&mut self, trial: bool) {
         self.trial = trial;

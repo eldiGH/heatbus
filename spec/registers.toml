@@ -78,6 +78,7 @@ values = [
   { name = "bus_frame", value = 4, doc = "A malformed frame arrived (bad CRC, overflow)." },
   { name = "port_link", value = 5, doc = "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
   { name = "port_incompatible", value = 6, doc = "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
+  { name = "update_failed", value = 7, doc = "A coordinator: a device at or below it failed a firmware update (§12.7)." },
 ]
 
 [[enum]]
@@ -182,10 +183,11 @@ values = [
   { name = "none", value = 0, doc = "It carries no image for the devices below it." },
   { name = "done", value = 1, doc = "Every device it could update runs the image's version, or was offered it and failed it." },
   { name = "unconfirmed", value = 2, doc = "It runs its own release on trial: it passes on nothing until it confirms it." },
-  { name = "stabilising", value = 3, doc = "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`)." },
+  { name = "stabilising", value = 3, doc = "It waits until it has run its release healthily for 3 minutes (`rollout_stable_in`); where `rollout_progress` is 100, `rollout_device` holds the image meanwhile and boots it then." },
   { name = "settling", value = 4, doc = "It waits a minute after the last offer, until its mirror shows what the device now runs." },
   { name = "sending", value = 5, doc = "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
-  { name = "paused", value = 6, doc = "`rollout_pause` holds it: no offer starts. One under way goes on to its end." },
+  { name = "paused", value = 6, doc = "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
+  { name = "halted", value = 7, doc = "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },
 ]
 
 [[enum]]
@@ -240,6 +242,7 @@ bits = [
   { name = "bus_errors", bit = 3, doc = "A malformed frame arrived in the last 60 s." },
   { name = "port_link", bit = 4, doc = "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
   { name = "port_incompatible", bit = 5, doc = "A coordinator: a port's device cannot be used, until a compatible one answers." },
+  { name = "update_failed", bit = 6, doc = "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
 ]
 
 [[bitfield]]
@@ -378,6 +381,11 @@ values = [
   { name = "none", value = 0, doc = "No failure since the last `update_begin`." },
   { name = "flash", value = 1, doc = "The flash refused an erase or a program, or what was programmed did not read back." },
   { name = "hash", value = 2, doc = "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
+  { name = "trial_not_answered", value = 3, doc = "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
+  { name = "trial_port", value = 4, doc = "As `trial_not_answered`, but its master port's task stopped (a coordinator)." },
+  { name = "trial_line_busy", value = 5, doc = "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
+  { name = "trial_refused", value = 6, doc = "As `trial_not_answered`, but the boot ROM refused to confirm it." },
+  { name = "trial_reset", value = 7, doc = "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
 ]
 
 [[enum]]
@@ -1761,6 +1769,26 @@ provisional = true
 doc = "Hot block: alias of `down_pending`, so a parent sees its child's every second."
 
 [[block.register]]
+addr = 0x0076
+name = "hot_rollout_pause"
+type = "u16"
+access = "r"
+alias_of = "rollout_pause"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `rollout_pause`, so a parent sees every second whether its child holds what it keeps there."
+
+[[block.register]]
+addr = 0x0077
+name = "hot_rollout_retry"
+type = "u16"
+access = "r"
+alias_of = "rollout_retry"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `rollout_retry`, likewise."
+
+[[block.register]]
 addr = 0x0100
 name = "zone"
 type = "u16"
@@ -2143,7 +2171,27 @@ default = 0
 range = [0, 1]
 since_minor = 1
 provisional = true
-doc = "1 holds the rollout: no offer starts (§12.7's pause from HA), and one under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it; it does not travel down to child coordinators."
+doc = "1 holds the rollout: no offer starts (§12.7's pause from HA), no device boots an image it holds, and a transfer under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it. A parent keeps its own on its child coordinators, as 1 also while its rollout is halted, so a pause or a halt at the root holds the whole tree."
+
+[[block.register]]
+addr = 0x0808
+name = "rollout_retry"
+type = "u16"
+access = "rw"
+default = 0
+since_minor = 1
+provisional = true
+doc = "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too."
+
+[[block.register]]
+addr = 0x0809
+name = "rollout_error"
+type = "u16"
+access = "r"
+enum = "UpdateError"
+since_minor = 1
+provisional = true
+doc = "Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say."
 
 [[block.register]]
 addr = 0x0900
@@ -2248,7 +2296,7 @@ doc = "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 
 first = 0x0800
 last = 0x08FF
 name = "rollout"
-doc = "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807; the rest reserved (the health period between devices, a child coordinator's rollout)."
+doc = "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state, version, the time until it is stable, the last outcome, the device, its progress, and the pause, at 0x0800–0x0807, the retry counter and why the last offer failed at 0x0808–0x0809; the rest reserved (the health period between devices, a child coordinator's rollout)."
 
 [[block.range]]
 first = 0x0900

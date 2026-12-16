@@ -107,7 +107,8 @@ enum Command {
         #[arg(long)]
         no_password: bool,
     },
-    /// Updates of the devices below: show, `pause` or `resume`.
+    /// Updates of the devices below: show, `pause`, `resume`, or `retry`
+    /// after a device failed the image and halted the rollout.
     Rollout { action: Option<RolloutAction> },
     /// The coordinator's clock against the PC's; --set sets it first.
     Clock {
@@ -126,6 +127,7 @@ enum Command {
 enum RolloutAction {
     Pause,
     Resume,
+    Retry,
 }
 
 fn main() -> Result<()> {
@@ -208,8 +210,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Rollout { action } => {
-            if let Some(action) = action {
-                net.pause_rollout(matches!(action, RolloutAction::Pause))?;
+            match action {
+                Some(RolloutAction::Retry) => net.retry_rollout()?,
+                Some(action) => net.pause_rollout(matches!(action, RolloutAction::Pause))?,
+                None => {}
             }
             println!("{}", show::rollout(&net.own()?.rollout));
             Ok(())

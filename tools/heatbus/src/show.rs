@@ -7,7 +7,7 @@ use heatbus_modbus_cli::ZoneEntry;
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, WifiState, ZoneMode,
+    ClockStatus, DeviceType, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError, WifiState, ZoneMode,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
@@ -190,14 +190,17 @@ pub fn network(page: &NetworkPage) -> String {
 }
 
 /// The rollout page in words.
-pub fn rollout(page: &[u16; 8]) -> String {
-    let [state, ver, stable_in, outcome, dev_hi, dev_lo, progress, paused] = *page;
+pub fn rollout(page: &[u16; 10]) -> String {
+    let [state, ver, stable_in, outcome, dev_hi, dev_lo, progress, paused, _retry, error] = *page;
     let release = version(ver);
     let device = heatbus_protocol::path::Path::from_raw(u32::from(dev_hi) << 16 | u32::from(dev_lo))
         .map_or_else(|_| "?".to_owned(), |p| p.to_string());
     let mut out = match RolloutState::from_raw(state) {
         Some(RolloutState::None) => "carries no release for the devices below".to_owned(),
-        Some(RolloutState::Done) => format!("every device below runs {release}"),
+        Some(RolloutState::Done) if outcome == RolloutOutcome::Confirmed.raw() => {
+            format!("every device on its ports runs {release}")
+        }
+        Some(RolloutState::Done) => format!("done with {release}"),
         Some(RolloutState::Unconfirmed) => "its own release is on trial".to_owned(),
         Some(RolloutState::Stabilising) if progress == 100 => format!(
             "{device} holds {release}, and boots it once this coordinator has run healthily {} more",
@@ -209,6 +212,10 @@ pub fn rollout(page: &[u16; 8]) -> String {
         Some(RolloutState::Settling) => format!("{device} booted {release}; waiting to see it run"),
         Some(RolloutState::Sending) => format!("sending {release} to {device}: {progress} %"),
         Some(RolloutState::Paused) => format!("paused, holding {release}: `heatbus rollout resume`"),
+        Some(RolloutState::Halted) => format!(
+            "halted: a device failed {release}, so nothing more is offered or booted; \
+             `heatbus rollout retry` offers it again"
+        ),
         None => format!("state {state}"),
     };
     let last = match RolloutOutcome::from_raw(outcome) {
@@ -218,12 +225,28 @@ pub fn rollout(page: &[u16; 8]) -> String {
         Some(RolloutOutcome::Current | RolloutOutcome::None) | None => "",
     };
     if !last.is_empty() {
-        let _ = write!(out, " (last: {device} {last})");
+        let why = UpdateError::from_raw(error).map_or("", trial_failure);
+        let why = if why.is_empty() { String::new() } else { format!(": {why}") };
+        let _ = write!(out, " (last: {device} {last}{why})");
     }
     if paused == 1 && RolloutState::from_raw(state) != Some(RolloutState::Paused) {
         out += ", paused";
     }
     out
+}
+
+/// Why a device failed an image, in words; empty where it did not say.
+const fn trial_failure(error: UpdateError) -> &'static str {
+    match error {
+        UpdateError::None => "",
+        UpdateError::Flash => "its flash refused the image",
+        UpdateError::Hash => "the image arrived damaged",
+        UpdateError::TrialNotAnswered => "the new image never answered its parent",
+        UpdateError::TrialPort => "the new image's port stopped",
+        UpdateError::TrialLineBusy => "the new image's line to its parent was never quiet",
+        UpdateError::TrialRefused => "its boot ROM refused to confirm the new image",
+        UpdateError::TrialReset => "the new image restarted during its trial",
+    }
 }
 
 /// A zone's page in full.

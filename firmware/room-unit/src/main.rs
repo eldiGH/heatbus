@@ -161,9 +161,10 @@ async fn main_task(spawner: Spawner) {
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
     let slot = Slot::find(&boot);
-    let mut trial = Trial::new(&boot);
+    let mut trial = Trial::new(&boot, CONFIG.fw_version);
     let mut update = Update::new();
     update.set_trial(trial.is_on());
+    heatbus_rp::update::report_last_trial(&mut update, CONFIG.fw_version);
     let mut answered = false;
 
     // Receive mode before the UART is enabled: until RSE is driven low, the
@@ -239,7 +240,8 @@ async fn main_task(spawner: Spawner) {
                     // A new image works once it has answered its coordinator;
                     // it confirms itself while the bus is quiet, as the boot
                     // ROM stalls the chip as an erase does.
-                    if trial.tick(now, answered && now >= last_rx + QUIET) {
+                    let blocked = heatbus_rp::update::blocked(true, answered, now >= last_rx + QUIET);
+                    if trial.tick(now, blocked) {
                         watchdog.feed(WATCHDOG);
                     }
                     update.set_trial(trial.is_on());

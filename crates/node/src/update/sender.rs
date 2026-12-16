@@ -29,7 +29,9 @@
 //! After `apply`, the device reboots into the image on trial. The sender
 //! reads its `fw_version` and `update_state` once a second: the new
 //! version, no longer on trial, means [`Outcome::Confirmed`]; the old one
-//! means the device returned to it, [`Outcome::RolledBack`].
+//! means the device returned to it, [`Outcome::RolledBack`], with why its
+//! trial image did not confirm itself where the device says
+//! (`update_error`).
 
 use core::fmt;
 
@@ -80,8 +82,9 @@ pub enum Outcome {
     /// The device already ran the image's version: nothing was sent.
     Current,
     /// The device returned to the image it ran before: the new one failed
-    /// its trial, or did not boot.
-    RolledBack,
+    /// its trial, or did not boot. Why, where the old image says
+    /// (`UpdateError::None` where it does not).
+    RolledBack(UpdateError),
     /// The update stopped before the device ran the image.
     Failed(SendError),
 }
@@ -91,7 +94,8 @@ impl fmt::Display for Outcome {
         match self {
             Outcome::Confirmed => f.write_str("the device runs the new image and confirmed it"),
             Outcome::Current => f.write_str("the device already runs this version"),
-            Outcome::RolledBack => f.write_str("the device returned to its previous image"),
+            Outcome::RolledBack(UpdateError::None) => f.write_str("the device returned to its previous image"),
+            Outcome::RolledBack(why) => write!(f, "the device returned to its previous image: {}", why.name()),
             Outcome::Failed(e) => write!(f, "failed: {e}"),
         }
     }
@@ -501,7 +505,7 @@ impl<'a> Sender<'a> {
             // `apply` never arrived: the device still holds the image.
             Some(UpdateState::Ready) if old => self.step = self.ready(),
             Some(_) if new => self.step = Step::Done(Outcome::Confirmed),
-            Some(_) if old => self.step = Step::Done(Outcome::RolledBack),
+            Some(_) if old => self.step = Step::Done(Outcome::RolledBack(error)),
             _ => self.confirm_later(now_ms),
         }
     }
@@ -659,10 +663,14 @@ mod tests {
             if self.device.update.take_apply() {
                 self.device.update = Receiver::new();
                 self.speed = Speed::new();
-                if let Boot::Confirms(after) = self.boot {
-                    self.device.header.fw_version = NEW;
-                    self.device.update.set_trial(true);
-                    self.trial_left = Some(after);
+                match self.boot {
+                    Boot::Confirms(after) => {
+                        self.device.header.fw_version = NEW;
+                        self.device.update.set_trial(true);
+                        self.trial_left = Some(after);
+                    }
+                    // Back on the old image, which says why the new failed.
+                    Boot::RollsBack => self.device.update.trial_failed(UpdateError::TrialNotAnswered),
                 }
             }
             if let Some(left) = self.trial_left {
@@ -786,7 +794,7 @@ mod tests {
     fn a_device_that_returns_to_its_old_image_rolled_back() {
         let img = image(1_000);
         let mut bench = Bench::new(Boot::RollsBack);
-        assert_eq!(bench.run(&mut sender(&img)), Outcome::RolledBack);
+        assert_eq!(bench.run(&mut sender(&img)), Outcome::RolledBack(UpdateError::TrialNotAnswered));
     }
 
     #[test]

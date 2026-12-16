@@ -19,6 +19,12 @@
 //! passed, and the board then resets into the old image unless the new one
 //! bought itself.
 //!
+//! Why a trial failed outlives the reset into the old image: the trial
+//! image keeps a [`Record`] in RAM that the reset leaves alone, and the old
+//! image reads it at start-up ([`last_trial`]) and shows it in
+//! `update_error`, where the parent reads it with the rollback (§12.7;
+//! owner, 16.12.2026: record why).
+//!
 //! A board flashed without a partition table, by a debug probe at the
 //! flash's start, runs as before: it reports no partition, and takes no
 //! image (capacity 0).
@@ -27,6 +33,7 @@ use defmt::{info, warn};
 use embassy_rp::rom_data;
 use embassy_time::{Duration, Instant};
 use heatbus_node::update::{Partition, PartitionError, SECTOR};
+use heatbus_registers::enums::UpdateError;
 
 use crate::store::Nvm;
 
@@ -245,17 +252,124 @@ pub fn buy() -> Result<(), i32> {
 /// A new image's trial, as a firmware runs it: once a second, [`Trial::tick`]
 /// confirms the image once it works, and says whether to feed the
 /// watchdog, which it no longer does once [`TRIAL`] has passed unconfirmed.
+/// Meanwhile it keeps why it has not confirmed yet in the [`Record`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 pub struct Trial {
     on: bool,
     /// Whether the end of the trial was logged.
     ended: bool,
+    /// The running image's `fw_version`.
+    version: u16,
+}
+
+/// What a trial image leaves in RAM for the image the board returns to.
+/// Its layout is fixed for good: every release reads what any other wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Record {
+    /// [`RECORD_MAGIC`].
+    magic: u32,
+    /// The trial image's `fw_version`.
+    version: u32,
+    /// Bit 16: the trial ran its full minute; bits 0–15: why it had not
+    /// confirmed (an `UpdateError`).
+    state: u32,
+    /// The other three words' XOR, inverted.
+    check: u32,
+}
+
+/// Marks a [`Record`]: "trial" in ASCII, roughly.
+const RECORD_MAGIC: u32 = 0x7472_6961;
+/// [`Record::state`]'s bit for a trial that ran its full minute.
+const RECORD_ENDED: u32 = 1 << 16;
+
+/// The record, in RAM that neither a reset nor the start-up code clears.
+// SAFETY: `.uninit` is NOLOAD RAM that cortex-m-rt's start-up neither zeroes
+// nor initialises; the static is `MaybeUninit`, and read only as plain words.
+#[expect(unsafe_code, reason = "a static kept across a reset")]
+#[unsafe(link_section = ".uninit.heatbus_trial")]
+static mut RECORD: core::mem::MaybeUninit<Record> = core::mem::MaybeUninit::uninit();
+
+impl Record {
+    const fn new(version: u16, ended: bool, why: UpdateError) -> Record {
+        let state = (if ended { RECORD_ENDED } else { 0 }) | why.raw() as u32;
+        let version = version as u32;
+        Record { magic: RECORD_MAGIC, version, state, check: !(RECORD_MAGIC ^ version ^ state) }
+    }
+
+    const fn valid(&self) -> bool {
+        self.magic == RECORD_MAGIC && self.check == !(self.magic ^ self.version ^ self.state)
+    }
+
+    fn write(self) {
+        // SAFETY: one core touches the record, from the main task only; a
+        // volatile write keeps it from being optimised away before a reset.
+        #[expect(unsafe_code, reason = "RAM kept across a reset")]
+        unsafe {
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(RECORD).cast::<Record>(), self);
+        }
+    }
+
+    fn take() -> Record {
+        // SAFETY: as `write`; the bytes may be anything after a power-up,
+        // which `valid` rejects, and every bit pattern is a valid `Record`.
+        #[expect(unsafe_code, reason = "RAM kept across a reset")]
+        let record = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(RECORD).cast::<Record>()) };
+        Record { magic: 0, version: 0, state: 0, check: 0 }.write();
+        record
+    }
+}
+
+/// At start-up: show in `update` why the last trial failed, where the board
+/// returned from a trial image to this one, of `fw_version` `running`.
+pub fn report_last_trial(update: &mut heatbus_node::update::Receiver, running: u16) {
+    if let Some((version, why)) = last_trial(running) {
+        warn!("update: back from image {=u16:#06x}, which did not confirm itself: {}", version, why);
+        update.trial_failed(why);
+    }
+}
+
+/// Why a new image does not confirm itself yet, for [`Trial::tick`]: its
+/// master port's task stopped (a coordinator; a room unit passes `true`), it
+/// has not answered its parent, or its upstream line is not quiet; `None`
+/// once it works.
+pub const fn blocked(port_alive: bool, answered: bool, quiet: bool) -> Option<UpdateError> {
+    if !port_alive {
+        Some(UpdateError::TrialPort)
+    } else if !answered {
+        Some(UpdateError::TrialNotAnswered)
+    } else if !quiet {
+        Some(UpdateError::TrialLineBusy)
+    } else {
+        None
+    }
+}
+
+/// Why the last trial failed, at start-up, where the board returned from a
+/// trial image to this one (`running`, its `fw_version`): its version, and
+/// the reason; `None` after any other start. Consumes the record.
+fn last_trial(running: u16) -> Option<(u16, UpdateError)> {
+    let record = Record::take();
+    let version = u16::try_from(record.version).ok()?;
+    // A record of this very version: this image confirmed and restarted.
+    if !record.valid() || version == running {
+        return None;
+    }
+    let why = if record.state & RECORD_ENDED == 0 {
+        UpdateError::TrialReset
+    } else {
+        UpdateError::from_raw(u16::try_from(record.state & 0xFFFF).unwrap_or(0)).unwrap_or(UpdateError::TrialReset)
+    };
+    Some((version, why))
 }
 
 impl Trial {
-    /// The trial of the image `boot` started, if it is on trial.
-    pub const fn new(boot: &Boot) -> Trial {
-        Trial { on: boot.trial, ended: false }
+    /// The trial of the image `boot` started, of `fw_version` `version`,
+    /// if it is on trial.
+    pub fn new(boot: &Boot, version: u16) -> Trial {
+        if boot.trial {
+            Record::new(version, false, UpdateError::TrialReset).write();
+        }
+        Trial { on: boot.trial, ended: false, version }
     }
 
     /// Whether the image runs on trial still.
@@ -263,9 +377,10 @@ impl Trial {
         self.on
     }
 
-    /// At `now`, since boot: confirm the image if it is on trial and
-    /// `works`. Whether to feed the watchdog.
-    pub fn tick(&mut self, now: Instant, works: bool) -> bool {
+    /// At `now`, since boot: confirm the image if it is on trial and works,
+    /// `blocked` being `None`, or why it does not yet. Whether to feed the
+    /// watchdog.
+    pub fn tick(&mut self, now: Instant, blocked: Option<UpdateError>) -> bool {
         if !self.on {
             return true;
         }
@@ -276,15 +391,25 @@ impl Trial {
             }
             return false;
         }
-        if works {
-            match buy() {
+        let why = match blocked {
+            None => match buy() {
                 Ok(()) => {
                     info!("update: the new image confirmed itself after {=u64} ms", now.as_millis());
                     self.on = false;
+                    // A restart now is no trial's: the record goes.
+                    Record::take();
+                    return true;
                 }
-                Err(e) => warn!("update: the boot ROM refused to confirm the image ({=i32})", e),
-            }
-        }
+                Err(e) => {
+                    warn!("update: the boot ROM refused to confirm the image ({=i32})", e);
+                    UpdateError::TrialRefused
+                }
+            },
+            Some(why) => why,
+        };
+        // Ended: the next tick past the minute; until then, a restart.
+        let ends = now.as_millis() + 1_000 >= TRIAL.as_millis();
+        Record::new(self.version, ends, why).write();
         true
     }
 }
