@@ -228,7 +228,12 @@ pub fn actuators(a: &Actuators) -> String {
 
 /// An actuator channel's line: its number, its zone, its actuators' type.
 pub fn channel(number: u16, zone: Option<&ZonePage>, actuator: &str) -> String {
-    let zone = zone.map_or_else(|| "unfed".to_owned(), |z| format!("zone {} {}", z.number, z.label()));
+    let zone = zone.map_or_else(
+        || "unfed".to_owned(),
+        |z| {
+            if z.name.is_empty() { format!("zone {}", z.number) } else { format!("zone {} {}", z.number, z.name) }
+        },
+    );
     format!("channel {number:<2} {zone:<28} {actuator}")
 }
 
