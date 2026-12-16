@@ -19,7 +19,7 @@ use heatbus_node::network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
 use heatbus_registers::enums::{
-    ActuatorType, DeviceType, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
+    ActuatorType, DeviceType, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
 };
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
@@ -472,6 +472,13 @@ impl Network {
         let head = read(m, co::ROOT.addr, 10)?;
         let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
         let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
+        let mqtt = read(m, co::MQTT_STATE.addr, 2)?;
+        let mqtt_text = |m: &mut _, start, bytes: usize| -> Result<String> {
+            Ok(text_of(&read(m, start, u16::try_from(bytes / 2)?)?))
+        };
+        let mqtt_host = mqtt_text(m, network::MQTT_HOST, network::MQTT_BYTES)?;
+        let mqtt_user = mqtt_text(m, network::MQTT_USER, network::MQTT_BYTES)?;
+        let mqtt_prefix = mqtt_text(m, network::MQTT_PREFIX, network::PREFIX_BYTES)?;
         let address = u32::from(head[4]) << 16 | u32::from(head[5]);
         Ok(NetworkPage {
             root: head[0] == 1,
@@ -485,6 +492,11 @@ impl Network {
                 .map(|source| (source, std::net::Ipv4Addr::from(u32::from(head[8]) << 16 | u32::from(head[9])))),
             ssid: text_of(&ssid),
             ntp_server: text_of(&ntp),
+            mqtt: MqttState::from_raw(mqtt[0]),
+            mqtt_port: mqtt[1],
+            mqtt_host,
+            mqtt_user,
+            mqtt_prefix,
         })
     }
 
@@ -493,6 +505,12 @@ impl Network {
     pub fn set_root(&mut self, root: Option<bool>) -> Result<()> {
         let word = root.map_or(na::U16, u16::from);
         write_words(&mut self.master, co::ROOT.addr, &[word]).context("writing root")
+    }
+
+    /// Set the MQTT broker's port (`Some`), or reset it to MQTT's own
+    /// (`None`).
+    pub fn set_mqtt_port(&mut self, port: Option<u16>) -> Result<()> {
+        write_words(&mut self.master, co::MQTT_PORT.addr, &[port.unwrap_or(na::U16)]).context("writing mqtt_port")
     }
 
     /// Write `text` to the network page's text at `start`, of `bytes`;
@@ -540,12 +558,32 @@ pub struct NetworkPage {
     pub ntp_age_s: Option<u16>,
     /// The NTP server last asked: where it came from, and its address.
     pub ntp_used: Option<(NtpSource, std::net::Ipv4Addr)>,
+    /// `mqtt_state`.
+    pub mqtt: Option<MqttState>,
+    /// `mqtt_port`: 0 for MQTT's own.
+    pub mqtt_port: u16,
+    /// The MQTT broker's host; empty for none, MQTT off.
+    pub mqtt_host: String,
+    /// The MQTT user; empty for none.
+    pub mqtt_user: String,
+    /// The topics' prefix; empty for the firmware's default.
+    pub mqtt_prefix: String,
 }
 
 impl NetworkPage {
     /// Whether a password is set.
     pub const fn has_password(&self) -> bool {
         self.set & network_set::WIFI_PASSWORD != 0
+    }
+
+    /// Whether an MQTT password is set.
+    pub const fn has_mqtt_password(&self) -> bool {
+        self.set & network_set::MQTT_PASSWORD != 0
+    }
+
+    /// Whether the MQTT port was set.
+    pub const fn mqtt_port_set(&self) -> bool {
+        self.set & network_set::MQTT_PORT != 0
     }
 }
 

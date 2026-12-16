@@ -3,7 +3,8 @@
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit, actuators and week, the
 //! coordinator's ports' modes, and the root's network without the Wi-Fi's
-//! password, which a restore leaves as it is (a file is no place for it).
+//! and the MQTT broker's passwords, which a restore leaves as they are (a
+//! file is no place for them).
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,
@@ -59,6 +60,18 @@ pub struct NetworkBackup {
     /// The NTP server.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ntp: String,
+    /// The MQTT broker.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mqtt: String,
+    /// The MQTT broker's port, where set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_port: Option<u16>,
+    /// The MQTT user.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mqtt_user: String,
+    /// The MQTT topics' prefix.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mqtt_prefix: String,
 }
 
 /// A port in a backup.
@@ -151,8 +164,18 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     }
     let network = net.network()?;
     let root = (network.set & network_set::ROOT != 0).then_some(network.root);
-    if root.is_some() || !network.ssid.is_empty() || !network.ntp_server.is_empty() {
-        backup.network = Some(NetworkBackup { root, wifi: network.ssid, ntp: network.ntp_server });
+    let mqtt_port = network.mqtt_port_set().then_some(network.mqtt_port);
+    let wanted = NetworkBackup {
+        root,
+        wifi: network.ssid,
+        ntp: network.ntp_server,
+        mqtt: network.mqtt_host,
+        mqtt_port,
+        mqtt_user: network.mqtt_user,
+        mqtt_prefix: network.mqtt_prefix,
+    };
+    if wanted != NetworkBackup::default() {
+        backup.network = Some(wanted);
     }
     for page in net.all_zones(progress)? {
         let grid = net.grid(page.number)?;
@@ -231,17 +254,7 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     }
 
     net.set_house(house)?;
-    let network = net.network()?;
-    let wanted_network = backup.network.clone().unwrap_or_default();
-    if wanted_network.root != (network.set & network_set::ROOT != 0).then_some(network.root) {
-        net.set_root(wanted_network.root)?;
-    }
-    if wanted_network.wifi != network.ssid {
-        net.set_network_text(node_network::SSID, node_network::SSID_BYTES, &wanted_network.wifi, "the Wi-Fi's name")?;
-    }
-    if wanted_network.ntp != network.ntp_server {
-        net.set_network_text(node_network::NTP_SERVER, node_network::NTP_BYTES, &wanted_network.ntp, "the NTP server")?;
-    }
+    restore_network(net, &backup.network.clone().unwrap_or_default())?;
     for page in net.all_zones(|_| {})? {
         let k = page.number;
         let from_file = zones.iter().find(|(z, ..)| z.number == k);
@@ -294,6 +307,40 @@ fn parse_unit(text: &str) -> Result<Path> {
     if text.trim() == "none" { Ok(Path::HERE) } else { Ok(text.parse()?) }
 }
 
+/// Make the root's network, its passwords aside, as `wanted` says.
+fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
+    let network = net.network()?;
+    if wanted.root != (network.set & network_set::ROOT != 0).then_some(network.root) {
+        net.set_root(wanted.root)?;
+    }
+    if wanted.wifi != network.ssid {
+        net.set_network_text(node_network::SSID, node_network::SSID_BYTES, &wanted.wifi, "the Wi-Fi's name")?;
+    }
+    if wanted.ntp != network.ntp_server {
+        net.set_network_text(node_network::NTP_SERVER, node_network::NTP_BYTES, &wanted.ntp, "the NTP server")?;
+    }
+    let texts = [
+        (&wanted.mqtt, &network.mqtt_host, node_network::MQTT_HOST, node_network::MQTT_BYTES, "the MQTT broker"),
+        (&wanted.mqtt_user, &network.mqtt_user, node_network::MQTT_USER, node_network::MQTT_BYTES, "the MQTT user"),
+        (
+            &wanted.mqtt_prefix,
+            &network.mqtt_prefix,
+            node_network::MQTT_PREFIX,
+            node_network::PREFIX_BYTES,
+            "the MQTT prefix",
+        ),
+    ];
+    for (want, have, start, bytes, what) in texts {
+        if want != have {
+            net.set_network_text(start, bytes, want, what)?;
+        }
+    }
+    if wanted.mqtt_port != network.mqtt_port_set().then_some(network.mqtt_port) {
+        net.set_mqtt_port(wanted.mqtt_port)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,7 +350,7 @@ mod tests {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
-        backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ntp: String::new() });
+        backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ..NetworkBackup::default() });
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());

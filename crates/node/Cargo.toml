@@ -18,5 +18,8 @@ heatbus-store.workspace = true
 sha2.workspace = true
 defmt = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

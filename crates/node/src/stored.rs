@@ -64,6 +64,14 @@ pub const WIFI_SSID: u16 = ITEMS + 9;
 pub const WIFI_PASSWORD: u16 = ITEMS + 10;
 /// The root's NTP server's host name, as [`WIFI_SSID`].
 pub const NTP_SERVER: u16 = ITEMS + 11;
+/// The root's MQTT broker's host (§13), as [`WIFI_SSID`].
+pub const MQTT_HOST: u16 = ITEMS + 12;
+/// The root's MQTT user, as [`WIFI_SSID`].
+pub const MQTT_USER: u16 = ITEMS + 13;
+/// The root's MQTT password, as [`WIFI_SSID`].
+pub const MQTT_PASSWORD: u16 = ITEMS + 14;
+/// The root's MQTT topics' prefix, as [`WIFI_SSID`].
+pub const MQTT_PREFIX: u16 = ITEMS + 15;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

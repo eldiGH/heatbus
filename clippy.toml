@@ -2,5 +2,5 @@
 # Tests may unwrap and expect (CLAUDE.md, "Panics, conversions, unsafe").
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
-# Sensor and gas names that are not code.
-doc-valid-idents = ["NOx", "SCD4x", "SHT4x", ".."]
+# Sensor and gas names, and MQTT's, that are not code.
+doc-valid-idents = ["NOx", "QoS", "SCD4x", "SHT4x", ".."]

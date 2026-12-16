@@ -379,8 +379,10 @@ const _: () = assert!(
 
 /// How many settings a zone has.
 const ZONE_SETTINGS: usize = POLICY.len() + 4;
+/// The mode's place in [`Zone::SETTINGS`].
+pub(crate) const MODE: usize = POLICY.len() + 2;
 /// The manual setpoint's place in [`Zone::SETTINGS`].
-pub(crate) const MANUAL: usize = POLICY.len() + 3;
+pub(crate) const MANUAL: usize = MODE + 1;
 
 /// How many registers the time zone takes (0x0045–0x004A).
 const TIME_ZONE: usize = 6;
@@ -652,6 +654,12 @@ impl Zone {
     pub const fn set_manual(&mut self, value: DeciCelsius) {
         self.manual_setpoint = value;
         self.set = self.set.with(MANUAL);
+    }
+
+    /// Set the mode, as the parent does.
+    pub const fn set_mode(&mut self, mode: ZoneMode) {
+        self.mode = mode;
+        self.set = self.set.with(MODE);
     }
 
     /// Whether the manual setpoint was set.

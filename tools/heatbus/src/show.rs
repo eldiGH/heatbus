@@ -7,8 +7,8 @@ use heatbus_modbus_cli::ZoneEntry;
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    ClockStatus, DeviceType, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError, WifiState,
-    ZoneMode,
+    ClockStatus, DeviceType, MqttState, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource, UpdateError,
+    WifiState, ZoneMode,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
@@ -210,6 +210,31 @@ pub fn network(page: &NetworkPage) -> String {
             let _ = writeln!(out, "time:     set by NTP {} ago", age(u64::from(s)));
         }
         (None, None) => {}
+    }
+    if page.mqtt_host.is_empty() {
+        let _ = writeln!(out, "mqtt:     off");
+    } else {
+        let port = if page.mqtt_port == 0 { 1883 } else { page.mqtt_port };
+        let user = if page.mqtt_user.is_empty() {
+            "no user".to_owned()
+        } else {
+            let password = if page.has_mqtt_password() { "password set" } else { "no password" };
+            format!("user {:?}, {password}", page.mqtt_user)
+        };
+        let prefix = if page.mqtt_prefix.is_empty() { "heatbus" } else { &page.mqtt_prefix };
+        let _ = writeln!(out, "mqtt:     {}:{port}, {user}, topics under {prefix}/", page.mqtt_host);
+        let state = match page.mqtt {
+            Some(MqttState::Off) => "off: not the root",
+            Some(MqttState::Waiting) => "waiting for the network",
+            Some(MqttState::Connecting) => "connecting",
+            Some(MqttState::Online) => "online",
+            Some(MqttState::Unreachable) => "no broker answers at that host and port; trying again every 10 s",
+            Some(MqttState::Refused) => {
+                "the broker refused the user or password (`--mqtt-password` sets it again); trying again every 60 s"
+            }
+            None => "?",
+        };
+        let _ = writeln!(out, "          {state}");
     }
     out
 }

@@ -58,6 +58,7 @@
 #![no_std]
 #![no_main]
 
+mod mqtt;
 mod port;
 mod rs485;
 mod rtc;

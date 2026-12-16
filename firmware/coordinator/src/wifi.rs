@@ -19,7 +19,8 @@
 //! (`heatbus_node::network`), [`control`] joins it and keeps it joined,
 //! embassy-net takes an address from its DHCP server, and [`ntp`] sets the
 //! clock from the NTP server hourly (`heatbus_node::clock::sntp`); the time
-//! then travels down the tree as any set time does. Elsewhere the chip
+//! then travels down the tree as any set time does; `crate::mqtt`
+//! publishes to the MQTT broker, where one is set. Elsewhere the chip
 //! stays off the air (§4.9: the network is off while not the root).
 //!
 //! On the Pico 2 W the status LED is the chip's GPIO 0, driven by
@@ -199,6 +200,7 @@ pub async fn start(
     spawner.spawn(net(runner).expect("spawned once"));
     spawner.spawn(self::control(control, stack, shared).expect("spawned once"));
     spawner.spawn(ntp(stack, shared).expect("spawned once"));
+    spawner.spawn(crate::mqtt::run(stack, shared).expect("spawned once"));
     true
 }
 
@@ -311,7 +313,7 @@ fn options(password: &str) -> JoinOptions<'_> {
 }
 
 /// Change the network's status as `change` says.
-fn report(shared: &SharedCell, change: impl FnOnce(&mut Status)) {
+pub fn report(shared: &SharedCell, change: impl FnOnce(&mut Status)) {
     shared.lock(|s| {
         let coordinator = &mut s.borrow_mut().coordinator;
         let mut status = *coordinator.network_status();
@@ -408,11 +410,11 @@ async fn server(stack: Stack<'static>, network: &Network) -> Result<(NtpSource, 
 }
 
 /// `host`'s IPv4 address: itself, or through DNS.
-async fn resolve(stack: Stack<'static>, host: &str) -> Result<Ipv4Address, &'static str> {
-    let addresses = stack.dns_query(host, DnsQueryType::A).await.map_err(|_| "no address for the NTP server")?;
+pub async fn resolve(stack: Stack<'static>, host: &str) -> Result<Ipv4Address, &'static str> {
+    let addresses = stack.dns_query(host, DnsQueryType::A).await.map_err(|_| "no address for its name")?;
     match addresses.first() {
         Some(IpAddress::Ipv4(address)) => Ok(*address),
-        None => Err("no address for the NTP server"),
+        None => Err("no address for its name"),
     }
 }
 

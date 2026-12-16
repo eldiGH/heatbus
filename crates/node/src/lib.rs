@@ -44,6 +44,7 @@ pub mod config;
 pub mod coordinator;
 pub mod errors;
 pub mod led;
+pub mod mqtt;
 pub mod name;
 pub mod network;
 pub mod poll;

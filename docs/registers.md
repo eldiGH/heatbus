@@ -228,6 +228,8 @@ Base `0x0000`, 2560 registers.
 | `0x0906` | `ntp_age` | u16 | R | s |  |  |  | Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0907` | `ntp_source` | u16 | R |  |  |  |  | Where the NTP server last asked came from: the setting, the DHCP server, or the default. Enum [`NtpSource`](#ntpsource). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0908–0x0909` | `ntp_address` | u32 | R |  |  |  |  | The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0960` | `mqtt_state` | u16 | R |  |  |  |  | Where the link to the MQTT broker stands (§13). Enum [`MqttState`](#mqttstate). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0961` | `mqtt_port` | u16 | R/W |  |  | 0 | 0 … 65534 | The MQTT broker's TCP port; 0, the default, is MQTT's own, 1883. 0xFFFF resets it. Stored where set (region 2). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 
 | Range | Name | Contents |
 |---|---|---|
@@ -238,7 +240,7 @@ Base `0x0000`, 2560 registers.
 | `0x0600–0x067c` | `window` | Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
 | `0x0700–0x07ff` | `inventory` | Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries. |
 | `0x0800–0x08ff` | `rollout` | The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout). |
-| `0x0900–0x09ff` | `network` | The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password). |
+| `0x0900–0x09ff` | `network` | The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved. |
 
 ## Firmware update (`update`)
 
@@ -455,6 +457,19 @@ Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
 | 5 | `not_found` | The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s. |
 | 6 | `wrong_password` | The network refused the password; tried again in 30 s. |
 
+### `MqttState` *(provisional)*
+
+Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `off` | Not the root, or no broker set. |
+| 1 | `waiting` | A broker is set, and the network is not online yet. |
+| 2 | `connecting` | Looking up the broker, opening the connection, or waiting for its answer. |
+| 3 | `online` | Connected: publishing, and taking commands. |
+| 4 | `unreachable` | The last attempt found no broker at that host and port, or the connection dropped; tried again in 10 s. |
+| 5 | `refused` | The broker refused the connection: a wrong user or password, or one not allowed; tried again in 60 s. |
+
 ### `ZoneMode` *(provisional)*
 
 Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
@@ -656,6 +671,11 @@ Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x090
 | 1 | `0x0002` | `wifi_ssid` | The Wi-Fi network's name, 0x0910–0x091F. |
 | 2 | `0x0004` | `wifi_password` | The Wi-Fi network's password, 0x0920–0x093F. |
 | 3 | `0x0008` | `ntp_server` | The NTP server, 0x0940–0x095F. |
+| 4 | `0x0010` | `mqtt_host` | The MQTT broker's host, 0x0970–0x098F. |
+| 5 | `0x0020` | `mqtt_port` | `mqtt_port`. |
+| 6 | `0x0040` | `mqtt_user` | The MQTT user, 0x0990–0x09AF. |
+| 7 | `0x0080` | `mqtt_password` | The MQTT password, 0x09B0–0x09CF. |
+| 8 | `0x0100` | `mqtt_prefix` | The MQTT topics' prefix, 0x09D0–0x09DF. |
 
 ## Provisional choices
 
@@ -795,6 +815,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.ntp_age` (`0x0906`): Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.
 - `coordinator.ntp_source` (`0x0907`): Where the NTP server last asked came from: the setting, the DHCP server, or the default.
 - `coordinator.ntp_address` (`0x0908`): The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.
+- `coordinator.mqtt_state` (`0x0960`): Where the link to the MQTT broker stands (§13).
+- `coordinator.mqtt_port` (`0x0961`): The MQTT broker's TCP port; 0, the default, is MQTT's own, 1883. 0xFFFF resets it. Stored where set (region 2).
 - `update.update_state` (`0x0f00`): Where the update stands.
 - `update.update_error` (`0x0f01`): Why the last transfer failed, while `update_state` is `failed`.
 - `update.update_capacity` (`0x0f02`): The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).
@@ -815,6 +837,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).
 - enum `NtpSource`: Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.
 - enum `WifiState`: Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).
+- enum `MqttState`: Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
 - enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
 - enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
 - enum `SetpointCommand`: A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.

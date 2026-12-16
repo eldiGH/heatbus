@@ -47,7 +47,7 @@ crates/
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's pollers for a room unit
                       and for a child coordinator,
                       its register bank as its parent sees it (selector, window, configuration), the regulation of its zones and their schedules, its configuration and its clock (DS3231);
-                      what each board stores; the status LED's blink code; firmware updates over the bus
+                      what each board stores; the root's MQTT side; the status LED's blink code; firmware updates over the bus
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
                       BMP390, APDS-9960, found at start-up and run on one bus
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
@@ -63,14 +63,14 @@ tools/
   modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, zones and schedules, the coordinator's poll loop,
                       the PC as a coordinator's parent, a coordinator's clock, and firmware updates
   heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates,
-                      the root's Wi-Fi, backups
+                      the root's Wi-Fi and MQTT broker, backups
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          RP2350 room unit firmware
   coordinator/        RP2350 coordinator firmware (so far: polls a room unit or a child coordinator as its port's mode says,
                       serves its parent, keeps its configuration, passes its release on to its unit; on a Pico 2 W,
-                      the root's Wi-Fi and NTP)
+                      the root's Wi-Fi, NTP and MQTT)
   cyw43-firmware/     the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's Permissive Binary License)
   partition-table.json  the A/B partitions both boards boot from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: an executor under which the core sleeps, the die's temperature,

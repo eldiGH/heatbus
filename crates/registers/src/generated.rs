@@ -1120,6 +1120,80 @@ pub mod enums {
         }
     }
 
+    /// Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum MqttState {
+        /// Not the root, or no broker set.
+        Off = 0,
+        /// A broker is set, and the network is not online yet.
+        Waiting = 1,
+        /// Looking up the broker, opening the connection, or waiting for its answer.
+        Connecting = 2,
+        /// Connected: publishing, and taking commands.
+        Online = 3,
+        /// The last attempt found no broker at that host and port, or the connection dropped; tried again in 10 s.
+        Unreachable = 4,
+        /// The broker refused the connection: a wrong user or password, or one not allowed; tried again in 60 s.
+        Refused = 5,
+    }
+
+    impl MqttState {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "MqttState",
+            doc: "Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no broker set." },
+                crate::EnumValue { name: "waiting", value: 1, doc: "A broker is set, and the network is not online yet." },
+                crate::EnumValue { name: "connecting", value: 2, doc: "Looking up the broker, opening the connection, or waiting for its answer." },
+                crate::EnumValue { name: "online", value: 3, doc: "Connected: publishing, and taking commands." },
+                crate::EnumValue { name: "unreachable", value: 4, doc: "The last attempt found no broker at that host and port, or the connection dropped; tried again in 10 s." },
+                crate::EnumValue { name: "refused", value: 5, doc: "The broker refused the connection: a wrong user or password, or one not allowed; tried again in 60 s." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Off),
+                1 => Some(Self::Waiting),
+                2 => Some(Self::Connecting),
+                3 => Some(Self::Online),
+                4 => Some(Self::Unreachable),
+                5 => Some(Self::Refused),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::Waiting => "waiting",
+                Self::Connecting => "connecting",
+                Self::Online => "online",
+                Self::Unreachable => "unreachable",
+                Self::Refused => "refused",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for MqttState {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1817,6 +1891,16 @@ pub mod bits {
         pub const WIFI_PASSWORD: u16 = 0x0004; // bit 2
         /// The NTP server, 0x0940–0x095F.
         pub const NTP_SERVER: u16 = 0x0008; // bit 3
+        /// The MQTT broker's host, 0x0970–0x098F.
+        pub const MQTT_HOST: u16 = 0x0010; // bit 4
+        /// `mqtt_port`.
+        pub const MQTT_PORT: u16 = 0x0020; // bit 5
+        /// The MQTT user, 0x0990–0x09AF.
+        pub const MQTT_USER: u16 = 0x0040; // bit 6
+        /// The MQTT password, 0x09B0–0x09CF.
+        pub const MQTT_PASSWORD: u16 = 0x0080; // bit 7
+        /// The MQTT topics' prefix, 0x09D0–0x09DF.
+        pub const MQTT_PREFIX: u16 = 0x0100; // bit 8
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1828,6 +1912,11 @@ pub mod bits {
                 crate::Bit { name: "wifi_ssid", bit: 1, doc: "The Wi-Fi network's name, 0x0910–0x091F." },
                 crate::Bit { name: "wifi_password", bit: 2, doc: "The Wi-Fi network's password, 0x0920–0x093F." },
                 crate::Bit { name: "ntp_server", bit: 3, doc: "The NTP server, 0x0940–0x095F." },
+                crate::Bit { name: "mqtt_host", bit: 4, doc: "The MQTT broker's host, 0x0970–0x098F." },
+                crate::Bit { name: "mqtt_port", bit: 5, doc: "`mqtt_port`." },
+                crate::Bit { name: "mqtt_user", bit: 6, doc: "The MQTT user, 0x0990–0x09AF." },
+                crate::Bit { name: "mqtt_password", bit: 7, doc: "The MQTT password, 0x09B0–0x09CF." },
+                crate::Bit { name: "mqtt_prefix", bit: 8, doc: "The MQTT topics' prefix, 0x09D0–0x09DF." },
             ],
         };
     }
@@ -6007,6 +6096,48 @@ pub mod coordinator {
         doc: "The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.",
     };
 
+    /// `0x0960` `mqtt_state`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Where the link to the MQTT broker stands (§13).
+    pub const MQTT_STATE: crate::Reg = crate::Reg {
+        name: "mqtt_state",
+        addr: 0x0960,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::MqttState::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Where the link to the MQTT broker stands (§13).",
+    };
+
+    /// `0x0961` `mqtt_port`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The MQTT broker's TCP port; 0, the default, is MQTT's own, 1883. 0xFFFF resets it. Stored where set (region 2).
+    pub const MQTT_PORT: crate::Reg = crate::Reg {
+        name: "mqtt_port",
+        addr: 0x0961,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: Some((0, 65534)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The MQTT broker's TCP port; 0, the default, is MQTT's own, 1883. 0xFFFF resets it. Stored where set (region 2).",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -6127,6 +6258,8 @@ pub mod coordinator {
         NTP_AGE,
         NTP_SOURCE,
         NTP_ADDRESS,
+        MQTT_STATE,
+        MQTT_PORT,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
@@ -6185,12 +6318,12 @@ pub mod coordinator {
         doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
-    /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).
+    /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.
     pub const RANGE_NETWORK: crate::RangeDef = crate::RangeDef {
         name: "network",
         first: 0x0900,
         last: 0x09ff,
-        doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). 0x0960–0x09FF reserved for MQTT (the broker, its port, a user and a password).",
+        doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.",
     };
 
     /// Every named range of the block, by address.

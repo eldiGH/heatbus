@@ -15,9 +15,11 @@ What the firmware does now:
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
 - answers its parent on a second PIO UART (PIO1), where the parent reads the coordinator's registers, the room unit's through the window, and sets the configuration (see The slave side);
+- regulates the zones whose units are on its ports, passes the house, the zones and setpoint commands down to child coordinators, and takes releases over the bus and passes them on (the sections below);
+- on a Pico 2 W made the root: joins the Wi-Fi, sets its clock by NTP, and publishes to an MQTT broker for Home Assistant (see The root's network and MQTT);
 - a watchdog, fed only while the port task runs.
 
-What it does not do yet: no control loop, no outputs, no network uplink, no writes passed down to a child coordinator.
+What it does not do yet: no outputs (the 74HC595 chain, B3), no admin page, no TLS to the broker.
 
 ## What you need
 
@@ -415,6 +417,27 @@ At 9600 baud, both boards on the partition table:
 - **Commands and what is on its way down (release 0.21):** `heatbus hold 0 19 1h` on K1 reached the room unit two hops down (`setpoint_effective` 19.0 °C, the hold counting down), and `resume` ended it. Each change waited on K1's `down_pending`: a house setting cleared in 8–10 s, a zone's limit in 3–4 s, a hold in 2–3 s, each then held by the room unit. Reads through `--path 1,1` show K1's copy of K2's mirror, up to a sweep (10 s) late, so they can lag the clear.
 - **Actuators, the zone's (release 0.22):** `heatbus zone 7 board=1 channels=0,2 other=2 loop=38.5` on K1 reached K2 in 5 s, and `heatbus channels 1` listed K2's channel 0 normally open and 2 normally closed for zone 7. With zone 7's actuators reset on K1, K1 learnt them back from K2 within seconds, so K2 held them. `zone 0 board=here channels=1` showed on K1's own channel view. A backup kept both as `[zone.actuators]`; cleared and restored, zone 7's came back. Both were then cleared again.
 - **Faster rollouts (releases 0.24–0.26):** at 115200 baud the PC sent K1 its 601 KB release in 82–84 s, and each hop to the next device took 75–84 s. From 0.25 a coordinator sends the release down as soon as it has confirmed it, and the device holds it, `ready`, until the coordinator has run healthily for 3 minutes: 0.26 reached the room unit two hops down 7 minutes after the PC started sending (K1 confirmed at 12:49:18; K2 held the image from 12:50:43 and ran it at 12:52:28; the room unit at 12:55:28). On 0.24, K2 once returned to its old image with no log to say why; its second try confirmed in 1.6 s. Since 0.26 a rollback says why (`rollout_error`), and a failure halts the rollout up to the root. `heatbus rollout retry` on K1 raised its `rollout_retry` to 1, and K2 held 1 within a sweep (its hot block through K1's window). No failure has been provoked on the bench yet: the host tests cover the halt.
+
+## The root's network and MQTT
+
+On a Pico 2 W made the root (`heatbus network root=on wifi=NAME --password`), the coordinator joins the Wi-Fi, takes the time from the NTP server its DHCP server advertises, and, with a broker set, publishes to MQTT (topics and payloads: `heatbus_node::mqtt`):
+
+```bash
+heatbus -d PATH network mqtt=BROKER mqtt-user=NAME --mqtt-password   # asks for the password; mqtt=off stops it
+mosquitto_sub -h BROKER -u NAME -P … -v -t 'heatbus/#' -t 'homeassistant/#'
+mosquitto_pub -h BROKER … -t heatbus/zone/0/setpoint/set -m 21.5
+mosquitto_pub -h BROKER … -t heatbus/zone/0/hold/set -m '{"setpoint": 19, "minutes": 90}'   # or -m end
+mosquitto_pub -h BROKER … -t heatbus/zone/0/mode/set -m heat                                  # or auto
+```
+
+`heatbus network` shows where the link stands: waiting for the network, connecting, online, unreachable (tried again every 10 s) or refused (every 60 s). A broker on a PC needs its port open in the PC's firewall.
+
+**On the bench (16.12.2026, releases 0.32 and 0.33; PC → K1 → K2 → room unit, a Mosquitto 2.1 on the PC):**
+
+- With the broker's port closed by the PC's firewall, release 0.32 stayed `connecting` for minutes: embassy-net's connect waits for ever when no SYN is answered. Release 0.33 gives it 10 s, then `unreachable` and a retry.
+- With the port open, K1 connected at once and published `online`, the zone's four discovery messages, its state, the heartbeat, the rollout, the unit's measurements and every device's diagnostics; the zone's unit two hops down is `node/1-1`.
+- From `mosquitto_pub` on the PC: a setpoint of 22.5 °C was the unit's within a second; a hold of 19 °C for 90 minutes showed in the state within 5 s with its end and the setpoint after it, and `end` and `heat` (Manual) applied; a zone without a unit and 45 °C were refused as events.
+- A broker requiring a user, and K1 with a user and no password: refused ("not authorised"), `refused`, retried every 60 s.
 
 ## When it does not work
 

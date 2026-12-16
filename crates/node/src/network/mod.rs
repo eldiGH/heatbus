@@ -1,14 +1,17 @@
 //! The root's network (§4.9; §12.8 region 2; a proposal, 16.12.2026):
-//! whether this coordinator is the root, the Wi-Fi network it joins and the
-//! NTP server it takes the time from, as its parent or the tool sets them;
-//! and what the firmware reports of them ([`Status`]).
+//! whether this coordinator is the root, the Wi-Fi network it joins, the
+//! NTP server it takes the time from and the MQTT broker it publishes to
+//! (§13), as its parent or the tool sets them; and what the firmware
+//! reports of them ([`Status`]).
 //!
 //! Only the root joins a network (§4.9: the LAN is off while a coordinator
 //! is not the root), so none of this travels down the tree. The settings
 //! are served on the coordinator's network page (0x0900–0x09FF): `root`, a
 //! register; the network's name, its password and the NTP server, texts
-//! ([`Text`]) at [`SSID`], [`PASSWORD`] and [`NTP_SERVER`]. The password is
-//! write-only: it reads 0, and `network_set` shows whether one is set.
+//! ([`Text`]) at [`SSID`], [`PASSWORD`] and [`NTP_SERVER`]; `mqtt_port`,
+//! and the broker's host, its user, password and the topics' prefix, texts
+//! at [`MQTT_HOST`] to [`MQTT_PREFIX`]. The passwords are write-only: they
+//! read 0, and `network_set` shows whether one is set.
 //!
 //! The firmware reads [`Network::wifi`] to know what to join, and reports
 //! where it stands with [`Status`].
@@ -16,7 +19,7 @@
 use heatbus_protocol::pdu::Exception;
 use heatbus_registers::bits::network_set;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{NtpSource, WifiState};
+use heatbus_registers::enums::{MqttState, NtpSource, WifiState};
 use heatbus_registers::na;
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
@@ -34,6 +37,14 @@ pub const PASSWORD_BYTES: usize = 64;
 pub const NTP_BYTES: usize = 64;
 /// The NTP server where none is set.
 pub const DEFAULT_NTP_SERVER: &str = "pool.ntp.org";
+/// The bytes of the MQTT broker's host, its user, and its password.
+pub const MQTT_BYTES: usize = 64;
+/// The bytes of the MQTT topics' prefix.
+pub const PREFIX_BYTES: usize = 32;
+/// The MQTT broker's port where none is set: MQTT's own.
+pub const DEFAULT_MQTT_PORT: u16 = 1883;
+/// The topics' prefix where none is set (owner, 16.12.2026).
+pub const DEFAULT_PREFIX: &str = "heatbus";
 
 /// Where the network's name starts.
 pub const SSID: u16 = co::RANGE_NETWORK.first + 0x10;
@@ -41,6 +52,14 @@ pub const SSID: u16 = co::RANGE_NETWORK.first + 0x10;
 pub const PASSWORD: u16 = SSID + words(SSID_BYTES);
 /// Where the NTP server's name starts.
 pub const NTP_SERVER: u16 = PASSWORD + words(PASSWORD_BYTES);
+/// Where the MQTT broker's host starts.
+pub const MQTT_HOST: u16 = co::RANGE_NETWORK.first + 0x70;
+/// Where the MQTT user starts.
+pub const MQTT_USER: u16 = MQTT_HOST + words(MQTT_BYTES);
+/// Where the MQTT password starts.
+pub const MQTT_PASSWORD: u16 = MQTT_USER + words(MQTT_BYTES);
+/// Where the MQTT topics' prefix starts.
+pub const MQTT_PREFIX: u16 = MQTT_PASSWORD + words(MQTT_BYTES);
 
 /// The registers `bytes` of text take.
 #[expect(clippy::cast_possible_truncation, reason = "a text of at most 64 bytes")]
@@ -49,14 +68,24 @@ const fn words(bytes: usize) -> u16 {
 }
 
 const _: () = assert!(
-    co::NTP_AGE.addr < SSID && NTP_SERVER + words(NTP_BYTES) <= co::RANGE_NETWORK.first + 0x60,
-    "the texts lie past the network's registers, before what is reserved for MQTT"
+    co::NTP_AGE.addr < SSID
+        && NTP_SERVER + words(NTP_BYTES) <= co::MQTT_STATE.addr
+        && co::MQTT_PORT.addr < MQTT_HOST
+        && MQTT_PREFIX + words(PREFIX_BYTES) <= co::RANGE_NETWORK.last + 1,
+    "the texts lie past the registers of their part of the page, within it"
 );
 
-/// The texts on the network page: where each starts, and its length in
-/// registers.
-const TEXTS: [(u16, u16); 3] =
-    [(SSID, words(SSID_BYTES)), (PASSWORD, words(PASSWORD_BYTES)), (NTP_SERVER, words(NTP_BYTES))];
+/// The texts on the network page: where each starts, its length in
+/// registers, and its bit in `network_set`.
+const TEXTS: [(u16, u16, u16); 7] = [
+    (SSID, words(SSID_BYTES), network_set::WIFI_SSID),
+    (PASSWORD, words(PASSWORD_BYTES), network_set::WIFI_PASSWORD),
+    (NTP_SERVER, words(NTP_BYTES), network_set::NTP_SERVER),
+    (MQTT_HOST, words(MQTT_BYTES), network_set::MQTT_HOST),
+    (MQTT_USER, words(MQTT_BYTES), network_set::MQTT_USER),
+    (MQTT_PASSWORD, words(MQTT_BYTES), network_set::MQTT_PASSWORD),
+    (MQTT_PREFIX, words(PREFIX_BYTES), network_set::MQTT_PREFIX),
+];
 
 /// The root's network settings. Its `Debug` and `defmt::Format` never show
 /// the password, only whether there is one.
@@ -70,8 +99,44 @@ pub struct Network {
     password: Text<PASSWORD_BYTES>,
     /// The NTP server's host name; none is [`DEFAULT_NTP_SERVER`].
     pub ntp_server: Text<NTP_BYTES>,
+    /// The MQTT broker's host name or IPv4 address; none leaves MQTT off.
+    pub mqtt_host: Text<MQTT_BYTES>,
+    /// The broker's port; 0 is [`DEFAULT_MQTT_PORT`].
+    pub mqtt_port: u16,
+    /// The MQTT user; none connects without one.
+    pub mqtt_user: Text<MQTT_BYTES>,
+    /// The MQTT password. Never read over the bus.
+    mqtt_password: Text<MQTT_BYTES>,
+    /// The topics' prefix; none is [`DEFAULT_PREFIX`].
+    pub mqtt_prefix: Text<PREFIX_BYTES>,
     /// Which were set, as `network_set`'s bits.
     pub set: Set,
+}
+
+/// The MQTT broker to publish to. Its `Debug` never shows the password.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Mqtt<'a> {
+    /// Its host name or IPv4 address.
+    pub host: &'a str,
+    /// Its TCP port.
+    pub port: u16,
+    /// The user, empty for none.
+    pub user: &'a str,
+    /// The password, empty for none.
+    pub password: &'a str,
+    /// The topics' prefix.
+    pub prefix: &'a str,
+}
+
+impl core::fmt::Debug for Mqtt<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Mqtt")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
 }
 
 impl core::fmt::Debug for Network {
@@ -81,6 +146,11 @@ impl core::fmt::Debug for Network {
             .field("ssid", &self.ssid.as_str())
             .field("password", &if self.password.is_empty() { "none" } else { "set" })
             .field("ntp_server", &self.ntp_server.as_str())
+            .field("mqtt_host", &self.mqtt_host.as_str())
+            .field("mqtt_port", &self.mqtt_port)
+            .field("mqtt_user", &self.mqtt_user.as_str())
+            .field("mqtt_password", &if self.mqtt_password.is_empty() { "none" } else { "set" })
+            .field("mqtt_prefix", &self.mqtt_prefix.as_str())
             .field("set", &self.set)
             .finish()
     }
@@ -91,11 +161,16 @@ impl defmt::Format for Network {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(
             f,
-            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}",
+            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}, MQTT {=str}:{=u16} (user {=str}, password {=str}, prefix {=str})",
             self.root,
             self.ssid.as_str(),
             if self.password.is_empty() { "none" } else { "set" },
-            self.ntp_server()
+            self.ntp_server(),
+            self.mqtt_host.as_str(),
+            self.mqtt_port_or_default(),
+            self.mqtt_user.as_str(),
+            if self.mqtt_password.is_empty() { "none" } else { "set" },
+            self.prefix()
         );
     }
 }
@@ -117,8 +192,39 @@ impl core::fmt::Debug for Wifi<'_> {
 
 impl Network {
     /// Not the root, no network, the default NTP server; nothing set.
-    pub const DEFAULT: Network =
-        Network { root: false, ssid: Text::EMPTY, password: Text::EMPTY, ntp_server: Text::EMPTY, set: Set::NONE };
+    pub const DEFAULT: Network = Network {
+        root: false,
+        ssid: Text::EMPTY,
+        password: Text::EMPTY,
+        ntp_server: Text::EMPTY,
+        mqtt_host: Text::EMPTY,
+        mqtt_port: 0,
+        mqtt_user: Text::EMPTY,
+        mqtt_password: Text::EMPTY,
+        mqtt_prefix: Text::EMPTY,
+        set: Set::NONE,
+    };
+
+    /// The broker to publish to: only the root's, and only one with a host.
+    pub fn mqtt(&self) -> Option<Mqtt<'_>> {
+        (self.root && !self.mqtt_host.is_empty()).then(|| Mqtt {
+            host: self.mqtt_host.as_str(),
+            port: self.mqtt_port_or_default(),
+            user: self.mqtt_user.as_str(),
+            password: self.mqtt_password.as_str(),
+            prefix: self.prefix(),
+        })
+    }
+
+    /// The broker's port: the setting, or [`DEFAULT_MQTT_PORT`].
+    pub const fn mqtt_port_or_default(&self) -> u16 {
+        if self.mqtt_port == 0 { DEFAULT_MQTT_PORT } else { self.mqtt_port }
+    }
+
+    /// The topics' prefix: the setting, or [`DEFAULT_PREFIX`].
+    pub fn prefix(&self) -> &str {
+        if self.mqtt_prefix.is_empty() { DEFAULT_PREFIX } else { self.mqtt_prefix.as_str() }
+    }
 
     /// The network to join: only the root's, and only one with a name.
     pub fn wifi(&self) -> Option<Wifi<'_>> {
@@ -143,14 +249,33 @@ impl Network {
     /// elsewhere.
     pub fn word(&self, addr: u16) -> Option<u16> {
         match addr {
-            a if a == co::ROOT.addr => Some(u16::from(self.root)),
-            a if a == co::NETWORK_SET.addr => Some(u16::try_from(self.set.bits()).unwrap_or(u16::MAX)),
-            a if text(a).is_some_and(|(start, _)| start == PASSWORD) => Some(0),
-            a if text(a).is_some_and(|(start, _)| start == SSID) => Some(self.ssid.word(usize::from(a - SSID))),
-            a if text(a).is_some_and(|(start, _)| start == NTP_SERVER) => {
-                Some(self.ntp_server.word(usize::from(a - NTP_SERVER)))
-            }
-            _ => None,
+            a if a == co::ROOT.addr => return Some(u16::from(self.root)),
+            a if a == co::NETWORK_SET.addr => return Some(u16::try_from(self.set.bits()).unwrap_or(u16::MAX)),
+            a if a == co::MQTT_PORT.addr => return Some(self.mqtt_port),
+            _ => {}
+        }
+        let (start, ..) = text(addr)?;
+        let i = usize::from(addr - start);
+        Some(match start {
+            SSID => self.ssid.word(i),
+            NTP_SERVER => self.ntp_server.word(i),
+            MQTT_HOST => self.mqtt_host.word(i),
+            MQTT_USER => self.mqtt_user.word(i),
+            MQTT_PREFIX => self.mqtt_prefix.word(i),
+            // The passwords.
+            _ => 0,
+        })
+    }
+
+    /// With `mqtt_port` written as `bits`: a port sets it, its "not
+    /// available" resets it. The value is in the register's range, as the
+    /// request checked.
+    #[must_use]
+    pub fn with_mqtt_port(self, bits: u32) -> Network {
+        let bit = bit(network_set::MQTT_PORT);
+        match u16::try_from(bits) {
+            Ok(port) if port != na::U16 => Network { mqtt_port: port, set: self.set.union(bit), ..self },
+            _ => Network { mqtt_port: 0, set: self.set.without(bit), ..self },
         }
     }
 
@@ -171,41 +296,48 @@ impl Network {
     /// write must lie within it (else 02) and leave it valid (else 03);
     /// all 0 resets it. `None` for a write elsewhere.
     pub fn written(&self, start: u16, values: &[u16]) -> Option<Result<Network, Exception>> {
-        let (first, len) = text(start)?;
+        let (first, len, bit) = text(start)?;
         let n = usize::from(start - first);
         if n + values.len() > usize::from(len) {
             return Some(Err(Exception::IllegalDataAddress));
         }
         let mut network = *self;
-        let ok = match first {
-            f if f == SSID => written(&mut network.ssid, n, values),
-            f if f == PASSWORD => {
-                written(&mut network.password, n, values) && valid_password(network.password.as_str())
-            }
-            _ => written(&mut network.ntp_server, n, values),
+        let empty = match first {
+            SSID => written(&mut network.ssid, n, values, |_| true),
+            PASSWORD => written(&mut network.password, n, values, valid_password),
+            NTP_SERVER => written(&mut network.ntp_server, n, values, |_| true),
+            MQTT_HOST => written(&mut network.mqtt_host, n, values, |_| true),
+            MQTT_USER => written(&mut network.mqtt_user, n, values, |_| true),
+            MQTT_PASSWORD => written(&mut network.mqtt_password, n, values, |_| true),
+            _ => written(&mut network.mqtt_prefix, n, values, valid_prefix),
         };
-        if !ok {
-            return Some(Err(Exception::IllegalDataValue));
-        }
-        let (bit, empty) = match first {
-            f if f == SSID => (network_set::WIFI_SSID, network.ssid.is_empty()),
-            f if f == PASSWORD => (network_set::WIFI_PASSWORD, network.password.is_empty()),
-            _ => (network_set::NTP_SERVER, network.ntp_server.is_empty()),
-        };
+        let Some(empty) = empty else { return Some(Err(Exception::IllegalDataValue)) };
         network.set = if empty { network.set.without(self::bit(bit)) } else { network.set.union(self::bit(bit)) };
         Some(Ok(network))
     }
 }
 
-/// The text `addr` lies in: where it starts, and its length.
-fn text(addr: u16) -> Option<(u16, u16)> {
-    TEXTS.into_iter().find(|&(start, len)| (start..start + len).contains(&addr))
+/// The text `addr` lies in: where it starts, its length, and its bit.
+fn text(addr: u16) -> Option<(u16, u16, u16)> {
+    TEXTS.into_iter().find(|&(start, len, _)| (start..start + len).contains(&addr))
 }
 
-/// Write `values` into `text` from its register `n`; whether that left a
-/// valid text.
-fn written<const N: usize>(text: &mut Text<N>, n: usize, values: &[u16]) -> bool {
-    text.written(n, values).map(|t| *text = t).is_some()
+/// Write `values` into `text` from its register `n`, if that leaves a text
+/// `valid` takes: whether it is now empty. `None` where it would not be
+/// valid, and `text` is left as it was.
+fn written<const N: usize>(text: &mut Text<N>, n: usize, values: &[u16], valid: fn(&str) -> bool) -> Option<bool> {
+    let new = text.written(n, values).filter(|t| valid(t.as_str()))?;
+    *text = new;
+    Some(new.is_empty())
+}
+
+/// Whether `prefix` is one the topics can start with: none (the default),
+/// or printable ASCII without MQTT's wildcards `+` and `#`, and without a
+/// `/` at either end, which would make an empty level.
+fn valid_prefix(prefix: &str) -> bool {
+    prefix.bytes().all(|b| (0x21..=0x7E).contains(&b) && b != b'+' && b != b'#')
+        && !prefix.starts_with('/')
+        && !prefix.ends_with('/')
 }
 
 /// A `network_set` bit as a [`Set`].
@@ -230,10 +362,17 @@ impl Settings for Network {
         if self.set.union(bit(network_set::ROOT)) == self.set {
             stored::put_register(w, OWN, &co::ROOT, u32::from(self.root))?;
         }
-        let texts: [(u16, &[u8]); 3] = [
+        if self.set.union(bit(network_set::MQTT_PORT)) == self.set {
+            stored::put_register(w, OWN, &co::MQTT_PORT, u32::from(self.mqtt_port))?;
+        }
+        let texts: [(u16, &[u8]); 7] = [
             (stored::WIFI_SSID, self.ssid.bytes()),
             (stored::WIFI_PASSWORD, self.password.bytes()),
             (stored::NTP_SERVER, self.ntp_server.bytes()),
+            (stored::MQTT_HOST, self.mqtt_host.bytes()),
+            (stored::MQTT_USER, self.mqtt_user.bytes()),
+            (stored::MQTT_PASSWORD, self.mqtt_password.bytes()),
+            (stored::MQTT_PREFIX, self.mqtt_prefix.bytes()),
         ];
         // Only a text with something in it is set.
         texts.into_iter().filter(|(_, bytes)| bytes[0] != 0).try_for_each(|(tag, bytes)| w.put(tag, bytes))
@@ -261,6 +400,30 @@ impl Settings for Network {
             network.ntp_server = ntp;
             network.set = network.set.union(bit(network_set::NTP_SERVER));
         }
+        if let Some(port) = stored::register(entries, OWN, &co::MQTT_PORT) {
+            network = network.with_mqtt_port(port);
+        }
+        let mqtt = |tag| entries.get(tag).and_then(Text::<MQTT_BYTES>::from_bytes).filter(|t| !t.is_empty());
+        if let Some(host) = mqtt(stored::MQTT_HOST) {
+            network.mqtt_host = host;
+            network.set = network.set.union(bit(network_set::MQTT_HOST));
+        }
+        if let Some(user) = mqtt(stored::MQTT_USER) {
+            network.mqtt_user = user;
+            network.set = network.set.union(bit(network_set::MQTT_USER));
+        }
+        if let Some(password) = mqtt(stored::MQTT_PASSWORD) {
+            network.mqtt_password = password;
+            network.set = network.set.union(bit(network_set::MQTT_PASSWORD));
+        }
+        if let Some(prefix) = entries
+            .get(stored::MQTT_PREFIX)
+            .and_then(Text::<PREFIX_BYTES>::from_bytes)
+            .filter(|t| !t.is_empty() && valid_prefix(t.as_str()))
+        {
+            network.mqtt_prefix = prefix;
+            network.set = network.set.union(bit(network_set::MQTT_PREFIX));
+        }
         network
     }
 
@@ -270,7 +433,12 @@ impl Settings for Network {
         let password = tag == stored::WIFI_PASSWORD
             && Text::<PASSWORD_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_password(t.as_str()));
         let ntp = tag == stored::NTP_SERVER && Text::<NTP_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty());
-        root || ssid || password || ntp
+        let port = stored::takes(OWN, &[&co::MQTT_PORT], tag, value) && value != na::U16.to_be_bytes();
+        let mqtt = [stored::MQTT_HOST, stored::MQTT_USER, stored::MQTT_PASSWORD].contains(&tag)
+            && Text::<MQTT_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty());
+        let prefix = tag == stored::MQTT_PREFIX
+            && Text::<PREFIX_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_prefix(t.as_str()));
+        root || ssid || password || ntp || port || mqtt || prefix
     }
 }
 
@@ -288,12 +456,20 @@ pub struct Status {
     pub ntp_synced_ms: Option<u64>,
     /// The NTP server last asked: where it came from, and its address.
     pub ntp_server: Option<(NtpSource, [u8; 4])>,
+    /// Where the link to the MQTT broker stands.
+    pub mqtt: MqttState,
 }
 
 impl Status {
     /// Off: nothing joined, nothing synced.
-    pub const OFF: Status =
-        Status { wifi: WifiState::Off, rssi_dbm: None, address: None, ntp_synced_ms: None, ntp_server: None };
+    pub const OFF: Status = Status {
+        wifi: WifiState::Off,
+        rssi_dbm: None,
+        address: None,
+        ntp_synced_ms: None,
+        ntp_server: None,
+        mqtt: MqttState::Off,
+    };
 
     /// Register `addr` of the status on the network page, at `now_ms`;
     /// `None` elsewhere.
@@ -302,6 +478,7 @@ impl Status {
         let (source, [n1, n2, n3, n4]) = self.ntp_server.unwrap_or((NtpSource::None, [0; 4]));
         match addr {
             a if a == co::NTP_SOURCE.addr => Some(source.raw()),
+            a if a == co::MQTT_STATE.addr => Some(self.mqtt.raw()),
             a if a == co::NTP_ADDRESS.addr => Some(u16::from_be_bytes([n1, n2])),
             a if a == co::NTP_ADDRESS.addr + 1 => Some(u16::from_be_bytes([n3, n4])),
             a if a == co::WIFI_STATE.addr => Some(self.wifi.raw()),
@@ -326,7 +503,7 @@ mod tests {
         bytes.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect()
     }
 
-    fn write(network: Network, start: u16, text: &str, len: usize) -> Result<Network, Exception> {
+    fn write(network: &Network, start: u16, text: &str, len: usize) -> Result<Network, Exception> {
         network.written(start, &words(text, len)).unwrap()
     }
 
@@ -334,27 +511,27 @@ mod tests {
     fn only_the_root_with_a_network_named_joins_it() {
         let mut n = Network::DEFAULT;
         assert_eq!(n.wifi(), None);
-        n = write(n, SSID, "home", 16).unwrap();
+        n = write(&n, SSID, "home", 16).unwrap();
         assert_eq!(n.wifi(), None, "not the root");
         n = n.with_root(1);
         assert_eq!(n.wifi(), Some(Wifi { ssid: "home", password: "" }), "an open network");
-        n = write(n, PASSWORD, "correct horse", 32).unwrap();
+        n = write(&n, PASSWORD, "correct horse", 32).unwrap();
         assert_eq!(n.wifi().unwrap().password, "correct horse");
         assert_eq!(n.ntp_server(), DEFAULT_NTP_SERVER);
-        n = write(n, NTP_SERVER, "ntp.example", 32).unwrap();
+        n = write(&n, NTP_SERVER, "ntp.example", 32).unwrap();
         assert_eq!(n.ntp_server(), "ntp.example");
         assert_eq!(n.with_root(0).wifi(), None);
     }
 
     #[test]
     fn the_password_is_write_only_and_must_be_one_the_wifi_takes() {
-        let n = write(Network::DEFAULT, PASSWORD, "correct horse", 32).unwrap();
+        let n = write(&Network::DEFAULT, PASSWORD, "correct horse", 32).unwrap();
         assert!((PASSWORD..PASSWORD + 32).all(|a| n.word(a) == Some(0)), "it reads 0");
         assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::WIFI_PASSWORD), "set shows");
-        assert_eq!(write(n, PASSWORD, "short", 32), Err(Exception::IllegalDataValue), "under 8");
-        assert_eq!(write(n, PASSWORD, &"a".repeat(64), 32), Ok(write(n, PASSWORD, &"a".repeat(64), 32).unwrap()));
-        assert_eq!(write(n, PASSWORD, &"g".repeat(64), 32), Err(Exception::IllegalDataValue), "64, not hex");
-        let cleared = write(n, PASSWORD, "", 32).unwrap();
+        assert_eq!(write(&n, PASSWORD, "short", 32), Err(Exception::IllegalDataValue), "under 8");
+        assert_eq!(write(&n, PASSWORD, &"a".repeat(64), 32), Ok(write(&n, PASSWORD, &"a".repeat(64), 32).unwrap()));
+        assert_eq!(write(&n, PASSWORD, &"g".repeat(64), 32), Err(Exception::IllegalDataValue), "64, not hex");
+        let cleared = write(&n, PASSWORD, "", 32).unwrap();
         assert_eq!(cleared.word(co::NETWORK_SET.addr), Some(0), "all 0 resets it");
     }
 
@@ -363,7 +540,7 @@ mod tests {
         let n = Network::DEFAULT;
         assert_eq!(n.written(SSID + 15, &[0, 0]), Some(Err(Exception::IllegalDataAddress)), "into the password");
         assert_eq!(n.written(co::ROOT.addr, &[1]), None, "not a text");
-        let n = write(n, SSID, "Dom", 16).unwrap();
+        let n = write(&n, SSID, "Dom", 16).unwrap();
         assert_eq!(n.word(SSID), Some(u16::from_be_bytes(*b"Do")));
         assert_eq!(n.word(SSID + 1), Some(u16::from_be_bytes(*b"m\0")));
         assert_eq!(n.written(SSID, &[0x0100]), Some(Err(Exception::IllegalDataValue)), "a 0 byte inside");
@@ -371,8 +548,8 @@ mod tests {
 
     #[test]
     fn what_was_set_is_stored_and_read_back_the_rest_at_its_default() {
-        let n = write(Network::DEFAULT.with_root(1), SSID, "home", 16).unwrap();
-        let n = write(n, PASSWORD, "correct horse", 32).unwrap();
+        let n = write(&Network::DEFAULT.with_root(1), SSID, "home", 16).unwrap();
+        let n = write(&n, PASSWORD, "correct horse", 32).unwrap();
         let mut buf = [0; 512];
         let mut w = Writer::new(&mut buf).unwrap();
         n.encode(&mut w).unwrap();
@@ -393,7 +570,7 @@ mod tests {
 
     #[test]
     fn the_password_never_shows_in_debug_output() {
-        let n = write(Network::DEFAULT.with_root(1), PASSWORD, "correct horse", 32).unwrap();
+        let n = write(&Network::DEFAULT.with_root(1), PASSWORD, "correct horse", 32).unwrap();
         let shown = format!("{n:?} {:?}", n.wifi());
         assert!(!shown.contains("correct"), "{shown}");
         assert!(shown.contains("password: \"set\""), "{shown}");
@@ -407,7 +584,9 @@ mod tests {
             address: Some([192, 168, 1, 20]),
             ntp_synced_ms: Some(1_000),
             ntp_server: Some((NtpSource::Setting, [192, 168, 1, 2])),
+            mqtt: MqttState::Refused,
         };
+        assert_eq!(s.word(co::MQTT_STATE.addr, 0), Some(MqttState::Refused.raw()));
         assert_eq!(s.word(co::NTP_SOURCE.addr, 0), Some(NtpSource::Setting.raw()));
         assert_eq!(s.word(co::NTP_ADDRESS.addr + 1, 0), Some(0x0102));
         assert_eq!(Status::OFF.word(co::NTP_SOURCE.addr, 0), Some(NtpSource::None.raw()));
@@ -418,5 +597,45 @@ mod tests {
         assert_eq!(s.word(co::NTP_AGE.addr, 61_500), Some(60));
         assert_eq!(Status::OFF.word(co::NTP_AGE.addr, 0), Some(na::U16));
         assert_eq!(Status::OFF.word(co::WIFI_RSSI.addr, 0), Some(na::I16.cast_unsigned()));
+    }
+
+    #[test]
+    fn the_broker_is_set_on_the_network_page_stored_and_its_password_never_read() {
+        let mut n = Network::DEFAULT.with_root(1);
+        assert_eq!(n.mqtt(), None, "no host: MQTT off");
+        n = write(&n, MQTT_HOST, "broker.lan", 32).unwrap();
+        n = write(&n, MQTT_USER, "heatbus", 32).unwrap();
+        n = write(&n, MQTT_PASSWORD, "s3cret", 32).unwrap();
+        let mqtt = n.mqtt().unwrap();
+        assert_eq!(
+            (mqtt.host, mqtt.port, mqtt.user, mqtt.password, mqtt.prefix),
+            ("broker.lan", 1883, "heatbus", "s3cret", "heatbus")
+        );
+        assert!(!format!("{n:?}").contains("s3cret") && !format!("{mqtt:?}").contains("s3cret"));
+        assert_eq!(n.word(MQTT_PASSWORD), Some(0), "write-only");
+        assert_eq!(n.word(MQTT_HOST), Some(u16::from_be_bytes(*b"br")));
+        n = n.with_mqtt_port(8883);
+        assert_eq!((n.word(co::MQTT_PORT.addr), n.mqtt().unwrap().port), (Some(8883), 8883));
+        assert_eq!(write(&n, MQTT_PREFIX, "home/heating", 16).unwrap().mqtt().unwrap().prefix, "home/heating");
+        for bad in ["a/+/b", "#", "/home", "home/", "with space"] {
+            assert_eq!(write(&n, MQTT_PREFIX, bad, 16), Err(Exception::IllegalDataValue), "{bad}");
+        }
+        let bits = |n: &Network| n.word(co::NETWORK_SET.addr).unwrap();
+        let mqtt_bits =
+            network_set::MQTT_HOST | network_set::MQTT_PORT | network_set::MQTT_USER | network_set::MQTT_PASSWORD;
+        assert_eq!(bits(&n) & mqtt_bits, mqtt_bits);
+
+        // Stored, and read back as it was; not the root: no MQTT.
+        let mut buf = [0u8; 1024];
+        let mut w = Writer::new(&mut buf).unwrap();
+        n.encode(&mut w).unwrap();
+        let payload = w.finish();
+        assert_eq!(Network::from_payload(payload), n);
+        for e in read(payload).entries().unwrap() {
+            assert!(Network::takes(e.tag, e.value), "it takes what it wrote: 0x{:04X}", e.tag);
+        }
+        assert_eq!(n.with_root(0).mqtt(), None);
+        let reset = n.with_mqtt_port(u32::from(na::U16));
+        assert_eq!((reset.mqtt_port_or_default(), bits(&reset) & network_set::MQTT_PORT), (1883, 0));
     }
 }

@@ -107,6 +107,12 @@ enum Command {
         /// Clear the Wi-Fi's password, for an open network.
         #[arg(long)]
         no_password: bool,
+        /// Ask for the MQTT broker's password, as --password does.
+        #[arg(long, conflicts_with = "no_mqtt_password")]
+        mqtt_password: bool,
+        /// Clear the MQTT password.
+        #[arg(long)]
+        no_mqtt_password: bool,
     },
     /// Updates of the devices below: show, `pause`, `resume`, or `retry`
     /// after a device failed the image and halted the rollout.
@@ -205,10 +211,10 @@ fn main() -> Result<()> {
         Command::Channels { coordinator } => channels(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
-        Command::Network { changes, password, no_password } => {
-            set_network(&mut net, &changes, password, no_password)?;
-            print!("{}", show::network(&net.network()?));
-            Ok(())
+        Command::Network { changes, password, no_password, mqtt_password, no_mqtt_password } => {
+            let passwords =
+                Passwords { wifi: change(password, no_password), mqtt: change(mqtt_password, no_mqtt_password) };
+            network(&mut net, &changes, passwords)
         }
         Command::Rollout { action } => {
             match action {
@@ -234,9 +240,31 @@ fn main() -> Result<()> {
     }
 }
 
-/// Change the root's network as `changes` say, and its password as
-/// `password` (ask for it) or `no_password` (clear it) say.
-fn set_network(net: &mut Network, changes: &[String], password: bool, no_password: bool) -> Result<()> {
+/// Change the root's network as `changes` and `passwords` say, then show
+/// it.
+fn network(net: &mut Network, changes: &[String], passwords: Passwords) -> Result<()> {
+    set_network(net, changes, passwords)?;
+    print!("{}", show::network(&net.network()?));
+    Ok(())
+}
+
+/// Which passwords to change: `Some(true)` asks for it, `Some(false)`
+/// clears it.
+#[derive(Clone, Copy)]
+struct Passwords {
+    wifi: Option<bool>,
+    mqtt: Option<bool>,
+}
+
+/// A password's flags as [`Passwords`] takes them: ask for it, clear it,
+/// or leave it.
+const fn change(ask: bool, clear: bool) -> Option<bool> {
+    if ask || clear { Some(ask) } else { None }
+}
+
+/// Change the root's network as `changes` say, and its passwords as
+/// `passwords` say.
+fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> Result<()> {
     for c in changes {
         let Some((key, value)) = c.split_once('=') else { bail!("{c:?}: expected KEY=VALUE") };
         let value = value.trim();
@@ -255,14 +283,45 @@ fn set_network(net: &mut Network, changes: &[String], password: bool, no_passwor
                 if reset { "" } else { value },
                 "the NTP server",
             )?,
-            "password" => bail!("the password is never an argument, which a shell would keep: use --password"),
-            other => bail!("{other:?}: the network's settings are root, wifi and ntp"),
+            "mqtt" => net.set_network_text(
+                node_network::MQTT_HOST,
+                node_network::MQTT_BYTES,
+                if reset || value == "off" { "" } else { value },
+                "the MQTT broker",
+            )?,
+            "mqtt-port" => {
+                let port = if reset { None } else { Some(value.parse::<u16>().context("mqtt-port: 1 to 65534")?) };
+                ensure!(port.is_none_or(|p| (1..=65534).contains(&p)), "mqtt-port: 1 to 65534");
+                net.set_mqtt_port(port)?;
+            }
+            "mqtt-user" => net.set_network_text(
+                node_network::MQTT_USER,
+                node_network::MQTT_BYTES,
+                if reset { "" } else { value },
+                "the MQTT user",
+            )?,
+            "mqtt-prefix" => net
+                .set_network_text(
+                    node_network::MQTT_PREFIX,
+                    node_network::PREFIX_BYTES,
+                    if reset { "" } else { value },
+                    "the MQTT prefix",
+                )
+                .context("printable ASCII without spaces, + or #, and no / at either end")?,
+            "password" | "mqtt-password" => {
+                bail!("a password is never an argument, which a shell would keep: use --password or --mqtt-password")
+            }
+            other => bail!("{other:?}: the network's settings are {}", NETWORK_KEYS.join(", ")),
         }
     }
-    if password || no_password {
-        let text = if password { ask_password()? } else { String::new() };
+    if let Some(ask) = passwords.wifi {
+        let text = if ask { ask_password("the Wi-Fi's password")? } else { String::new() };
         net.set_network_text(node_network::PASSWORD, node_network::PASSWORD_BYTES, &text, "the Wi-Fi's password")
             .context("a password is 8 to 63 printable ASCII characters, or 64 hex digits")?;
+    }
+    if let Some(ask) = passwords.mqtt {
+        let text = if ask { ask_password("the MQTT password")? } else { String::new() };
+        net.set_network_text(node_network::MQTT_PASSWORD, node_network::MQTT_BYTES, &text, "the MQTT password")?;
     }
     Ok(())
 }
@@ -276,16 +335,16 @@ fn on_off(text: &str) -> Result<bool> {
     }
 }
 
-/// The Wi-Fi's password, typed without echo at a terminal, else stdin's
+/// A password, `what`, typed without echo at a terminal, else stdin's
 /// first line.
-fn ask_password() -> Result<String> {
+fn ask_password(what: &str) -> Result<String> {
     use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
     use std::io::{BufRead, IsTerminal, Write};
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
     let mut line = String::new();
     if terminal {
-        eprint!("the Wi-Fi's password: ");
+        eprint!("{what}: ");
         std::io::stderr().flush().context("writing the prompt")?;
         let was = tcgetattr(&stdin).context("reading the terminal's settings")?;
         let mut quiet = was.clone();
@@ -468,7 +527,7 @@ const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
 ];
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
-const NETWORK_HELP: [(&str, &str, &str); 3] = [
+const NETWORK_HELP: [(&str, &str, &str); 7] = [
     (
         "root",
         "on, off",
@@ -486,7 +545,30 @@ const NETWORK_HELP: [(&str, &str, &str); 3] = [
         "a host name or address",
         "the time server; default the one your DHCP server advertises (option 42), else pool.ntp.org",
     ),
+    (
+        "mqtt",
+        "a host name or address, or off",
+        "the MQTT broker the root publishes to, for Home Assistant (plain TCP, no TLS yet); default off",
+    ),
+    ("mqtt-port", "1 to 65534", "the broker's port; default 1883"),
+    ("mqtt-user", "a name, up to 64 bytes", "the broker's user (--mqtt-password asks for its password); default none"),
+    (
+        "mqtt-prefix",
+        "up to 32 bytes: printable ASCII, no + or #, no / at either end",
+        "what every topic starts with; default heatbus",
+    ),
 ];
+
+/// The network's keys, for an error.
+const NETWORK_KEYS: [&str; NETWORK_HELP.len()] = {
+    let mut keys = [""; NETWORK_HELP.len()];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = NETWORK_HELP[i].0;
+        i += 1;
+    }
+    keys
+};
 
 /// The heading of each command's list of settings.
 const SETTINGS: &str = "Settings, as KEY=VALUE (VALUE `default` resets one to the firmware's default)";
@@ -523,7 +605,9 @@ fn network_help() -> String {
          root\nwithout a network is planned, not built yet). `heatbus network` shows whether it joined, and if \
          not, why.\n\nExamples:\n  heatbus network root=on wifi=MyHomeWifi --password   \
          join your Wi-Fi; asks for its password\n  heatbus network ntp=default                           \
-         back to DHCP's NTP server, or pool.ntp.org",
+         back to DHCP's NTP server, or pool.ntp.org\n  \
+         heatbus network mqtt=broker.lan mqtt-user=heatbus --mqtt-password\n                                                        \
+         publish to your MQTT broker; asks for its password",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }
@@ -621,8 +705,8 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
     println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
-    if backup.network.as_ref().is_some_and(|n| !n.wifi.is_empty()) {
-        println!("the Wi-Fi's password is not in it: a restore leaves the coordinator's as it is");
+    if backup.network.as_ref().is_some_and(|n| !n.wifi.is_empty() || !n.mqtt.is_empty()) {
+        println!("the passwords are not in it: a restore leaves the coordinator's as they are");
     }
     Ok(())
 }

@@ -61,9 +61,9 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::bits::{down_pending, inventory_status};
+use heatbus_registers::bits::down_pending;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand};
+use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, ZoneMode};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
@@ -71,9 +71,8 @@ use crate::clock::Clock;
 use crate::config::{Config, ZONES};
 use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
-use crate::poll::child::{ChildPoller, Device};
+use crate::poll::Port;
 use crate::poll::writes::Group;
-use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Reading, Regulator};
 use crate::request;
 use crate::update::rollout;
@@ -82,6 +81,9 @@ use settings::Staged;
 
 mod settings;
 mod subtree;
+pub mod tree;
+
+use tree::{Held, Node};
 
 /// The hot block's registers (§5.4), each a copy of another.
 const HOT: [&Reg; 9] = [
@@ -351,6 +353,61 @@ impl Coordinator {
         &self.regulator
     }
 
+    /// Zone `k`'s entry in the zone state (§10.3), with `ports`: its own
+    /// where it regulates the zone, else the first child's below which it
+    /// is regulated; `None` where nobody does.
+    pub fn zone_entry(&self, ports: &[Port], k: usize) -> Option<[u16; regulate::ENTRY_LEN as usize]> {
+        if let Some(zone) = self.regulator.zone(k).filter(|z| z.flags != 0) {
+            return Some(zone.words());
+        }
+        ports.iter().find_map(|port| match port {
+            Port::Coordinator(child) => child.zone_state(k).copied(),
+            _ => None,
+        })
+    }
+
+    /// Pass setpoint `command` to zone `k`'s room unit, as a parent's write
+    /// of the command registers would (the root's MQTT side, §13), with
+    /// `ports`: whether it was taken, the zone's unit being where a command
+    /// can reach it.
+    pub fn command(&mut self, ports: &[Port], k: usize, command: ZoneCommand) -> bool {
+        let Some(slot) = self.zone_commands.get_mut(k).filter(|_| reaches_unit(&self.config, ports, k)) else {
+            return false;
+        };
+        *slot = Some(command);
+        self.down_changed |= down_pending::SETPOINT;
+        true
+    }
+
+    /// Set zone `k`'s mode, as a parent's write of `zone_mode` would (the
+    /// root's MQTT side, §13): stored, and kept below. Whether there is
+    /// such a zone.
+    pub fn set_mode(&mut self, k: usize, mode: ZoneMode) -> bool {
+        let Some(zone) = self.config.zones.get_mut(k) else { return false };
+        let before = *zone;
+        zone.set_mode(mode);
+        if *zone != before {
+            self.config_version = self.config_version.wrapping_add(1);
+            self.record(Changes { zones: 1 << k, ..Changes::NONE });
+        }
+        true
+    }
+
+    /// Where its rollout stands, as its rollout page shows it.
+    pub const fn rollout(&self) -> &rollout::View {
+        &self.rollout
+    }
+
+    /// Its own error conditions (§13.7).
+    pub const fn errors(&self) -> &Errors {
+        &self.errors
+    }
+
+    /// The board it runs on, and the release.
+    pub const fn board(&self) -> &'static Board {
+        self.board
+    }
+
     /// The coordinator's clock (§8.1).
     pub const fn clock(&self) -> &Clock {
         &self.clock
@@ -375,9 +432,9 @@ impl Coordinator {
     /// Record `changes` made through the bank: to store, and on their way
     /// down until the pollers have seen them.
     /// Take `network` as the root's network settings, where they differ.
-    fn set_network(&mut self, network: Network) {
-        if network != self.config.network {
-            self.config.network = network;
+    fn set_network(&mut self, network: &Network) {
+        if *network != self.config.network {
+            self.config.network = *network;
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes { network: true, ..Changes::NONE });
         }
@@ -588,98 +645,20 @@ pub struct Bank<'a> {
     now_ms: u64,
 }
 
-/// The device the selector names.
-#[derive(Clone, Copy)]
-enum Selected<'a> {
-    /// The coordinator itself.
-    Itself,
-    /// The room unit on a port, at this index of the ports.
-    Port(usize, &'a RoomUnitPoller),
-    /// The coordinator on a port, at this index of the ports.
-    Child(usize, &'a ChildPoller),
-    /// A device below the coordinator on a port, at this index.
-    Below(usize, &'a Device),
-}
-
-impl Selected<'_> {
-    /// The index of the port it is on, or below.
-    const fn port(self) -> Option<usize> {
-        match self {
-            Selected::Itself => None,
-            Selected::Port(i, _) | Selected::Child(i, _) | Selected::Below(i, _) => Some(i),
-        }
-    }
-}
-
-/// One entry of the inventory (§4.6).
-struct Entry {
-    path: Path,
-    status: u16,
-    age_ms: Option<u64>,
-}
-
-/// The inventory's status bit for a stale device.
-const fn stale_bit(stale: bool) -> u16 {
-    if stale { inventory_status::STALE } else { 0 }
-}
-
 impl Bank<'_> {
     /// The device the selector names, if this coordinator holds it.
-    fn selected(&self) -> Option<Selected<'_>> {
+    fn selected(&self) -> Option<Node<'_>> {
         self.at(self.coordinator.selector)
     }
 
     /// The device at `path`, if this coordinator holds it.
-    fn at(&self, path: Path) -> Option<Selected<'_>> {
-        let Some(port) = path.first() else { return Some(Selected::Itself) };
-        let i = usize::from(port).checked_sub(1)?;
-        let rest = path.rest();
-        match (self.ports.get(i)?, rest.is_here()) {
-            (Port::RoomUnit(poller), true) => poller.mirror().is_some().then_some(Selected::Port(i, poller)),
-            (Port::Coordinator(poller), true) => poller.own().is_some().then_some(Selected::Child(i, poller)),
-            (Port::Coordinator(poller), false) => poller.device(rest).map(|d| Selected::Below(i, d)),
-            (Port::RoomUnit(_), false) | (Port::Listening(_) | Port::Off, _) => None,
-        }
+    fn at(&self, path: Path) -> Option<Node<'_>> {
+        tree::at(self.ports, path)
     }
 
-    /// The devices the inventory lists, in path order: each port's, then
-    /// those below it, their paths starting with the port's hop. A child's
-    /// devices are stale here while the child is.
-    fn held(&self) -> impl Iterator<Item = Entry> + '_ {
-        let now = self.now_ms;
-        (1..).zip(self.ports).flat_map(move |(p, port)| {
-            let here = Path::from_hops(&[p]).expect("a port's number is one hop");
-            let (head, child) = match port {
-                Port::RoomUnit(poller) => (
-                    poller.mirror().map(|_| Entry {
-                        path: here,
-                        status: stale_bit(poller.is_stale()),
-                        age_ms: poller.age_ms(now),
-                    }),
-                    None,
-                ),
-                Port::Coordinator(poller) => (
-                    poller.own().map(|_| Entry {
-                        path: here,
-                        status: stale_bit(poller.is_stale()) | inventory_status::COORDINATOR,
-                        age_ms: poller.age_ms(now),
-                    }),
-                    Some(poller),
-                ),
-                Port::Listening(_) | Port::Off => (None, None),
-            };
-            let below = child.into_iter().flat_map(move |c| {
-                c.devices().filter_map(move |d| {
-                    let kind = if d.is_coordinator() { inventory_status::COORDINATOR } else { 0 };
-                    Some(Entry {
-                        path: d.path().prepend(p).ok()?,
-                        status: stale_bit(d.is_stale() || c.is_stale()) | kind,
-                        age_ms: d.age_ms(now),
-                    })
-                })
-            });
-            head.into_iter().chain(below)
-        })
+    /// The devices the inventory lists, in path order.
+    fn held(&self) -> impl Iterator<Item = Held> + '_ {
+        tree::held(self.ports, self.now_ms)
     }
 
     /// Register `n` of the inventory's entries.
@@ -689,7 +668,7 @@ impl Bank<'_> {
         match n % ENTRY_LEN {
             0 => path_hi,
             1 => path_lo,
-            2 => entry.status,
+            2 => entry.status(),
             _ => entry.age_ms.map_or(na::U16, age_s),
         }
     }
@@ -700,20 +679,12 @@ impl Bank<'_> {
     /// the first child below which it is regulated. The version moves with
     /// either.
     fn zone_state_word(&self, addr: u16) -> u16 {
-        let regulator = &self.coordinator.regulator;
         if addr == co::ZONE_STATE_VERSION.addr {
-            return regulator.version().wrapping_add(self.coordinator.below_version);
+            return self.coordinator.regulator.version().wrapping_add(self.coordinator.below_version);
         }
         let Some(n) = addr.checked_sub(regulate::ENTRIES) else { return 0 };
         let k = usize::from(n / regulate::ENTRY_LEN);
-        if regulator.zone(k).is_some_and(|z| z.flags != 0) {
-            return regulator.word(addr);
-        }
-        let below = self.ports.iter().find_map(|port| match port {
-            Port::Coordinator(child) => child.zone_state(k),
-            _ => None,
-        });
-        below.map_or(0, |entry| entry[usize::from(n % regulate::ENTRY_LEN)])
+        self.coordinator.zone_entry(self.ports, k).map_or(0, |entry| entry[usize::from(n % regulate::ENTRY_LEN)])
     }
 
     fn word(&self, addr: u16) -> Result<u16, Exception> {
@@ -723,13 +694,13 @@ impl Bank<'_> {
             let n = (addr - co::RANGE_WINDOW.first).checked_add(self.coordinator.window_base).ok_or(unheld)?;
             return match self.selected() {
                 // Outside the window, so this does not recurse again.
-                Some(Selected::Itself) if co::BLOCK.contains(n) && !co::RANGE_WINDOW.contains(n) => self.word(n),
-                Some(Selected::Port(_, poller)) => poller.word(n).ok_or(unheld),
-                Some(Selected::Child(_, poller)) => {
+                Some(Node::Itself) if co::BLOCK.contains(n) && !co::RANGE_WINDOW.contains(n) => self.word(n),
+                Some(Node::Port(_, poller)) => poller.word(n).ok_or(unheld),
+                Some(Node::Child(_, poller)) => {
                     poller.own().and_then(|own| own.get(usize::from(n))).copied().ok_or(unheld)
                 }
-                Some(Selected::Below(_, device)) => device.word(n).ok_or(unheld),
-                Some(Selected::Itself) | None => Err(unheld),
+                Some(Node::Below(_, device)) => device.word(n).ok_or(unheld),
+                Some(Node::Itself) | None => Err(unheld),
             };
         }
         if addr >= ENTRIES && co::RANGE_INVENTORY.contains(addr) {
@@ -795,15 +766,15 @@ impl Bank<'_> {
                 if selected.is_some() { SelectorStatus::Ready } else { SelectorStatus::UnknownPath }.raw()
             }
             a if a == co::DATA_AGE.addr => match selected {
-                Some(Selected::Itself) => 0,
-                Some(Selected::Port(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
-                Some(Selected::Child(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
-                Some(Selected::Below(_, device)) => device.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Node::Itself) => 0,
+                Some(Node::Port(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Node::Child(_, poller)) => poller.age_ms(self.now_ms).map_or(na::U16, age_s),
+                Some(Node::Below(_, device)) => device.age_ms(self.now_ms).map_or(na::U16, age_s),
                 None => na::U16,
             },
             a if a == co::PENDING_FLAGS.addr => match selected {
-                Some(Selected::Port(_, poller)) => poller.pending(self.now_ms).bits(),
-                Some(Selected::Itself | Selected::Child(..) | Selected::Below(..)) | None => 0,
+                Some(Node::Port(_, poller)) => poller.pending(self.now_ms).bits(),
+                Some(Node::Itself | Node::Child(..) | Node::Below(..)) | None => 0,
             },
             a if (co::ERROR_FLAGS.addr..=co::LAST_ERROR_AGE.addr).contains(&a) => {
                 c.errors.words()[usize::from(a - co::ERROR_FLAGS.addr)]
@@ -845,6 +816,7 @@ impl RegisterBank for Bank<'_> {
         let mut retry = None;
         let mut go = None;
         let mut root = None;
+        let mut mqtt_port = None;
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -866,7 +838,7 @@ impl RegisterBank for Bank<'_> {
                 }
                 a if a == co::REFRESH_NOW.addr => {
                     let path = Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?;
-                    match self.at(path).map(Selected::port) {
+                    match self.at(path).map(Node::port) {
                         Some(Some(i)) => refresh |= 1 << i,
                         Some(None) => {}
                         None => return Err(Exception::GatewayPathUnavailable),
@@ -883,6 +855,7 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::ROLLOUT_RETRY.addr => retry = Some(word),
                 a if a == co::ROLLOUT_GO.addr => go = Some(word),
                 a if a == co::ROOT.addr => root = Some(bits),
+                a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -909,7 +882,10 @@ impl RegisterBank for Bank<'_> {
         c.rollout_retry = retry.unwrap_or(c.rollout_retry);
         c.rollout_go = go.unwrap_or(c.rollout_go);
         if let Some(bits) = root {
-            c.set_network(c.config.network.with_root(bits));
+            c.set_network(&c.config.network.with_root(bits));
+        }
+        if let Some(bits) = mqtt_port {
+            c.set_network(&c.config.network.with_mqtt_port(bits));
         }
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)
@@ -918,6 +894,19 @@ impl RegisterBank for Bank<'_> {
             c.down_changed |= down_pending::SETPOINT;
         }
         Ok(())
+    }
+}
+
+/// Whether zone `k`'s room unit is where a setpoint command can reach it:
+/// on a port of this coordinator's that polls it, or below a child
+/// coordinator, which passes the command on.
+fn reaches_unit(config: &Config, ports: &[Port], k: usize) -> bool {
+    let unit = config.zones.get(k).map_or(Path::HERE, |z| z.unit);
+    let port = unit.first().and_then(|hop| ports.get(usize::from(hop).checked_sub(1)?));
+    match port {
+        Some(Port::RoomUnit(_)) => unit.rest().is_here(),
+        Some(Port::Coordinator(_)) => !unit.rest().is_here(),
+        _ => false,
     }
 }
 
@@ -972,12 +961,10 @@ impl Bank<'_> {
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
         // The unit on a port of this coordinator's that polls it, or below
         // a child coordinator, which passes the command on.
-        let unit = self.coordinator.config.zones.get(zone).map_or(Path::HERE, |z| z.unit);
-        let port = unit.first().and_then(|hop| self.ports.get(usize::from(hop).checked_sub(1)?));
-        match port {
-            Some(Port::RoomUnit(_)) if unit.rest().is_here() => Ok(Some((zone, command))),
-            Some(Port::Coordinator(_)) if !unit.rest().is_here() => Ok(Some((zone, command))),
-            _ => Err(Exception::GatewayPathUnavailable),
+        if reaches_unit(&self.coordinator.config, self.ports, zone) {
+            Ok(Some((zone, command)))
+        } else {
+            Err(Exception::GatewayPathUnavailable)
         }
     }
 
@@ -990,7 +977,7 @@ impl Bank<'_> {
             Some(self.write_name(start, values))
         } else {
             let written = self.coordinator.config.network.written(start, values)?;
-            Some(written.map(|network| self.coordinator.set_network(network)))
+            Some(written.map(|network| self.coordinator.set_network(&network)))
         }
     }
 
@@ -1047,6 +1034,7 @@ mod tests {
     use super::*;
     use crate::config::{Actuators, House};
     use crate::name::Name;
+    use crate::poll::RoomUnitPoller;
     use crate::poll::child::{self, ChildPoller};
     use crate::poll::tests::{Bench, bench};
     use crate::regulate;
@@ -1056,7 +1044,7 @@ mod tests {
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
     use heatbus_protocol::units::DeciCelsius;
-    use heatbus_registers::bits::{house_set, network_set, pending_flags, zone_set};
+    use heatbus_registers::bits::{house_set, inventory_status, network_set, pending_flags, zone_set};
     use heatbus_registers::enums::{Accent, Language, NtpSource, SetpointSource, WifiState, ZoneMode};
     use heatbus_registers::room_unit as ru;
 
@@ -2498,6 +2486,7 @@ mod tests {
             address: Some([10, 0, 0, 7]),
             ntp_synced_ms: Some(0),
             ntp_server: Some((NtpSource::Dhcp, [10, 0, 0, 1])),
+            mqtt: heatbus_registers::enums::MqttState::Online,
         });
         let mut bank = c.bank(&[], 30_000);
         let status = read(&mut bank, co::WIFI_STATE.addr, 8).unwrap();
