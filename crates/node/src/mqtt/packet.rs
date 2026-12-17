@@ -49,7 +49,8 @@ pub struct Connect<'a> {
     pub client_id: &'a str,
     /// The user, empty for none.
     pub user: &'a str,
-    /// The password, empty for none.
+    /// The password, empty for none; left out without a user, which the
+    /// standard forbids ([MQTT-3.1.2-22]).
     pub password: &'a str,
     /// The last will.
     pub will: Option<Will<'a>>,
@@ -124,6 +125,7 @@ const fn prefixed(len: usize) -> usize {
 /// A CONNECT into `out`: its length, or `None` where it does not fit. A
 /// clean session, as the root subscribes afresh on every connection.
 pub fn connect(c: &Connect<'_>, out: &mut [u8]) -> Option<usize> {
+    let password = if c.user.is_empty() { "" } else { c.password };
     let mut flags = CLEAN_SESSION;
     let mut remaining = prefixed(4) + 1 + 1 + 2 + prefixed(c.client_id.len());
     if let Some(will) = c.will {
@@ -134,9 +136,9 @@ pub fn connect(c: &Connect<'_>, out: &mut [u8]) -> Option<usize> {
         flags |= USER;
         remaining += prefixed(c.user.len());
     }
-    if !c.password.is_empty() {
+    if !password.is_empty() {
         flags |= PASSWORD;
-        remaining += prefixed(c.password.len());
+        remaining += prefixed(password.len());
     }
     let mut o = Out { buf: out, len: 0 };
     o.header(CONNECT << 4, remaining)?;
@@ -152,8 +154,8 @@ pub fn connect(c: &Connect<'_>, out: &mut [u8]) -> Option<usize> {
     if !c.user.is_empty() {
         o.prefixed(c.user.as_bytes())?;
     }
-    if !c.password.is_empty() {
-        o.prefixed(c.password.as_bytes())?;
+    if !password.is_empty() {
+        o.prefixed(password.as_bytes())?;
     }
     Some(o.len)
 }
@@ -362,6 +364,10 @@ mod tests {
         let n = connect(&bare, &mut out).unwrap();
         assert_eq!(out[9], CLEAN_SESSION);
         assert_eq!(n, 2 + 10 + 4);
+        // [MQTT-3.1.2-22]: no password without a user.
+        let nobody = Connect { user: "", ..c };
+        connect(&nobody, &mut out).unwrap();
+        assert_eq!(out[9] & (USER | PASSWORD), 0);
     }
 
     #[test]

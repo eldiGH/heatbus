@@ -163,7 +163,7 @@ pub async fn run(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
         let settings = network(shared);
         let until = Instant::now() + wait;
         while Instant::now() < until && same_broker(&network(shared), &settings) {
-            Timer::after(TICK.min(until - Instant::now())).await;
+            Timer::at(until.min(Instant::now() + TICK)).await;
         }
     }
 }
