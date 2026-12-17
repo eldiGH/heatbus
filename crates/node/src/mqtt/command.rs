@@ -5,7 +5,10 @@
 //! with the tool and the admin page.
 //!
 //! - `<prefix>/zone/<k>/setpoint/set`: a bare number in °C, as Home
-//!   Assistant's climate entity sends it: the zone's `set` command;
+//!   Assistant's climate entity sends it: the zone's `set` command, or,
+//!   while a hold runs, that hold at this temperature (owner, 17.12.2026);
+//! - `<prefix>/zone/<k>/normal/set`: a bare number in °C: the zone's normal
+//!   temperature, its manual setpoint, whether or not a hold runs;
 //! - `<prefix>/zone/<k>/mode/set`: `auto`, or `heat` for Manual (Home
 //!   Assistant's names for them);
 //! - `<prefix>/zone/<k>/hold/set`: `{"setpoint": 19.0, "minutes": 120}`
@@ -30,6 +33,8 @@ pub const HA_STATUS: &str = "homeassistant/status";
 pub enum Command {
     /// A setpoint command for zone `k`.
     Setpoint(usize, ZoneCommand),
+    /// Zone `k`'s normal temperature: its manual setpoint.
+    Normal(usize, DeciCelsius),
     /// Zone `k`'s mode.
     Mode(usize, ZoneMode),
     /// Home Assistant came online: send the discovery again.
@@ -93,12 +98,13 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
     let rest = topic.strip_prefix(prefix).and_then(|t| t.strip_prefix("/zone/")).ok_or(Refused::Topic)?;
     let (zone, what) = rest.split_once('/').ok_or(Refused::Topic)?;
     let what = what.strip_suffix("/set").ok_or(Refused::Topic)?;
-    if !matches!(what, "setpoint" | "mode" | "hold") {
+    if !matches!(what, "setpoint" | "normal" | "mode" | "hold") {
         return Err(Refused::Topic);
     }
     let k = zone.parse::<usize>().ok().filter(|&k| k < ZONES && !zone.starts_with('+')).ok_or(Refused::Zone)?;
     let command = match what {
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(setpoint(payload)?)),
+        "normal" => Command::Normal(k, setpoint(payload)?),
         "mode" => Command::Mode(
             k,
             match payload {
@@ -170,6 +176,7 @@ mod tests {
         );
         assert_eq!(p("heatbus/zone/1/mode/set", "heat"), Ok(Command::Mode(1, ZoneMode::Manual)));
         assert_eq!(p("heatbus/zone/1/mode/set", "auto"), Ok(Command::Mode(1, ZoneMode::Auto)));
+        assert_eq!(p("heatbus/zone/2/normal/set", "21.5"), Ok(Command::Normal(2, DeciCelsius(215))));
         assert_eq!(
             p("heatbus/zone/2/hold/set", r#"{"setpoint": 19, "minutes": 120}"#),
             Ok(Command::Setpoint(2, ZoneCommand::Hold { value: DeciCelsius(190), seconds: 7200 }))

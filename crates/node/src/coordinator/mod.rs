@@ -67,7 +67,7 @@ use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::clock::Clock;
-use crate::config::{Config, ZONES};
+use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Port;
@@ -389,9 +389,21 @@ impl Coordinator {
     /// root's MQTT side, §13): stored, and kept below. Whether there is
     /// such a zone.
     pub fn set_mode(&mut self, k: usize, mode: ZoneMode) -> bool {
+        self.change_zone(k, |zone| zone.set_mode(mode))
+    }
+
+    /// Set zone `k`'s manual setpoint, its normal temperature, as a parent's
+    /// write of `manual_setpoint` would (the root's MQTT side, §13): stored,
+    /// and kept below; a hold running goes on. Whether there is such a zone.
+    pub fn set_manual(&mut self, k: usize, value: DeciCelsius) -> bool {
+        self.change_zone(k, |zone| zone.set_manual(value))
+    }
+
+    /// Change zone `k`'s settings by `change`; whether there is such a zone.
+    fn change_zone(&mut self, k: usize, change: impl FnOnce(&mut Zone)) -> bool {
         let Some(zone) = self.config.zones.get_mut(k) else { return false };
         let before = *zone;
-        zone.set_mode(mode);
+        change(zone);
         if *zone != before {
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes { zones: 1 << k, ..Changes::NONE });

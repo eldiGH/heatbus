@@ -98,12 +98,12 @@ pub fn status_topic(prefix: &str) -> Line<{ publish::TOPIC_BYTES }> {
 /// The SUBSCRIBE of the command topics under `prefix` and Home
 /// Assistant's status, as packet `id`, into `out`: its length.
 pub fn subscribe(prefix: &str, id: u16, out: &mut [u8]) -> Option<usize> {
-    let mut lines = [const { Line::<{ publish::TOPIC_BYTES }>::new() }; 3];
-    for (line, what) in lines.iter_mut().zip(["setpoint", "mode", "hold"]) {
+    let mut lines = [const { Line::<{ publish::TOPIC_BYTES }>::new() }; 4];
+    for (line, what) in lines.iter_mut().zip(["setpoint", "normal", "mode", "hold"]) {
         write!(line, "{prefix}/zone/+/{what}/set").ok()?;
     }
-    let [a, b, c] = &lines;
-    packet::subscribe(id, &[a.as_str()?, b.as_str()?, c.as_str()?, command::HA_STATUS], out)
+    let [a, b, c, d] = &lines;
+    packet::subscribe(id, &[a.as_str()?, b.as_str()?, c.as_str()?, d.as_str()?, command::HA_STATUS], out)
 }
 
 /// A client identifier for the broker: `heatbus-` and the prefix, its
@@ -130,7 +130,13 @@ mod tests {
         let mut out = [0u8; 200];
         let n = subscribe("hb", 1, &mut out).unwrap();
         let text = String::from_utf8_lossy(&out[..n]);
-        for filter in ["hb/zone/+/setpoint/set", "hb/zone/+/mode/set", "hb/zone/+/hold/set", "homeassistant/status"] {
+        for filter in [
+            "hb/zone/+/setpoint/set",
+            "hb/zone/+/normal/set",
+            "hb/zone/+/mode/set",
+            "hb/zone/+/hold/set",
+            "homeassistant/status",
+        ] {
             assert!(text.contains(filter), "{filter}");
         }
         assert_eq!(client_id("heatbus").as_str(), Some("heatbus"));

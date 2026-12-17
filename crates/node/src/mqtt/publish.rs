@@ -25,7 +25,7 @@ use heatbus_registers::{Reg, na};
 use super::Line;
 use super::command::{self, Command, Refused};
 use super::json::{self, Json};
-use crate::baseline::{self, Base};
+use crate::baseline::{self, Base, ZoneCommand};
 use crate::config::{ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held, Node};
@@ -97,12 +97,29 @@ struct Announced {
     max: DeciCelsius,
 }
 
-/// The discovery's messages a zone: its climate entity, then its sensors.
-const DISCOVERY: [Entity; 4] = [Entity::Climate, Entity::Temperature, Entity::Humidity, Entity::Co2];
+/// The discovery's messages a zone: its climate entity and the hold's
+/// controls (owner, 17.12.2026), then its sensors.
+const DISCOVERY: [Entity; 7] = [
+    Entity::Climate,
+    Entity::Normal,
+    Entity::HoldUntil,
+    Entity::EndHold,
+    Entity::Temperature,
+    Entity::Humidity,
+    Entity::Co2,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entity {
+    /// The thermostat: what applies now, so a hold's temperature while one
+    /// runs.
     Climate,
+    /// The zone's normal temperature, its manual setpoint.
+    Normal,
+    /// When the hold running ends.
+    HoldUntil,
+    /// A button that ends it.
+    EndHold,
     Temperature,
     Humidity,
     Co2,
@@ -113,6 +130,7 @@ enum Entity {
 struct Shown {
     name: Name,
     mode: ZoneMode,
+    normal: DeciCelsius,
     setpoint: Option<i64>,
     entry: [u16; regulate::ENTRY_LEN as usize],
     hold_until_ms: Option<u64>,
@@ -136,8 +154,8 @@ impl Shown {
             (Some(a), Some(b)) => a.abs_diff(b) >= HOLD_END_BAND_MS,
             (a, b) => a.is_some() != b.is_some(),
         };
-        (self.name, self.mode, self.setpoint, self.next, self.floor, self.stale)
-            != (last.name, last.mode, last.setpoint, last.next, last.floor, last.stale)
+        (self.name, self.mode, self.normal, self.setpoint, self.next, self.floor, self.stale)
+            != (last.name, last.mode, last.normal, last.setpoint, last.next, last.floor, last.stale)
             || (flags, target, source) != (l_flags, l_target, l_source)
             || duty.abs_diff(l_duty) >= DUTY_BAND
             || past(celsius(temperature), celsius(l_temperature), TEMPERATURE_BAND)
@@ -269,6 +287,7 @@ impl View<'_> {
         Some(Shown {
             name: zone.name,
             mode: zone.mode,
+            normal: zone.manual_setpoint,
             setpoint: json::value(&ru::SETPOINT_EFFECTIVE, words(unit, &ru::SETPOINT_EFFECTIVE)),
             entry: self.c.zone_entry(self.ports, k).unwrap_or_default(),
             hold_until_ms: remaining.and_then(|s| Some(utc? + u64::from(s) * 1000)),
@@ -278,6 +297,13 @@ impl View<'_> {
             stale: self.held().find(|h| h.path == zone.unit).is_none_or(|h| h.stale),
         })
     }
+}
+
+/// The seconds left of the hold zone `k`'s room unit runs, as last read.
+fn hold_left(c: &Coordinator, ports: &[Port], k: usize) -> Option<u16> {
+    let unit = c.config().zones.get(k)?.unit;
+    let node = (!unit.is_here()).then(|| tree::at(ports, unit)).flatten()?;
+    node.word(ru::OVERRIDE_REMAINING.addr).filter(|&s| s > 0)
 }
 
 /// Register `reg`'s words on `node`, as [`json::value`] takes them.
@@ -312,7 +338,12 @@ fn version_text(v: u16) -> Line<8> {
 
 /// The topic of zone `k`'s discovery as `entity`.
 fn discovery_topic(v: &View<'_>, k: usize, entity: Entity, topic: &mut Line<TOPIC_BYTES>) {
-    let component = if entity == Entity::Climate { "climate" } else { "sensor" };
+    let component = match entity {
+        Entity::Climate => "climate",
+        Entity::Normal => "number",
+        Entity::EndHold => "button",
+        Entity::HoldUntil | Entity::Temperature | Entity::Humidity | Entity::Co2 => "sensor",
+    };
     let _ = write!(topic, "homeassistant/{component}/");
     // The node id is the prefix's, so a broker's ACL can allow
     // `homeassistant/+/<node>/#` alone.
@@ -320,6 +351,9 @@ fn discovery_topic(v: &View<'_>, k: usize, entity: Entity, topic: &mut Line<TOPI
     let _ = write!(topic, "/zone_{k}");
     let suffix = match entity {
         Entity::Climate => "",
+        Entity::Normal => "_normal",
+        Entity::HoldUntil => "_hold_until",
+        Entity::EndHold => "_end_hold",
         Entity::Temperature => "_temperature",
         Entity::Humidity => "_humidity",
         Entity::Co2 => "_co2",
@@ -382,13 +416,22 @@ impl Publisher {
     /// would undo what was set since.
     pub fn take(&mut self, c: &mut Coordinator, ports: &[Port], topic: &str, payload: &[u8], retained: bool) {
         let refused = match command::parse(c.config().network.prefix(), topic, payload) {
-            Ok(Command::Setpoint(..) | Command::Mode(..)) if retained => Some(Refused::Retained),
+            Ok(Command::Setpoint(..) | Command::Normal(..) | Command::Mode(..)) if retained => Some(Refused::Retained),
             Ok(Command::HomeAssistantOnline) => {
                 self.rediscover();
                 None
             }
             Ok(Command::Nothing) => None,
-            Ok(Command::Setpoint(k, command)) => (!c.command(ports, k, command)).then_some(Refused::NoUnit),
+            Ok(Command::Setpoint(k, command)) => {
+                // The thermostat sets what applies now: a hold running is
+                // held on at the new temperature, to the end it had.
+                let command = match (command, hold_left(c, ports, k)) {
+                    (ZoneCommand::Set(value), Some(seconds)) => ZoneCommand::Hold { value, seconds },
+                    (command, _) => command,
+                };
+                (!c.command(ports, k, command)).then_some(Refused::NoUnit)
+            }
+            Ok(Command::Normal(k, value)) => (!c.set_manual(k, value)).then_some(Refused::Zone),
             Ok(Command::Mode(k, mode)) => (!c.set_mode(k, mode)).then_some(Refused::Zone),
             Err(why) => Some(why),
         };
@@ -695,6 +738,7 @@ fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Op
         j.string(zone.name.as_str());
     }
     j.key("mode").string(zone.mode.name());
+    j.key("normal").fixed(i64::from(shown.normal.0), 1);
     j.key("setpoint").fixed_or_null(shown.setpoint, ru::SETPOINT_EFFECTIVE.decimals);
     let target = (regulated && target != na::I16.cast_unsigned()).then(|| i64::from(target.cast_signed()));
     j.key("target").fixed_or_null(target, 1);
@@ -812,6 +856,29 @@ fn discovery_payload(
             j.key("action_template").string("{{ value_json.action }}");
             j.key("min_temp").fixed(i64::from(announced.min.0), 1).key("max_temp").fixed(i64::from(announced.max.0), 1);
             j.key("temp_step").fixed(5, 1).key("precision").fixed(1, 1).key("temperature_unit").string("C");
+        }
+        Entity::Normal => {
+            unique.write_str("_normal").ok()?;
+            j.key("name").string("Normal temperature").key("unique_id").string(unique.as_str()?);
+            j.key("state_topic").string("~/state").key("value_template").string("{{ value_json.normal }}");
+            j.key("command_topic").string("~/normal/set");
+            j.key("min").fixed(i64::from(announced.min.0), 1).key("max").fixed(i64::from(announced.max.0), 1);
+            j.key("step").fixed(5, 1).key("mode").string("box");
+            j.key("device_class").string("temperature").key("unit_of_measurement").string("°C");
+        }
+        Entity::HoldUntil => {
+            unique.write_str("_hold_until").ok()?;
+            j.key("name").string("Hold until").key("unique_id").string(unique.as_str()?);
+            j.key("state_topic").string("~/state");
+            // `None` is Home Assistant's for a sensor with no value now.
+            j.key("value_template").string("{{ value_json.hold.until if value_json.hold else None }}");
+            j.key("device_class").string("timestamp");
+        }
+        Entity::EndHold => {
+            unique.write_str("_end_hold").ok()?;
+            j.key("name").string("End hold").key("unique_id").string(unique.as_str()?);
+            j.key("command_topic").string("~/hold/set").key("payload_press").string("end");
+            j.key("icon").string("mdi:timer-off-outline");
         }
         Entity::Temperature | Entity::Humidity => {
             let (what, class, unit, field) = if entity == Entity::Temperature {
@@ -1015,9 +1082,12 @@ mod tests {
         assert_eq!(msgs[0], ("heatbus/status".into(), Value::String("online".into()), true), "online first");
         let topics: Vec<_> = msgs.iter().map(|(t, ..)| t.as_str()).collect();
         assert_eq!(
-            topics[1..5],
+            topics[1..8],
             [
                 "homeassistant/climate/heatbus/zone_0/config",
+                "homeassistant/number/heatbus/zone_0_normal/config",
+                "homeassistant/sensor/heatbus/zone_0_hold_until/config",
+                "homeassistant/button/heatbus/zone_0_end_hold/config",
                 "homeassistant/sensor/heatbus/zone_0_temperature/config",
                 "homeassistant/sensor/heatbus/zone_0_humidity/config",
                 "homeassistant/sensor/heatbus/zone_0_co2/config",
@@ -1066,7 +1136,7 @@ mod tests {
             "30 s on: the state again, the heartbeat, the measurements"
         );
         p.rediscover();
-        assert_eq!(drain(&mut p, &c, &ports, 32_000).len(), 5, "Home Assistant back: discovery and state");
+        assert_eq!(drain(&mut p, &c, &ports, 32_000).len(), 8, "Home Assistant back: discovery and state");
     }
 
     #[test]
@@ -1108,6 +1178,43 @@ mod tests {
     }
 
     #[test]
+    fn during_a_hold_the_thermostat_sets_the_hold_and_the_normal_temperature_is_its_own() {
+        use crate::poll::commands::Command as UnitCommand;
+        let mut b = bench();
+        let mut c = root();
+        b.run_until(1_500);
+        b.poller.command(UnitCommand::Hold { value: DeciCelsius(240), seconds: 3_600 }).unwrap();
+        b.run_until(4_500);
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        c.clock_mut().set(4_500, utc_s());
+        c.advance(4_500, &mut ports);
+        let mut p = Publisher::new();
+        p.connected();
+        let msgs = drain(&mut p, &c, &ports, 4_500);
+        let (_, state, _) = find(&msgs, "heatbus/zone/0/state");
+        assert_eq!((state["setpoint"].as_f64(), state["normal"].as_f64()), (Some(24.0), Some(20.0)));
+        assert_eq!(state["hold"]["then"].as_f64(), Some(20.0));
+        let (_, normal, _) = find(&msgs, "homeassistant/number/heatbus/zone_0_normal/config");
+        assert_eq!((normal["command_topic"].as_str(), normal["max"].as_f64()), (Some("~/normal/set"), Some(30.0)));
+        let (_, end, _) = find(&msgs, "homeassistant/button/heatbus/zone_0_end_hold/config");
+        assert_eq!((end["command_topic"].as_str(), end["payload_press"].as_str()), (Some("~/hold/set"), Some("end")));
+
+        let left = ports[0].room_unit_mut().unwrap().word(ru::OVERRIDE_REMAINING.addr).unwrap();
+        p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"23", false);
+        c.advance(5_000, &mut ports);
+        let carried: Vec<_> = ports[0].room_unit_mut().unwrap().commands().collect();
+        assert_eq!(carried, [UnitCommand::Hold { value: DeciCelsius(230), seconds: left }], "to the end it had");
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(200), "the normal temperature stays");
+
+        p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"21.5", false);
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215));
+        let msgs = drain(&mut p, &c, &ports, 5_000);
+        assert_eq!(find(&msgs, "heatbus/zone/0/state").1["normal"].as_f64(), Some(21.5), "it shows at once");
+        p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"18", true);
+        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215), "retained: refused");
+    }
+
+    #[test]
     fn a_unit_lost_is_an_event_and_a_zone_without_a_unit_is_withdrawn() {
         let mut b = bench();
         let mut c = root();
@@ -1145,6 +1252,9 @@ mod tests {
             cleared,
             [
                 "homeassistant/climate/heatbus/zone_0/config",
+                "homeassistant/number/heatbus/zone_0_normal/config",
+                "homeassistant/sensor/heatbus/zone_0_hold_until/config",
+                "homeassistant/button/heatbus/zone_0_end_hold/config",
                 "homeassistant/sensor/heatbus/zone_0_temperature/config",
                 "homeassistant/sensor/heatbus/zone_0_humidity/config",
                 "homeassistant/sensor/heatbus/zone_0_co2/config",
@@ -1213,6 +1323,7 @@ mod tests {
         let shown = Shown {
             name: Name::EMPTY,
             mode: ZoneMode::Auto,
+            normal: DeciCelsius(200),
             setpoint: Some(200),
             entry: entry(2137, 30),
             hold_until_ms: Some(600_000),
@@ -1228,6 +1339,7 @@ mod tests {
             Shown { entry: entry(2137, 32), ..shown },
             Shown { humidity: Some(4600), ..shown },
             Shown { setpoint: Some(205), ..shown },
+            Shown { normal: DeciCelsius(205), ..shown },
             Shown { hold_until_ms: None, ..shown },
             Shown { next: Some((0, DeciCelsius(180))), ..shown },
             Shown { stale: true, ..shown },
