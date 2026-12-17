@@ -471,6 +471,10 @@ heatbus -d PATH network mqtt-tls-check=off                             # encrypt
 - From `mosquitto_pub` on the PC: a setpoint of 22.5 °C was the unit's within a second; a hold of 19 °C for 90 minutes showed in the state within 5 s with its end and the setpoint after it, and `end` and `heat` (Manual) applied; a zone without a unit and 45 °C were refused as events.
 - A broker requiring a user, and K1 with a user and no password: refused ("not authorised"), `refused`, retried every 60 s.
 
+**A setpoint changed and changed back while the unit's line was out (17.12.2026, release 0.64):** the unit two hops down, powered throughout; its zone set from 20.0 to 23.0 and back. The tool said the unit would get it once it was back. Plugged in again, the unit showed 20.0 with no hold, and 23.0 never reached it (its log).
+
+**The condensation guard in damp air (17.12.2026, release 0.64):** the SHT45 of a unit two hops down breathed on, at 23–26 °C. At 64 %RH the floor was 21.0 °C; from 71 to 83 %RH, where the margin asked for more than 24 °C, it stopped at `condensation_max`, 22.0 °C, with `condensation-capped` shown. Let go, the flag cleared and the floor was at 11.5 °C a minute later.
+
 **A hold and both temperatures in Home Assistant (17.12.2026, release 0.61; the zone's unit two hops down):** with a hold of 24.0 °C for an hour begun at the wall, the thermostat set to 22.0 changed the hold and kept its end; the normal temperature set to 21.5 left the hold alone; "End hold" returned the zone to 21.5, at the wall too.
 
 **Over TLS (16.12.2026, releases 0.34 and 0.35; K1 → the owner's Mosquitto, TLS 1.3 on 8883, a Let's Encrypt ECDSA certificate under ISRG Root X2):**
