@@ -12,10 +12,18 @@
 
   Choices made in code stay proposals there until the owner confirms them. Never commit in the owner's repository unless asked.
 - **Keep house-specific facts out of the repo**: street address, people's names, host names, network addresses, the location's altitude. Anything like that becomes configuration, supplied at run time or in NVM.
-- **The design decides, and the code follows.** Where the code needs something the design leaves open, make the smallest reasonable choice, mark it `provisional = true` in `spec/registers.toml` (or say so in a doc comment), and tell the owner. Do not fill gaps silently: add it to its topic's file in `docs/notes/` and to the design document as a proposal, and drop the mark once the owner confirms it.
+- **The design decides, and the code follows.** Where the code needs something the design leaves open, make the smallest reasonable choice, mark it `provisional = true` in `spec/registers.toml` (or say so in a doc comment), and tell the owner. Do not fill gaps silently: add it to its topic's file in `docs/notes/` and to the design document as a proposal, and drop the mark once it is confirmed. The owner does not review registers and proposals one by one, and trusts Claude's choice until something gets in the way (17.12.2026): choose, record it, go on, and ask only where a wrong choice would block work or be hard to undo.
 - Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names. The one exception is `crates/sensors/src/gas_index.rs`, a port of Sensirion's gas index algorithm, which keeps Sensirion's BSD-3-Clause notice; that crate's licence is therefore `(MIT OR Apache-2.0) AND BSD-3-Clause`. The Pico 2 W's Wi-Fi chip's firmware in `firmware/cyw43-firmware/` is Infineon's, committed as embassy distributes it, under the Permissive Binary License in its `LICENSE` (owner, 16.12.2026: commit it); it is data, not our code. `third-party/embedded-tls/` is a patched copy of that crate, Apache-2.0 (17.12.2026, a proposal).
 
 - Git: keep the history clean. Commit at meaningful milestones, each commit building and passing `cargo test`, with a message saying what and why.
+
+## How a session goes (owner, 17.12.2026)
+
+1. **Start** from `docs/notes/next.md`: suggest what to take, the owner chooses. Branch from an up-to-date `main`, one branch a session, named after its topic.
+2. **Work** on the branch, in commits as above. Finish with everything under "Done means" passing, the notes and `next.md` updated, and what can be tried on the bench without hands tried. Then say that the branch is ready for review, what it changes, and what still needs the owner's hands.
+3. **Review:** the owner runs `/code-review` on the branch in a separate session, with another model. That session changes no code: it writes its findings to `notes.local/reviews/<branch>.md`.
+4. **Fix** in the working session: check each finding first, then fix it, or say there why not. A large fix is reviewed again. Then the tests that need the owner's hands.
+5. **Merge** once the review is positive and the tests passed, without asking again: fast-forward `main` (merge `main` into the branch first where it moved), push, and see CI pass. The next session takes the next item.
 
 ## Notes by topic: read before you change
 
@@ -33,8 +41,7 @@ What was built, decided, proposed and measured is in `docs/notes/`, one file a t
 | [`docs/notes/room-unit.md`](docs/notes/room-unit.md) | the interaction state machine, screens, words, colours, the condensation guard on the glass, sensors, the case |
 | [`firmware/CLAUDE.md`](firmware/CLAUDE.md) | anything in `firmware/`: what the bench taught about the RP2350, embassy, flash, both cores, probes |
 | [`docs/notes/status.md`](docs/notes/status.md) | the order of work (§16) and what each bench step showed |
-| [`docs/notes/next.md`](docs/notes/next.md) | choosing what to do next: the pieces still missing before heatbus can run a house |
-| [`docs/notes/backlog.md`](docs/notes/backlog.md) | improvements and ideas: the owner's wishes, what was noted while building |
+| [`docs/notes/next.md`](docs/notes/next.md) | choosing what to do next: the one list of everything left, improvements and ideas included, with a suggested order |
 | [`docs/notes/commands.md`](docs/notes/commands.md) | running the host tools against a device, flashing and logging on the bench |
 
 The owner's decisions of 04.12.2026 on the first design gaps (how a room-unit port is polled, how versions work, how releases spread) are in the design document: §4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §12.7, §13.11.

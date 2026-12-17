@@ -1,10 +1,24 @@
-# What is missing
+# What is left to do
 
-The pieces heatbus still needs before it can run a house, not in order. Ideas and improvements to what already works are in [`backlog.md`](backlog.md); what each step has shown so far is in [`status.md`](status.md). `§` and `B` numbers refer to the design document, "the owner" is the project's owner.
+The one list of everything still to do: what heatbus cannot run a house without, improvements, and ideas. Each session starts here (`CLAUDE.md`, "How a session goes"). What each step has shown so far is in [`status.md`](status.md), the context of most items in the topic notes beside this file. `§` and `B` numbers refer to the design document, "the owner" is the project's owner.
 
-Take a piece off this list in the commit that finishes it. Written 2026-12-17, against `main`.
+Take an item off in the branch that finishes it, add what the work leaves open, and put the list under "Next" right again: the next session starts from it.
 
-## Heating
+## Next
+
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-17.
+
+1. **A failed trial's reason at a fixed address** (below, "The coordinator"). Small, and every failed update after it explains itself. Goes well with **the safe mode** ("Before anything is installed"), which needs the same kind of record.
+2. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart.
+3. **The actuator chain (B3)** ("Heating"), as soon as it is wired: the largest step towards heating a room, and the only one that waits for hardware.
+4. **The rollout's logic moved out of the coordinator's firmware** ("The code"): it can halt a whole house's updates and has no host tests.
+5. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+
+Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
+
+## Needed before it can run a house
+
+### Heating
 
 - **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** Regulation works out each zone's state and drives nothing: the outputs are registers and a log line. Missing: the driver for the 74HC595 chain, the NC/NO mapping applied to it (`heatbus_control` has it), the staggered switch-on, the minimum open pipe length. The channels and loop lengths can already be configured. On the bench: inrush and travel times of the chosen actuator, NO and NC, with the INA226.
 - **The failsafe relay and the detection of an actuator's type (B5; §6.2, §6.3).** Nothing built: the kick from software, what the relay does when it stops, the 74HC165 readback.
@@ -12,40 +26,96 @@ Take a piece off this list in the commit that finishes it. Written 2026-12-17, a
 - **The power supply with every actuator at once (B4), and the clock's holdover on its capacitor (B6).**
 - **The 30 m cable beside a loaded 230 V cord (B2's second half).**
 
-## The room unit
+### The room unit
 
 - **One firmware for the real unit.** Today there are two halves. `heatbus-room-unit` has the settings in flash, updates over the bus, the RS-485 direction pin and real sensors, and no screen. `heatbus-ui-bench` has the screen, touch and ring, and answers its coordinator, but stores nothing and takes no updates. The product is both in one, on the 1.75" board first.
 - **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit is flashed over USB. Missing: an image a board in the release, and the AMOLED board booting from a partition table.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.
 
-## The coordinator
+### The coordinator
 
 - **Its board (§6):** the RP2350B, ports with their protection and switched 24 V, the shift registers, the relay, the clock chip. To decide with it: whether it has a USB port.
 - **The root's button and recovery AP (§4.9).** Root is a flag set over the bus for now. With the button: root mode, the AP, the factory reset, two roots wired together raising an error.
 - **The root finding its own ports.** The design has the root probe its unconfigured ports; the code (`Coordinator::may_probe`) wants a parent heard within 5 minutes and does not count the root flag. On the bench the PC plays that parent. Without it, set the mode: `write port_2_mode=room_unit`.
 - **A failed trial's reason does not survive a change of release.** The trial leaves it in RAM at an address the linker chooses (`RECORD` in `firmware/rp/src/update.rs`), and the old image reads it at its own: `0x2006c324` in 0.52, `0x2007255c` in 0.53. So K1's rollbacks from 0.53 and 0.54 said `none`, and the cause took a probe to find. The record needs an address fixed for good.
 
-## The network
+### The network
 
-- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it.
-- **Signed releases (§4.9, §12.7),** before the page takes an upload: the key, the signature, its check at the root.
-- **MQTT's deadbands as settings (§13.4);** fixed in code today.
-- **Check whether MQTT needs throttling (owner, 2026-12-17),** as sensor values may change fast. What limits it today (`heatbus_node::mqtt::publish`): CO₂, pressure, light and the other measurements go out every 30 s whatever they do; a zone's state goes out on a change past its deadband (0.05 °C, 0.5 % humidity, 2 % duty; anything else at any change), with no minimum time between two messages. Since the same day a change of a setpoint is published at once, at most as often as the looks find one (four times a second, `tree.md`); a measurement still waits for the publisher's second. So the case to measure is a zone whose temperature or humidity keeps crossing its band, such as a draught or a hand on the sensor: count the messages a minute, for one zone and for all, and what Home Assistant's recorder stores. If it is too much, a minimum interval a zone for the measured values; a setpoint, mode or output change should still go out at once.
+- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it. Still to decide for it: how many login attempts, how long a session lives, and a check of `Origin` or a token on every change, since any page open in a browser on the LAN can send the root a request.
+- **The admin panel: devices and updates in view** (owner, 2026-12-15): a status page with every device (path, type, firmware version, link health and counters, errors, age), and during a firmware update what exactly happens and what the rollout waits for: which device is being updated, the transfer's progress, the trial and its outcome, the coordinator's healthy minutes still to go (`Rollout::stable_in_ms`), a device that failed the image and why, and the health period between devices once there is more than one. The data is in the registers (the inventory, the `update` block, error and link counters, and the rollout page at 0x0800, built 2026-12-15).
+- **Signed releases (§4.9, §12.7),** before the page takes an upload: the key, the signature, its check at the root. Proposal (review, 17.12.2026): ECDSA P-256, which the TLS code already verifies, the public key in the firmware, the private one offline; devices below trust their parent, no secure boot and no fuses.
 
-## Before anything is installed
+### Before anything is installed
 
+- **A safe mode for a device that keeps crashing** (review, 17.12.2026; a proposal). A confirmed image that later crashes every few seconds, on one stored setting or one date, has no way back: nothing clears the setting, and an update needs a device that stays up. Count abnormal resets in RAM kept across them, and after about 5 in 10 minutes start with the defaults, no display and no sensors, only the bus and the `update` block. Before units go into walls.
+- **A wrong sensor noticed** (review, 17.12.2026; a proposal). A temperature that is plausible but wrong keeps a room hot or cold all winter, with no error. The unit has two more thermometers (SCD41, BMP390): raise an error where they disagree by about 3 K for an hour, or where the reading has not moved by one step in a day, and treat the zone as lost (§10.4).
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
 - **Touch and the sensors on one I²C bus for an hour,** once the sensors are on an AMOLED unit: the touch driver and the sensor task share it there.
-- **The embedded-tls fixes reported upstream,** so that the copy in `third-party/` can go.
-- **Protocol 1.1 released:** the owner confirms the provisional registers (`docs/registers.md` lists them), after which the `update` block never moves.
-- **The open proposals** in the notes beside this file, confirmed or changed.
-- **A release made by one command** instead of the steps in `firmware/coordinator/README.md`, so that no release goes out under a number already used.
+- **Protocol 1.1 released.** Claude goes through the provisional registers (`docs/registers.md` lists them) and the open proposals in the notes once more, and drops the marks; the owner does not review them one by one (17.12.2026). After it the `update` block never moves.
+- **A release made by one command** (`tools/release`): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
+- **Bench checks still open:** the DS3231 through a power cut, and its drift; a power cut during a flash save; a flash that fails; the touch at the glass's edge; a subtree of many devices.
+- **A card for the cabinet** (review, 17.12.2026): that pulling the plug heats the house as before, which loop is which zone, where the design is, what the LED's blinks mean. The cheapest failsafe there is.
 
-## What Claude would take next
+## Improvements
 
-Suggestions of 2026-12-17, the owner chooses:
+### Heating and the tree
 
-1. The trial record at a fixed address: small, and every later failed update then explains itself.
-2. The actuator chain (B3) once it is wired: the largest step towards heating a room.
-3. One room-unit firmware for the 1.75" board, which also settles the settings it loses at a restart (`backlog.md`, "What the room unit shows without its coordinator").
+- **The dew point averaged over hours,** so that a shower does not heat the floor (§10.5).
+- **A lost zone's duty from its own last days,** bounded, instead of 30 % for every room in every season (§10.4).
+- **A floor of its own against frost** (§8.5); today the lowest setpoint, 5.0 °C, is the only one.
+- **Overlap the zones' openings rather than spread them** (review, 17.12.2026), once the TPI runs: a boiler whose minimum is far above the average load then starts less often. Test both in the first season.
+- **How many devices one link takes:** a parent needs about 0.35 s of line to read one device in full, so about 20 fit behind one child at 9600 baud, not the 48 zones a house may have. Say so in §18.3, or let the sweep grow with their number.
+- **Child coordinators (§4.5):** `refresh_now` past the child; a child that knows its parent (`uplink_slave` written by the parent at configuration) raising "parent silent".
+- **Link speed (§5.1):** 9600 stays every device's start and fallback. Later, a speed per link: a parent raises a link (19200 or 38400 for traffic, 115200 for transfers) and drops back to 9600 after repeated failures; measured on the 30 m cable with B2's 230 V part. Load at 9600 today: ~5 % on a room-unit link, ~25 % on a parent's link to a child of 6 units, ~70 % at 20. **A faster link changes the clock's timing:** `child::CLOCK_LEAD_MS` is the clock write's frame time at 9600 baud (14 ms), asserted at 9600; at another speed it must become the link's own (about 1.2 ms at 115200), or each hop's clock lands that far off. Re-measure the hop on the bench then.
+- **A hold "until the next change" ends an hour off** on the night the clocks change (found by reading, not confirmed).
+- **The time from the network is taken whatever it says:** refuse a jump of more than a day once the clock is valid.
+
+### Updates
+
+- a health period between devices once a coordinator has more than one; the pause stored;
+- the LED showing `update_failed` (no blink code for it yet);
+- a staged switch-over (send everywhere, then apply together), if an incompatible change ever needs one: `ready` lives only in RAM, so a device that restarts in between needs the image again;
+- the room unit confirmed a trial image 13 s after its reboot on the second rollout, against 3 s on the first: harmless within the 60 s trial, cause not looked into.
+- a transfer that ends early leaves the device at 115200 baud for 10 s, stale for that long; then it comes back by itself;
+- while an image is sent on at 115200, about every second long reply from the child comes cut short and is read again: probably work outlasting the PIO's 8-byte FIFO, not measured;
+- after a root restarts, children offer an image that failed again, as the design says; worth weighing.
+- **The PC's line to K1 during a transfer (owner, 16.12.2026: check later):** K1 dropped 1 and 3 truncated frames from the PC during the 0.40 and 0.42 transfers at 115200 baud, each retried. Not the flash (the PC waits for a reply while a sector is written); suspect the FTDI adapter at 115200. Capture the line with the logic analyser during a transfer.
+
+### MQTT and Home Assistant
+
+- **MQTT's deadbands as settings (§13.4);** fixed in code today.
+- **Check whether MQTT needs throttling (owner, 2026-12-17),** as sensor values may change fast. What limits it today (`heatbus_node::mqtt::publish`): CO₂, pressure, light and the other measurements go out every 30 s whatever they do; a zone's state goes out on a change past its deadband (0.05 °C, 0.5 % humidity, 2 % duty; anything else at any change), with no minimum time between two messages. Since the same day a change of a setpoint is published at once, at most as often as the looks find one (four times a second, `tree.md`); a measurement still waits for the publisher's second. So the case to measure is a zone whose temperature or humidity keeps crossing its band, such as a draught or a hand on the sensor: count the messages a minute, for one zone and for all, and what Home Assistant's recorder stores. If it is too much, a minimum interval a zone for the measured values; a setpoint, mode or output change should still go out at once.
+- **MQTT discovery (owner, 16.12.2026):** announce only the sensors a unit has (its `sensor_flags`), so HA shows no humidity or CO₂ entity for a unit without that sensor, rather than one reading unknown; withdraw and announce again when a unit's sensors change.
+- **The Home Assistant card, second version** (owner, 17.12.2026: fine for now, to revisit): the card works on the owner's dashboard, but it cannot start a hold. And in Manual with no hold running, "Now" and "Normal" set the same value: two inputs for one thing, to design away, on the card and for the standard entities.
+- **MQTT without TLS sends its password in the clear:** the tool should say so when it is set up that way.
+
+### The room unit's glass
+
+- **Custom date and time templates** (owner, 2026-12-10: keep the presets for now): a template such as "%a %d %b" in place of `date_format`'s presets. It needs a string register type in the spec and its generator, a length limit, and validation on write.
+- **ADJUST's way in and out** (owner, 2026-12-14): ADJUST fades in and out like other screens (200 ms). That is fine, but something smoother would be nicer. One idea to start from: home's setpoint grows into ADJUST's figure on the first detent, and the applied value shrinks back into its place on home, instead of a cross-fade. The scenes already animate figures and fades (`heatbus_display`), so the motion would be a new transition between two scenes.
+- **CO₂ from 20000 ppm is drawn over the ring** (found by reading, not confirmed).
+
+### The tools
+
+- **The tool's network-only reset** (`heatbus`): forget the network's settings and nothing else.
+- **A board's port modes set in one step** at installation.
+- **`heatbus … | head` panics** on the closed pipe. Harmless, and ugly.
+- **`heatbus zone Bath`** finds "Bathroom", which is in use, before an unused zone named exactly "Bath".
+- **node-sim saves after 5 s,** as §12.3 says; the devices after 2 s. One of the two is to change.
+
+### The code
+
+- **The rollout's logic out of the coordinator's `main.rs`** (`watch_rollout`, `still_to_send`, `Images`, `send`) into `heatbus-node`, with host tests; then one release over the bench.
+- **One room-unit link** in `heatbus-rp`, where `room-unit/src/main.rs` and `ui-bench/src/link.rs` each carry one. Comes with the one room-unit firmware.
+- **Lossy-line tests for more:** 20 to 48 devices below a child, and replies lost at random. Nearly every bug the review found in the pollers was "two replies lost".
+- **`coordinator/mod.rs` split** into the bank, the advance and the inventory, and the child poller's tests moved out of it.
+- **About 125 `pub` items of `heatbus-node`** that nothing outside uses made `pub(crate)`, so that the compiler finds dead code. Already known to be used by tests alone, or by nothing: `condensation::floor`, `condensation::guard_active`, `failsafe::zone_duty`, `time::last_sunday`, `Errors::is_set`, `DeciCelsius::to_centi`, `timing::t15_us`, `pdu::MAX_PDU`, `Regulator::word`, `Config::port_of`.
+- **CI:** GitHub's actions at versions that run on a current Node.js (a warning today); `cargo audit` once a week.
+- **Dependencies:** embedded-tls's two panics reported upstream, so that the copy in `third-party/` can go; `crypto-bigint` 0.5.5 (RUSTSEC-2026-0387, timing) goes with the release of it that takes a newer one; the yanked `serde` 1.0.229.
+- **"A register added after 1.0 must default to 0":** the generator checks only registers that state a default. Check the others, or say less.
+
+## To design with the owner
+
+- **Auto and Manual, designed as a whole** (owner, 2026-12-15: "we will have to come up with some design for the automatic/manual modes, but probably later"): how a zone's mode is chosen and shown (at the wall, in HA, the admin panel), what ∞ means in each (§8.3's pause of the schedule; owner: pausing a schedule is just Manual, so ∞ may not be needed at all, or Manual is the UX for it, to weigh then), and what a `set` equal to the base does. Schedules live on the coordinators and run without HA; their main editor is the admin panel, HA reads them (whether it writes them is open). HA is a convenience layer: it sets the current setpoint, for a hold or for good, perhaps entering Manual with it (owner, 2026-12-15).
+- **What the room unit shows without its coordinator** (owner, 2026-12-17: to discuss): the glass's appearance (language, time and date formats) kept in flash, so a unit that restarts while its link is down does not fall back to the defaults and show the wrong language; and an RTC on the room unit, so it keeps the time through a restart without its coordinator (aesthetic more than functional). Today the plain room unit stores its NVM registers, the appearance included, while the AMOLED bench stores nothing; neither has a clock of its own, so after a restart the clock waits for the coordinator's `local_time`.
