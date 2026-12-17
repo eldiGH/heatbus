@@ -35,6 +35,7 @@ Take a piece off this list in the commit that finishes it. Written 2026-12-17, a
 - **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it.
 - **Signed releases (§4.9, §12.7),** before the page takes an upload: the key, the signature, its check at the root.
 - **MQTT's deadbands as settings (§13.4);** fixed in code today.
+- **Check whether MQTT needs throttling (owner, 2026-12-17),** as sensor values may change fast. What limits it today (`heatbus_node::mqtt::publish`): CO₂, pressure, light and the other measurements go out every 30 s whatever they do; a zone's state goes out on a change past its deadband (0.05 °C, 0.5 % humidity, 2 % duty; anything else at any change), with no minimum time between two messages. So the case to measure is a zone whose temperature or humidity keeps crossing its band, such as a draught or a hand on the sensor: count the messages a minute, for one zone and for all, and what Home Assistant's recorder stores. If it is too much, a minimum interval a zone for the measured values; a setpoint, mode or output change should still go out at once.
 
 ## Before anything is installed
 
