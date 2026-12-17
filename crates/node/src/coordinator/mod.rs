@@ -1960,6 +1960,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_second_of_two_quick_changes_to_a_zone_below_a_child_stands() {
+        for gap_ms in (0..7_000).step_by(250) {
+            let mut k2 = Coordinator::new(&BOARD, mapped());
+            let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+            let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+            let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+            let mut run = |k1: &mut Coordinator, k2: &mut Coordinator, from, to| {
+                run_tree(k1, &mut k1_ports, k2, &mut k2_ports, (from, to, 0));
+            };
+            run(&mut k1, &mut k2, 0, 20_000);
+            write(&mut k1.bank(&[], 20_000), co::MANUAL_SETPOINT.addr, &[210]).unwrap();
+            let second = 20_000 + gap_ms;
+            run(&mut k1, &mut k2, 20_001, second);
+            write(&mut k1.bank(&[], second), co::ZONE.addr, &[0, 160]).unwrap();
+            write(&mut k1.bank(&[], second), co::MANUAL_SETPOINT.addr, &[220]).unwrap();
+            run(&mut k1, &mut k2, second + 1, second + 10_000);
+            let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
+            assert_eq!((one.manual_setpoint.0, two.manual_setpoint.0), (220, 220), "{gap_ms} ms apart");
+            assert_eq!(two.policy.min.0, 160, "{gap_ms} ms apart: not 30 s later");
+        }
+    }
+
+    #[test]
+    fn a_room_numbered_otherwise_below_takes_the_parents_number_and_settles() {
+        // K2 regulates port 1's unit, with channel 0, as one zone; the
+        // root has both in another.
+        for (below, root) in [(3, 5), (5, 3)] {
+            let (mut theirs, mut ours) = (Config::DEFAULT, Config::DEFAULT);
+            let actuators = Actuators { board: Path::HERE, channels: 1, other: 0 };
+            theirs.zones[below].set_unit(Path::from_hops(&[1]).unwrap());
+            theirs.zones[below].set_actuators(actuators);
+            ours.zones[root].set_unit(Path::from_hops(&[1, 1]).unwrap());
+            ours.zones[root].set_actuators(Actuators { board: Path::from_hops(&[1]).unwrap(), ..actuators });
+            let (mut k1, mut k2) = (Coordinator::new(&BOARD, ours), Coordinator::new(&BOARD, theirs));
+            let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+            let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1)];
+            run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 60_000, 0));
+            assert_eq!((k2.config().zone_on(1), k2.config().channel_zone(0)), (Some(root), Some(root)));
+            assert!(k1.config().zones[below].unit.is_here(), "the root holds the unit once");
+            let version = k2.config_version;
+            run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (60_001, 180_000, 0));
+            assert_eq!(k2.config_version, version, "and nothing is written any more");
+        }
+    }
+
+    #[test]
     fn a_setpoint_command_for_a_zone_below_a_child_goes_down_to_the_coordinator_with_its_unit() {
         let mut k2 = Coordinator::new(&BOARD, mapped());
         let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];

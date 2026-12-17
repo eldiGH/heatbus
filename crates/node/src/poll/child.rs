@@ -227,6 +227,8 @@ pub struct ZoneSync {
     pub retry_ms: Option<u64>,
     /// A job was written: the next page shows whether the child holds it.
     pub verify: bool,
+    /// The checksum of what was wanted when a job was last written.
+    pub written: Option<u32>,
 }
 
 impl ZoneSync {
@@ -239,6 +241,7 @@ impl ZoneSync {
         refused: None,
         retry_ms: None,
         verify: false,
+        written: None,
     };
 }
 
@@ -873,7 +876,7 @@ impl ChildPoller {
         if let Request::ZoneWrite(k, _) = request {
             self.job = None;
             let sync = &mut self.sync[usize::from(k)];
-            (sync.refused, sync.verify, sync.grid_sent) = (sync.digest, false, None);
+            (sync.refused, sync.verify, sync.grid_sent) = (sync.written, false, None);
             self.step = self.sweep_or_wait(now_ms);
             return Event::ChildRefused { kept: Kept::Zone(k), code };
         }

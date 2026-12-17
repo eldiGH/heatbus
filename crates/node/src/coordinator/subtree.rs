@@ -22,10 +22,13 @@
 //! that holds the zone gets none, so a unit moved from one child to another
 //! leaves the first. A parent that never set it takes it from the child
 //! holding it (with the hop in front), so a coordinator that knew nothing
-//! learns where its zones are; set, even to none, the parent's wins.
+//! learns where its zones are; set, even to none, the parent's wins. It
+//! takes none that another of its zones has: the child then numbers the
+//! room otherwise, and gets the parent's number.
 //!
 //! Where its actuators are goes down by their board's path in the same way,
-//! and comes up where the parent never set them; the loop length goes down
+//! and comes up where the parent never set them, nor gave one of their
+//! channels to another zone; the loop length goes down
 //! as a setting. A child shows no zone by its channels, so the parent keeps
 //! checking every zone it has kept on it ([`ChildPoller::kept_zones`]):
 //! actuators moved to another board are cleared on the first.
@@ -82,10 +85,13 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
     }
     let mut taken = 0;
     if let Some((k, page)) = child.take_page()
-        && let Some(zone) = zones.get_mut(usize::from(k))
-        && compare(zone, child, port, k, &page, now_ms)
+        && let Some(&before) = zones.get(usize::from(k))
     {
-        taken |= 1 << k;
+        let mut zone = before;
+        if compare(&mut zone, zones, child, port, k, &page, now_ms) {
+            zones[usize::from(k)] = zone;
+            taken |= 1 << k;
+        }
     }
     if let Some(k) = child.next_zone(subtree) {
         child.read_page(k);
@@ -94,11 +100,23 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
 }
 
 /// Compare zone `k`'s `page` on the child on `port` with `zone`, the
-/// parent's: write what differs, and take the child's manual setpoint where
-/// it changed below, and its unit where the parent never set one. Whether
-/// it took either.
-fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u16; PAGE_LEN], now_ms: u64) -> bool {
+/// parent's, one of `zones`: write what differs, and take the child's
+/// manual setpoint where it changed below, and its unit and actuators where
+/// the parent never set any and no other of its zones has them. Whether it
+/// took any.
+fn compare(
+    zone: &mut Zone,
+    zones: &[Zone; ZONES],
+    child: &mut ChildPoller,
+    port: u8,
+    k: u8,
+    page: &[u16; PAGE_LEN],
+    now_ms: u64,
+) -> bool {
     let Some(&mut mut sync) = child.sync_mut(usize::from(k)) else { return false };
+    // The page shows whether the child holds what was last written, which
+    // says nothing where another is wanted by now: that is written next.
+    let verify = core::mem::take(&mut sync.verify) && sync.written == Some(digest(zone));
     let word = |reg: &Reg| page[usize::from(reg.addr - PAGE_FIRST)];
     let theirs = Set::from_bits(u32::from(word(&co::ZONE_SET)));
     let words = zone.words();
@@ -115,20 +133,17 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
 
     let (mine, theirs_manual, set_there) = (words[MANUAL], word(&co::MANUAL_SETPOINT), theirs.contains(MANUAL));
     let mut taken = false;
-    let send = |job: &mut Job| job.push(co::MANUAL_SETPOINT.addr, &[setting(zone, MANUAL, mine)]);
+    let mut send_manual = false;
     match sync.manual {
         None if set_there => taken = true,
-        None if zone.manual_set() && mine != theirs_manual => {
-            send(&mut job);
-            sync.manual = Some(mine);
-        }
+        None if zone.manual_set() && mine != theirs_manual => send_manual = true,
         None => sync.manual = Some(theirs_manual),
-        Some(agreed) if mine != agreed => {
-            send(&mut job);
-            sync.manual = Some(mine);
-        }
+        Some(agreed) if mine != agreed => send_manual = true,
         Some(agreed) if theirs_manual != agreed => taken = true,
         Some(_) => {}
+    }
+    if send_manual {
+        job.push(co::MANUAL_SETPOINT.addr, &[setting(zone, MANUAL, mine)]);
     }
     if taken {
         sync.manual = Some(theirs_manual);
@@ -151,12 +166,13 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
     } else if theirs.contains(UNIT)
         && !theirs_unit.is_here()
         && let Ok(unit) = theirs_unit.prepend(port)
+        && !zones.iter().any(|other| other.unit == unit)
     {
         zone.set_unit(unit);
         taken = true;
     }
 
-    taken |= actuators(zone, &mut job, port, page);
+    taken |= actuators(zone, zones, &mut job, port, page);
 
     let name: [u16; NAME_REGISTERS] = core::array::from_fn(|n| zone.name.word(n));
     let at = usize::from(NAME - PAGE_FIRST);
@@ -179,16 +195,19 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
     }
 
     if job.is_empty() {
-        sync.verify = false;
-    } else if sync.verify {
+        // The child holds it all.
+    } else if verify {
         // Written, accepted, and still not held: again in a while.
-        (sync.retry_ms, sync.verify, sync.grid_sent) = (Some(now_ms + child::KEEP_RETRY_MS), false, None);
+        (sync.retry_ms, sync.grid_sent) = (Some(now_ms + child::KEEP_RETRY_MS), None);
         child.note(Event::ChildNotHeld(Kept::Zone(k)));
     } else if sync.refused == sync.digest || sync.retry_ms.is_some() {
         // Refused: not again until what is wanted changes.
         sync.grid_sent = None;
     } else {
-        sync.verify = true;
+        (sync.verify, sync.written) = (true, Some(digest(zone)));
+        if send_manual {
+            sync.manual = Some(mine);
+        }
         child.write(job);
     }
     if let Some(held) = child.sync_mut(usize::from(k)) {
@@ -200,9 +219,10 @@ fn compare(zone: &mut Zone, child: &mut ChildPoller, port: u8, k: u8, page: &[u1
 /// Compare the zone's actuators and loop length on the child on `port`,
 /// whose zone `page` this is, with `zone`'s, the parent's: the actuators
 /// go down by their board's path as the unit does, and are taken from the
-/// child where the parent never set them; the loop length goes down as a
-/// setting. Whether it took the actuators.
-fn actuators(zone: &mut Zone, job: &mut Job, port: u8, page: &[u16; PAGE_LEN]) -> bool {
+/// child where the parent never set them and none of `zones` has one of
+/// their channels; the loop length goes down as a setting. Whether it took
+/// the actuators.
+fn actuators(zone: &mut Zone, zones: &[Zone; ZONES], job: &mut Job, port: u8, page: &[u16; PAGE_LEN]) -> bool {
     let word = |addr: u16| page[usize::from(addr - PAGE_FIRST)];
     let long = |addr: u16| u32::from(word(addr)) << 16 | u32::from(word(addr + 1));
     let set = word(co::ZONE_ACTUATORS_SET.addr);
@@ -219,6 +239,7 @@ fn actuators(zone: &mut Zone, job: &mut Job, port: u8, page: &[u16; PAGE_LEN]) -
     } else if held
         && !theirs.is_none()
         && let Ok(board) = theirs.board.prepend(port)
+        && !zones.iter().any(|z| z.actuators.board == board && z.actuators.channels & theirs.channels != 0)
     {
         zone.set_actuators(Actuators { board, ..theirs });
         taken = true;
