@@ -310,10 +310,30 @@ impl Setting {
                 let parts: Vec<_> = text.trim_start_matches('M').split('.').collect();
                 let [month, week, day] = parts[..] else { bail!("{}: a rule is M<month>.<week>.<weekday>", self.key) };
                 let n = |s: &str| s.parse::<u16>().map_err(|_| anyhow!("{}: {text:?}: not a rule", self.key));
-                Ok(n(month)? * 100 + n(week)? * 10 + n(day)?)
+                let (month, week, day) = (n(month)?, n(week)?, n(day)?);
+                ensure!(
+                    (1..=12).contains(&month) && (1..=5).contains(&week) && day <= 6,
+                    "{}: {text:?}: month 1 to 12, week 1 to 5 (5 the last), weekday 0 to 6 (0 Sunday)",
+                    self.key
+                );
+                Ok(month * 100 + week * 10 + day)
             }
         }
     }
+}
+
+/// What `changes` (KEY=VALUE each) make of `settings`: the index of each
+/// and its register's word. None may come twice.
+pub fn parse_all(settings: &'static [Setting], changes: &[String]) -> Result<Vec<(usize, u16)>> {
+    let mut out: Vec<(usize, u16)> = Vec::new();
+    for c in changes {
+        let Some((key, value)) = c.split_once('=') else { bail!("{c:?}: expected KEY=VALUE") };
+        let s = find(settings, key.trim())?;
+        let i = settings.iter().position(|x| x == s).expect("found among them");
+        ensure!(out.iter().all(|&(j, _)| j != i), "{}: given twice", s.key);
+        out.push((i, s.parse(value)?));
+    }
+    Ok(out)
 }
 
 /// Tenths as a decimal: 215 → `21.5`.
@@ -352,12 +372,16 @@ pub fn seconds(text: &str) -> Result<u32> {
         }
         let n: u32 = number.parse().map_err(|_| anyhow!("{text:?}: a length is like 2h, 1h30m or 45m"))?;
         number.clear();
-        total += n * match c {
+        let unit = match c {
             'h' => 3600,
             'm' => 60,
             's' => 1,
             _ => bail!("{text:?}: a length is like 2h, 1h30m or 45m"),
         };
+        total = n
+            .checked_mul(unit)
+            .and_then(|s| total.checked_add(s))
+            .ok_or_else(|| anyhow!("{text:?}: too long a length"))?;
     }
     ensure!(number.is_empty(), "{text:?}: a length ends with h, m or s");
     Ok(total)
@@ -435,5 +459,21 @@ mod tests {
         assert!(find(&HOUSE, "language").unwrap().parse("klingon").is_err());
         assert!(find(&ZONE, "hold").unwrap().parse("2x").is_err());
         assert!(find(&ZONE, "guard").unwrap().parse("maybe").is_err());
+        let rule = find(&HOUSE, "summer-from").unwrap();
+        for wrong in ["M3.12.0", "M13.1.0", "M3.0.0", "M3.5.7", "M700.5.0", "M3.5"] {
+            assert!(rule.parse(wrong).is_err(), "{wrong}");
+        }
+        for long in ["1193047h", "4294967295m", "1193046h1193046h"] {
+            assert!(seconds(long).is_err(), "{long}");
+        }
+    }
+
+    #[test]
+    fn a_setting_given_twice_or_an_unknown_one_is_refused() {
+        let all = |changes: &[&str]| parse_all(&ZONE, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
+        assert_eq!(all(&["setpoint=21", "min=18"]).unwrap().len(), 2);
+        assert!(all(&["setpoint=22", "setpoint=21"]).unwrap_err().to_string().contains("twice"));
+        assert!(all(&["setpoint=22", "manual_setpoint=21"]).is_err(), "by its other name");
+        assert!(all(&["setpoint"]).is_err() && all(&["colour=red"]).is_err());
     }
 }

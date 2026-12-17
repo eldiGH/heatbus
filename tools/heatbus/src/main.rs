@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use heatbus::backup::{self, Backup};
 use heatbus::cert;
-use heatbus::net::{Network, ZonePage, split_unit};
-use heatbus::setting::{self, Setting};
+use heatbus::net::{Network, split_unit};
+use heatbus::setting;
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
 use heatbus_node::config::{Actuators, House, Zone};
@@ -152,12 +152,7 @@ fn main() -> Result<()> {
         Command::Zone { zone, changes } => {
             let page = net.find_zone(&zone)?;
             if !changes.is_empty() {
-                let (actuators, settings): (Vec<String>, Vec<String>) =
-                    changes.into_iter().partition(|c| ACTUATOR_KEYS.iter().any(|k| c.starts_with(&format!("{k}="))));
-                if !settings.is_empty() {
-                    net.set_zone(page.number, parse(&setting::ZONE, &settings)?)?;
-                }
-                set_actuators(&mut net, &page, &actuators)?;
+                change_zone(&mut net, page.number, page.actuators, changes)?;
                 wait_down(&mut net)?;
             }
             show_zone(&mut net, page.number)
@@ -207,7 +202,7 @@ fn main() -> Result<()> {
         }
         Command::House { changes } => {
             if !changes.is_empty() {
-                net.set_house(parse(&setting::HOUSE, &changes)?)?;
+                net.set_house(setting::parse_all(&setting::HOUSE, &changes)?)?;
                 wait_down(&mut net)?;
             }
             print!("{}", show::house(&net.house()?));
@@ -380,19 +375,6 @@ fn ask_password(what: &str) -> Result<String> {
         stdin.lock().read_line(&mut line).context("reading the password")?;
     }
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
-}
-
-/// `KEY=VALUE` assignments to `settings`: `(index, word)`.
-fn parse(settings: &'static [Setting], changes: &[String]) -> Result<Vec<(usize, u16)>> {
-    changes
-        .iter()
-        .map(|c| {
-            let Some((key, value)) = c.split_once('=') else { bail!("{c:?}: expected KEY=VALUE") };
-            let s = setting::find(settings, key.trim())?;
-            let i = settings.iter().position(|x| x == s).expect("found among them");
-            Ok((i, s.parse(value)?))
-        })
-        .collect()
 }
 
 fn status(net: &mut Network) -> Result<()> {
@@ -668,37 +650,83 @@ const EXAMPLES: &str = "Examples:
   heatbus hold salon 23 2h               23 °C for two hours
   heatbus rollout                        where an update stands";
 
-/// Write zone `page`'s actuators and loop length as `changes` (KEY=VALUE
-/// of [`ACTUATOR_KEYS`]) say, the rest of the actuators as they are.
-fn set_actuators(net: &mut Network, page: &ZonePage, changes: &[String]) -> Result<()> {
-    let mut actuators = page.actuators;
-    let (mut write, mut reset) = (false, false);
-    for change in changes {
-        let (key, value) = change.split_once('=').expect("partitioned by its key");
-        match key {
-            "board" => actuators.board = if value == "here" { Path::HERE } else { value.parse()? },
-            "channels" => actuators.channels = setting::channels(value)?,
-            "other" => actuators.other = setting::channels(value)?,
-            "actuators" if value == "none" => actuators = Actuators::NONE,
-            "actuators" if value == "default" => reset = true,
-            "actuators" => bail!("actuators=none or actuators=default"),
-            _ => {
-                let length = setting::LOOP.parse(value)?;
-                net.set_loop_length(page.number, Some(length).filter(|&l| l != setting::NA_U16))?;
-                continue;
+/// Write what `changes` (KEY=VALUE each) say of zone `k`, whose actuators
+/// are `held`: all of it read before any of it is written.
+fn change_zone(net: &mut Network, k: u16, held: Actuators, changes: Vec<String>) -> Result<()> {
+    let (actuators, settings): (Vec<String>, Vec<String>) =
+        changes.into_iter().partition(|c| ACTUATOR_KEYS.iter().any(|k| c.starts_with(&format!("{k}="))));
+    let settings = setting::parse_all(&setting::ZONE, &settings)?;
+    let actuators = ActuatorChanges::parse(held, &actuators)?;
+    if !settings.is_empty() {
+        net.set_zone(k, settings)?;
+    }
+    actuators.write(net, k)
+}
+
+/// What the command line does to a setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change<T> {
+    /// Nothing.
+    Keep,
+    /// It is set to this.
+    Set(T),
+    /// It goes back to its default, unset.
+    Reset,
+}
+
+/// A zone's actuators and loop length, as the command line changes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActuatorChanges {
+    actuators: Change<Actuators>,
+    loop_length: Change<u16>,
+}
+
+impl ActuatorChanges {
+    /// What `changes` (KEY=VALUE of [`ACTUATOR_KEYS`]) say, the rest of the
+    /// actuators as they are, `held`.
+    fn parse(held: Actuators, changes: &[String]) -> Result<ActuatorChanges> {
+        let (mut actuators, mut write, mut reset) = (held, false, false);
+        let mut loop_length = Change::Keep;
+        for change in changes {
+            let (key, value) = change.split_once('=').expect("partitioned by its key");
+            match key {
+                "board" => actuators.board = if value == "here" { Path::HERE } else { value.parse()? },
+                "channels" => actuators.channels = setting::channels(value)?,
+                "other" => actuators.other = setting::channels(value)?,
+                "actuators" if value == "none" => actuators = Actuators::NONE,
+                "actuators" if value == "default" => reset = true,
+                "actuators" => bail!("actuators=none or actuators=default"),
+                _ => {
+                    let length = setting::LOOP.parse(value)?;
+                    loop_length = if length == setting::NA_U16 { Change::Reset } else { Change::Set(length) };
+                    continue;
+                }
             }
+            write = true;
         }
-        write = true;
-    }
-    if reset {
-        return net.reset_actuators(page.number);
-    }
-    if write {
         // Channels dropped take their other type with them.
         actuators.other &= actuators.channels;
-        net.set_actuators(page.number, actuators)?;
+        let actuators = match (reset, write) {
+            (true, _) => Change::Reset,
+            (false, true) => Change::Set(actuators),
+            (false, false) => Change::Keep,
+        };
+        Ok(ActuatorChanges { actuators, loop_length })
     }
-    Ok(())
+
+    /// Write them to zone `k`.
+    fn write(self, net: &mut Network, k: u16) -> Result<()> {
+        match self.loop_length {
+            Change::Keep => {}
+            Change::Set(length) => net.set_loop_length(k, Some(length))?,
+            Change::Reset => net.set_loop_length(k, None)?,
+        }
+        match self.actuators {
+            Change::Keep => Ok(()),
+            Change::Set(actuators) => net.set_actuators(k, actuators),
+            Change::Reset => net.reset_actuators(k),
+        }
+    }
 }
 
 /// What each actuator channel of the coordinator at `coordinator` drives.
@@ -768,4 +796,24 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     wait_down(net)?;
     println!("restored from {}", file.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zones_actuators_change_by_their_keys_and_a_wrong_one_changes_nothing() {
+        let held = Actuators { board: Path::HERE, channels: 0b11, other: 0b10 };
+        let parse =
+            |changes: &[&str]| ActuatorChanges::parse(held, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
+        let keep = ActuatorChanges { actuators: Change::Keep, loop_length: Change::Keep };
+        assert_eq!(parse(&[]).unwrap(), keep);
+        assert_eq!(parse(&["loop=42.5"]).unwrap(), ActuatorChanges { loop_length: Change::Set(425), ..keep });
+        assert_eq!(parse(&["loop=default"]).unwrap(), ActuatorChanges { loop_length: Change::Reset, ..keep });
+        let one = Actuators { channels: 0b01, other: 0, ..held };
+        assert_eq!(parse(&["channels=0"]).unwrap().actuators, Change::Set(one), "the other type goes with its channel");
+        assert_eq!(parse(&["actuators=default"]).unwrap().actuators, Change::Reset);
+        assert!(parse(&["loop=42.5", "actuators=some"]).is_err());
+    }
 }
