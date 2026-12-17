@@ -37,16 +37,16 @@ On the bench (2026-12-15), release 0.5 sent over the bus: no port configured, no
 - *What keeps it safe:* looks and hurry only bring forward what the versions, the round of zones and the sweep do anyway, so a lost hint costs time, not a change. A failed look is not sent again and is no failed poll: a device is stale after three failed cycles, as before. Nothing hurries while polls fail, and there are no looks while the line carries an update. Regulation's own times do not depend on how often `advance` runs.
 - *Its price:* the simulated lines at rest are 22 % busy to a child of one unit and 12 % to a room unit (`a_change_goes_down_and_up_two_levels_without_waiting_for_the_seconds`). With a look every 250 ms the line to the parent is rarely quiet for 200 ms, so flash saves and a trial's check now wait for 60 ms: longer than between two requests of one cycle.
 
-Before that, timed on the bench (17.12.2026, release 0.62, PC → K1 → K2 → room unit, so two links; from K1 holding it to the unit applying it, and from the ring's press to K1 showing it):
+Timed on the bench (17.12.2026, PC → K1 → K2 → room unit, so two links; from K1 holding it to the unit applying it, and from the ring's press to K1 showing it), before (release 0.62) and after (0.63):
 
-| | fastest | median | slowest |
-| --- | --- | --- | --- |
-| down, a setpoint command (`set`, a hold), n = 12 | 0.84 s | 1.40 s | 2.23 s |
-| down, a zone's setting (the normal temperature), n = 12 | 0.83 s | 3.03 s | 4.78 s |
-| up, the setpoint on the unit's mirror (what MQTT shows), n = 10 | 3.35 s | 3.71 s | 4.05 s |
-| up, the zone's manual setpoint, n = 10 | 3.92 s | 4.32 s | 5.45 s |
+| | 0.62: fastest, median, slowest | 0.63 |
+| --- | --- | --- |
+| down, a setpoint command (`set`, a hold), n = 12 | 0.84, 1.40, 2.23 s | 0.08, 0.08, 0.73 s |
+| down, a zone's setting (the normal temperature), n = 12 | 0.83, 3.03, 4.78 s | 0.32, 0.71, 0.95 s |
+| up, the setpoint on the unit's mirror (what MQTT shows), n = 10 | 3.35, 3.71, 4.05 s | 0.70, 0.71, 1.07 s |
+| up, the zone's manual setpoint, n = 10 | 3.92, 4.32, 5.45 s | 0.56, 0.72, 0.88 s |
 
-Almost all of it was waiting, not the line: a coordinator passed on what it was given only as its `advance` came round, once a second, and then the port's next cycle took it, up to a second later. A setting also waited for the child's zone page to be read and compared first.
+Almost all of the time before was waiting, not the line. Release 0.64 (a save waits for every port) took as long as 0.63, its update was confirmed on every level, and in 11 minutes on K1 and 7 on K2, with ten saves and five sector erases on each, no link needed a retry.
 
 On the bench (2026-12-16, release 0.21, PC → K1 → K2 → room unit) a house change cleared in 8–10 s, a zone's limit in 3–4 s and a hold in 2–3 s, each held by the room unit two hops down. Not yet: refresh_now past the child, and `refresh_now` on a deeper path only sweeps the child at once rather than asking it to read the device.
 
