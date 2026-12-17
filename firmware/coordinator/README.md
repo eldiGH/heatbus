@@ -77,7 +77,7 @@ The upstream port, for the slave side, on the next three pins and a third 4777:
 
 Its bus: 4777 #3 **A** to the USB adapter's **A**, **B** to **B**, **GND** to **GND**. Unwired, the port only waits: RX has a pull-up, and nothing is heard.
 
-Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** is a second master line on the chip's UART0, without a transceiver: on the bench K1's port 2 is wired as plain UART to the AMOLED room unit beside it (`firmware/ui-bench/README.md`). Unwired, it is a listening port with a pull-up on RX, and a probe finds nothing.
+Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** is a second master line on the chip's UART0, without a transceiver: on the bench K1's port 2 was first wired as plain UART to the AMOLED room unit beside it (`firmware/ui-bench/README.md`). Unwired, it is a listening port with a pull-up on RX, and a probe finds nothing.
 
 | Pico (physical pin) | Signal | The unit beside it |
 |---|---|---|
@@ -85,7 +85,9 @@ Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** 
 | GP17 (22) | UART0 RX | its TX |
 | GND (23) | ground | GND |
 
-On the bench (17.12.2026, release 0.54): K1's port 2 to the AMOLED unit; the silkscreen's RXD and TXD on the AMOLED board's header are the board's own, so its TXD goes to GP17 and its RXD to GP16. Set to `room_unit` (a probe finds the unit too, while a parent has been heard), K1 read the unit at once, wrote it the house's language and the local time, and offered it no image (`board` = `amoled_175`). Two bugs found on the way, both fixed: a master port's task that only probed came round its loop every 10 s, past the 3 s the liveness check allows, so 0.53 and the first 0.54 were reset in their trial and returned to 0.52; and K1 gave up on every full read from the unit, as the UART hands a reply over in bursts of up to 28 characters and the gap that ends a reply was 10 (now 40 on a UART line, `port::Line::gap_chars`). The first 0.54 trial was also slowed by a second program on the PC's adapter (an old rollout script still polling), which made the transfer fall back to 9600 baud: one program on the bus at a time.
+On the bench (17.12.2026, release 0.54): K1's port 2 to the AMOLED unit; the silkscreen's RXD and TXD on the AMOLED board's header are the board's own, so its TXD goes to GP17 and its RXD to GP16. Set to `room_unit` by hand (K1's probes ran while the wires were still wrong, so finding the unit by itself was not seen here), K1 read the unit at once, wrote it the house's language and the local time, and offered it no image (`board` = `amoled_175`). Two bugs found on the way, both fixed: a master port's task that only probed came round its loop every 10 s, past the 3 s the liveness check allows, so 0.53 and the first 0.54 were reset in their trial and returned to 0.52; and K1 gave up on every full read from the unit, as the UART hands a reply over in bursts of up to 28 characters and the gap that ends a reply was 10 (now 40 on a UART line, `port::Line::gap_chars`). The first 0.54 trial was also slowed by a second program on the PC's adapter (an old rollout script still polling), which made the transfer fall back to 9600 baud: one program on the bus at a time.
+
+How each was found, for the next time: a trial that fails is silent on the bus, so the release went into both partitions through the probe, and the log named the stopped task. For the wires, K1's TX was held low through the probe (`IO_BANK0` GPIO16_CTRL, OUTOVER) and the unit's log watched for the break: none came, so the wire did not reach its RX.
 
 The RTC (§8.1, B6), a DS3231 module (the small Raspberry Pi kind: +, D, C, NC, −), on I2C0 at 100 kHz:
 

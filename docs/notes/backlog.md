@@ -1,5 +1,7 @@
 # Backlog
 
+Improvements and ideas. What heatbus cannot do without is in [`next.md`](next.md).
+
 `§` numbers refer to the design document, "the owner" is the project's owner, and a proposal stands until the owner confirms it (see `CLAUDE.md`, "Ground rules").
 
 ## Later improvements (owner's wishes, not scheduled)

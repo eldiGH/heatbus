@@ -33,12 +33,13 @@ What was built, decided, proposed and measured is in `docs/notes/`, one file a t
 | [`docs/notes/room-unit.md`](docs/notes/room-unit.md) | the interaction state machine, screens, words, colours, the condensation guard on the glass, sensors, the case |
 | [`firmware/CLAUDE.md`](firmware/CLAUDE.md) | anything in `firmware/`: what the bench taught about the RP2350, embassy, flash, both cores, probes |
 | [`docs/notes/status.md`](docs/notes/status.md) | the order of work (§16) and what each bench step showed |
-| [`docs/notes/backlog.md`](docs/notes/backlog.md) | choosing what to do next: the owner's wishes, improvements noted while building |
+| [`docs/notes/next.md`](docs/notes/next.md) | choosing what to do next: the pieces still missing before heatbus can run a house |
+| [`docs/notes/backlog.md`](docs/notes/backlog.md) | improvements and ideas: the owner's wishes, what was noted while building |
 | [`docs/notes/commands.md`](docs/notes/commands.md) | running the host tools against a device, flashing and logging on the bench |
 
 The owner's decisions of 04.12.2026 on the first design gaps (how a room-unit port is polled, how versions work, how releases spread) are in the design document: §4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §12.7, §13.11.
 
-**State (17.12.2026):** on the bench, nothing installed. Steps 1 and 3 are done (the Modbus slave, the coordinator as master), step 5's 30 m cable passed without its 230 V part, step 2 (the room unit's interface and sensors) runs on the AMOLED boards, and step 4 (actuators, failsafe relay) has not started. Child coordinators, schedules, updates, Wi-Fi, MQTT over TLS and the admin page's HTTPS server run on the bench; the admin page itself does not exist yet.
+**State (17.12.2026):** on the bench, nothing installed. Steps 1 and 3 are done (the Modbus slave, the coordinator as master), step 5's 30 m cable passed without its 230 V part, step 2 (the room unit's interface and sensors) runs on the AMOLED boards, and step 4 (actuators, failsafe relay) has not started. Child coordinators, schedules, updates, Wi-Fi, MQTT over TLS and the admin page's HTTPS server run on the bench; the admin page itself does not exist yet. What is missing: `docs/notes/next.md`.
 
 ## Layout
 
