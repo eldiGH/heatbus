@@ -6,6 +6,7 @@
 //!
 //! The poller calls [`Link::start_cycle`] as a cycle begins; for each reply
 //! either [`Link::answered`] or [`Link::problem`] and then [`Link::failed`];
+//! [`Link::completed`] once a poll has all its replies;
 //! [`Link::next_request`] as it goes over to another request, never for a
 //! retry, which would then be retried for ever; and [`Link::online`] for
 //! each good read of the device's block, the one that ends staleness.
@@ -61,6 +62,10 @@ impl Link {
     /// The request got a good reply.
     pub(crate) const fn answered(&mut self) {
         self.last_problem = None;
+    }
+
+    /// Everything the poll asked for was answered: it did not fail.
+    pub(crate) const fn completed(&mut self) {
         self.failed_in_row = 0;
     }
 
@@ -121,7 +126,7 @@ impl Link {
         self.stale_since_ms.is_some()
     }
 
-    /// Whether the last poll failed, and nothing was answered since.
+    /// Whether the last poll failed, and none was completed since.
     pub(crate) const fn is_failing(&self) -> bool {
         self.failed_in_row > 0
     }

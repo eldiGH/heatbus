@@ -646,6 +646,7 @@ impl RoomUnitPoller {
         match outcome {
             Ok(()) => {
                 self.link.answered();
+                self.link.completed();
                 bump(&mut self.link.counters.writes);
                 if !self.writes.outdated {
                     self.writes.written_ms[i] = Some(now_ms);

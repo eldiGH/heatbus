@@ -680,6 +680,11 @@ impl ChildPoller {
     /// The outcome of the request just sent.
     pub fn reply(&mut self, now_ms: u64, outcome: Result<Adu<'_>, Failure>) -> Option<Event> {
         let event = self.answer(now_ms, outcome);
+        // A cycle that came to its end, not one whose short reads were
+        // answered and whose long ones are lost each time.
+        if self.step == Step::Wait && self.link.last_problem().is_none() {
+            self.link.completed();
+        }
         event.or_else(|| self.noted.take())
     }
 
@@ -796,6 +801,9 @@ impl ChildPoller {
                 if matches!(problem, Problem::Exception(_)) {
                     self.page_for = None;
                 }
+                // Its own block is asked for again in the next cycle, not the
+                // next sweep: lost three times, the child is stale.
+                self.refresh |= request == Request::Own;
                 match event {
                     Some(Event::Stale) => self.unidentified(),
                     Some(Event::Removed) => self.forget(),
@@ -1711,6 +1719,21 @@ mod tests {
             run(&mut child, &mut k2, &ports, (2_500, 6_000), twice(wanted));
             assert_eq!(child.take_page().map(|(k, _)| k), Some(3), "the zone's page");
         }
+    }
+
+    #[test]
+    fn a_child_that_answers_short_reads_only_is_a_fault() {
+        // As a line that breaks up the 255-byte replies.
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut child = ChildPoller::new(1);
+        run(&mut child, &mut k2, &[], (0, 10_000), |r| r == Request::Own);
+        assert!(child.is_unreachable() && child.own().is_none(), "never read whole");
+        run(&mut child, &mut k2, &[], (10_000, 12_000), |_| false);
+        assert!(!child.is_unreachable() && child.own().is_some());
+
+        let (mut child, mut k2, ports) = online();
+        run(&mut child, &mut k2, &ports, (2_500, 30_000), |r| r == Request::Own);
+        assert!(child.is_stale(), "read whole once, and no more");
     }
 
     #[test]

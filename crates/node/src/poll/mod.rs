@@ -521,6 +521,7 @@ impl RoomUnitPoller {
             }
         };
         self.link.answered();
+        self.link.completed();
         // The header, for the reads that start with it.
         let header = || [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
         match request {

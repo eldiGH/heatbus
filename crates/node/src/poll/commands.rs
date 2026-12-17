@@ -218,6 +218,7 @@ impl RoomUnitPoller {
         match outcome {
             Ok(()) => {
                 self.link.answered();
+                self.link.completed();
                 bump(&mut self.link.counters.writes);
                 if let Some((_, state)) = sent {
                     *state = State::Written;
