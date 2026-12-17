@@ -418,6 +418,14 @@ impl Link<'_> {
             loop {
                 if !same_broker(&network(shared), self.settings) {
                     info!("mqtt: the broker's settings changed; reconnecting");
+                    // A clean end has the broker drop the will, and where
+                    // the broker or the prefix is another now, nothing else
+                    // would clear the retained `online`.
+                    let status = mqtt::status_topic(self.broker.prefix);
+                    let offline = status.as_str().and_then(|topic| packet::publish(topic, b"offline", true, out));
+                    if let Some(n) = offline {
+                        let _ = send(&mut output, &out[..n]).await;
+                    }
                     let _ = send(&mut output, &packet::BYE).await;
                     return Ended::Changed;
                 }
