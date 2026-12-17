@@ -726,8 +726,8 @@ impl Port {
     /// What a port in `mode` polls, at `unit`, a device not seen yet.
     #[expect(
         clippy::inline_always,
-        reason = "a 23 KB poller built in its caller's place, not in a frame of its own and copied: a coordinator's \
-                  stack has no room for both (bench, 17.12.2026)"
+        reason = "a 23 KB poller built in its caller's place, not in a frame of its own and copied: by their \
+                  frames, both would take nearly all of a coordinator's stack (17.12.2026)"
     )]
     #[inline(always)]
     pub const fn of(mode: PortMode, unit: u8) -> Port {

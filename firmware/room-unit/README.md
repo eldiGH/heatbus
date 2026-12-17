@@ -53,7 +53,7 @@ The room unit's sensors (§7.5) on I²C0 at 100 kHz, every breakout in parallel 
 
 The sensors and their addresses are those of `firmware/ui-bench/README.md` (SHT45 0x44, BMP390 0x77 or 0x76, APDS-9960 0x39, SGP41 0x59, SCD41 0x62); the loop that runs them is shared with the interface bench (`heatbus_rp::sensors`).
 
-On the bench (17.12.2026, release 0.55, the unit on K2's port at the end of the 30 m cable): all five found within a second of start, `sensor_flags` 0x1f1f, 24.6 °C, 47 %RH and 99,106 Pa; VOC and NOx from Sensirion's gas index after its first minute. K1 two hops up read the same, and zone 0 regulated on the room's temperature instead of the fallback duty.
+On the bench (17.12.2026, release 0.55, the unit on K2's port at the end of the 30 m cable): all five found within a second of start, `sensor_flags` 0x1f1f, 24.6 °C, 47 %RH and 99,106 Pa; the VOC and NOx indices, n/a at first, read 101 and 1 later the same day, CO₂ 3630 ppm at the start and 599 ppm by the afternoon. K1 two hops up read the same, and zone 0 regulated on the room's temperature instead of the fallback duty.
 
 ## Flash and watch the log
 
