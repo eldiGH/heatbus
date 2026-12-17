@@ -82,6 +82,7 @@ use core::fmt;
 
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
+use heatbus_protocol::pdu::Exception;
 use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
@@ -124,6 +125,10 @@ pub const CLOCK_SYNC_MS: u64 = 10 * 60 * 1_000;
 /// at 9600 baud (§5.1); a speed per link would make this the link's.
 pub const CLOCK_LEAD_MS: u64 =
     (13 * timing::char_us(9_600, timing::BITS_8N1) + timing::char_us(9_600, 1)).div_ceil(1_000) as u64;
+
+/// What a child in safe mode answers to a write it does not take
+/// ([`crate::safe_mode::Guarded`]).
+const SAFE_MODE_REFUSES: u8 = Exception::ServerDeviceFailure as u8;
 
 /// How late the clock's write may start and still be sent, ms; later, it
 /// waits for the next second.
@@ -238,6 +243,9 @@ pub struct ZoneSync {
     /// changed meanwhile, so where nothing was `seen`, as the parent itself
     /// restarted, one set at the parent goes down.
     pub was_safe: bool,
+    /// The zone was kept on the child before, and may still be held there
+    /// once nothing leads through the child ([`ChildPoller::kept_zones`]).
+    pub kept: bool,
     /// The child's `schedule_version` when it took the grid with this
     /// checksum.
     pub grid: Option<(u16, u32)>,
@@ -262,6 +270,7 @@ impl ZoneSync {
         manual: None,
         seen: None,
         was_safe: false,
+        kept: false,
         grid: None,
         grid_sent: None,
         digest: None,
@@ -819,6 +828,15 @@ impl ChildPoller {
         });
         let head = match answer {
             Ok(head) => head,
+            // Only a child in safe mode answers so, and no hot block showed
+            // it yet: the command waits.
+            Err(p @ Problem::Exception(SAFE_MODE_REFUSES)) if matches!(request, Request::Command(_)) => {
+                self.link.problem(p);
+                self.link.next_request();
+                self.take_error_flags(self.hot_error_flags | error_flags::SAFE_MODE);
+                self.step = Step::Wait;
+                return None;
+            }
             // A definite answer from a coordinator that is there: not a
             // failed poll, and not worth asking again.
             Err(p @ Problem::Exception(code))
@@ -1141,13 +1159,7 @@ impl ChildPoller {
         // made before this read.
         self.hot_down_pending = word(HOT_PENDING);
         self.written_since_hot = 0;
-        let safe_before = self.in_safe_mode();
-        self.hot_error_flags = word(HOT_ERRORS);
-        if self.in_safe_mode() != safe_before {
-            self.afresh();
-            self.sync.iter_mut().for_each(|sync| sync.was_safe = true);
-            self.refresh = true;
-        }
+        self.take_error_flags(word(HOT_ERRORS));
         if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
             self.hot_error_flags &= !error_flags::UPDATE_FAILED;
         }
@@ -1162,6 +1174,24 @@ impl ChildPoller {
         }
     }
 
+    /// Keep the child's `error_flags`, as just shown, and compare its zones
+    /// afresh where it entered or left safe mode.
+    fn take_error_flags(&mut self, flags: u16) {
+        let before = self.in_safe_mode();
+        self.hot_error_flags = flags;
+        if self.in_safe_mode() != before {
+            self.afresh();
+            self.sync.iter_mut().for_each(|sync| sync.was_safe = true);
+            self.refresh = true;
+        }
+    }
+
+    /// Whether the child's own block, as last read, shows it out of safe
+    /// mode: its ports' zones are then its own, not the defaults.
+    pub fn shows_its_own(&self) -> bool {
+        self.own().is_some_and(|own| own[usize::from(co::ERROR_FLAGS.addr - co::BASE)] & error_flags::SAFE_MODE == 0)
+    }
+
     /// The child restarted, or entered or left safe mode: what it refused
     /// it may take now, and what was on its way to it or known of its zones
     /// no longer holds, so they are compared afresh. A job left waiting for a
@@ -1173,7 +1203,7 @@ impl ChildPoller {
         (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
         for sync in &mut self.sync {
             // A coordinator replaced is one that restarted.
-            *sync = ZoneSync { seen: sync.seen, was_safe: sync.was_safe, ..ZoneSync::NONE };
+            *sync = ZoneSync { seen: sync.seen, was_safe: sync.was_safe, kept: sync.kept, ..ZoneSync::NONE };
         }
         self.clock_synced_ms = None;
     }
@@ -1650,11 +1680,11 @@ impl ChildPoller {
         self.sync.get_mut(k)
     }
 
-    /// The zones the parent has compared on the child since it last
-    /// identified it, bit k for zone k: kept there even once nothing leads
+    /// The zones the parent has compared on the child since it was last
+    /// removed, its restarts and safe mode included, bit k for zone k: kept there even once nothing leads
     /// through the child, so that what moved away is cleared on it.
     pub fn kept_zones(&self) -> u64 {
-        self.sync.iter().enumerate().filter(|(_, s)| s.digest.is_some()).fold(0, |mask, (k, _)| mask | 1 << k)
+        self.sync.iter().enumerate().filter(|(_, s)| s.kept).fold(0, |mask, (k, _)| mask | 1 << k)
     }
 
     /// The zones the child's subtree regulates or will: those its ports and

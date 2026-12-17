@@ -564,10 +564,12 @@ impl Coordinator {
             let base = Base::of(zone, local);
             unit.want_ahead(Some(baseline::ahead(zone, local)));
             // A unit in safe mode takes no baseline, and the one it shows is
-            // the firmware's default, set by nobody.
-            if !unit.in_safe_mode()
-                && let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit)
-            {
+            // the firmware's default, set by nobody. The mirror may still
+            // show it once the unit is back, so the keeper starts anew: it
+            // sends the base, and takes nothing before.
+            if unit.in_safe_mode() {
+                *keeper = Keeper::NEW;
+            } else if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
                 zone.set_manual(manual);
                 changed = true;
             }
@@ -2885,6 +2887,51 @@ pub(crate) mod tests {
         assert_eq!(run(&mut c, &mut b, &mut ports, 81_500, 110_500), (180, Some(180)));
     }
 
+    #[test]
+    fn a_units_default_setpoint_is_not_taken_as_it_leaves_safe_mode() {
+        // At every phase of the polls against the coordinator's seconds.
+        for phase in (0..1_000).step_by(50) {
+            let with_setpoint = |safe: bool| {
+                let unit = guarded(safe);
+                if !safe {
+                    unit.device.write(ru::SETPOINT_BASELINE.addr, &[230]).unwrap();
+                }
+                unit
+            };
+            let mut b = Bench::new(with_setpoint(false), |unit, uptime_s| unit.device.advance(uptime_s));
+            let mut zones = mapped();
+            zones.zones[0].set_manual(DeciCelsius(230));
+            let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
+            let mut c = Coordinator::new(&BOARD, zones);
+            let mut now = 1_500;
+            // The coordinator steps right after each hot read too, so between
+            // it and the full one.
+            let mut run = |b: &mut Bench<Guarded<'static, RoomUnit>>, ms: u64| {
+                let to = now + ms;
+                while now < to {
+                    now += 20;
+                    let sent = b.log.len();
+                    core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                    b.run_until(now);
+                    core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                    if b.log.len() != sent || now % 1_000 < 20 {
+                        c.advance(now, &mut ports);
+                    }
+                }
+                c.config().zones[0].manual_setpoint.0
+            };
+            run(&mut b, 40_000 + phase);
+            for _ in 0..4 {
+                b.restart(with_setpoint(false));
+                run(&mut b, 5_000);
+            }
+            b.restart(with_setpoint(true));
+            assert_eq!(run(&mut b, 40_000), 230);
+            b.restart(with_setpoint(false));
+            assert_eq!(run(&mut b, 40_000), 230, "phase {phase}");
+        }
+    }
+
     /// K1 over a child on its port 1 that runs in safe mode from `from` to
     /// `to`: the child, as it is then.
     fn run_safe(k1: &mut Coordinator, k1_ports: &mut [Port], from: u64, to: u64) -> Coordinator {
@@ -2976,6 +3023,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn actuators_moved_off_a_child_during_its_safe_mode_are_cleared_on_it_after() {
+        let (mut k1, mut k1_ports, mut k2, mut k2_ports) = agreed_tree();
+        let on = |port: u8| Actuators { board: Path::from_hops(&[port]).unwrap(), channels: 1, other: 0 };
+        assert!(k1.change_zone(7, |zone| zone.set_actuators(on(1))));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
+        assert_eq!(k2.config().zones[7].actuators.channels, 1);
+        run_safe(&mut k1, &mut k1_ports, 40_000, 60_000);
+        assert!(k1.change_zone(7, |zone| zone.set_actuators(on(2))));
+        run_safe(&mut k1, &mut k1_ports, 60_000, 80_000);
+        let mut back = Coordinator::new(&BOARD, *k2.config());
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (80_000, 120_000, 80_000));
+        assert!(back.config().zones[7].actuators.is_none(), "the channel is the other board's now");
+    }
+
+    #[test]
+    fn a_command_waits_for_a_child_that_comes_back_stale_in_safe_mode() {
+        // The child is silent for this long: stale, or failing only once.
+        for silent in [10_000, 1_500, 100] {
+            let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+            let mut req = [0u8; MAX_ADU];
+            for now in (12_000..12_000 + silent).step_by(20) {
+                let child = child(&mut k1_ports);
+                if (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten().is_some() {
+                    child.reply(now + 20, Err(crate::poll::Failure::Timeout));
+                }
+            }
+            assert!(k1.command(&k1_ports, 0, ZoneCommand::Set(DeciCelsius(195))));
+            let from = 12_000 + silent;
+            run_safe(&mut k1, &mut k1_ports, from, from + 30_000);
+            let mut back = Coordinator::new(&BOARD, *k2.config());
+            let from = from + 30_000;
+            run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (from, from + 30_000, from));
+            assert_eq!(back.config().zones[0].manual_setpoint, DeciCelsius(195), "silent for {silent} ms");
+        }
+    }
+
+    #[test]
+    fn a_zone_set_up_on_a_child_long_after_its_safe_mode_keeps_its_own_setpoint() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        assert!(k1.set_manual(9, DeciCelsius(180)));
+        run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
+        let mut back = Coordinator::new(&BOARD, *k2.config());
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (40_000, 70_000, 40_000));
+        // On the child itself: zone 9 is the unit on its port 2, until now
+        // zone 1's.
+        assert!(back.change_zone(1, |zone| zone.set_unit(Path::HERE)));
+        assert!(back.change_zone(9, |zone| {
+            zone.set_unit(Path::from_hops(&[2]).unwrap());
+            zone.set_manual(DeciCelsius(210));
+        }));
+        k2_ports.push(Port::of(PortMode::RoomUnit, 1));
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (71_000, 110_000, 40_000));
+        let manual = |c: &Coordinator| c.config().zones[9].manual_setpoint.0;
+        assert_eq!((manual(&k1), manual(&back)), (210, 210));
+    }
+
+    #[test]
     fn a_setpoint_on_its_way_as_the_child_crashes_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         // The job is made, and the child is gone before it takes it.
@@ -3027,10 +3131,7 @@ pub(crate) mod tests {
         let mut rollout = [0; 2];
         back.bank(&k2_ports, 30_000).read(co::ROLLOUT_PAUSE.addr, &mut rollout).unwrap();
         assert_eq!(rollout, [1, 4]);
-        // K2 has the command, and holds it for its unit, which nobody polls.
-        let mut pending = [0];
-        back.bank(&k2_ports, 30_000).read(co::DOWN_PENDING.addr, &mut pending).unwrap();
-        assert_eq!(pending[0], down_pending::SETPOINT, "the command waited, and went down");
+        assert_eq!(back.config().zones[0].manual_setpoint, DeciCelsius(195), "the command waited, and went down");
     }
 
     #[test]

@@ -91,11 +91,21 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
     for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| subtree & 1 << k != 0) {
         let digest = digest(zone);
         let Some(sync) = child.sync_mut(k) else { continue };
+        sync.kept = true;
         let retry = sync.retry_ms.is_some_and(|at| now_ms >= at);
         if sync.digest != Some(digest) || retry {
             (sync.digest, sync.retry_ms) = (Some(digest), None);
             let k = u8::try_from(k).expect("48 zones");
             if retry { child.check(k) } else { child.check_first(k) }
+        }
+    }
+    // A zone the child did not have in its safe mode is no matter of it:
+    // one it gets later is a new one, where the child's setpoint wins.
+    if child.shows_its_own() {
+        for k in (0..ZONES).filter(|k| subtree & 1 << k == 0) {
+            if let Some(sync) = child.sync_mut(k) {
+                sync.was_safe = false;
+            }
         }
     }
     let touched = child.take_touched() & subtree;
