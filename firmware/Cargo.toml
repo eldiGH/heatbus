@@ -142,3 +142,8 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.hkdf]
 opt-level = 3
+
+# 0.19.0 with two panics fixed that a broker can cause, as in the host
+# workspace (../third-party/embedded-tls/README.md).
+[patch.crates-io]
+embedded-tls = { path = "../third-party/embedded-tls" }

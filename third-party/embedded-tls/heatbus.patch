@@ -1,0 +1,32 @@
+--- a/src/common/decrypted_read_handler.rs
++++ b/src/common/decrypted_read_handler.rs
+@@ -56,9 +56,9 @@
+                 // by the user.
+                 Ok(())
+             }
+-            ServerRecord::Handshake(_) => {
+-                unimplemented!()
+-            }
++            // heatbus: was `unimplemented!()`, which any handshake message in the
++            // wrong place reached, one in the clear too.
++            ServerRecord::Handshake(_) => Err(TlsError::InvalidHandshake),
+         }
+     }
+ }
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -54,9 +54,12 @@
+             .iter()
+             .enumerate()
+             .rfind(|(_, b)| **b != 0);
+-        if let Some((index, _)) = padding {
+-            app_data.truncate(index + 1);
++        // heatbus: a record of nothing but padding, or of nothing at all, has no
++        // content type; it ended in an `unwrap` below.
++        let Some((index, _)) = padding else {
++            return Err(TlsError::InvalidRecord);
+         };
++        app_data.truncate(index + 1);
+ 
+         let content_type =
+             ContentType::of(*app_data.as_slice().last().unwrap()).ok_or(TlsError::InvalidRecord)?;

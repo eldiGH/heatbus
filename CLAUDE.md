@@ -13,7 +13,7 @@
   Choices made in code stay proposals there until the owner confirms them. Never commit in the owner's repository unless asked.
 - **Keep house-specific facts out of the repo**: street address, people's names, host names, network addresses, the location's altitude. Anything like that becomes configuration, supplied at run time or in NVM.
 - **The design decides, and the code follows.** Where the code needs something the design leaves open, make the smallest reasonable choice, mark it `provisional = true` in `spec/registers.toml` (or say so in a doc comment), and tell the owner. Do not fill gaps silently: add it to its topic's file in `docs/notes/` and to the design document as a proposal, and drop the mark once the owner confirms it.
-- Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names. The one exception is `crates/sensors/src/gas_index.rs`, a port of Sensirion's gas index algorithm, which keeps Sensirion's BSD-3-Clause notice; that crate's licence is therefore `(MIT OR Apache-2.0) AND BSD-3-Clause`. The Pico 2 W's Wi-Fi chip's firmware in `firmware/cyw43-firmware/` is Infineon's, committed as embassy distributes it, under the Permissive Binary License in its `LICENSE` (owner, 16.12.2026: commit it); it is data, not our code.
+- Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names. The one exception is `crates/sensors/src/gas_index.rs`, a port of Sensirion's gas index algorithm, which keeps Sensirion's BSD-3-Clause notice; that crate's licence is therefore `(MIT OR Apache-2.0) AND BSD-3-Clause`. The Pico 2 W's Wi-Fi chip's firmware in `firmware/cyw43-firmware/` is Infineon's, committed as embassy distributes it, under the Permissive Binary License in its `LICENSE` (owner, 16.12.2026: commit it); it is data, not our code. `third-party/embedded-tls/` is a patched copy of that crate, Apache-2.0 (17.12.2026, a proposal).
 
 - Git: keep the history clean. Commit at meaningful milestones, each commit building and passing `cargo test`, with a message saying what and why.
 
@@ -67,6 +67,7 @@ heatbus/
 │   ├── heatbus/             # heatbus: the network in human terms from a PC on the bus; backups as TOML
 │   ├── screens/             # heatbus-screens: the room unit's screens as PNG files
 │   └── bench/               # Python bench scripts: b1_timing.py (and its tests), ui_console.py
+├── third-party/embedded-tls/ # embedded-tls 0.19.0 with two panics fixed, in place of the published crate; its README says when to drop it
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 ├── docs/notes/              # design notes by topic (the table above)
 └── firmware/
