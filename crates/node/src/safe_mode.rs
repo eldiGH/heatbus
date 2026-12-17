@@ -10,7 +10,9 @@
 //! settings stay as they are, and nothing is saved.
 //!
 //! The window is as long as it is so that a device outside safe mode stays
-//! up long enough for a whole transfer at 115200 baud, two to four minutes.
+//! up long enough for a whole transfer at 115200 baud: five crashes have
+//! four runs between them, so one that crashes more rarely runs for five
+//! minutes at a time on average, and a coordinator's image takes about three.
 //!
 //! The way out is a new image, whose crashes count from none, `cmd =
 //! reboot`, or a loss of power. And, as what crashed the device may have
@@ -40,7 +42,7 @@ use heatbus_registers::enums::UpdateState;
 /// This many resets by the watchdog within [`WINDOW_S`] start safe mode.
 pub const CRASHES: u8 = 5;
 /// The time they fall within, in seconds of running.
-pub const WINDOW_S: u32 = 600;
+pub const WINDOW_S: u32 = 1_200;
 /// How long safe mode lasts before the device tries a normal start.
 pub const RETRY_MS: u64 = 3_600_000;
 /// An image on its way, or held for the go, puts that off until this long
@@ -199,17 +201,17 @@ mod tests {
     }
 
     #[test]
-    fn five_crashes_within_ten_minutes_start_safe_mode() {
+    fn five_crashes_within_twenty_minutes_start_safe_mode() {
         assert!(!crashed(&[3, 3, 3, 3]).safe());
         assert!(crashed(&[3, 3, 3, 3, 3]).safe());
         // The run before the first crash is not between two of them.
-        assert!(crashed(&[90_000, 150, 150, 150, 150]).safe());
-        assert!(!crashed(&[0, 150, 150, 150, 151]).safe());
+        assert!(crashed(&[90_000, 300, 300, 300, 300]).safe());
+        assert!(!crashed(&[0, 300, 300, 300, 301]).safe());
     }
 
     #[test]
     fn crashes_now_and_then_never_do_and_five_after_a_long_run_do() {
-        assert!(!crashed(&[200; 50]).safe());
+        assert!(!crashed(&[301; 50]).safe());
         let mut runs = vec![100_000; 20];
         assert!(!crashed(&runs).safe());
         runs.extend([5; 3]);

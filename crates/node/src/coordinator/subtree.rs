@@ -16,6 +16,9 @@
 //! - Before they first agree (a parent just started, a child new or
 //!   replaced): the child's wins where it was set there, and otherwise
 //!   the parent's goes down, which restores a replaced coordinator.
+//! - After the child restarted, or left safe mode, the same, unless the
+//!   parent changed it since both were last seen to agree: then the
+//!   parent's goes down.
 //!
 //! Where its room unit is (`zone_unit`) goes down by its path: the child the
 //! path leads through gets it without that first hop, and every other child
@@ -58,7 +61,7 @@ use super::{GRID, GRID_LEN, NAME};
 use crate::config::{Actuators, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
-use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
+use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
 use crate::stored::Set;
 
 /// The grid in two runs, each one request.
@@ -70,15 +73,9 @@ const GRID_HALF: u16 = GRID_LEN / 2;
 ///
 /// A child in safe mode holds only the firmware's defaults and takes no
 /// setting: nothing is taken from it or written to it until it has left,
-/// and its zones are then compared afresh.
+/// and its zones are then compared afresh ([`ChildPoller`] sees to that).
 pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8, now_ms: u64) -> u64 {
     if child.in_safe_mode() {
-        child.take_page();
-        for k in 0..ZONES {
-            if let Some(sync) = child.sync_mut(k) {
-                *sync = ZoneSync::NONE;
-            }
-        }
         return 0;
     }
     // The zones whose unit is below the child, as the parent knows, and
@@ -161,6 +158,7 @@ fn compare(
     let mut taken = false;
     let mut send_manual = false;
     match sync.manual {
+        None if mine != theirs_manual && sync.seen.is_some_and(|seen| seen != mine) => send_manual = true,
         None if set_there => taken = true,
         None if zone.manual_set() && mine != theirs_manual => send_manual = true,
         None => sync.manual = Some(theirs_manual),
@@ -180,6 +178,9 @@ fn compare(
             zone.manual_setpoint = value;
             zone.set = zone.set.without(Set::NONE.with(MANUAL));
         }
+    }
+    if taken || mine == theirs_manual {
+        sync.seen = Some(theirs_manual);
     }
 
     let at = usize::from(co::ZONE_UNIT.addr - PAGE_FIRST);

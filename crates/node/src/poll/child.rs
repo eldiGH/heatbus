@@ -230,6 +230,10 @@ impl Job {
 pub struct ZoneSync {
     /// The manual setpoint both last held, `None` before they agreed.
     pub manual: Option<u16>,
+    /// The one a page last showed both to hold, kept while the child
+    /// restarts or runs in safe mode: where the parent's is another by then,
+    /// it was changed there, and goes down.
+    pub seen: Option<u16>,
     /// The child's `schedule_version` when it took the grid with this
     /// checksum.
     pub grid: Option<(u16, u32)>,
@@ -252,6 +256,7 @@ impl ZoneSync {
     /// Nothing known.
     pub const NONE: ZoneSync = ZoneSync {
         manual: None,
+        seen: None,
         grid: None,
         grid_sent: None,
         digest: None,
@@ -1090,12 +1095,7 @@ impl ChildPoller {
                 if before.is_some_and(|before| {
                     before.0 != restart_marks(&self.own).0 || before.1 > restart_marks(&self.own).1
                 }) {
-                    self.house_refused = None;
-                    // A coordinator replaced is one that restarted: compare
-                    // its zones afresh, as for a new one.
-                    self.sync = [ZoneSync::NONE; ZONES];
-                    self.round_config_version = None;
-                    self.clock_synced_ms = None;
+                    self.afresh();
                 }
             }
             Request::Status(i) => {
@@ -1136,7 +1136,12 @@ impl ChildPoller {
         // made before this read.
         self.hot_down_pending = word(HOT_PENDING);
         self.written_since_hot = 0;
+        let safe_before = self.in_safe_mode();
         self.hot_error_flags = word(HOT_ERRORS);
+        if self.in_safe_mode() != safe_before {
+            self.afresh();
+            self.refresh = true;
+        }
         if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
             self.hot_error_flags &= !error_flags::UPDATE_FAILED;
         }
@@ -1149,6 +1154,22 @@ impl ChildPoller {
         {
             self.clock_synced_ms = None;
         }
+    }
+
+    /// The child restarted, or entered or left safe mode: what it refused
+    /// it may take now, and what was on its way to it or known of its zones
+    /// no longer holds, so they are compared afresh. A job left waiting for a
+    /// child in safe mode, which refuses its zone's selection, would fail
+    /// every poll.
+    fn afresh(&mut self) {
+        (self.house_refused, self.rollout_refused) = (None, None);
+        (self.job, self.page, self.page_for, self.page_urgent) = (None, None, None, false);
+        (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
+        for sync in &mut self.sync {
+            // A coordinator replaced is one that restarted.
+            *sync = ZoneSync { seen: sync.seen, ..ZoneSync::NONE };
+        }
+        self.clock_synced_ms = None;
     }
 
     /// The child's `zone_changes` and `recent_zones`, as just read: the
@@ -1283,9 +1304,9 @@ impl ChildPoller {
     }
 
     /// Whether the pause, retry counter or go is to be written: the child shows
-    /// others, and did not refuse these.
+    /// others, did not refuse these, and takes any.
     fn rollout_due(&self) -> bool {
-        self.hot_rollout != self.rollout && self.rollout_refused != Some(self.rollout)
+        !self.in_safe_mode() && self.hot_rollout != self.rollout && self.rollout_refused != Some(self.rollout)
     }
 
     /// Keep `house` on the child (§8.4), or nothing where `None`: a parent
@@ -1310,7 +1331,7 @@ impl ChildPoller {
         if !self.identified {
             return 0;
         }
-        let house = self.house_differs() && self.house_refused != self.house;
+        let house = !self.in_safe_mode() && self.house_differs() && self.house_refused != self.house;
         let zone_request = matches!(
             self.step,
             Step::Send(Request::ZoneSelect(_) | Request::ZonePage(_) | Request::ZoneWrite(..))
@@ -1349,7 +1370,7 @@ impl ChildPoller {
     /// Pass `command` for zone `k` on to the child, whose subtree holds the
     /// zone's unit: before its next cycle, a newer one for the zone
     /// replacing it. One the line lost is tried again each cycle. It waits
-    /// while the child is stale, and is dropped if the child is removed or
+    /// while the child is stale or in safe mode, and is dropped if the child is removed or
     /// refuses it ([`Event::ChildRefused`]).
     pub fn command(&mut self, k: usize, command: ZoneCommand) {
         if let Some(slot) = self.commands.get_mut(k) {
@@ -1377,14 +1398,14 @@ impl ChildPoller {
     /// When the clock's next write is to start, from `now_ms` on: the
     /// moment [`CLOCK_LEAD_MS`] before a second of the parent's clock ticks
     /// over, once a write is due. None while the child is not identified,
-    /// or lacks `utc_time`.
+    /// runs in safe mode, or lacks `utc_time`.
     fn schedule_clock(&mut self, now_ms: u64) {
         self.clock_at = None;
         let Some(clock) = self.clock else { return };
         let present = self
             .own()
             .is_some_and(|own| co::UTC_TIME.present_on(own[usize::from(co::PROTOCOL_VERSION.addr - co::BASE)]));
-        if !self.identified || !present {
+        if !self.identified || !present || self.in_safe_mode() {
             return;
         }
         let earliest = self.clock_synced_ms.map_or(now_ms, |at| at + CLOCK_SYNC_MS).max(now_ms);
@@ -1428,10 +1449,11 @@ impl ChildPoller {
     }
 
     /// Whether the house's settings are to be written now: they differ, the
-    /// child did not refuse them, and they were not written in the last
-    /// [`KEEP_RETRY_MS`].
+    /// child takes any and did not refuse them, and they were not written in
+    /// the last [`KEEP_RETRY_MS`].
     fn house_due(&self, now_ms: u64) -> bool {
-        self.house_differs()
+        !self.in_safe_mode()
+            && self.house_differs()
             && self.house_refused != self.house
             && self.house_written_ms.is_none_or(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
     }
@@ -1477,7 +1499,8 @@ impl ChildPoller {
     /// succeed: tried again and again ahead of the cycles, it would keep the
     /// parent from seeing that the child is gone.
     fn next_command(&self) -> Option<usize> {
-        self.commands.iter().position(Option::is_some).filter(|_| self.identified && !self.link.is_failing())
+        let may = self.identified && !self.link.is_failing() && !self.in_safe_mode();
+        self.commands.iter().position(Option::is_some).filter(|_| may)
     }
 
     /// Look between the cycles for a zone that changed below, or no more:

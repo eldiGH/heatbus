@@ -15,8 +15,10 @@ use heatbus::{cert, setting};
 use heatbus_modbus_cli::{Master, week};
 use heatbus_node::config::{Actuators, Config, House, Zone};
 use heatbus_node::coordinator::{Board, Coordinator};
+use heatbus_node::errors::Condition;
 use heatbus_node::network;
 use heatbus_node::poll::Port as Polled;
+use heatbus_node::safe_mode::Guarded;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::Request;
 use heatbus_protocol::rtu::{Direction, MAX_ADU, Receiver};
@@ -46,6 +48,8 @@ struct Shared {
     coordinator: Mutex<Box<Coordinator>>,
     drops: Mutex<Drops>,
     stop: AtomicBool,
+    /// Whether the coordinator runs in safe mode.
+    safe: AtomicBool,
 }
 
 /// A coordinator on a pseudo-terminal, until dropped.
@@ -63,6 +67,7 @@ impl Rig {
             coordinator: Mutex::new(Box::new(Coordinator::new(&BOARD, Config::DEFAULT))),
             drops: Mutex::new(Drops::default()),
             stop: AtomicBool::new(false),
+            safe: AtomicBool::new(false),
         });
         let theirs = Arc::clone(&shared);
         // A coordinator is large, and a debug build copies it about.
@@ -71,7 +76,7 @@ impl Rig {
     }
 
     fn serve(mut port: Port, shared: &Shared) {
-        let Shared { coordinator, drops, stop } = shared;
+        let Shared { coordinator, drops, stop, safe } = shared;
         let ports: Vec<Polled> = Vec::new();
         let started = Instant::now();
         let mut rx = Receiver::new(Direction::Request);
@@ -86,7 +91,10 @@ impl Rig {
                     Request::ReadHolding { start, .. } | Request::WriteMultiple { start, .. } => start,
                     Request::WriteSingle { addr, .. } => addr,
                 };
-                let served = serve(1, adu, &mut coordinator.lock().unwrap().bank(&ports, now), &mut out);
+                let mut coordinator = coordinator.lock().unwrap();
+                let safe = safe.load(Ordering::Relaxed);
+                coordinator.set_condition(Condition::SafeMode, safe);
+                let served = serve(1, adu, &mut Guarded { device: &mut coordinator.bank(&ports, now), safe }, &mut out);
                 let mut drops = drops.lock().unwrap();
                 if drops.left > 0 && drops.start == start {
                     drops.left -= 1;
@@ -215,4 +223,18 @@ fn a_certificate_that_ends_in_a_zero_byte_is_backed_up_whole() {
     net.set_mqtt_ca(&der).unwrap();
     let backup = Backup::parse(&file(&mut net)).unwrap();
     assert_eq!(cert::from_pem(&backup.network.unwrap().mqtt_ca).unwrap(), der);
+}
+
+#[test]
+fn a_coordinator_in_safe_mode_is_neither_backed_up_nor_restored() {
+    let rig = Rig::start();
+    let mut net = rig.net();
+    configure(&mut net);
+    let backup = backup::take(&mut net, |_| {}).unwrap();
+    rig.shared.safe.store(true, Ordering::Relaxed);
+    let refused =
+        [backup::take(&mut net, |_| {}).unwrap_err(), backup::restore(&mut net, &backup, |_| {}).unwrap_err()];
+    for error in refused {
+        assert!(error.to_string().contains("safe mode"), "{error:#}");
+    }
 }

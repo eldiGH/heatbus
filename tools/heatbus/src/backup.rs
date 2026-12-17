@@ -29,7 +29,7 @@ use heatbus_node::config::{Actuators, ZONES};
 use heatbus_node::name::{NAME_BYTES, Name};
 use heatbus_node::network;
 use heatbus_protocol::path::Path;
-use heatbus_registers::bits::network_set;
+use heatbus_registers::bits::{error_flags, network_set};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
@@ -199,9 +199,21 @@ fn set_settings(settings: &[Setting], words: &[u16], set: u16) -> BTreeMap<Strin
         .collect()
 }
 
+/// An error where the coordinator runs in safe mode: it shows the defaults
+/// rather than what it stores, and takes no settings.
+fn not_in_safe_mode(net: &mut Network) -> Result<()> {
+    anyhow::ensure!(
+        net.own()?.errors[0] & error_flags::SAFE_MODE == 0,
+        "the coordinator is in safe mode, as it kept crashing: it shows only defaults and takes no settings; \
+         update or restart it first"
+    );
+    Ok(())
+}
+
 /// Read the backup of the coordinator behind `net`, `progress` called
 /// after each zone.
 pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
+    not_in_safe_mode(net)?;
     let house = net.house()?;
     let mut backup = Backup { house: set_settings(&setting::HOUSE, &house.words, house.set), ..Backup::default() };
     for port in net.ports()? {
@@ -335,6 +347,7 @@ fn checked_ports(ports: &BTreeMap<String, PortBackup>, there: &[u16]) -> Result<
 /// Make the coordinator behind `net` hold what `backup` says, `progress`
 /// called after each zone.
 pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usize)) -> Result<()> {
+    not_in_safe_mode(net)?;
     // Check the whole file before writing anything.
     let house_set = net.house()?.set;
     let house = wanted(&setting::HOUSE, &backup.house, house_set).context("[house]")?;

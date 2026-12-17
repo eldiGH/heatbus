@@ -2838,25 +2838,9 @@ pub(crate) mod tests {
         let before = *k1.config();
 
         // K2 crashes until it starts in safe mode, K1 asking on throughout.
-        let mut safe = Coordinator::new(&BOARD, Config::DEFAULT);
-        safe.set_condition(Condition::SafeMode, true);
         let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
         let failed = child.counters().failed_polls;
-        let (mut now, mut next_second) = (12_000, 12_000);
-        let mut req = [0u8; MAX_ADU];
-        while now < 120_000 {
-            if now >= next_second {
-                k1.advance(now, &mut k1_ports);
-                safe.advance(now - 12_000, &mut []);
-                next_second += 1_000;
-            }
-            let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
-            if let Some((_, n)) = (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten() {
-                let reply = bus(&mut Guarded { device: &mut safe.bank(&[], now - 12_000), safe: true }, &req[..n]);
-                child.reply(now + 30, Ok(adu(&reply)));
-            }
-            now += 30;
-        }
+        let safe = run_safe(&mut k1, &mut k1_ports, 12_000, 120_000);
         assert_eq!(k1.config(), &before, "nothing taken from its defaults");
         assert_eq!(safe.config(), &Config::DEFAULT, "nothing written to it");
         let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
@@ -2871,6 +2855,160 @@ pub(crate) mod tests {
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
         assert_eq!((two.manual_setpoint, two.name), (one.manual_setpoint, one.name));
         assert_eq!(one.manual_setpoint, DeciCelsius(230));
+    }
+
+    #[test]
+    fn a_setpoint_changed_during_a_units_safe_mode_reaches_it_after() {
+        let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
+        let mut zones = mapped();
+        zones.zones[0].set_manual(DeciCelsius(230));
+        let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
+        let mut c = Coordinator::new(&BOARD, zones);
+        let run = |c: &mut Coordinator, b: &mut Bench<Guarded<'static, RoomUnit>>, ports: &mut [Port], from, to| {
+            for t in (from..=to).step_by(1_000) {
+                core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                b.run_until(t);
+                core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                c.advance(t, ports);
+            }
+            (c.config().zones[0].manual_setpoint.0, unit(&mut ports[0]).word(ru::SETPOINT_BASELINE.addr))
+        };
+        assert_eq!(run(&mut c, &mut b, &mut ports, 1_500, 40_500), (230, Some(230)));
+        b.restart(guarded(true));
+        run(&mut c, &mut b, &mut ports, 41_500, 60_500);
+        assert!(c.set_manual(0, DeciCelsius(180)));
+        run(&mut c, &mut b, &mut ports, 61_500, 80_500);
+        // Back with its own settings, the old setpoint among them.
+        let back = guarded(false);
+        back.device.write(ru::SETPOINT_BASELINE.addr, &[230]).unwrap();
+        b.restart(back);
+        assert_eq!(run(&mut c, &mut b, &mut ports, 81_500, 110_500), (180, Some(180)));
+    }
+
+    /// K1 over a child on its port 1 that runs in safe mode from `from` to
+    /// `to`: the child, as it is then.
+    fn run_safe(k1: &mut Coordinator, k1_ports: &mut [Port], from: u64, to: u64) -> Coordinator {
+        let mut safe = Coordinator::new(&BOARD, Config::DEFAULT);
+        safe.set_condition(Condition::SafeMode, true);
+        let mut req = [0u8; MAX_ADU];
+        for now in (from..to).step_by(20) {
+            if (now - from).is_multiple_of(1_000) {
+                k1.advance(now, k1_ports);
+                safe.advance(now - from, &mut []);
+            }
+            let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+            if let Some((_, n)) = (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten() {
+                let reply = bus(&mut Guarded { device: &mut safe.bank(&[], now - from), safe: true }, &req[..n]);
+                child.reply(now + 20, Ok(adu(&reply)));
+            }
+        }
+        safe
+    }
+
+    /// K1 and K2, zone 0's unit on K2's port 1, both agreed on 23.0 °C by
+    /// 12 s.
+    fn agreed_tree() -> (Coordinator, Vec<Port>, Coordinator, Vec<Port>) {
+        let mut config = Config::DEFAULT;
+        config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
+        config.zones[0].set_manual(DeciCelsius(230));
+        let mut k1 = Coordinator::new(&BOARD, config);
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        let mut b = bench();
+        b.run_until(1_500);
+        let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 12_000, 0));
+        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(230));
+        (k1, k1_ports, k2, k2_ports)
+    }
+
+    fn child(ports: &mut [Port]) -> &mut ChildPoller {
+        let Port::Coordinator(child) = &mut ports[0] else { unreachable!() };
+        child
+    }
+
+    #[test]
+    fn a_zone_write_waiting_as_a_child_enters_safe_mode_does_not_make_it_stale() {
+        let (mut k1, mut k1_ports, _, _) = agreed_tree();
+        let mut job = crate::poll::child::Job::new(0);
+        job.push(co::MANUAL_SETPOINT.addr, &[215]);
+        child(&mut k1_ports).write(job);
+        let failed = child(&mut k1_ports).counters().failed_polls;
+        run_safe(&mut k1, &mut k1_ports, 12_000, 60_000);
+        let child = child(&mut k1_ports);
+        assert!(child.in_safe_mode() && !child.is_stale(), "it can be sent an image");
+        assert!(child.counters().failed_polls <= failed + 1);
+        assert_eq!(child.down_pending(), 0, "nothing waits for it");
+    }
+
+    #[test]
+    fn a_setpoint_changed_above_during_a_childs_safe_mode_goes_down_after() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
+        assert!(k1.set_manual(0, DeciCelsius(180)));
+        run_safe(&mut k1, &mut k1_ports, 40_000, 70_000);
+        // Back with its own settings, the old setpoint among them.
+        let mut back = Coordinator::new(&BOARD, *k2.config());
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (70_000, 100_000, 70_000));
+        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
+        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(180), DeciCelsius(180)));
+    }
+
+    #[test]
+    fn a_setpoint_on_its_way_as_the_child_crashes_goes_down_after() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        // The job is made, and the child is gone before it takes it.
+        assert!(k1.set_manual(0, DeciCelsius(180)));
+        let mut away = Coordinator::new(&BOARD, *k2.config());
+        let mut req = [0u8; MAX_ADU];
+        for now in (12_000..20_000).step_by(20) {
+            if now % 1_000 == 0 {
+                k1.advance(now, &mut k1_ports);
+            }
+            let child = child(&mut k1_ports);
+            let Some((request, n)) = (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten() else {
+                continue;
+            };
+            if matches!(request, crate::poll::child::Request::ZoneWrite(..)) {
+                child.reply(now + 20, Err(crate::poll::Failure::Timeout));
+                break;
+            }
+            let reply = bus(&mut away.bank(&k2_ports, now), &req[..n]);
+            child.reply(now + 20, Ok(adu(&reply)));
+        }
+        run_safe(&mut k1, &mut k1_ports, 20_000, 50_000);
+        let mut back = Coordinator::new(&BOARD, *k2.config());
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (50_000, 80_000, 50_000));
+        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
+        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(180), DeciCelsius(180)));
+    }
+
+    #[test]
+    fn a_setpoint_changed_below_before_a_child_restarts_still_goes_up() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        let mut config = *k2.config();
+        config.zones[0].set_manual(DeciCelsius(210));
+        let mut back = Coordinator::new(&BOARD, config);
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (12_000, 40_000, 12_000));
+        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
+        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(210), DeciCelsius(210)));
+    }
+
+    #[test]
+    fn a_child_back_from_safe_mode_takes_the_rollouts_pause_and_retry_and_a_waiting_command() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        run_safe(&mut k1, &mut k1_ports, 12_000, 30_000);
+        child(&mut k1_ports).want_rollout(true, 4, 0);
+        assert!(k1.command(&k1_ports, 0, ZoneCommand::Set(DeciCelsius(195))));
+        run_safe(&mut k1, &mut k1_ports, 30_000, 60_000);
+        let mut back = Coordinator::new(&BOARD, *k2.config());
+        run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (60_000, 90_000, 60_000));
+        let mut rollout = [0; 2];
+        back.bank(&k2_ports, 30_000).read(co::ROLLOUT_PAUSE.addr, &mut rollout).unwrap();
+        assert_eq!(rollout, [1, 4]);
+        // K2 has the command, and holds it for its unit, which nobody polls.
+        let mut pending = [0];
+        back.bank(&k2_ports, 30_000).read(co::DOWN_PENDING.addr, &mut pending).unwrap();
+        assert_eq!(pending[0], down_pending::SETPOINT, "the command waited, and went down");
     }
 
     #[test]

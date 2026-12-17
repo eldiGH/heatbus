@@ -1774,7 +1774,7 @@ pub mod bits {
         pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
         /// A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it.
         pub const UPDATE_FAILED: u16 = 0x0040; // bit 6
-        /// The watchdog reset the device 5 times within 10 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026).
+        /// The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026).
         pub const SAFE_MODE: u16 = 0x0080; // bit 7
 
         /// The bitfield as the spec describes it.
@@ -1790,7 +1790,7 @@ pub mod bits {
                 crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
                 crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
                 crate::Bit { name: "update_failed", bit: 6, doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
-                crate::Bit { name: "safe_mode", bit: 7, doc: "The watchdog reset the device 5 times within 10 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
+                crate::Bit { name: "safe_mode", bit: 7, doc: "The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
             ],
         };
     }
