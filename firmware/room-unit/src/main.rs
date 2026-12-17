@@ -248,7 +248,7 @@ async fn main_task(spawner: Spawner) {
                 }
                 fall_back(&mut port, &mut speed, now);
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
-                    persist(&mut nvm, &mut settings, &mut unit);
+                    persist(&mut nvm, &mut settings, &mut unit, &mut save);
                 }
                 if now >= next_tick {
                     next_tick += TICK;
@@ -420,9 +420,9 @@ fn load(nvm: &mut Nvm) -> (Store<SLOT>, Persistent) {
     (settings, stored)
 }
 
-/// Save the settings as they are now. A save that fails raises
-/// `nvm_fault` until one succeeds.
-fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
+/// Save the settings as they are now. A save that fails raises `nvm_fault`
+/// until one succeeds, and is tried again later.
+fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit, save: &mut Debounce) {
     let started = Instant::now();
     let result = nvm.save(settings, &unit.persistent());
     let took = started.elapsed().as_micros();
@@ -433,8 +433,12 @@ fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit) {
             if saved.dropped > 0 {
                 warn!("{=u32} entries of a newer firmware did not fit, and were dropped", saved.dropped);
             }
+            save.saved();
         }
-        Err(e) => warn!("settings not saved: {}", e),
+        Err(e) => {
+            warn!("settings not saved: {}", e);
+            save.failed(Instant::now().as_millis());
+        }
     }
     unit.set_condition(Condition::NvmFault, result.is_err());
     heatbus_rp::led::set(Fault::Storage, result.is_err());

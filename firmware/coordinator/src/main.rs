@@ -952,9 +952,20 @@ impl Shared {
         self.save.changed(now.as_millis());
     }
 
-    /// What to save at `now`, once it is due.
-    fn take_save(&mut self, now: Instant) -> Option<Changes> {
-        self.save.take_due(now.as_millis()).then(|| core::mem::replace(&mut self.unsaved, Changes::NONE))
+    /// Save what waits to be saved, once it is due; where that fails, again
+    /// later, all of it.
+    fn save_due(&mut self, now: Instant) {
+        if !self.save.take_due(now.as_millis()) {
+            return;
+        }
+        let ok = save(&mut self.nvm, &mut self.stores, self.coordinator.config(), self.unsaved);
+        self.coordinator.set_condition(Condition::NvmFault, !ok);
+        if ok {
+            self.unsaved = Changes::NONE;
+            self.save.saved();
+        } else {
+            self.save.failed(now.as_millis());
+        }
     }
 }
 
@@ -1084,11 +1095,7 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
         // of an erase then falls where neither line expects a byte.
         if upstream::quiet(now, QUIET) {
             shared.lock(|s| {
-                let s = &mut *s.borrow_mut();
-                if let Some(changes) = s.take_save(now) {
-                    let ok = save(&mut s.nvm, &mut s.stores, s.coordinator.config(), changes);
-                    s.coordinator.set_condition(Condition::NvmFault, !ok);
-                }
+                s.borrow_mut().save_due(now);
             });
         }
         let Watched { due, save_due, offer, may_apply, go } = shared.lock(|s| {
