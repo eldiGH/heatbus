@@ -38,6 +38,7 @@ Registers marked *provisional* in [`docs/registers.md`](docs/registers.md) are c
 ```text
 spec/registers.toml   the register map, the single source of truth
 docs/registers.md     register reference, generated from the spec
+docs/notes/           design notes by topic: what was built, decided, proposed and measured
 crates/
   registers/          the map as Rust constants and metadata (generated + hand-written types)
   protocol/           Modbus RTU: CRC, framing by length, PDUs, slave dispatch, master codec, path addressing
@@ -98,7 +99,7 @@ cargo test                       # every host crate, and a check that the genera
 cargo run -p heatbus-regen       # regenerate after editing spec/registers.toml
 ```
 
-Both workspaces stay warning-free under `cargo clippy` and formatted with `cargo fmt`. The rules for where code goes and how it is written are in [`CLAUDE.md`](CLAUDE.md), under "Project structure" and "Code quality".
+Both workspaces stay warning-free under `cargo clippy` and formatted with `cargo fmt`. The rules for where code goes and how it is written are in [`CLAUDE.md`](CLAUDE.md), under "Project structure" and "Code quality"; what was built, decided and measured, by topic, is in [`docs/notes/`](docs/notes/).
 
 ### Look at the room unit's screens
 

@@ -1,0 +1,26 @@
+# Commands: host tools and bench
+
+The everyday build and test commands are in `CLAUDE.md`. `PATH` is node-sim's pty, or `/dev/ttyUSB0` for a real device.
+
+```bash
+cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (prints the /dev/pts path) or on --device
+cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files
+cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
+cargo run -p heatbus-modbus-cli -- -d PATH poll --clock --set language=english   # poll, keeping the PC's clock and the glass's language on the unit
+cargo run -p heatbus-modbus-cli -- -d PATH poll --setpoint 21.5 --hold 23:2h      # pass setpoint commands on once, as HA would
+cargo run -p heatbus-modbus-cli -- -d PATH write zone=3 setpoint_min=16 setpoint_max=24   # a coordinator at PATH: zone 3's limits
+cargo run -p heatbus-modbus-cli -- -d PATH --path 1 read     # the room unit on the coordinator's port 1, from its mirror
+cargo run -p heatbus-modbus-cli -- -d PATH inventory          # what the coordinator at PATH holds; `refresh 1` reads port 1 in full at once
+cargo run -p heatbus-modbus-cli -- -d PATH zones              # the zones the coordinator at PATH regulates: name, open or closed, target, room, duty, source
+cargo run -p heatbus-modbus-cli -- -d PATH name 0 "Living room" # zone 0's name (up to 24 bytes of UTF-8; "" clears it); without it, show it
+cargo run -p heatbus-modbus-cli -- -d PATH schedule 0 WEEK.txt # zone 0's week from a file ("mon-fri 06:30-08:00 21.0  22:00-06:30 18.0", the rest the manual setpoint); without the file, show it
+cargo run -p heatbus-modbus-cli -- -d PATH write zone=0; … write zone_unit=1   # a fresh coordinator finds its room unit once a parent talks to it (§4.9), and regulates no zone until a zone's unit is [1]
+cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
+cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
+cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin --fw-version 0.2   # a firmware image to the device at PATH (§12.7); building a release: firmware/coordinator/README.md
+cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] | map UNIT ZONE | channels [COORD] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
+cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
+cd firmware && picotool load -x target/thumbv8m.main-none-eabihf/release/heatbus-display-bench -t elf -f   # AMOLED board, over USB
+cd firmware && defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-display-bench serial --path /dev/serial/by-id/usb-heatbus_heatbus_display_bench_*-if00
+cd firmware && python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_bench_*-if00 | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-ui-bench stdin   # interface bench: type keys, read the log
+```

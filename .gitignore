@@ -1,6 +1,7 @@
 /target/
 /firmware/target/
 CLAUDE.local.md
+/notes.local/
 /.rumdl_cache/
 /screens/
 __pycache__/
