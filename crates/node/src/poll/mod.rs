@@ -724,6 +724,12 @@ pub enum Port {
 
 impl Port {
     /// What a port in `mode` polls, at `unit`, a device not seen yet.
+    #[expect(
+        clippy::inline_always,
+        reason = "a 23 KB poller built in its caller's place, not in a frame of its own and copied: a coordinator's \
+                  stack has no room for both (bench, 17.12.2026)"
+    )]
+    #[inline(always)]
     pub const fn of(mode: PortMode, unit: u8) -> Port {
         match mode {
             PortMode::RoomUnit => Port::RoomUnit(RoomUnitPoller::new(unit)),
@@ -823,7 +829,8 @@ pub(crate) mod tests {
     use heatbus_registers::PROTOCOL_VERSION;
     use heatbus_registers::enums::Command;
 
-    const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
+    const CFG: Config =
+        Config { fw_version: 0x0001, commands: &[Command::Reboot], board: heatbus_registers::enums::Board::Pico2 };
 
     /// What happens to the next request on the wire.
     #[derive(Clone, Copy, PartialEq, Eq)]

@@ -57,7 +57,7 @@ use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{Accent, ClockShow, Command, DateFormat, DeviceType, Language, Mode, TimeFormat};
+use heatbus_registers::enums::{Accent, Board, ClockShow, Command, DateFormat, DeviceType, Language, Mode, TimeFormat};
 use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
 
 use crate::errors::{Condition, Errors};
@@ -238,6 +238,8 @@ pub struct Config {
     pub fw_version: u16,
     /// Commands the platform can carry out; writing any other gets exception 03.
     pub commands: &'static [Command],
+    /// The board the firmware was built for (`board`).
+    pub board: Board,
 }
 
 /// Calibrated values of the deadband-tracked measurements, in their
@@ -589,6 +591,7 @@ impl RoomUnit {
             protocol_version: PROTOCOL_VERSION,
             device_type: DeviceType::RoomUnit.raw(),
             fw_version: self.cfg.fw_version,
+            board: self.cfg.board.raw(),
             uptime: self.uptime_s,
             setpoint_effective: sp.effective().0,
             setpoint_version: self.setpoint_version,
@@ -847,7 +850,7 @@ mod tests {
     use heatbus_registers::bits::sensor_flags;
     use heatbus_registers::enums::ErrorCode;
 
-    const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot] };
+    const CFG: Config = Config { fw_version: 0x0001, commands: &[Command::Reboot], board: Board::Pico2 };
 
     pub(super) fn unit() -> RoomUnit {
         RoomUnit::new(CFG, Persistent::DEFAULT)

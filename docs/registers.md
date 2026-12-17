@@ -50,6 +50,7 @@ Base `0x0000`, 125 registers.
 | `0x0021` | `v_supply` | u16 | R | mV |  |  |  | Supply voltage measured at the node. Not available: `0xFFFF`. |
 | `0x0022` | `change_counter` | u16 | R |  |  |  |  | Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps. |
 | `0x0023` | `sensor_flags` | u16 | R |  |  |  |  | Present / healthy per sensor. Bitfield [`SensorFlags`](#sensorflags). |
+| `0x0024` | `board` | u16 | R |  |  |  |  | The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7). Enum [`Board`](#board). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0030` | `cal_temp_offset` | i16 | R/W | 0.01 °C | yes | 0 (0.00 °C) |  | Added to the raw air temperature (bench calibration, §11.4). |
 | `0x0031` | `cal_rh_offset` | i16 | R/W | 0.01 %RH | yes | 0 (0.00 %RH) |  | Added to the raw humidity. |
 | `0x0032` | `cal_co2_offset` | i16 | R/W | ppm | yes | 0 |  | Added to the raw CO₂. |
@@ -391,6 +392,15 @@ How the room unit writes the date on home. The examples are Thursday 10 December
 | 5 | `iso` | 2026-12-10. |
 | 6 | `weekday_month_name_day` | CZ GRU 10, THU DEC 10. |
 
+### `Board` *(provisional)*
+
+The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7).
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `pico2` | A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0. |
+| 1 | `amoled_175` | Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75" AMOLED, touch and the ring (§7.1). |
+
 ### `Accent` *(provisional)*
 
 The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
@@ -703,6 +713,7 @@ Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x090
 
 The design leaves these open; the spec picks a value so code can exist. Each needs confirmation.
 
+- `room_unit.board` (`0x0024`): The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7).
 - `room_unit.override_permanent` (`0x0040`): Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.
 - `room_unit.local_time` (`0x0041`): Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
 - `room_unit.language` (`0x0043`): The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.
@@ -858,6 +869,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.
 - enum `DateFormat`: How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.
+- enum `Board`: The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7).
 - enum `Accent`: The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
 - enum `RolloutState`: Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.
 - enum `RolloutOutcome`: How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).

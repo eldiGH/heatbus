@@ -30,6 +30,7 @@ mod console;
 mod die;
 mod display;
 mod knob;
+mod link;
 mod painter;
 mod sensors;
 
@@ -38,8 +39,9 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::i2c as rp_i2c;
-use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, USB};
+use embassy_rp::peripherals::{DMA_CH0, I2C1, PIO2, UART1, USB};
 use embassy_rp::pio::{self, Pio};
+use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart};
 use embassy_rp::{adc, bind_interrupts, dma, usb as rp_usb};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -52,21 +54,26 @@ use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{i2c, panic, usb};
 use heatbus_display::frame::{self, Frame};
 use heatbus_display::screen::View;
+use heatbus_node::baud;
 use heatbus_node::errors::Condition;
 use heatbus_node::room_unit::gesture::{self, Gestures, Ring};
 use heatbus_node::room_unit::interaction::{self, Interaction};
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit};
+use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
+use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::Reg;
 use heatbus_registers::bits::sensor_flags;
-use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
+use heatbus_registers::enums::{self, Accent, ClockShow, Command, DateFormat, Language, TimeFormat};
 use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
+use heatbus_rp::rs485::Port;
 use heatbus_sensors::Sensor;
 
 use console::Key;
 use display::Display;
+use link::Link;
 
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
@@ -89,12 +96,15 @@ bind_interrupts!(struct Irqs {
     I2C1_IRQ => rp_i2c::InterruptHandler<I2C1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     ADC_IRQ_FIFO => adc::InterruptHandler;
+    UART1_IRQ => BufferedInterruptHandler<UART1>;
 });
 
 const CONFIG: Config = Config {
     fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
-    // No bus, so no command can arrive.
-    commands: &[],
+    // Over the 1.75" board's link (`link`).
+    commands: &[Command::Reboot, Command::Baud115200, Command::Baud9600],
+    // The 1.43" board has no link, so no coordinator reads this there.
+    board: enums::Board::Amoled175,
 };
 
 /// The model's clock: holds count down in seconds.
@@ -119,6 +129,12 @@ const HOLD_S: u16 = 2 * 3600;
 /// coordinator would write them: none, one below the default setpoint (it
 /// shows on ADJUST), one above it (home warns too).
 const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(DeciCelsius(215))];
+
+/// The link's UART buffers, a frame each way.
+static LINK_TX: ConstStaticCell<[u8; MAX_ADU]> = ConstStaticCell::new([0; MAX_ADU]);
+static LINK_RX: ConstStaticCell<[u8; MAX_ADU]> = ConstStaticCell::new([0; MAX_ADU]);
+/// The GPIO of the link's RX, for its pull-up: the 1.75" board's GPIO25.
+const LINK_RX_GPIO: usize = 25;
 
 /// Touch readings, from the touch task.
 static TOUCHES: Channel<CriticalSectionRawMutex, Option<Point>, 8> = Channel::new();
@@ -177,6 +193,7 @@ async fn main_task(spawner: Spawner) {
             touch_reset: Output::new(p.PIN_17, Level::High),
             touch_int: Input::new(p.PIN_20, Pull::Up),
             ring: (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up)),
+            link: None,
         },
         Board::Amoled175 => Pins {
             panel: QspiPins {
@@ -194,6 +211,11 @@ async fn main_task(spawner: Spawner) {
             touch_reset: Output::new(p.PIN_23, Level::High),
             touch_int: Input::new(p.PIN_22, Pull::Up),
             ring: (Input::new(p.PIN_27, Pull::Up), Input::new(p.PIN_29, Pull::Up)),
+            link: Some(BufferedUart::new(p.UART1, p.PIN_26, p.PIN_25, Irqs, LINK_TX.take(), LINK_RX.take(), {
+                let mut config = embassy_rp::uart::Config::default();
+                config.baudrate = baud::SLOW;
+                config
+            })),
         },
     };
 
@@ -207,28 +229,57 @@ async fn main_task(spawner: Spawner) {
     let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins.panel, pins.cs);
     light(&mut panel, pins.power.as_mut(), &mut pins.reset).await;
 
-    let mut bench = Bench::new();
-    let mut display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &bench.view());
+    let link = match pins.link {
+        Some(uart) => Some(Link::new(Port::new(uart, None, LINK_RX_GPIO, baud::SLOW).await)),
+        None => None,
+    };
+    if link.is_some() {
+        info!("link: a Modbus slave on UART1 (GPIO26 TX, GPIO25 RX), unit {=u8}", DEFAULT_UNIT_ID);
+    }
+    // Where a coordinator answers, no stand-in pretends to.
+    let bench = Bench::new(link.is_none());
+    let display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &bench.view());
     info!(
         "ready: turn the ring, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
     );
+    run(bench, display, link).await;
+}
 
+/// The interface's loop: inputs, the link's requests, the model's clock,
+/// and a frame whenever something changed.
+async fn run(mut bench: Bench, mut display: Display, mut link: Option<Link>) -> ! {
     let mut next_second = Instant::now() + SECOND;
+    let mut buf = [0u8; 64];
     loop {
-        let wake = [bench.ui.deadline_ms().map(Instant::from_millis), display.due()]
+        let wake = [bench.ui.deadline_ms().map(Instant::from_millis), display.due(), link.as_ref().and_then(Link::due)]
             .into_iter()
             .flatten()
             .fold(next_second, Instant::min);
         let hand = select(TOUCHES.receive(), TURNS.receive());
-        let event = select4(hand, KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
+        let request = async {
+            match link.as_mut() {
+                Some(link) => link.read(&mut buf).await,
+                None => core::future::pending().await,
+            }
+        };
+        let event = select4(select(hand, request), KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
         let now = Instant::now();
         match event {
-            Either4::First(Either::First(reading)) => bench.touch(now, reading),
-            Either4::First(Either::Second(turn)) => bench.turn(now, turn),
+            Either4::First(Either::First(Either::First(reading))) => bench.touch(now, reading),
+            Either4::First(Either::First(Either::Second(turn))) => bench.turn(now, turn),
+            Either4::First(Either::Second(read)) => {
+                if let Some(link) = link.as_mut() {
+                    link.received(read.map(|n| &buf[..n]), &mut bench.unit).await;
+                }
+            }
             Either4::Second(key) => bench.key(now, key),
             Either4::Third(update) => bench.sensed(update),
-            Either4::Fourth(()) => {}
+            Either4::Fourth(()) => {
+                if let Some(link) = link.as_mut() {
+                    link.idle(&mut bench.unit).await;
+                }
+            }
         }
         // Whatever queued while the last frame was sent, so one frame
         // shows all of it.
@@ -293,6 +344,8 @@ struct Pins {
     touch_int: Input<'static>,
     /// The ring's contacts, the decoder's A then B.
     ring: (Input<'static>, Input<'static>),
+    /// The UART to the coordinator, where the board has the pins for it.
+    link: Option<BufferedUart>,
 }
 
 /// The room unit's model, its interaction, and the bench's stand-ins for
@@ -313,14 +366,16 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Bench {
+    /// The bench; `stand_in` where no coordinator is wired, so a stand-in
+    /// polls the model.
+    fn new(stand_in: bool) -> Bench {
         let mut bench = Bench {
             unit: RoomUnit::new(CONFIG, Persistent::DEFAULT),
             ui: Interaction::new(),
             gestures: Gestures::new(Ring::Knob),
             room: ROOM_START,
             co2: CO2_START,
-            coordinator: true,
+            coordinator: stand_in,
             sensed: sensors::Update::default(),
         };
         bench.measure();

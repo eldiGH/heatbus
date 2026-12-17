@@ -223,9 +223,12 @@ impl Rollout {
         self.device = device;
     }
 
-    /// An offer ended with `outcome` at `now_ms`: a failure of the image
-    /// halts the rollout; a transfer cut off waits [`RETRY_MS`].
-    pub const fn ended(&mut self, now_ms: u64, outcome: Outcome) {
+    /// The offer to the device at `device` ended with `outcome` at
+    /// `now_ms`: a failure of the image halts the rollout; a transfer cut
+    /// off waits [`RETRY_MS`]. The device is named, as each port runs its
+    /// own offer, so another may have started since.
+    pub const fn ended(&mut self, now_ms: u64, device: Path, outcome: Outcome) {
+        self.device = device;
         self.ended_ms = Some(now_ms);
         let port = match self.device.first() {
             Some(port) if (port as usize) < PORTS => Some(port as usize),
@@ -331,13 +334,13 @@ mod tests {
     fn a_new_image_forgets_which_devices_failed_the_old_one_but_not_the_halt() {
         let mut r = Rollout::new(0x0102);
         r.started(port(1));
-        r.ended(1_000, Outcome::Failed(SendError::Unreachable(crate::poll::Failure::Timeout)));
+        r.ended(1_000, port(1), Outcome::Failed(SendError::Unreachable(crate::poll::Failure::Timeout)));
         assert!(!r.offer(2_000, 1, Some(0x0101), false), "waits to try again");
         r.aim(0x0103);
         assert_eq!(r.version(), 0x0103);
         assert!(r.offer(2_000, 1, Some(0x0101), false), "a new image: at once");
         r.started(port(1));
-        r.ended(3_000, Outcome::RolledBack(UpdateError::TrialReset));
+        r.ended(3_000, port(1), Outcome::RolledBack(UpdateError::TrialReset));
         r.aim(0x0104);
         assert!(r.halted() && !r.failed(1), "the halt waits for a retry");
     }
@@ -348,7 +351,7 @@ mod tests {
         for outcome in [Outcome::RolledBack(UpdateError::TrialPort), Outcome::Failed(SendError::NotUpdatable)] {
             let mut r = Rollout::new(0x0102);
             r.started(port(1));
-            r.ended(0, outcome);
+            r.ended(0, port(1), outcome);
             assert!(r.failed(1) && !r.failed(2) && r.halted());
             assert!(!r.offer(after, 2, Some(0x0101), false), "halted: no other port's either");
             assert!(!r.may_apply(0x0102, false), "nor does a held image boot");
@@ -360,7 +363,7 @@ mod tests {
             assert!(r.offer(after, 1, Some(0x0101), false), "offered again");
         }
         let mut r = Rollout::new(0x0102);
-        r.ended(0, Outcome::Confirmed);
+        r.ended(0, port(1), Outcome::Confirmed);
         assert!(!r.failed(1) && !r.halted());
     }
 
@@ -368,7 +371,7 @@ mod tests {
     fn a_rollback_keeps_why_the_device_said_it_failed() {
         let mut r = Rollout::new(0x0102);
         r.started(port(1));
-        r.ended(0, Outcome::RolledBack(UpdateError::TrialNotAnswered));
+        r.ended(0, port(1), Outcome::RolledBack(UpdateError::TrialNotAnswered));
         let view = r.view(0, 1, Some(0x0101), false, None);
         assert_eq!((view.outcome, view.error), (RolloutOutcome::RolledBack, UpdateError::TrialNotAnswered));
     }
@@ -379,7 +382,7 @@ mod tests {
         for outcome in [Outcome::Failed(SendError::Unreachable(failure)), Outcome::Failed(SendError::OnTrial)] {
             let mut r = Rollout::new(0x0102);
             r.started(port(1));
-            r.ended(0, outcome);
+            r.ended(0, port(1), outcome);
             assert!(!r.halted() && !r.failed(1));
             assert!(!r.offer(RETRY_MS - 1, 1, Some(0x0101), false), "not before {RETRY_MS} ms");
             assert!(r.offer(RETRY_MS, 1, Some(0x0101), false));
@@ -405,7 +408,7 @@ mod tests {
         // version in the mirror, and was offered the image again at once.
         for outcome in [Outcome::Confirmed, Outcome::Current] {
             let mut r = Rollout::new(0x0102);
-            r.ended(0, outcome);
+            r.ended(0, port(1), outcome);
             assert!(!r.offer(SETTLE_MS - 1, 1, Some(0x0101), false));
             assert!(r.offer(SETTLE_MS, 1, Some(0x0101), false), "{outcome:?}");
         }
@@ -432,7 +435,7 @@ mod tests {
         r.started(unit);
         let view = r.view(0, 1, Some(0x0101), true, Some(Sending { sent: 30_000, size: 60_000, held: false }));
         assert_eq!((view.state, view.progress_pct, view.device), (RolloutState::Sending, Some(50), unit), "under way");
-        r.ended(80_000, Outcome::RolledBack(UpdateError::None));
+        r.ended(80_000, unit, Outcome::RolledBack(UpdateError::None));
         let view = r.view(80_000, 1, Some(0x0101), false, None);
         assert_eq!(
             (view.state, view.outcome, view.progress_pct),
@@ -441,7 +444,7 @@ mod tests {
         r.retry(1);
         assert_eq!(state(&r, 110_000, Some(0x0102), false), RolloutState::Done);
         let mut r = Rollout::new(0x0102);
-        r.ended(0, Outcome::Confirmed);
+        r.ended(0, port(1), Outcome::Confirmed);
         assert_eq!(state(&r, 1, Some(0x0101), false), RolloutState::Settling);
     }
 }

@@ -11,7 +11,7 @@ use heatbus_protocol::pdu::Request;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU, timing};
 use heatbus_protocol::slave::{Served, serve};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::Command;
+use heatbus_registers::enums::{Board, Command};
 use heatbus_registers::room_unit as ru;
 
 use crate::env::{Environment, SENSORS, SensorState};
@@ -22,6 +22,7 @@ pub const PERSIST_DEBOUNCE: Duration = Duration::from_secs(5);
 const CONFIG: Config = Config {
     fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
     commands: &[Command::Reboot, Command::Co2Recalibrate],
+    board: Board::Pico2,
 };
 
 /// Injected bus faults.

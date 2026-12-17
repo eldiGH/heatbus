@@ -464,7 +464,10 @@ mod tests {
 
     #[test]
     fn a_refused_command_is_reported_and_dropped() {
-        let unit = RoomUnit::new(Config { fw_version: 0x0001, commands: &[] }, Persistent::DEFAULT);
+        let unit = RoomUnit::new(
+            Config { fw_version: 0x0001, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        );
         let mut b = Bench::new(Refuses(unit), |d, s| d.0.advance(s));
         b.poller.command(Command::Baseline(d(210))).unwrap();
         b.run_until(5_500);

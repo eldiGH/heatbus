@@ -44,13 +44,15 @@ Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic)
 | 1 | VBUS (5 V while USB is plugged in) | — |
 | 2 | GND | the ring's common pin; the link's ground |
 | 3 | 3V3 | — |
-| 4 | GPIO26 (TXD1) | the link to the coordinator, to its RX (not used by this firmware yet) |
-| 5 | GPIO25 (RXD1) | the link to the coordinator, from its TX (not used yet) |
+| 4 | GPIO26 (TXD1) | the link to the coordinator: to its RX (K1's GP17, port 2) |
+| 5 | GPIO25 (RXD1) | the link to the coordinator: from its TX (K1's GP16) |
 | 6 | GPIO27, the RTC's interrupt | the ring, A |
 | 7 | GPIO28, the IMU's INT1 | — |
 | 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the ring, B |
 
 The board's I²C is not on the header, so the sensors are not wired to it; their readings are simulated. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
+
+**The link** (`src/link.rs`): on this board the firmware is a Modbus RTU slave on UART1, 9600 8N1, unit 1, wired as plain UART to the coordinator beside it, with no transceivers and their grounds joined. The model answers as the plain room unit's does. It takes `cmd` reboot and the line's speed, and stores nothing: after a restart the coordinator writes again what it keeps on the unit (the appearance, the policy, the clock). With a link there is no stand-in coordinator, so the glass warns once the real one has been silent for 10 s. The unit reports `board` = `amoled_175`, so the coordinator never offers it the Pico 2 room unit's image; it is flashed over USB. The coordinator finds it on its port 2 by itself while it has heard a parent within 5 minutes (§4.9; for K1 the PC on its upstream port counts), or set the mode from the PC: `heatbus-modbus-cli -d PATH write port_2_mode=room_unit`.
 
 ## Sensors: wiring
 

@@ -720,7 +720,10 @@ mod tests {
     const DAY: u16 = 9_840;
 
     fn unit() -> RoomUnit {
-        RoomUnit::new(Config { fw_version: 0x0001, commands: &[] }, Persistent::DEFAULT)
+        RoomUnit::new(
+            Config { fw_version: 0x0001, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        )
     }
 
     /// One register of the device.
@@ -1000,7 +1003,7 @@ mod tests {
         b.poller.want(ENGLISH_WANTED).unwrap();
         b.run_until(5_500);
         assert_eq!(writes(&b, 0), [APPEARANCE]);
-        let new = Config { fw_version: 0x0002, commands: &[] };
+        let new = Config { fw_version: 0x0002, commands: &[], board: heatbus_registers::enums::Board::Pico2 };
         b.device = Updated { unit: RoomUnit::new(new, Persistent::DEFAULT), refuses: false, booted_s: 5 };
         b.run_until(40_000);
         assert_eq!(writes(&b, 5_600), [APPEARANCE], "asked again after the restart");

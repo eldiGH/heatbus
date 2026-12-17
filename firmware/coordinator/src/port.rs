@@ -1,5 +1,5 @@
-//! The master's end of a room-unit port: one request, one reply, following
-//! the platform contract of `heatbus_node::poll`.
+//! The master's end of a port: one request, one reply, following the
+//! platform contract of `heatbus_node::poll`, on a PIO line or a UART.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -9,14 +9,77 @@ use heatbus_node::poll::{Failure, REPLY_TIMEOUT_MS};
 use heatbus_protocol::rtu::{Adu, Direction, Receiver, timing};
 
 use crate::rs485::Rs485;
+use crate::uart::UartLine;
 
-/// The line of the room-unit port: PIO0, state machine 0 sends, 1 receives.
-pub type Line = Rs485<'static, PIO0, 0, 1>;
+/// The RS-485 line on PIO0: state machine 0 sends, 1 receives.
+pub type PioLine = Rs485<'static, PIO0, 0, 1>;
 
-/// Silence inside a reply that ends it early. A reply ends by its length;
-/// this only gives up on one cut short. Modbus allows 1.5 characters between
-/// the characters of a frame; this is ten.
-const GAP_CHARS: u64 = 10;
+/// A master port's line.
+pub enum Line {
+    /// RS-485 on PIO0.
+    Pio(PioLine),
+    /// One of the chip's UARTs.
+    Uart(UartLine),
+}
+
+impl Line {
+    const fn baud(&self) -> u32 {
+        match self {
+            Line::Pio(line) => line.baud(),
+            Line::Uart(line) => line.baud(),
+        }
+    }
+
+    fn set_baud(&mut self, baud: u32) {
+        match self {
+            Line::Pio(line) => line.set_baud(baud),
+            Line::Uart(line) => line.set_baud(baud),
+        }
+    }
+
+    async fn transmit(&mut self, frame: &[u8]) {
+        match self {
+            Line::Pio(line) => line.transmit(frame).await,
+            Line::Uart(line) => line.transmit(frame).await,
+        }
+    }
+
+    async fn receive(&mut self, deadline: Instant) -> Option<u8> {
+        match self {
+            Line::Pio(line) => line.receive(deadline).await,
+            Line::Uart(line) => line.receive(deadline).await,
+        }
+    }
+
+    fn discard_input(&mut self) -> usize {
+        match self {
+            Line::Pio(line) => line.discard_input(),
+            Line::Uart(line) => line.discard_input(),
+        }
+    }
+
+    const fn framing_errors(&self) -> u32 {
+        match self {
+            Line::Pio(line) => line.framing_errors(),
+            Line::Uart(line) => line.framing_errors(),
+        }
+    }
+
+    /// Silence inside a reply that ends it early, in characters. A reply
+    /// ends by its length; this only gives up on one cut short. Modbus
+    /// allows 1.5 characters between the characters of a frame. The PIO
+    /// line hands each byte over as it arrives, so ten is ample; the UART
+    /// hands them over in bursts, its interrupt raised at 28 bytes in its
+    /// FIFO or after 32 bit-times of silence, so a reply still arriving can
+    /// look silent for 28 characters (bench, 17.12.2026: K1 gave up on every
+    /// full read from the AMOLED unit at ten).
+    const fn gap_chars(&self) -> u64 {
+        match self {
+            Line::Pio(_) => 10,
+            Line::Uart(_) => 40,
+        }
+    }
+}
 
 /// How many of the coordinator's ports are in a transaction: a request
 /// sent and its reply awaited. Flash is written only while none is, as a
@@ -48,7 +111,7 @@ impl Drop for Busy {
     }
 }
 
-/// A room-unit port: the line, and the reply being assembled.
+/// A master port: the line, and the reply being assembled.
 pub struct Port {
     line: Line,
     /// Assembles the reply, and holds it until the next request.
@@ -64,25 +127,25 @@ pub struct Port {
 impl Port {
     /// The port on `line`, at the line's speed.
     pub fn new(line: Line) -> Port {
-        let (quiet, gap) = Self::timing(line.baud());
+        let (quiet, gap) = Self::timing(line.baud(), line.gap_chars());
         Port { line, rx: Receiver::new(Direction::Response), quiet, gap, busy_until: Instant::now() }
     }
 
-    /// The silence before a request and the gap that ends a reply, at
-    /// `baud`. The silence is t3.5 from the end of the last stop bit: a
+    /// The silence before a request and the gap of `gap_chars` that ends a
+    /// reply, at `baud`. The silence is t3.5 from the end of the last stop bit: a
     /// received byte is handed over in the middle of its stop bit, and the
     /// wake-up adds a little, so one character more keeps the margin.
-    fn timing(baud: u32) -> (Duration, Duration) {
+    fn timing(baud: u32, gap_chars: u64) -> (Duration, Duration) {
         let char_us = u64::from(timing::char_us(baud, timing::BITS_8N1));
         let t35_us = u64::from(timing::t35_us(baud, timing::BITS_8N1));
-        (Duration::from_micros(t35_us + char_us), Duration::from_micros(char_us * GAP_CHARS))
+        (Duration::from_micros(t35_us + char_us), Duration::from_micros(char_us * gap_chars))
     }
 
     /// Run the line at `baud` (§5.5), where it runs at another.
     pub fn set_baud(&mut self, baud: u32) {
         if baud != self.line.baud() {
             self.line.set_baud(baud);
-            (self.quiet, self.gap) = Self::timing(baud);
+            (self.quiet, self.gap) = Self::timing(baud, self.line.gap_chars());
         }
     }
 

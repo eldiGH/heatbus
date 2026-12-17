@@ -10,7 +10,7 @@ The polling logic is `heatbus-node::poll`, the same code `heatbus-modbus-cli pol
 
 What the firmware does now:
 
-- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until a parent talks to it on the upstream port (port 2): from then it probes port 1 every 10 s, and a room unit or coordinator that answers sets the port's mode (§4.9, from release 0.15; earlier releases needed `write port_1_mode=room_unit`). It regulates no zone on the unit until a zone's unit is port 1: `heatbus map 1 0`, or `write zone=0`, then `write zone_unit=1` (from release 0.18; releases 0.13–0.17 took `write port_1_zone=0`, earlier ones port 1's unit as zone 0);
+- polls what port 1's mode says (§4.2), on PIO0, at 9600 8N1: a room unit, a child coordinator, or nothing. **Every port starts `unconfigured`** (§4.8), so a fresh board, or one whose NVM area was erased, polls nothing until a parent talks to it on the upstream port (port 2 until release 0.53, port 3 since): from then it probes port 1 every 10 s, and a room unit or coordinator that answers sets the port's mode (§4.9, from release 0.15; earlier releases needed `write port_1_mode=room_unit`). It regulates no zone on the unit until a zone's unit is port 1: `heatbus map 1 0`, or `write zone=0`, then `write zone_unit=1` (from release 0.18; releases 0.13–0.17 took `write port_1_zone=0`, earlier ones port 1's unit as zone 0);
 - logs every request at debug level, failures and events (online, stale, removed, incompatible) at warn or info, and the registers each full read changed;
 - logs the link counters once a minute;
 - keeps the zone's configuration on the unit, read from its NVM area at start-up (see Configuration in flash);
@@ -76,6 +76,16 @@ The upstream port, for the slave side, on the next three pins and a third 4777:
 | GND (18) | ground | GND |
 
 Its bus: 4777 #3 **A** to the USB adapter's **A**, **B** to **B**, **GND** to **GND**. Unwired, the port only waits: RX has a pull-up, and nothing is heard.
+
+Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** is a second master line on the chip's UART0, without a transceiver: on the bench K1's port 2 is wired as plain UART to the AMOLED room unit beside it (`firmware/ui-bench/README.md`). Unwired, it is a listening port with a pull-up on RX, and a probe finds nothing.
+
+| Pico (physical pin) | Signal | The unit beside it |
+|---|---|---|
+| GP16 (21) | UART0 TX | its RX |
+| GP17 (22) | UART0 RX | its TX |
+| GND (23) | ground | GND |
+
+On the bench (17.12.2026, release 0.54): K1's port 2 to the AMOLED unit; the silkscreen's RXD and TXD on the AMOLED board's header are the board's own, so its TXD goes to GP17 and its RXD to GP16. Set to `room_unit` (a probe finds the unit too, while a parent has been heard), K1 read the unit at once, wrote it the house's language and the local time, and offered it no image (`board` = `amoled_175`). Two bugs found on the way, both fixed: a master port's task that only probed came round its loop every 10 s, past the 3 s the liveness check allows, so 0.53 and the first 0.54 were reset in their trial and returned to 0.52; and K1 gave up on every full read from the unit, as the UART hands a reply over in bursts of up to 28 characters and the gap that ends a reply was 10 (now 40 on a UART line, `port::Line::gap_chars`). The first 0.54 trial was also slowed by a second program on the PC's adapter (an old rollout script still polling), which made the transfer fall back to 9600 baud: one program on the bus at a time.
 
 The RTC (§8.1, B6), a DS3231 module (the small Raspberry Pi kind: +, D, C, NC, −), on I2C0 at 100 kHz:
 

@@ -38,8 +38,6 @@
 #![no_std]
 #![no_main]
 
-mod rs485;
-
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either3, select3};
@@ -60,7 +58,7 @@ use heatbus_node::update::{Receiver as Update, WithUpdate};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::Command;
+use heatbus_registers::enums::{Board, Command};
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
 use heatbus_rp::store::{Region, Store};
@@ -70,7 +68,7 @@ use heatbus_store::entries::Settings;
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
-use rs485::Port;
+use heatbus_rp::rs485::Port;
 
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from
@@ -98,6 +96,7 @@ const RX_GPIO: usize = 9;
 const CONFIG: Config = Config {
     fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
     commands: &[Command::Reboot, Command::Baud115200, Command::Baud9600],
+    board: Board::Pico2,
 };
 
 /// Silence after which a partial frame is dropped. The UART raises its
@@ -174,7 +173,7 @@ async fn main_task(spawner: Spawner) {
     cfg.baudrate = baud::SLOW;
     let uart =
         BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
-    let mut port = Port::new(uart, rse, RX_GPIO, baud::SLOW).await;
+    let mut port = Port::new(uart, Some(rse), RX_GPIO, baud::SLOW).await;
     let mut speed = Speed::new();
 
     spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("the LED task is spawned once"));

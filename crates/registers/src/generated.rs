@@ -706,6 +706,60 @@ pub mod enums {
         }
     }
 
+    /// The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum Board {
+        /// A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0.
+        Pico2 = 0,
+        /// Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75" AMOLED, touch and the ring (§7.1).
+        Amoled175 = 1,
+    }
+
+    impl Board {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "Board",
+            doc: "The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "pico2", value: 0, doc: "A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0." },
+                crate::EnumValue { name: "amoled_175", value: 1, doc: "Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75\" AMOLED, touch and the ring (§7.1)." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Pico2),
+                1 => Some(Self::Amoled175),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Pico2 => "pico2",
+                Self::Amoled175 => "amoled_175",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for Board {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -2556,6 +2610,27 @@ pub mod room_unit {
         doc: "Present / healthy per sensor.",
     };
 
+    /// `0x0024` `board`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7).
+    pub const BOARD: crate::Reg = crate::Reg {
+        name: "board",
+        addr: 0x0024,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::Board::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7).",
+    };
+
     /// `0x0030` `cal_temp_offset`: i16, R/W, 0.01 °C, NVM.
     ///
     /// Added to the raw air temperature (bench calibration, §11.4).
@@ -3361,6 +3436,7 @@ pub mod room_unit {
         V_SUPPLY,
         CHANGE_COUNTER,
         SENSOR_FLAGS,
+        BOARD,
         CAL_TEMP_OFFSET,
         CAL_RH_OFFSET,
         CAL_CO2_OFFSET,
@@ -3490,6 +3566,8 @@ pub mod room_unit {
         pub change_counter: u16,
         /// The raw value of [`SENSOR_FLAGS`].
         pub sensor_flags: u16,
+        /// The raw value of [`BOARD`].
+        pub board: u16,
         /// The raw value of [`CAL_TEMP_OFFSET`].
         pub cal_temp_offset: i16,
         /// The raw value of [`CAL_RH_OFFSET`].
@@ -3584,6 +3662,7 @@ pub mod room_unit {
                 0x0021 => Some(self.v_supply),
                 0x0022 | 0x0070 => Some(self.change_counter),
                 0x0023 => Some(self.sensor_flags),
+                0x0024 => Some(self.board),
                 0x0030 => Some(self.cal_temp_offset.cast_unsigned()),
                 0x0031 => Some(self.cal_rh_offset.cast_unsigned()),
                 0x0032 => Some(self.cal_co2_offset.cast_unsigned()),
@@ -3653,6 +3732,7 @@ pub mod room_unit {
                 0x0021 => self.v_supply = word,
                 0x0022 => self.change_counter = word,
                 0x0023 => self.sensor_flags = word,
+                0x0024 => self.board = word,
                 0x0030 => self.cal_temp_offset = word.cast_signed(),
                 0x0031 => self.cal_rh_offset = word.cast_signed(),
                 0x0032 => self.cal_co2_offset = word.cast_signed(),

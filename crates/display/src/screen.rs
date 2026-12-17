@@ -1028,7 +1028,10 @@ mod tests {
     #[test]
     fn a_hold_shows_its_minutes_rounded_up() {
         use heatbus_node::room_unit::{Config, Persistent};
-        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let mut unit = RoomUnit::new(
+            Config { fw_version: 0x0100, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        );
         let ui = Interaction::new();
         for (seconds, minutes) in [(10_200, 170), (10_199, 170), (7_141, 120), (59, 1), (0, 0)] {
             unit.apply_local_hold(DeciCelsius(230), seconds);
@@ -1039,7 +1042,10 @@ mod tests {
     #[test]
     fn a_hold_ends_at_a_time_that_stays_put() {
         use heatbus_node::room_unit::{Config, Persistent};
-        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let mut unit = RoomUnit::new(
+            Config { fw_version: 0x0100, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        );
         let ui = Interaction::new();
         unit.apply_local_hold(DeciCelsius(180), 8 * 3600);
         assert_eq!((View::of(&ui, &unit).clock_min, View::of(&ui, &unit).hold_end_min), (None, None), "no clock");
@@ -1384,7 +1390,10 @@ mod tests {
     #[test]
     fn the_floor_shows_above_the_minimum_while_the_coordinator_is_there() {
         use heatbus_node::room_unit::Config;
-        let mut unit = RoomUnit::new(Config { fw_version: 0x0100, commands: &[] }, Persistent::DEFAULT);
+        let mut unit = RoomUnit::new(
+            Config { fw_version: 0x0100, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        );
         let ui = Interaction::new();
         let min = unit.setpoint().policy().min;
         unit.heard();

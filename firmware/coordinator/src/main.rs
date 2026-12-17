@@ -1,11 +1,15 @@
-//! heatbus coordinator firmware, step 3 (§16): the bus master of one
-//! room-unit port, and the slave of its parent, each on a PIO UART.
+//! heatbus coordinator firmware, step 3 (§16): the bus master of its
+//! ports, port 1 on a PIO UART and port 2 on the chip's UART0, and the
+//! slave of its parent on port 3, on a PIO UART. The master ports come
+//! first, so the pollers kept are only theirs (a child coordinator's takes
+//! 23 KB, and core 0's stack is what the statics leave).
 //!
 //! The polling logic lives in `heatbus-node` (`poll::RoomUnitPoller`, the
 //! same code `heatbus-modbus-cli poll` runs on a PC), the registers the
 //! parent reads and writes too (`coordinator::Coordinator`, §5.7), the
 //! framing in `heatbus-protocol`. This is the I/O shell around them: two
-//! RS-485 lines on PIO, the NVM, and a log of what happens. It keeps the
+//! RS-485 lines on PIO, a UART line, the NVM, and a log of what happens.
+//! Each master port runs a task of its own. It keeps the
 //! zone's configuration and the condensation floor on the unit
 //! (`heatbus_node::poll::writes`).
 //!
@@ -16,9 +20,9 @@
 //! [`SAVE_AFTER`] after the last one, between the room-unit port's
 //! transactions and once the upstream line has been quiet for [`QUIET`],
 //! so that the stall of an erase falls where neither line expects a byte.
-//! The room unit on port 1 is in the zone whose `zone_unit` is `[1]`; with none, the
-//! unit is polled and shown the house's appearance, and no zone regulates
-//! on it. No outputs yet.
+//! A port's room unit is in the zone whose `zone_unit` is that port (`[1]`,
+//! `[2]`); with none, the unit is polled and shown the house's appearance,
+//! and no zone regulates on it. No outputs yet.
 //!
 //! The parent can update the firmware through the upstream port (§12.7,
 //! `heatbus_node::update`, `heatbus_rp::update`): the image goes into the
@@ -40,10 +44,11 @@
 //! reaches every level while the root tries it, and every device boots it
 //! on the go, once the root has confirmed it (`rollout_go`).
 //!
-//! Bench wiring (Pico 2 + two Waveshare 4777s): the room-unit port on the
-//! room unit's pins, the upstream port on the next three. These are bench
-//! defaults; the coordinator's board will decide the real pins. UART0
-//! (GP0/GP1) stays free for a debug console.
+//! Bench wiring (Pico 2 + two Waveshare 4777s): port 1 on the room unit's
+//! pins, the upstream port on the next three, port 2 on UART0's GP16/17
+//! without a transceiver (on the bench, the AMOLED room unit beside K1).
+//! These are bench defaults; the coordinator's board will decide the real
+//! pins. GP0/GP1 stay free for a debug console.
 //!
 //! | GPIO | Function                       | Transceiver |
 //! |------|--------------------------------|-------------|
@@ -53,6 +58,8 @@
 //! | GP11 | PIO1 SM2, upstream TX          | DI (the second 4777) |
 //! | GP12 | PIO1 SM3, upstream RX          | RO          |
 //! | GP13 | upstream direction             | RSE         |
+//! | GP16 | UART0 TX, port 2               | none: plain UART to a unit beside the board, its RX |
+//! | GP17 | UART0 RX, port 2               | its TX      |
 //! | GP25 | LED                            | status: one flash every 2 s when well, else blinks (`heatbus_node::led`) |
 
 #![no_std]
@@ -66,6 +73,7 @@ mod port;
 mod random;
 mod rs485;
 mod rtc;
+mod uart;
 mod upstream;
 mod wifi;
 
@@ -79,9 +87,10 @@ use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
 use embassy_rp::multicore::{Stack, spawn_core1};
-use embassy_rp::peripherals::{CORE1, DMA_CH0, I2C0, PIO0, PIO1, TRNG};
+use embassy_rp::peripherals::{CORE1, DMA_CH0, I2C0, PIO0, PIO1, TRNG, UART0};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::trng::{self, Trng};
+use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
 use embassy_rp::{bind_interrupts, dma};
 use embassy_sync::blocking_mutex::Mutex;
@@ -106,7 +115,7 @@ use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
-use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
+use heatbus_registers::enums::{self, Command, PortMode, UpdateState, WifiState};
 use heatbus_registers::room_unit as ru;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::sync::CoreMutex;
@@ -116,8 +125,9 @@ use heatbus_store::entries::Settings;
 use static_cell::{ConstStaticCell, StaticCell};
 use {defmt_rtt as _, panic_probe as _};
 
-use port::Port;
+use port::{Line, Port};
 use rs485::Rs485;
+use uart::UartLine;
 use upstream::Upstream;
 
 /// The program's name, description and version, for `picotool info`.
@@ -129,7 +139,7 @@ use upstream::Upstream;
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
     embassy_rp::binary_info::rp_program_name!(c"heatbus-coordinator"),
     embassy_rp::binary_info::rp_program_description!(
-        c"heatbus coordinator: Modbus RTU master on PIO0 (GP8 TX, GP9 RX, GP10 RSE), slave on PIO1 (GP11 TX, GP12 RX, GP13 RSE)"
+        c"heatbus coordinator: Modbus RTU master on PIO0 (GP8 TX, GP9 RX, GP10 RSE) and UART0 (GP16 TX, GP17 RX), slave on PIO1 (GP11 TX, GP12 RX, GP13 RSE)"
     ),
     embassy_rp::binary_info::rp_cargo_version!(),
     embassy_rp::binary_info::rp_program_build_attribute!(),
@@ -141,16 +151,19 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
     TRNG_IRQ => trng::InterruptHandler<TRNG>;
+    UART0_IRQ => BufferedInterruptHandler<UART0>;
 });
 
-/// The GPIO of the room-unit port's RX, for its pad pull-up.
+/// The GPIO of port 1's RX, for its pad pull-up.
 const PORT_RX_GPIO: usize = 9;
+/// The GPIO of port 2's RX, UART0's, for its pad pull-up.
+const PORT_2_RX_GPIO: usize = 17;
 /// The GPIO of the upstream port's RX, for its pad pull-up.
 const UPSTREAM_RX_GPIO: usize = 12;
 // embassy-rp 0.10.0 shares its FIFO wakers between PIOs, by state machine
 // number (`rs485`): the two lines must not wait on the same ones.
 const _: () = assert!(
-    port::Line::TX_SM != upstream::Line::TX_SM && port::Line::RX_SM != upstream::Line::RX_SM,
+    port::PioLine::TX_SM != upstream::Line::TX_SM && port::PioLine::RX_SM != upstream::Line::RX_SM,
     "the lines use different state machine numbers"
 );
 /// The room unit's unit id, and this coordinator's on its parent's link
@@ -160,22 +173,43 @@ const UNIT: u8 = DEFAULT_UNIT_ID;
 const FW_VERSION: u16 = heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
 /// What `cmd` can ask of this coordinator.
 const COMMANDS: &[Command] = &[Command::Reboot, Command::Baud115200, Command::Baud9600];
-/// The bench board: port 1 is the master line on PIO0, port 2 the line to
-/// the parent on PIO1 (§4.2). Each line's task decides what it can do.
+/// The bench board: port 1 is a master line on PIO0, port 2 one on UART0,
+/// port 3 the line to the parent on PIO1 (§4.2). Each line's task decides
+/// what it can do. Until 17.12.2026 the line to the parent was port 2;
+/// neither bench board had stored a mode for it.
 static BOARD: Board = Board {
     fw_version: FW_VERSION,
     commands: COMMANDS,
-    ports: &[&[PortMode::RoomUnit, PortMode::UplinkMaster], &[PortMode::UplinkSlave]],
+    ports: &[
+        &[PortMode::RoomUnit, PortMode::UplinkMaster],
+        &[PortMode::RoomUnit, PortMode::UplinkMaster],
+        &[PortMode::UplinkSlave],
+    ],
     // One 74HC595 (B3), not fitted yet: its channels can be configured.
     channels: 8,
 };
-/// The master line's port number.
-const MASTER_PORT: usize = 1;
-/// The master line's port as a path's hop.
-#[expect(clippy::cast_possible_truncation, reason = "port 1")]
-const MASTER_PORT_HOP: u8 = MASTER_PORT as u8;
-/// The upstream line's port number.
-const UPSTREAM_PORT: usize = 2;
+/// The master lines' port numbers, each run by a task of its own: the
+/// first ports, so their pollers are indexed by port number − 1, as
+/// `heatbus_node::coordinator` takes them.
+const MASTER_PORTS: [usize; MASTERS] = [1, 2];
+/// How many master lines there are.
+const MASTERS: usize = 2;
+/// The upstream line's port number, after the master ports.
+const UPSTREAM_PORT: usize = 3;
+const _: () = assert!(
+    MASTER_PORTS[0] == 1 && MASTER_PORTS[1] == 2 && UPSTREAM_PORT == MASTERS + 1 && BOARD.ports.len() == UPSTREAM_PORT,
+    "the master ports first, then the upstream port"
+);
+
+/// Port `port` as a path's hop.
+fn hop(port: usize) -> u8 {
+    u8::try_from(port).expect("a port is a hop")
+}
+
+/// Which master line port `port` is: its index in [`MASTER_PORTS`].
+fn master(port: usize) -> Option<usize> {
+    MASTER_PORTS.iter().position(|&p| p == port)
+}
 /// The room unit's image of this release, which the coordinator passes
 /// down (§12.7): empty unless the build was given one (`build.rs`). Its
 /// `fw_version` is the release's, [`FW_VERSION`].
@@ -252,10 +286,17 @@ impl Images {
 
     /// What the device `port` polls is, the image for it and its
     /// `fw_version`, and the version the device runs, where it is known.
+    /// The room unit's image is for a Pico 2 (`Board::Pico2`): a unit of
+    /// another board is offered nothing.
     fn for_port(&self, port: &poll::Port) -> Option<(Target, Image<'static>, u16, Option<u16>)> {
         let fw = usize::from(ru::FW_VERSION.addr);
         match port {
             poll::Port::RoomUnit(unit) => {
+                // Only a unit of the board the image was built for (§12.7).
+                let board = unit.mirror().map(|m| m[usize::from(ru::BOARD.addr)]);
+                if board.is_some_and(|board| board != enums::Board::Pico2.raw()) {
+                    return None;
+                }
                 Some((Target::RoomUnit, self.room_unit?, FW_VERSION, unit.mirror().map(|m| m[fw])))
             }
             poll::Port::Coordinator(child) => {
@@ -303,13 +344,13 @@ const STATS: Duration = Duration::from_secs(60);
 /// longest wait is one poll cycle.
 const ALIVE_WITHIN: Duration = Duration::from_secs(3);
 const WATCHDOG: Duration = Duration::from_secs(5);
-/// How often the master port's task comes round while its port polls
-/// nothing.
+/// How often a master port's task comes round at the least, whatever its
+/// port polls: well inside [`ALIVE_WITHIN`].
 const IDLE: Duration = Duration::from_secs(1);
 
-/// When the port task last came round its loop: ms since boot, wrapping
-/// (no 64-bit atomics on the Cortex-M33).
-static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
+/// When each master port's task last came round its loop: ms since boot,
+/// wrapping (no 64-bit atomics on the Cortex-M33).
+static PORT_ALIVE_MS: [AtomicU32; MASTERS] = [const { AtomicU32::new(0) }; MASTERS];
 
 /// What the port task and the upstream task share: the coordinator's
 /// registers, the port's poller, whose mirror they show, the save the
@@ -320,8 +361,13 @@ static PORT_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 /// holds them on core 0's stack all at once (it peaked at 80 KB of stack).
 struct Shared {
     coordinator: &'static mut Coordinator,
-    /// What the master line polls, as port 1's mode says (§4.2).
-    ports: &'static mut [poll::Port; 1],
+    /// What each master port polls, as its mode says (§4.2), by port
+    /// number − 1.
+    ports: &'static mut [poll::Port; MASTERS],
+    /// The images the master ports pass down.
+    images: Images,
+    /// The rollout of them, which every master port's offer takes part in.
+    rollout: Rollout,
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
@@ -342,12 +388,24 @@ type SharedCell = Mutex<CoreMutex, RefCell<Shared>>;
 
 static SHARED: StaticCell<SharedCell> = StaticCell::new();
 
+/// Port 2's UART buffers, a frame each way.
+static PORT_2_TX: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
+static PORT_2_RX: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
+
 /// Wakes the RTC's task: the parent set the time, for the RTC to take.
 static RTC_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Wakes the room-unit port's task before its poller's next due time: the
-/// parent asked for a device's full block out of turn (`refresh_now`).
-static PORT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Wakes a master port's task before its poller's next due time: the
+/// parent asked for a device's full block out of turn (`refresh_now`), or
+/// changed the port's mode.
+static PORT_WAKE: [Signal<CriticalSectionRawMutex, ()>; MASTERS] = [const { Signal::new() }; MASTERS];
+
+/// Wake port `port`'s task, where it is a master port.
+fn wake(port: usize) {
+    if let Some(m) = master(port) {
+        PORT_WAKE[m].signal(());
+    }
+}
 
 /// Core 1's stack: the network's tasks, a TLS handshake's arithmetic the
 /// deepest of them.
@@ -413,8 +471,8 @@ fn spawn_gp25_led(spawner: Spawner) {
 async fn main_task(spawner: Spawner) {
     let mut p = embassy_rp::init(embassy_rp::config::Config::default());
     info!(
-        "heatbus coordinator {=str}: polling room unit {=u8} on PIO0, serving its parent as unit {=u8} on PIO1, \
-         {=u32} 8N1",
+        "heatbus coordinator {=str}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
+         unit {=u8} on PIO1 (port 3), {=u32} 8N1",
         env!("CARGO_PKG_VERSION"),
         UNIT,
         UNIT,
@@ -441,8 +499,15 @@ async fn main_task(spawner: Spawner) {
     i2c_config.frequency = 100_000;
     let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
 
+    let mut uart_config = embassy_rp::uart::Config::default();
+    uart_config.baudrate = baud::SLOW;
+    let (tx_buf, rx_buf) = (PORT_2_TX.init([0; MAX_ADU]), PORT_2_RX.init([0; MAX_ADU]));
+    let uart = BufferedUart::new(p.UART0, p.PIN_16, p.PIN_17, Irqs, tx_buf, rx_buf, uart_config);
+    let port_2 = UartLine::new(uart, PORT_2_RX_GPIO, baud::SLOW).await;
+
     let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot);
-    spawner.spawn(master_port(Port::new(line), shared).expect("spawned once"));
+    spawner.spawn(master_port(1, Port::new(Line::Pio(line)), shared).expect("spawned once"));
+    spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
     spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
 
@@ -477,10 +542,10 @@ async fn main_task(spawner: Spawner) {
             // The outputs are only the zone state until the actuators'
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
-            if zone_state_version.replace(regulator.version()) != Some(regulator.version())
-                && let Some(k) = s.coordinator.config().zone_on(MASTER_PORT)
-            {
-                info!("zone {=usize}: {}", k, regulator.zone(k));
+            if zone_state_version.replace(regulator.version()) != Some(regulator.version()) {
+                for k in MASTER_PORTS.iter().filter_map(|&port| s.coordinator.config().zone_on(port)) {
+                    info!("zone {=usize}: {}", k, regulator.zone(k));
+                }
             }
             // A root told to join a network, on a board that cannot.
             if !chip || NO_WIFI.load(Ordering::Relaxed) {
@@ -492,8 +557,10 @@ async fn main_task(spawner: Spawner) {
             heatbus_rp::led::set(Fault::Link, s.ports.iter().any(poll::Port::is_unreachable));
             heatbus_rp::led::set(Fault::Incompatible, s.ports.iter().any(poll::Port::is_incompatible));
         });
-        let since = low_ms(now).wrapping_sub(PORT_ALIVE_MS.load(Ordering::Relaxed));
-        let alive = u64::from(since) <= ALIVE_WITHIN.as_millis();
+        let alive = PORT_ALIVE_MS.iter().all(|alive_ms| {
+            let since = low_ms(now).wrapping_sub(alive_ms.load(Ordering::Relaxed));
+            u64::from(since) <= ALIVE_WITHIN.as_millis()
+        });
         // A new image works once its master port runs and its parent has
         // been answered; it confirms itself while the upstream line is
         // quiet, as the boot ROM stalls the chip as an erase does.
@@ -502,7 +569,7 @@ async fn main_task(spawner: Spawner) {
         let trial_ok = trial.tick(now, blocked);
         shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
         if !alive {
-            warn!("the port task stopped; the watchdog will reset");
+            warn!("a port task stopped; the watchdog will reset");
         } else if trial_ok {
             watchdog.feed(WATCHDOG);
         }
@@ -523,6 +590,8 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot) -> &'static SharedCell {
     SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator,
         ports,
+        images: Images::new(),
+        rollout: Rollout::new(FW_VERSION),
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
         nvm,
@@ -533,18 +602,18 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot) -> &'static SharedCell {
     })))
 }
 
-/// The master port, as `config` says: its own static, built out of line
-/// (see [`shared_state`]).
+/// The master ports' pollers, as `config` says: their own static, each
+/// built out of line in turn (see [`shared_state`]), so start-up never
+/// holds more than one (23 KB) on core 0's stack.
 #[inline(never)]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "a port (22 KB) built in this function's frame at start-up, gone once it returns"
-)]
-fn ports(config: &Config) -> &'static mut [poll::Port; 1] {
-    static PORTS: StaticCell<[poll::Port; 1]> = StaticCell::new();
-    let ports = PORTS.init([poll::Port::of(config.ports.mode(MASTER_PORT), UNIT)]);
-    if let Some(unit) = ports[0].room_unit_mut() {
-        unit.want(config.wanted(MASTER_PORT)).expect("a zone's policy is checked when it is read");
+fn ports(config: &Config) -> &'static mut [poll::Port; MASTERS] {
+    static POLLERS: ConstStaticCell<[poll::Port; MASTERS]> = ConstStaticCell::new([const { poll::Port::Off }; MASTERS]);
+    let ports = POLLERS.take();
+    for (port, polled) in MASTER_PORTS.into_iter().zip(ports.iter_mut()) {
+        *polled = poll::Port::of(config.ports.mode(port), UNIT);
+        if let Some(unit) = polled.room_unit_mut() {
+            unit.want(config.wanted(port)).expect("a zone's policy is checked when it is read");
+        }
     }
     ports
 }
@@ -743,7 +812,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 for i in s.coordinator.take_refresh() {
                     if let Some(poller) = s.ports.get_mut(i) {
                         poller.refresh(now.as_millis());
-                        PORT_WAKE.signal(());
+                        wake(i + 1);
                     }
                 }
                 served.reply
@@ -797,16 +866,18 @@ impl Shared {
         }
         if changes.own() {
             info!("ports: {}", config.ports);
-            if self.ports[0].follow(config.ports.mode(MASTER_PORT), UNIT) {
-                info!("port {=usize}: now {}", MASTER_PORT, config.ports.mode(MASTER_PORT));
-                PORT_WAKE.signal(());
-            }
         }
-        let zone = config.zone_on(MASTER_PORT);
-        if changes.own() || changes.house() || zone.is_some_and(|k| changes.zone(k)) {
-            let wanted = config.wanted(MASTER_PORT);
-            if let Some(unit) = self.ports[0].room_unit_mut() {
-                unit.want(wanted).expect("a zone's policy is checked when it is written");
+        for port in MASTER_PORTS {
+            if changes.own() && self.ports[port - 1].follow(config.ports.mode(port), UNIT) {
+                info!("port {=usize}: now {}", port, config.ports.mode(port));
+                wake(port);
+            }
+            let zone = config.zone_on(port);
+            if changes.own() || changes.house() || zone.is_some_and(|k| changes.zone(k)) {
+                let wanted = config.wanted(port);
+                if let Some(unit) = self.ports[port - 1].room_unit_mut() {
+                    unit.want(wanted).expect("a zone's policy is checked when it is written");
+                }
             }
         }
         self.unsaved = self.unsaved.union(changes);
@@ -819,52 +890,49 @@ impl Shared {
     }
 }
 
-/// The master port's next transaction and the next save, when due; what
-/// to send the port's device now, if anything (the image and its version);
-/// and whether a device holding an image may boot it (§12.7: on the go).
-/// Shows where the rollout stands on the coordinator's rollout page.
-fn watch_rollout(
-    s: &mut Shared,
-    rollout: &mut Rollout,
-    images: &mut Images,
-    sender: Option<&Sender<'static>>,
-    now: Instant,
-) -> Watched {
-    let due = match &s.ports[0] {
+/// Master port `port`'s next transaction and the next save, when due;
+/// what to send the port's device now, if anything (the image and its
+/// version); and whether a device holding an image may boot it (§12.7: on
+/// the go). Shows where the rollout stands on the coordinator's rollout
+/// page.
+fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, now: Instant) -> Watched {
+    let Shared { coordinator, ports, images, rollout, update, slot, save, .. } = s;
+    let polled = &mut ports[port - 1];
+    let due = match polled {
         poll::Port::RoomUnit(unit) => Some(unit.due_ms()),
         poll::Port::Coordinator(child) => Some(child.due_ms()),
-        poll::Port::Listening(prober) => s.coordinator.may_probe(MASTER_PORT, now.as_millis()).then(|| prober.due_ms()),
+        poll::Port::Listening(prober) => coordinator.may_probe(port, now.as_millis()).then(|| prober.due_ms()),
         poll::Port::Off => None,
     };
-    images.hold(s.update, s.slot);
-    let target = images.for_port(&s.ports[0]);
+    images.hold(update, *slot);
+    let target = images.for_port(polled);
     if let Some((_, _, version, _)) = target {
         rollout.aim(version);
     }
     // The go: the parent's, else this coordinator's own release once it
     // has confirmed it, so the root's confirmation reaches the whole tree.
-    let confirmed = s.update.state() != UpdateState::Trial;
-    let go = rollout::go(s.coordinator.rollout_go(), FW_VERSION, confirmed);
+    let confirmed = update.state() != UpdateState::Trial;
+    let go = rollout::go(coordinator.rollout_go(), FW_VERSION, confirmed);
     // Halt and alert (§12.7): a failure below a child halts this rollout
     // too; the pause, or a halt, the retry and the go go down to the child.
-    rollout.retry(s.coordinator.rollout_retry());
-    if let poll::Port::Coordinator(child) = &mut s.ports[0] {
+    rollout.retry(coordinator.rollout_retry());
+    if let poll::Port::Coordinator(child) = polled {
         if child.update_failed() {
             rollout.halt();
         }
-        child.want_rollout(s.coordinator.rollout_paused() || rollout.halted(), s.coordinator.rollout_retry(), go);
+        child.want_rollout(coordinator.rollout_paused() || rollout.halted(), coordinator.rollout_retry(), go);
     }
-    s.coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
-    let paused = s.coordinator.rollout_paused();
+    coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
+    let paused = coordinator.rollout_paused();
     let running = target.and_then(|(.., running)| running);
     if target.is_some() || sender.is_some() {
         let sending = sender.map(|u| Sending { sent: u.offset(), size: u.size(), held: u.held() });
-        s.coordinator.set_rollout(rollout.view(now.as_millis(), MASTER_PORT_HOP, running, paused, sending));
+        coordinator.set_rollout(rollout.view(now.as_millis(), hop(port), running, paused, sending));
     }
     let offer = target
-        .filter(|_| rollout.offer(now.as_millis(), MASTER_PORT_HOP, running, paused))
+        .filter(|_| rollout.offer(now.as_millis(), hop(port), running, paused))
         .map(|(target, image, version, _)| (target, image, version));
-    Watched { due, save_due: s.save.due(), offer, may_apply: rollout.may_apply(go, paused), go }
+    Watched { due, save_due: save.due(), offer, may_apply: rollout.may_apply(go, paused), go }
 }
 
 /// What [`watch_rollout`] found.
@@ -881,13 +949,16 @@ struct Watched {
     go: u16,
 }
 
-/// Whether the update under way, to the `target` with the image of
-/// `version`, is still to be sent: the port still polls a device of that
+/// Whether the update under way on port `port`, to the `target` with the
+/// image of `version`, is still to be sent: the port still polls a device of that
 /// kind, and the image is still the one to send, unless the device boots
 /// it already. A newer image may have arrived, or the one held be gone (a
 /// new transfer from the parent writes over it). Logs why not.
-fn still_to_send(shared: &SharedCell, images: &Images, target: Target, update: &Sender<'_>, version: u16) -> bool {
-    let still = shared.lock(|s| images.for_port(&s.borrow().ports[0]).map(|(t, _, v, _)| (t, v)));
+fn still_to_send(shared: &SharedCell, port: usize, target: Target, update: &Sender<'_>, version: u16) -> bool {
+    let still = shared.lock(|s| {
+        let s = s.borrow();
+        s.images.for_port(&s.ports[port - 1]).map(|(t, _, v, _)| (t, v))
+    });
     let booting = matches!(update.step(), Step::Rebooting | Step::Version | Step::Trial);
     match still {
         Some((t, v)) if t == target && (v == version || booting) => true,
@@ -902,7 +973,7 @@ fn still_to_send(shared: &SharedCell, images: &Images, target: Target, update: &
     }
 }
 
-/// What the master port's poller asked for.
+/// What a master port's poller asked for.
 enum Asked {
     Unit(Request),
     Child(child::Request),
@@ -924,28 +995,27 @@ fn log_clock_set(before: &Clock, after: &Clock, now: Instant) {
     }
 }
 
-/// The master port: poll what its mode says (a room unit, a child
+/// Master port `number`: poll what its mode says (a room unit, a child
 /// coordinator, or nothing), keep its mirror and the zone's configuration
 /// on a room unit, save the configuration between its transactions, and
 /// log what happens.
-#[embassy_executor::task]
-async fn master_port(mut port: Port, shared: &'static SharedCell) {
+#[embassy_executor::task(pool_size = MASTERS)]
+async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell) {
+    let m = master(number).expect("a master port's task runs a master port");
     let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
-    let mut rollout = Rollout::new(FW_VERSION);
-    let mut images = Images::new();
     // The update under way: whom, how, and the image's version.
     let mut sender: Option<(Target, Sender<'static>, u16)> = None;
     loop {
         let now = Instant::now();
-        PORT_ALIVE_MS.store(low_ms(now), Ordering::Relaxed);
+        PORT_ALIVE_MS[m].store(low_ms(now), Ordering::Relaxed);
         // The line runs at the speed an update asks for, and at 9600 otherwise
         // (§5.5): the poller's requests between chunks go at the same speed.
         port.set_baud(sender.as_ref().map_or(baud::SLOW, |(_, update, _)| update.baud()));
         if now >= next_stats {
             next_stats += STATS;
-            shared.lock(|s| log_stats(&s.borrow().ports[0], port.framing_errors(), now));
+            shared.lock(|s| log_stats(number, &s.borrow().ports[number - 1], port.framing_errors(), now));
         }
         // Between transactions, once the upstream line is quiet: the stall
         // of an erase then falls where neither line expects a byte.
@@ -960,14 +1030,14 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
         }
         let Watched { due, save_due, offer, may_apply, go } = shared.lock(|s| {
             let sending = sender.as_ref().map(|(_, update, _)| update);
-            watch_rollout(&mut s.borrow_mut(), &mut rollout, &mut images, sending, now)
+            watch_rollout(&mut s.borrow_mut(), number, sending, now)
         });
         if sender.is_none()
             && let Some((target, image, version)) = offer
         {
-            info!("update: sending the {} on port {=usize} the image of {=u16:#06x}", target, MASTER_PORT, version);
+            info!("update: sending the {} on port {=usize} the image of {=u16:#06x}", target, number, version);
             sender = Some((target, Sender::new(UNIT, image, version), version));
-            rollout.started(Path::from_hops(&[MASTER_PORT_HOP]).expect("one hop is a path"));
+            shared.lock(|s| s.borrow_mut().rollout.started(device(number)));
         }
         if due.is_none_or(|due| due > now.as_millis()) {
             // Between the poller's transactions, the update's, while the
@@ -984,38 +1054,40 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
             if let Some((target, update, version)) = sender.as_mut()
                 && update.due_ms() <= now.as_millis()
             {
-                if !still_to_send(shared, &images, *target, update, *version) {
+                if !still_to_send(shared, number, *target, update, *version) {
                     sender = None;
                     continue;
                 }
                 send(&mut port, update, &mut req).await;
                 if let Some(outcome) = update.outcome() {
                     info!("update: the {}: {}", target, outcome);
-                    rollout.ended(Instant::now().as_millis(), outcome);
+                    shared.lock(|s| s.borrow_mut().rollout.ended(Instant::now().as_millis(), device(number), outcome));
                     sender = None;
                 }
                 continue;
             }
             let save_at = save_due.map(|at| Instant::from_millis(at).max(now + SAVE_RETRY));
             let update_at = sender.as_ref().map_or(Instant::MAX, |(_, u, _)| Instant::from_millis(u.due_ms()));
-            // A port that polls nothing still comes round its loop, for the
-            // watchdog.
-            let due_at = due.map_or(now + IDLE, Instant::from_millis);
+            // The task comes round its loop at least every [`IDLE`], for the
+            // watchdog, even where its port polls nothing or only probes,
+            // every 10 s (bench, 17.12.2026: 0.53 and 0.54 reset in their
+            // trial with port 2 listening).
+            let due_at = due.map_or(now + IDLE, Instant::from_millis).min(now + IDLE);
             let at = due_at.min(next_stats).min(save_at.unwrap_or(Instant::MAX)).min(update_at);
-            select(Timer::at(at), PORT_WAKE.wait()).await;
+            select(Timer::at(at), PORT_WAKE[m].wait()).await;
             continue;
         }
-        let Some((asked, n)) = shared.lock(|s| ask(&mut s.borrow_mut(), now.as_millis(), &mut req)) else {
+        let Some((asked, n)) = shared.lock(|s| ask(&mut s.borrow_mut(), number, now.as_millis(), &mut req)) else {
             continue;
         };
         let outcome = port.transact(&req[..n]).await;
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            let margin = s.coordinator.config().guard(MASTER_PORT);
+            let margin = s.coordinator.config().guard(number);
             let at = Instant::now().as_millis();
             // The mode may have changed while the transaction ran: a reply
             // goes only to the poller that asked.
-            match (&mut s.ports[0], asked) {
+            match (&mut s.ports[number - 1], asked) {
                 (poll::Port::RoomUnit(unit), Asked::Unit(request)) => {
                     let event = unit.reply(at, outcome);
                     unit.want_floor(Some(unit.condensation_floor(margin)));
@@ -1027,9 +1099,9 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
                 }
                 (poll::Port::Listening(prober), Asked::Probe) => {
                     if let Some(mode) = prober.reply(at, outcome)
-                        && s.coordinator.found(MASTER_PORT, mode)
+                        && s.coordinator.found(number, mode)
                     {
-                        info!("port {=usize}: found a device, now {}", MASTER_PORT, mode);
+                        info!("port {=usize}: found a device, now {}", number, mode);
                         s.configured(Instant::from_millis(at));
                     }
                 }
@@ -1039,37 +1111,43 @@ async fn master_port(mut port: Port, shared: &'static SharedCell) {
     }
 }
 
-/// The master port's poller's next request at `now_ms`, in `req`; the
+/// The device on port `port`, as a path.
+fn device(port: usize) -> Path {
+    Path::from_hops(&[hop(port)]).expect("one hop is a path")
+}
+
+/// Master port `port`'s poller's next request at `now_ms`, in `req`; the
 /// room unit's after the coordinator's wall clock was passed to it.
-fn ask(s: &mut Shared, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, usize)> {
-    match s {
-        Shared { ports: [poll::Port::RoomUnit(unit)], coordinator, .. } => {
+fn ask(s: &mut Shared, port: usize, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Option<(Asked, usize)> {
+    let Shared { ports, coordinator, .. } = s;
+    match &mut ports[port - 1] {
+        poll::Port::RoomUnit(unit) => {
             unit.set_wall(now_ms, coordinator.clock().wall(now_ms, &coordinator.config().house.time_zone()));
             unit.request(now_ms, req).map(|(r, n)| (Asked::Unit(r), n))
         }
-        Shared { ports: [poll::Port::Coordinator(child)], .. } => {
-            child.request(now_ms, req).map(|(r, n)| (Asked::Child(r), n))
-        }
-        Shared { ports: [poll::Port::Listening(prober)], coordinator, .. } => coordinator
-            .may_probe(MASTER_PORT, now_ms)
+        poll::Port::Coordinator(child) => child.request(now_ms, req).map(|(r, n)| (Asked::Child(r), n)),
+        poll::Port::Listening(prober) => coordinator
+            .may_probe(port, now_ms)
             .then(|| prober.request(now_ms, req))
             .flatten()
             .map(|n| (Asked::Probe, n)),
-        Shared { ports: [poll::Port::Off], .. } => None,
+        poll::Port::Off => None,
     }
 }
 
-/// Log the master port's link counters, and core 0's stack.
-fn log_stats(polled: &poll::Port, framing_errors: u32, now: Instant) {
+/// Log master port `port`'s link counters, and core 0's stack.
+fn log_stats(port: usize, polled: &poll::Port, framing_errors: u32, now: Instant) {
     match polled {
         poll::Port::RoomUnit(unit) => {
-            info!("{} framing_errors: {=u32}", unit.counters(), framing_errors);
+            info!("port {=usize}: {} framing_errors: {=u32}", port, unit.counters(), framing_errors);
             let pending = unit.pending(now.as_millis());
             if !pending.is_empty() {
                 info!("pending: {}", Display2Format(&pending));
             }
         }
-        poll::Port::Coordinator(child) => info!("{} framing_errors: {=u32}", child.counters(), framing_errors),
+        poll::Port::Coordinator(child) => {
+            info!("port {=usize}: {} framing_errors: {=u32}", port, child.counters(), framing_errors);
+        }
         poll::Port::Listening(_) | poll::Port::Off => {}
     }
     let (unused, size) = heatbus_rp::stack::core0_unused();

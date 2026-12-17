@@ -156,6 +156,15 @@ values = [
 ]
 
 [[enum]]
+name = "Board"
+provisional = true
+doc = "The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7)."
+values = [
+  { name = "pico2", value = 0, doc = "A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0." },
+  { name = "amoled_175", value = 1, doc = "Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75\" AMOLED, touch and the ring (§7.1)." },
+]
+
+[[enum]]
 name = "Accent"
 provisional = true
 doc = "The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white."
@@ -696,6 +705,16 @@ type = "u16"
 access = "r"
 bitfield = "SensorFlags"
 doc = "Present / healthy per sensor."
+
+[[block.register]]
+addr = 0x0024
+name = "board"
+type = "u16"
+access = "r"
+enum = "Board"
+since_minor = 1
+provisional = true
+doc = "The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7)."
 
 [[block.register]]
 addr = 0x0030
