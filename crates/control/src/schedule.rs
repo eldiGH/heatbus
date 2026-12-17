@@ -47,7 +47,7 @@ pub const fn decode(cell: u8) -> Option<DeciCelsius> {
 
 /// The cell holding `value`, if it lies in the absolute range.
 pub const fn encode(value: DeciCelsius) -> Option<u8> {
-    let cell = value.0 - ZERO;
+    let cell = value.0.saturating_sub(ZERO);
     if cell < 0 || cell > MAX_CELL as i16 {
         return None;
     }
@@ -257,6 +257,7 @@ mod tests {
     fn cells_cover_the_absolute_range() {
         assert_eq!((decode(0), decode(MAX_CELL), decode(251), decode(EMPTY)), (Some(d(50)), Some(d(300)), None, None));
         assert_eq!((encode(d(49)), encode(d(50)), encode(d(215)), encode(d(301))), (None, Some(0), Some(165), None));
+        assert_eq!((encode(d(i16::MIN)), encode(d(i16::MAX))), (None, None), "no value, as it comes over the bus");
         assert!(valid(0) && valid(MAX_CELL) && valid(EMPTY) && !valid(251) && !valid(254));
     }
 
