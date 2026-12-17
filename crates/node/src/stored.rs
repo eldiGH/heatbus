@@ -82,6 +82,10 @@ pub const HTTPS_KEY: u16 = ITEMS + 17;
 /// The origins that may show the admin page in a frame, in the network's
 /// region ([`crate::network`]).
 pub const ADMIN_FRAME: u16 = ITEMS + 18;
+/// How warm a zone's condensation guard may keep the room by itself
+/// (§10.5), i16 in 0.1 °C as `condensation_max`. A coordinator's zone
+/// region.
+pub const CONDENSATION_MAX: u16 = ITEMS + 19;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

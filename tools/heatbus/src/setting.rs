@@ -46,9 +46,9 @@ pub struct Setting {
     pub about: &'static str,
 }
 
-/// A zone's settings, in the order of its page (0x0101–0x0108); bit n of
-/// `zone_set` is the register at 0x0101 + n.
-pub const ZONE: [Setting; 8] = [
+/// A zone's settings, the n-th at bit n of `zone_set`: in the order of its
+/// page (0x0101–0x0108), then the guard's limit (0x010C).
+pub const ZONE: [Setting; 9] = [
     Setting { key: "min", reg: &co::SETPOINT_MIN, shape: Shape::Temperature, about: "the lowest setpoint" },
     Setting { key: "max", reg: &co::SETPOINT_MAX, shape: Shape::Temperature, about: "the highest setpoint" },
     Setting {
@@ -86,6 +86,12 @@ pub const ZONE: [Setting; 8] = [
         reg: &co::MANUAL_SETPOINT,
         shape: Shape::Temperature,
         about: "the manual setpoint: the zone's normal temperature",
+    },
+    Setting {
+        key: "guard-max",
+        reg: &co::CONDENSATION_MAX,
+        shape: Shape::Temperature,
+        about: "how warm the guard may keep the room by itself; `max` is the hard limit and wins where lower",
     },
 ];
 
@@ -140,7 +146,8 @@ pub const LOOP: Setting = Setting {
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
-    while i < ZONE.len() {
+    // All but the last, the guard's limit.
+    while i < ZONE.len() - 1 {
         assert!(ZONE[i].reg.addr == co::SETPOINT_MIN.addr + i as u16, "the zone's settings in page order");
         i += 1;
     }
@@ -437,6 +444,7 @@ mod tests {
         round_trip(&ZONE, "setpoint", "21,5", "21.5 °C");
         round_trip(&ZONE, "min", "16C", "16.0 °C");
         round_trip(&ZONE, "margin", "5", "5.0 K");
+        round_trip(&ZONE, "guard-max", "24", "24.0 °C");
         round_trip(&ZONE, "hold", "90m", "1h30m");
         round_trip(&ZONE, "hold", "forever", "forever");
         round_trip(&ZONE, "forever", "yes", "on");

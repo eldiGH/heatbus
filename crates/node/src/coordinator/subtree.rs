@@ -53,7 +53,7 @@ use heatbus_registers::{Reg, coordinator as co, na};
 use heatbus_store::crc32::checksum;
 
 use super::{GRID, GRID_LEN, NAME};
-use crate::config::{Actuators, MANUAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
@@ -122,11 +122,14 @@ fn compare(
     let words = zone.words();
     let mut job = Job::new(k);
 
-    let differs = (0..MANUAL).any(|i| {
+    let differs = |i: usize| {
         let set = zone.set.contains(i);
         set != theirs.contains(i) || (set && word(Zone::SETTINGS[i]) != words[i])
-    });
-    if differs {
+    };
+    if differs(GUARD_MAX) {
+        job.push(co::CONDENSATION_MAX.addr, &[setting(zone, GUARD_MAX, words[GUARD_MAX])]);
+    }
+    if (0..MANUAL).any(differs) {
         let values: [u16; MANUAL] = core::array::from_fn(|i| setting(zone, i, words[i]));
         job.push(PAGE_FIRST, &values);
     }
@@ -261,7 +264,7 @@ fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
 /// A checksum of what the parent wants of a zone: settings, what is set,
 /// its unit, actuators, loop length, name and grid.
 fn digest(zone: &Zone) -> u32 {
-    const HEAD: usize = MANUAL + 1 + 2 + 2 + 6 + 1;
+    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + 1;
     let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
     let words = zone.words();
     let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();

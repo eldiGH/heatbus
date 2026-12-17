@@ -335,7 +335,7 @@ bits = [
   { name = "boot", bit = 5, doc = "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
   { name = "clamped", bit = 6, doc = "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
   { name = "no_clock", bit = 7, doc = "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
-  { name = "condensation_capped", bit = 8, doc = "The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+  { name = "condensation_capped", bit = 8, doc = "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
 ]
 
 [[bitfield]]
@@ -377,6 +377,7 @@ bits = [
   { name = "condensation_margin", bit = 5, doc = "`condensation_margin`." },
   { name = "zone_mode", bit = 6, doc = "`zone_mode`." },
   { name = "manual_setpoint", bit = 7, doc = "`manual_setpoint`." },
+  { name = "condensation_max", bit = 8, doc = "`condensation_max`." },
   { name = "zone_unit", bit = 9, doc = "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
 ]
 
@@ -2001,6 +2002,19 @@ na = 0xFFFFFFFF
 since_minor = 1
 provisional = true
 doc = "Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it."
+
+[[block.register]]
+addr = 0x010C
+name = "condensation_max"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+na = 0x8000
+since_minor = 1
+provisional = true
+doc = "How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone."
 
 [[block.register]]
 addr = 0x0120

@@ -334,6 +334,9 @@ pub struct Zone {
     pub condensation_guard: bool,
     /// How far above the dew point the guard keeps the floor.
     pub condensation_margin: DeciCelsius,
+    /// How warm the guard may keep the room by itself; the policy's
+    /// maximum wins where it is lower ([`Guard::new`]).
+    pub condensation_max: DeciCelsius,
     /// Where its base comes from (§8.3).
     pub mode: ZoneMode,
     /// Its base in Manual, and in Auto without a grid or valid time.
@@ -379,11 +382,13 @@ const _: () = assert!(
 );
 
 /// How many settings a zone has.
-const ZONE_SETTINGS: usize = POLICY.len() + 4;
+const ZONE_SETTINGS: usize = POLICY.len() + 5;
 /// The mode's place in [`Zone::SETTINGS`].
 pub(crate) const MODE: usize = POLICY.len() + 2;
 /// The manual setpoint's place in [`Zone::SETTINGS`].
 pub(crate) const MANUAL: usize = MODE + 1;
+/// The guard's limit's place in [`Zone::SETTINGS`].
+pub(crate) const GUARD_MAX: usize = MANUAL + 1;
 
 /// How many registers the time zone takes (0x0045–0x004A).
 const TIME_ZONE: usize = 6;
@@ -546,11 +551,13 @@ impl Settings for House {
 }
 
 impl Zone {
-    /// The spec's policy, and the guard on at 5.0 K; nothing set.
+    /// The spec's policy, and the guard on at 5.0 K, to 22.0 °C at most;
+    /// nothing set.
     pub const DEFAULT: Zone = Zone {
         policy: Persistent::DEFAULT.policy,
         condensation_guard: true,
         condensation_margin: DeciCelsius(50),
+        condensation_max: DeciCelsius(220),
         mode: ZoneMode::Auto,
         manual_setpoint: Persistent::DEFAULT.baseline,
         grid: Grid::EMPTY,
@@ -563,7 +570,8 @@ impl Zone {
 
     /// The coordinator's registers that show the selected zone's settings,
     /// in order: [`nvm::POLICY`](POLICY)'s, then the guard's switch and
-    /// margin, the mode and the manual setpoint.
+    /// margin, the mode and the manual setpoint, which follow one another
+    /// on the page, and the guard's limit, which has a place of its own.
     pub const SETTINGS: [&Reg; ZONE_SETTINGS] = [
         &co::SETPOINT_MIN,
         &co::SETPOINT_MAX,
@@ -573,15 +581,17 @@ impl Zone {
         &co::CONDENSATION_MARGIN,
         &co::ZONE_MODE,
         &co::MANUAL_SETPOINT,
+        &co::CONDENSATION_MAX,
     ];
 
     /// The settings with tags of their own: their places in
     /// [`Zone::SETTINGS`], and their tags.
-    const ITEMS: [(usize, u16); 4] = [
+    const ITEMS: [(usize, u16); 5] = [
         (POLICY.len(), CONDENSATION_GUARD),
         (POLICY.len() + 1, CONDENSATION_MARGIN),
         (POLICY.len() + 2, stored::ZONE_MODE),
         (POLICY.len() + 3, stored::MANUAL_SETPOINT),
+        (GUARD_MAX, stored::CONDENSATION_MAX),
     ];
 
     /// The settings' words, as [`Zone::SETTINGS`] show them.
@@ -589,19 +599,21 @@ impl Zone {
         let [min, max, duration, permanent] = policy_words(&self.policy);
         let guard = self.condensation_guard as u16;
         let (margin, manual) = (self.condensation_margin.0.cast_unsigned(), self.manual_setpoint.0.cast_unsigned());
-        [min, max, duration, permanent, guard, margin, self.mode.raw(), manual]
+        let guard_max = self.condensation_max.0.cast_unsigned();
+        [min, max, duration, permanent, guard, margin, self.mode.raw(), manual, guard_max]
     }
 
     /// The zone of its settings' words, `grid` and `name`, if its policy is
     /// valid as a whole. Each word is one its register takes.
     pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set, grid: Grid, name: Name) -> Option<Zone> {
-        let [min, max, duration, permanent, guard, margin, mode, manual] = words;
+        let [min, max, duration, permanent, guard, margin, mode, manual, guard_max] = words;
         let policy = policy_of([min, max, duration, permanent]);
         policy.validate().ok()?;
         Some(Zone {
             policy,
             condensation_guard: guard != 0,
             condensation_margin: DeciCelsius(margin.cast_signed()),
+            condensation_max: DeciCelsius(guard_max.cast_signed()),
             mode: ZoneMode::from_raw(mode)?,
             manual_setpoint: DeciCelsius(manual.cast_signed()),
             grid,
@@ -678,7 +690,11 @@ impl Zone {
 
     /// The zone's condensation guard, where it runs.
     pub const fn guard(&self) -> Option<Guard> {
-        if self.condensation_guard { Some(Guard::new(self.condensation_margin, self.policy.max)) } else { None }
+        if self.condensation_guard {
+            Some(Guard::new(self.condensation_margin, self.condensation_max, self.policy.max))
+        } else {
+            None
+        }
     }
 
     /// What the coordinator keeps on the zone's unit from its
@@ -902,6 +918,18 @@ mod tests {
     }
 
     #[test]
+    fn the_guards_limit_is_the_zones_own_and_its_maximum_wins_where_lower() {
+        let cap = |max: i16, limit: i16| {
+            let policy = Policy { max: DeciCelsius(max), ..Policy::DEFAULT };
+            let zone = Zone { policy, condensation_max: DeciCelsius(limit), ..Zone::DEFAULT };
+            zone.guard().unwrap().cap
+        };
+        assert_eq!(Zone::DEFAULT.guard().unwrap().cap, DeciCelsius(220), "22 °C by default");
+        assert_eq!(cap(300, 240), DeciCelsius(240), "a bathroom's");
+        assert_eq!(cap(210, 240), DeciCelsius(210), "never past the zone's maximum");
+    }
+
+    #[test]
     fn the_house_and_a_zone_are_read_back_as_stored() {
         let limits = Zone {
             policy: Policy::new(DeciCelsius(160), DeciCelsius(240), 7_200).unwrap(),
@@ -925,7 +953,7 @@ mod tests {
     fn what_is_kept_on_the_units_is_stored_as_their_registers_where_it_was_set() {
         assert_eq!(tags(&payload(|w| english().encode(w))), [0x1043, 0x1047]);
         assert_eq!(tags(&payload(|w| narrow().encode(w))), [0x1040, CONDENSATION_MARGIN]);
-        assert_eq!(narrow().guard(), Some(Guard::new(DeciCelsius(30), narrow().policy.max)));
+        assert_eq!(narrow().guard(), Some(Guard { margin: DeciCelsius(30), cap: DeciCelsius(220) }));
         assert_eq!(
             (payload(|w| House::DEFAULT.encode(w)), payload(|w| Zone::DEFAULT.encode(w))),
             (vec![FORMAT], vec![FORMAT])
@@ -1028,7 +1056,9 @@ mod tests {
         for (settings, on_the_unit, mask) in lists {
             let Kind::Bits(bits) = mask.kind else { panic!("{} is a bitfield", mask.name) };
             for (i, reg) in settings.iter().enumerate() {
-                assert_eq!(reg.addr, settings[0].addr + u16::try_from(i).unwrap(), "{} is next", reg.name);
+                if reg.name != co::CONDENSATION_MAX.name {
+                    assert_eq!(reg.addr, settings[0].addr + u16::try_from(i).unwrap(), "{} is next", reg.name);
+                }
                 let bit = bits.bits.iter().find(|b| b.name == reg.name).map(|b| usize::from(b.bit));
                 assert_eq!(bit, Some(i), "{}'s bit in {}", reg.name, mask.name);
                 assert!(on_the_unit.get(i).is_none_or(|unit| unit.name == reg.name), "{} as on the unit", reg.name);

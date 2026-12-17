@@ -197,7 +197,7 @@ impl Network {
         Ok(ZonePage {
             number: k,
             name: name.as_str().to_owned(),
-            words: core::array::from_fn(|i| words[i]),
+            words: setting::ZONE.map(|s| at(s.reg.addr)),
             set: at(co::ZONE_SET.addr),
             unit: Path::from_raw(u32::from(at(co::ZONE_UNIT.addr)) << 16 | u32::from(at(co::ZONE_UNIT.addr + 1)))?,
             schedule_version: at(co::SCHEDULE_VERSION.addr),
@@ -264,7 +264,7 @@ impl Network {
         changes.sort_unstable();
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
-        for run in runs(&changes) {
+        for run in runs(&setting::ZONE, &changes) {
             let start = setting::ZONE[run[0].0].reg.addr;
             let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
             write_words(m, start, &words).with_context(|| describe(&setting::ZONE, run))?;
@@ -341,7 +341,7 @@ impl Network {
     /// Write the house's settings, `(index into setting::HOUSE, word)`.
     pub fn set_house(&mut self, mut changes: Vec<(usize, u16)>) -> Result<()> {
         changes.sort_unstable();
-        for run in runs(&changes) {
+        for run in runs(&setting::HOUSE, &changes) {
             let start = setting::HOUSE[run[0].0].reg.addr;
             let words: Vec<u16> = run.iter().map(|&(_, w)| w).collect();
             write_words(&mut self.master, start, &words).with_context(|| describe(&setting::HOUSE, run))?;
@@ -731,12 +731,13 @@ fn pick(pages: Vec<ZonePage>, text: &str) -> Result<ZonePage> {
     }
 }
 
-/// `changes`, sorted, split into runs of adjacent indices.
-fn runs(changes: &[(usize, u16)]) -> Vec<&[(usize, u16)]> {
+/// `changes` of `settings`, sorted, split into runs of adjacent registers.
+fn runs<'a>(settings: &[Setting], changes: &'a [(usize, u16)]) -> Vec<&'a [(usize, u16)]> {
+    let addr = |i: usize| settings[changes[i].0].reg.addr;
     let mut out = Vec::new();
     let mut start = 0;
     for i in 1..=changes.len() {
-        if i == changes.len() || changes[i].0 != changes[i - 1].0 + 1 {
+        if i == changes.len() || addr(i) != addr(i - 1) + 1 {
             out.push(&changes[start..i]);
             start = i;
         }
@@ -756,10 +757,11 @@ mod tests {
 
     #[test]
     fn writes_go_in_runs_of_adjacent_registers() {
-        let changes = [(0, 1), (1, 2), (3, 4), (5, 6), (6, 7)];
-        let runs: Vec<Vec<usize>> = runs(&changes).iter().map(|r| r.iter().map(|c| c.0).collect()).collect();
-        assert_eq!(runs, [vec![0, 1], vec![3], vec![5, 6]]);
-        assert!(super::runs(&[]).is_empty());
+        let changes = [(0, 1), (1, 2), (3, 4), (5, 6), (6, 7), (7, 8), (8, 9)];
+        let runs: Vec<Vec<usize>> =
+            runs(&setting::ZONE, &changes).iter().map(|r| r.iter().map(|c| c.0).collect()).collect();
+        assert_eq!(runs, [vec![0, 1], vec![3], vec![5, 6, 7], vec![8]], "the guard's limit is not beside the setpoint");
+        assert!(super::runs(&setting::ZONE, &[]).is_empty());
     }
 
     fn page(number: u16, name: &str) -> ZonePage {

@@ -729,7 +729,7 @@ mod tests {
     const APPEARANCE: Write = WRITES[3];
     const FLOOR: Write = WRITES[4];
     /// 5 K over the dew point, in a zone that may go to 30 °C.
-    const GUARD: Option<Guard> = Some(Guard::new(DeciCelsius(50), DeciCelsius(300)));
+    const GUARD: Option<Guard> = Some(Guard::new(DeciCelsius(50), DeciCelsius(220), DeciCelsius(300)));
     const CLOCK: Write = WRITES[5];
     const ENGLISH: Appearance =
         Appearance { language: Language::English, accent: Accent::Blue, ..Persistent::DEFAULT.appearance };
@@ -1212,7 +1212,7 @@ mod tests {
         let mut b = bench();
         b.device.update_readings(wet(2350));
         b.run_until(500);
-        let guard = |t_max| Some(Guard::new(DeciCelsius(50), DeciCelsius(t_max)));
+        let guard = |t_max| Some(Guard::new(DeciCelsius(50), DeciCelsius(220), DeciCelsius(t_max)));
         assert_eq!(b.poller.condensation_floor(guard(300)), Floor::Capped(DeciCelsius(220)), "22 °C, not 28.5");
         assert_eq!(b.poller.condensation_floor(guard(200)), Floor::Capped(DeciCelsius(200)), "the zone's own maximum");
         b.device.update_readings(wet(1690));

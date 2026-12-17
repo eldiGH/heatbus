@@ -1877,7 +1877,7 @@ pub mod bits {
         pub const CLAMPED: u16 = 0x0040; // bit 6
         /// An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4).
         pub const NO_CLOCK: u16 = 0x0080; // bit 7
-        /// The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
+        /// The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
         pub const CONDENSATION_CAPPED: u16 = 0x0100; // bit 8
 
         /// The bitfield as the spec describes it.
@@ -1894,7 +1894,7 @@ pub mod bits {
                 crate::Bit { name: "boot", bit: 5, doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
                 crate::Bit { name: "clamped", bit: 6, doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
                 crate::Bit { name: "no_clock", bit: 7, doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
-                crate::Bit { name: "condensation_capped", bit: 8, doc: "The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+                crate::Bit { name: "condensation_capped", bit: 8, doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
             ],
         };
     }
@@ -1985,6 +1985,8 @@ pub mod bits {
         pub const ZONE_MODE: u16 = 0x0040; // bit 6
         /// `manual_setpoint`.
         pub const MANUAL_SETPOINT: u16 = 0x0080; // bit 7
+        /// `condensation_max`.
+        pub const CONDENSATION_MAX: u16 = 0x0100; // bit 8
         /// `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it.
         pub const ZONE_UNIT: u16 = 0x0200; // bit 9
 
@@ -2002,6 +2004,7 @@ pub mod bits {
                 crate::Bit { name: "condensation_margin", bit: 5, doc: "`condensation_margin`." },
                 crate::Bit { name: "zone_mode", bit: 6, doc: "`zone_mode`." },
                 crate::Bit { name: "manual_setpoint", bit: 7, doc: "`manual_setpoint`." },
+                crate::Bit { name: "condensation_max", bit: 8, doc: "`condensation_max`." },
                 crate::Bit { name: "zone_unit", bit: 9, doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
             ],
         };
@@ -5504,6 +5507,27 @@ pub mod coordinator {
         doc: "Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it.",
     };
 
+    /// `0x010c` `condensation_max`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone.
+    pub const CONDENSATION_MAX: crate::Reg = crate::Reg {
+        name: "condensation_max",
+        addr: 0x010c,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone.",
+    };
+
     /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
     /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
@@ -6470,6 +6494,7 @@ pub mod coordinator {
         MANUAL_SETPOINT,
         SCHEDULE_VERSION,
         ZONE_UNIT,
+        CONDENSATION_MAX,
         ZONE_SET,
         ZONE_BOARD,
         ZONE_CHANNELS,

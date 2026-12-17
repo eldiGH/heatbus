@@ -61,11 +61,6 @@ pub fn glass_floor(dew: CentiCelsius, margin: DeciCelsius, shown: Option<DeciCel
     DeciCelsius(i16::try_from(centi / 10).unwrap_or(if centi < 0 { i16::MIN } else { i16::MAX }))
 }
 
-/// The highest the guard heats any zone (owner, 17.12.2026): a humidity
-/// sensor that reads too much would otherwise raise the floor with the
-/// room, without end.
-pub const FLOOR_MAX: DeciCelsius = DeciCelsius(220);
-
 /// How the guard runs in a zone (§10.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -77,10 +72,14 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// The guard of a zone whose highest setpoint is `t_max`: its floor
-    /// goes to that or [`FLOOR_MAX`], whichever is lower.
-    pub const fn new(margin: DeciCelsius, t_max: DeciCelsius) -> Guard {
-        Guard { margin, cap: if t_max.0 < FLOOR_MAX.0 { t_max } else { FLOOR_MAX } }
+    /// A zone's guard: how far above the dew point it keeps the floor, and
+    /// `limit`, how warm it may keep the room by itself (owner,
+    /// 17.12.2026). Without a limit, a humidity sensor that reads too much
+    /// would raise the floor with the room, without end. `t_max`, the
+    /// zone's highest setpoint, is the hard limit that nothing passes, so
+    /// it wins where it is lower.
+    pub const fn new(margin: DeciCelsius, limit: DeciCelsius, t_max: DeciCelsius) -> Guard {
+        Guard { margin, cap: if t_max.0 < limit.0 { t_max } else { limit } }
     }
 }
 

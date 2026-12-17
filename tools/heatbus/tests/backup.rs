@@ -132,7 +132,11 @@ fn changes(settings: &'static [setting::Setting], values: &[(&str, &str)]) -> Ve
 /// Something of everything a backup holds.
 fn configure(net: &mut Network) {
     net.set_house(changes(&setting::HOUSE, &[("language", "english"), ("utc-offset", "-03:30")])).unwrap();
-    net.set_zone(0, changes(&setting::ZONE, &[("min", "16"), ("max", "24"), ("setpoint", "21.5")])).unwrap();
+    net.set_zone(
+        0,
+        changes(&setting::ZONE, &[("min", "16"), ("max", "24"), ("setpoint", "21.5"), ("guard-max", "23")]),
+    )
+    .unwrap();
     net.name_zone(0, "Living room").unwrap();
     net.set_unit(0, Path::from_hops(&[1]).unwrap()).unwrap();
     net.set_actuators(0, Actuators { board: Path::HERE, channels: 0b101, other: 0b100 }).unwrap();

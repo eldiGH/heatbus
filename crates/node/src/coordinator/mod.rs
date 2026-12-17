@@ -2006,15 +2006,22 @@ pub(crate) mod tests {
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (30_000, 35_000, 0));
         assert_eq!(manual_on(&mut k2), 215);
 
+        // The guard's limit too, and its reset.
+        for (from, word, held) in [(35_000, 240, 240), (40_000, na::I16.cast_unsigned(), 220)] {
+            write(&mut k1.bank(&[], from), co::CONDENSATION_MAX.addr, &[word]).unwrap();
+            run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (from, from + 5_000, 0));
+            assert_eq!(k2.config().zones[0].condensation_max, DeciCelsius(held));
+        }
+
         // Changed on K2 (at the wall, in Manual): it comes up.
-        write(&mut k2.bank(&[], 35_000), co::MANUAL_SETPOINT.addr, &[190]).unwrap();
-        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (35_000, 40_000, 0));
+        write(&mut k2.bank(&[], 45_000), co::MANUAL_SETPOINT.addr, &[190]).unwrap();
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (45_000, 50_000, 0));
         assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190));
         assert_eq!(manual_on(&mut k2), 190, "and stays");
 
         // K2 is replaced by a fresh one: K1 restores it, its setpoint included.
         let mut k2 = Coordinator::new(&BOARD, mapped());
-        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (40_000, 50_000, 40_000));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (50_000, 60_000, 50_000));
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
         assert_eq!(
             (two.policy, two.name, two.grid, two.manual_setpoint),
@@ -2885,7 +2892,16 @@ pub(crate) mod tests {
         assert_eq!(zone(&mut bank), [0, 50, 300, 0, 0, 1, 50, zone_set::ZONE_UNIT], "zone 0 untouched");
         assert_eq!(exception(write(&mut bank, co::ZONE.addr, &[48])), Exception::IllegalDataValue, "48 zones");
 
+        // The guard's limit, a place of its own on the page.
+        write(&mut bank, co::ZONE.addr, &[3]).unwrap();
+        assert_eq!(read(&mut bank, co::CONDENSATION_MAX.addr, 1).unwrap(), [220]);
+        write(&mut bank, co::CONDENSATION_MAX.addr, &[240]).unwrap();
+        assert_eq!(read(&mut bank, co::CONDENSATION_MAX.addr, 1).unwrap(), [240]);
+        assert_eq!(read(&mut bank, co::ZONE_SET.addr, 1).unwrap(), [set | zone_set::CONDENSATION_MAX]);
+        assert_eq!(exception(write(&mut bank, co::CONDENSATION_MAX.addr, &[301])), Exception::IllegalDataValue);
+
         let changes = c.take_changes();
+        assert_eq!(c.config().zones[3].condensation_max, DeciCelsius(240));
         assert!(changes.zone(3) && !changes.zone(0) && !changes.house());
         let three = c.config().zones[3];
         assert_eq!((three.policy.min, three.policy.max, three.guard()), (DeciCelsius(50), DeciCelsius(240), None));

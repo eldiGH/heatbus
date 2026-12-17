@@ -22,10 +22,9 @@ use crate::config::{ACTUATORS, Actuators, Config, House, PORTS, Ports, UNIT, ZON
 use crate::request;
 use crate::stored::Set;
 
-/// Which of `settings`, a run of adjacent registers, is at `addr`.
+/// Which of `settings` is at `addr`.
 pub(super) fn setting(settings: &[&Reg], addr: u16) -> Option<usize> {
-    let i = usize::from(addr.checked_sub(settings.first()?.addr)?);
-    (i < settings.len()).then_some(i)
+    settings.iter().position(|reg| reg.addr == addr)
 }
 
 /// The configuration's register at `addr`, zone `k` and channel `ch`
