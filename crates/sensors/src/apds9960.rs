@@ -46,6 +46,7 @@ const GLASS: f32 = 1.0;
 
 /// The most light reported: 65535 is "not available" in `illuminance`.
 const BRIGHTEST: u16 = 65_534;
+const _: () = assert!(BRIGHTEST < heatbus_registers::na::U16, "below the sentinel");
 
 /// Lux from the clear, red, green and blue counts, cropped to 0–65534. A
 /// count at its ceiling says only "at least this much light", and the
@@ -160,7 +161,6 @@ mod tests {
         // estimate would cancel the rest.
         assert_eq!(lux(u16::MAX, u16::MAX, u16::MAX, u16::MAX), BRIGHTEST);
         assert_eq!(lux(u16::MAX, 30_000, 40_000, 20_000), BRIGHTEST);
-        assert!(BRIGHTEST < heatbus_registers::na::U16, "below the sentinel");
     }
 
     #[test]
