@@ -185,6 +185,7 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
 **Done means**
 
 - Both workspaces pass `cargo fmt --check`.
+- `.github/workflows/checks.yml` runs these on every push and pull request.
 - They show zero warnings under `cargo clippy` (host: `--workspace --all-targets`; firmware: `--release`).
 - `cargo test` passes on the host, and `cargo build --release` in `firmware/`.
 - `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change, and `node --test` in `home-assistant/` when the card does.

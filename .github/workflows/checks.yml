@@ -1,0 +1,62 @@
+# Everything "Done means" in CLAUDE.md asks for, on every push and pull request.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The version and its components are in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: host-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Includes the check that the generated files are fresh.
+      - run: cargo test --locked --workspace
+      - run: python3 tools/bench/test_b1_timing.py
+
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            firmware/target
+          key: firmware-${{ hashFiles('rust-toolchain.toml', 'firmware/Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --release -- -D warnings
+      # Some assertions fail only at codegen, so a check is not enough.
+      - run: cargo build --locked --release
+
+  home-assistant-card:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test
+        working-directory: home-assistant
