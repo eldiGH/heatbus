@@ -1379,7 +1379,9 @@ impl ChildPoller {
             || self.page.is_some()
             || self.job.is_some()
             || self.sync.iter().any(|sync| sync.verify);
-        let commands = self.commands.iter().any(Option::is_some);
+        // A command for a child in safe mode waits, perhaps an hour: not
+        // something to wait for, as the house's settings are not.
+        let commands = !self.in_safe_mode() && self.commands.iter().any(Option::is_some);
         let bit = |on: bool, bit: u16| if on { bit } else { 0 };
         bit(house, down_pending::HOUSE)
             | bit(zones, down_pending::ZONES)

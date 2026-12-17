@@ -60,7 +60,7 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::bits::down_pending;
+use heatbus_registers::bits::{down_pending, error_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, ZoneMode};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
@@ -498,7 +498,14 @@ impl Coordinator {
     /// hold yet: its glass's appearance (the house), its policy and the
     /// schedule ahead (the zone), a setpoint command.
     pub fn down_pending(&self, ports: &[Port], now_ms: u64) -> u16 {
-        let commands = if self.zone_commands.iter().any(Option::is_some) { down_pending::SETPOINT } else { 0 };
+        // Not one that waits for a unit in safe mode, perhaps an hour.
+        let waits = |k: usize| {
+            let unit = tree::at(ports, self.config.zones[k].unit)
+                .and_then(|unit| unit.word(heatbus_registers::room_unit::ERROR_FLAGS.addr));
+            unit.is_some_and(|flags| flags & error_flags::SAFE_MODE != 0)
+        };
+        let commands = self.zone_commands.iter().enumerate().any(|(k, command)| command.is_some() && !waits(k));
+        let commands = if commands { down_pending::SETPOINT } else { 0 };
         ports.iter().fold(self.down_changed | commands, |bits, port| {
             bits | match port {
                 Port::Coordinator(child) => child.down_pending(),
@@ -560,7 +567,10 @@ impl Coordinator {
             else {
                 continue;
             };
-            let mut changed = self.zone_commands[k].take().is_some_and(|command| command.apply(zone, unit, local));
+            // A unit in safe mode refuses a command, which then waits for it,
+            // as it does for a unit below a child in safe mode.
+            let command = if unit.in_safe_mode() { None } else { self.zone_commands[k].take() };
+            let mut changed = command.is_some_and(|command| command.apply(zone, unit, local));
             let base = Base::of(zone, local);
             unit.want_ahead(Some(baseline::ahead(zone, local)));
             // A unit in safe mode takes no baseline, and the one it shows is
@@ -2932,6 +2942,70 @@ pub(crate) mod tests {
         }
     }
 
+    /// The zone's coordinator, its unit on port 1, and the unit's bench, the
+    /// coordinator stepping as the firmware does; with `run`, which polls
+    /// and steps for `ms`.
+    fn unit_rig(min: Option<i16>) -> (Coordinator, Vec<Port>, Bench<Guarded<'static, RoomUnit>>) {
+        let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
+        let mut zones = mapped();
+        zones.zones[0].set_manual(DeciCelsius(230));
+        if let Some(min) = min {
+            zones.zones[0].policy.min = DeciCelsius(min);
+        }
+        let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
+        let c = Coordinator::new(&BOARD, zones);
+        // As the firmware keeps it there.
+        unit(&mut ports[0]).want(c.config().wanted(1)).unwrap();
+        (c, ports, b)
+    }
+
+    fn run_unit(
+        c: &mut Coordinator,
+        ports: &mut [Port],
+        b: &mut Bench<Guarded<'static, RoomUnit>>,
+        from: u64,
+        to: u64,
+    ) {
+        for t in (from..=to).step_by(1_000) {
+            core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+            b.run_until(t);
+            core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+            c.advance(t, ports);
+        }
+    }
+
+    #[test]
+    fn a_hold_given_while_the_unit_is_in_safe_mode_reaches_it_after_and_waits_unseen() {
+        let (mut c, mut ports, mut b) = unit_rig(None);
+        run_unit(&mut c, &mut ports, &mut b, 1_500, 40_500);
+        b.restart(guarded(true));
+        run_unit(&mut c, &mut ports, &mut b, 41_500, 60_500);
+        let hold = ZoneCommand::Hold { value: DeciCelsius(210), seconds: 7_200 };
+        assert!(c.command(&ports, 0, hold));
+        run_unit(&mut c, &mut ports, &mut b, 61_500, 90_500);
+        assert_eq!(c.down_pending(&ports, 90_500), 0, "nothing the tool can wait for");
+        b.restart(guarded(false));
+        run_unit(&mut c, &mut ports, &mut b, 91_500, 130_500);
+        let remaining = unit(&mut ports[0]).word(ru::OVERRIDE_REMAINING.addr).unwrap();
+        assert!(remaining > 7_000, "held for {remaining} s");
+        assert_eq!(unit(&mut ports[0]).word(ru::SETPOINT_EFFECTIVE.addr), Some(210));
+    }
+
+    #[test]
+    fn a_unit_back_from_a_short_safe_mode_gets_its_limits_again() {
+        for stay in [2_000, 5_000, 12_000, 25_000] {
+            let (mut c, mut ports, mut b) = unit_rig(Some(160));
+            run_unit(&mut c, &mut ports, &mut b, 1_500, 40_500);
+            assert_eq!(unit(&mut ports[0]).word(ru::SETPOINT_MIN.addr), Some(160), "before");
+            b.restart(guarded(true));
+            run_unit(&mut c, &mut ports, &mut b, 41_500, 41_500 + stay);
+            b.restart(guarded(false));
+            let from = 42_500 + stay;
+            run_unit(&mut c, &mut ports, &mut b, from, from + 120_000);
+            assert_eq!(unit(&mut ports[0]).word(ru::SETPOINT_MIN.addr), Some(160), "after {stay} ms in safe mode");
+        }
+    }
+
     /// K1 over a child on its port 1 that runs in safe mode from `from` to
     /// `to`: the child, as it is then.
     fn run_safe(k1: &mut Coordinator, k1_ports: &mut [Port], from: u64, to: u64) -> Coordinator {
@@ -3077,6 +3151,36 @@ pub(crate) mod tests {
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (71_000, 110_000, 40_000));
         let manual = |c: &Coordinator| c.config().zones[9].manual_setpoint.0;
         assert_eq!((manual(&k1), manual(&back)), (210, 210));
+    }
+
+    #[test]
+    fn a_command_waiting_for_a_child_in_safe_mode_is_not_waited_for() {
+        let (mut k1, mut k1_ports, _, _) = agreed_tree();
+        run_safe(&mut k1, &mut k1_ports, 12_000, 30_000);
+        assert!(k1.command(&k1_ports, 0, ZoneCommand::Set(DeciCelsius(195))));
+        run_safe(&mut k1, &mut k1_ports, 30_000, 60_000);
+        assert_eq!(k1.down_pending(&k1_ports, 60_000), 0);
+    }
+
+    #[test]
+    fn a_child_that_restarts_with_a_zone_moved_away_gives_none_of_its_setpoint() {
+        let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+        assert!(k1.change_zone(7, |zone| {
+            zone.set_unit(Path::from_hops(&[1, 2]).unwrap());
+            zone.set_manual(DeciCelsius(220));
+        }));
+        let mut k2 = Coordinator::new(&BOARD, *k2.config());
+        assert!(k2.change_zone(1, |zone| zone.set_unit(Path::HERE)));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
+        assert_eq!(k2.config().zones[7].manual_setpoint.0, 220);
+        assert!(k1.change_zone(7, |zone| zone.set_unit(Path::from_hops(&[2]).unwrap())));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (41_000, 60_000, 0));
+        // Swapped for a board that holds another setpoint for the zone.
+        let mut config = *k2.config();
+        config.zones[7].set_manual(DeciCelsius(170));
+        let mut other = Coordinator::new(&BOARD, config);
+        run_tree(&mut k1, &mut k1_ports, &mut other, &mut k2_ports, (61_000, 100_000, 61_000));
+        assert_eq!(k1.config().zones[7].manual_setpoint.0, 220);
     }
 
     #[test]

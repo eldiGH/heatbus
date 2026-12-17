@@ -600,11 +600,13 @@ impl RoomUnitPoller {
             Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
                 self.last_ok_ms = now_ms;
+                let safe = self.in_safe_mode();
                 // Each copy, and the register it copies.
                 for ((addr, source), w) in (start..).zip(HOT_SOURCES).zip(words.iter()) {
                     self.image[index(addr)] = w;
                     self.image[index(source)] = w;
                 }
+                self.safe_mode_changed(safe);
                 self.step = if self.image[CHANGE_COUNTER] == self.seen_counter {
                     Step::Writes
                 } else {
@@ -651,7 +653,9 @@ impl RoomUnitPoller {
         bump(&mut self.link.counters.full_reads);
         let before = self.have_image.then(|| self.restart_marks());
         let setpoint = self.word(ru::SETPOINT_VERSION.addr);
+        let safe = self.in_safe_mode();
         words.copy_to(&mut self.image);
+        self.safe_mode_changed(safe);
         // A unit that restarted, or runs other firmware, may take
         // what it refused: an update may have added the registers.
         if before.is_some_and(|before| self.restarted(before)) {
@@ -775,6 +779,15 @@ impl RoomUnitPoller {
     /// takes none.
     pub fn in_safe_mode(&self) -> bool {
         self.word(ru::ERROR_FLAGS.addr).is_some_and(|flags| flags & error_flags::SAFE_MODE != 0)
+    }
+
+    /// Where the unit entered or left safe mode since the mirror showed
+    /// `before`, it restarted, perhaps too soon for `uptime` to show: what it
+    /// refused in safe mode it takes now.
+    fn safe_mode_changed(&mut self, before: bool) {
+        if self.in_safe_mode() != before {
+            self.writes.forget();
+        }
     }
 
     /// What shows a restart in the mirror: `fw_version` and `uptime`.

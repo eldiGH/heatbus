@@ -63,7 +63,7 @@ use super::{GRID, GRID_LEN, NAME};
 use crate::config::{Actuators, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
-use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
+use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
 
 /// The grid in two runs, each one request.
@@ -87,7 +87,8 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
     });
     // And those kept on it before, so a zone whose actuators moved away is
     // cleared there: a child shows no zone by its channels.
-    let subtree = through.fold(child.subtree_zones() | child.kept_zones(), |mask, (k, _)| mask | 1 << k);
+    let leads = through.fold(child.subtree_zones(), |mask, (k, _)| mask | 1 << k);
+    let subtree = leads | child.kept_zones();
     for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| subtree & 1 << k != 0) {
         let digest = digest(zone);
         let Some(sync) = child.sync_mut(k) else { continue };
@@ -120,7 +121,8 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
         && let Some(&before) = zones.get(usize::from(k))
     {
         let mut zone = before;
-        if compare(&mut zone, zones, child, port, k, &page, now_ms) {
+        let only_kept = leads & 1 << k == 0;
+        if compare(&mut zone, zones, child, port, (k, &page), now_ms, only_kept) {
             zones[usize::from(k)] = zone;
             taken |= 1 << k;
         }
@@ -135,15 +137,17 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
 /// parent's, one of `zones`: write what differs, and take the child's
 /// manual setpoint where it changed below, and its unit and actuators where
 /// the parent never set any and no other of its zones has them. Whether it
-/// took any.
+/// took any. A zone `only_kept` there, which the child had and has no more,
+/// gives the parent no manual setpoint: what the child holds for it is
+/// left over, from before or from another house.
 fn compare(
     zone: &mut Zone,
     zones: &[Zone; ZONES],
     child: &mut ChildPoller,
     port: u8,
-    k: u8,
-    page: &[u16; PAGE_LEN],
+    (k, page): (u8, &[u16; PAGE_LEN]),
     now_ms: u64,
+    only_kept: bool,
 ) -> bool {
     let Some(&mut mut sync) = child.sync_mut(usize::from(k)) else { return false };
     // The page shows whether the child holds what was last written, which
@@ -166,37 +170,10 @@ fn compare(
         job.push(PAGE_FIRST, &values);
     }
 
-    let (mine, theirs_manual, set_there) = (words[MANUAL], word(&co::MANUAL_SETPOINT), theirs.contains(MANUAL));
-    let mut taken = false;
-    let mut send_manual = false;
-    match sync.manual {
-        None if mine != theirs_manual
-            && sync.seen.map_or_else(|| sync.was_safe && zone.manual_set(), |seen| seen != mine) =>
-        {
-            send_manual = true;
-        }
-        None if set_there => taken = true,
-        None if zone.manual_set() && mine != theirs_manual => send_manual = true,
-        None => sync.manual = Some(theirs_manual),
-        Some(agreed) if mine != agreed => send_manual = true,
-        Some(agreed) if theirs_manual != agreed => taken = true,
-        Some(_) => {}
-    }
+    let (mine, theirs_manual) = (words[MANUAL], word(&co::MANUAL_SETPOINT));
+    let (send_manual, mut taken) = manual(zone, &mut sync, theirs_manual, theirs.contains(MANUAL), only_kept);
     if send_manual {
         job.push(co::MANUAL_SETPOINT.addr, &[setting(zone, MANUAL, mine)]);
-    }
-    if taken {
-        sync.manual = Some(theirs_manual);
-        let value = DeciCelsius(theirs_manual.cast_signed());
-        if set_there {
-            zone.set_manual(value);
-        } else {
-            zone.manual_setpoint = value;
-            zone.set = zone.set.without(Set::NONE.with(MANUAL));
-        }
-    }
-    if taken || mine == theirs_manual {
-        (sync.seen, sync.was_safe) = (Some(theirs_manual), false);
     }
 
     let at = usize::from(co::ZONE_UNIT.addr - PAGE_FIRST);
@@ -257,6 +234,42 @@ fn compare(
         *held = sync;
     }
     taken
+}
+
+/// The manual setpoint of `zone`, the parent's, against `theirs`, the
+/// child's, `set_there` or not, with what both last held in `sync`: whether
+/// the parent's goes down, and whether the parent took the child's, which
+/// it then holds. A zone `only_kept` on the child gives none.
+fn manual(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, only_kept: bool) -> (bool, bool) {
+    let mine = zone.words()[MANUAL];
+    let mut taken = false;
+    let mut send = false;
+    match sync.manual {
+        _ if only_kept => send = mine != theirs,
+        None if mine != theirs && sync.seen.map_or_else(|| sync.was_safe && zone.manual_set(), |seen| seen != mine) => {
+            send = true;
+        }
+        None if set_there => taken = true,
+        None if zone.manual_set() && mine != theirs => send = true,
+        None => sync.manual = Some(theirs),
+        Some(agreed) if mine != agreed => send = true,
+        Some(agreed) if theirs != agreed => taken = true,
+        Some(_) => {}
+    }
+    if taken {
+        sync.manual = Some(theirs);
+        let value = DeciCelsius(theirs.cast_signed());
+        if set_there {
+            zone.set_manual(value);
+        } else {
+            zone.manual_setpoint = value;
+            zone.set = zone.set.without(Set::NONE.with(MANUAL));
+        }
+    }
+    if taken || mine == theirs {
+        (sync.seen, sync.was_safe) = (Some(theirs), false);
+    }
+    (send, taken)
 }
 
 /// Compare the zone's actuators and loop length on the child on `port`,
