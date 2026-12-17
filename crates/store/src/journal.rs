@@ -12,7 +12,9 @@
 //! - the newest record whose checksum holds wins. A save cut short by a
 //!   power cut fails its checksum, and the record before it stands;
 //! - when a sector is full, the other is erased and takes the next record.
-//!   Until that record is whole, the full sector keeps the newest good one.
+//!   Until that record is whole, the full sector keeps the newest good one:
+//!   where saves fail, the same sector is erased and tried again, never the
+//!   one with that record.
 //!
 //! In 4 KiB sectors of 64-byte slots, each erase serves 64 records: at the
 //! 100,000 erases a sector is rated for, about 13 million saves.
@@ -24,6 +26,8 @@
 //! - To save, ask [`Journal::append`], erase the sector it names, if any,
 //!   then program its bytes at its offset. Offsets count from the region's
 //!   start. Programming the slot's erased tail (0xFF) leaves it erased.
+//! - Read the slot back, and where it holds what was programmed, say so
+//!   with [`Journal::confirm`].
 //! - Erasing and programming may stall the chip: do it when the bus is
 //!   quiet.
 
@@ -48,6 +52,9 @@ pub struct Journal<const SECTOR: usize, const SLOT: usize> {
     next: usize,
     /// The newest record's sequence number; 0 before the first.
     seq: u32,
+    /// The active sector holds a good record. Where it does not, the other
+    /// one may hold the only one there is.
+    holds: bool,
 }
 
 /// One save: erase the sector at `erase`, if any, then program `bytes` at
@@ -151,11 +158,12 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
             }
         }
         let journal = match newest {
-            Some((seq, active, ..)) => Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq },
+            Some((seq, active, ..)) => {
+                Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq, holds: true }
+            }
             // Nothing holds: the first record goes into the first sector,
             // erased first unless it is.
-            None if last_used[0].is_none() => Journal { active: 0, next: 0, seq: 0 },
-            None => Journal { active: 1, next: Self::SLOTS, seq: 0 },
+            None => Journal { active: 0, next: last_used[0].map_or(0, |s| s + 1), seq: 0, holds: false },
         };
         let payload = newest.map(|(.., payload)| {
             let mut bytes = [ERASED; SLOT];
@@ -167,13 +175,22 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
     }
 
     /// Append `payload`: what to erase and program. The journal moves on at
-    /// once, so a save that fails costs a slot, not the next save.
+    /// once, so a save that fails costs a slot, or an erase where it was
+    /// its sector's first, not the next save.
     pub fn append(&mut self, payload: &[u8]) -> Result<Append<SLOT>, StoreError> {
         if payload.len() > Self::MAX_PAYLOAD {
             return Err(StoreError::TooLong);
         }
-        let erase = if self.next >= Self::SLOTS {
-            self.active ^= 1;
+        let full = self.next >= Self::SLOTS;
+        // A sector written without a good record in it: the erase or the
+        // save failed. The other one is left alone, as it may hold the only
+        // good record.
+        let failed = !self.holds && self.next > 0;
+        let erase = if full || failed {
+            if self.holds {
+                self.active ^= 1;
+                self.holds = false;
+            }
             self.next = 0;
             Some(offset(self.active * SECTOR))
         } else {
@@ -193,6 +210,12 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
         self.next += 1;
         self.seq = seq;
         Ok(Append { erase, offset: at, bytes })
+    }
+
+    /// The record last appended reads back from the flash as it was
+    /// programmed: its sector now holds the newest good one.
+    pub const fn confirm(&mut self) {
+        self.holds = true;
     }
 
     /// The newest record's sequence number; 0 before the first.
@@ -270,6 +293,18 @@ mod tests {
             true
         }
 
+        /// Save `payload`, and confirm it if it reads back, as a platform
+        /// does. Whether it did.
+        fn save(&mut self, j: &mut J, payload: &[u8]) -> bool {
+            let a = j.append(payload).unwrap();
+            let at = a.offset as usize;
+            let saved = self.apply(&a) && self.bytes[at..at + SLOT] == a.bytes;
+            if saved {
+                j.confirm();
+            }
+            saved
+        }
+
         fn recover(&self) -> (J, Recovered<SLOT>) {
             J::recover(&self.bytes).unwrap()
         }
@@ -306,7 +341,7 @@ mod tests {
         let (mut j, _) = flash.recover();
         let saves = 10 * SLOTS;
         for n in 1..=saves {
-            assert!(flash.apply(&j.append(&payload(n)).unwrap()));
+            assert!(flash.save(&mut j, &payload(n)));
             let (again, r) = flash.recover();
             assert_eq!(newest(&r), Some(payload(n)), "save {n}");
             assert_eq!((r.seq, r.torn), (n, 0));
@@ -332,7 +367,7 @@ mod tests {
             let mut n = 0;
             loop {
                 n += 1;
-                if !flash.apply(&j.append(&payload(n)).unwrap()) {
+                if !flash.save(&mut j, &payload(n)) {
                     break;
                 }
                 done = n;
@@ -344,9 +379,34 @@ mod tests {
             let got = newest(&r);
             assert!(got == before || got == Some(payload(n)), "cut at byte {cut}, after save {done}: {got:?}");
             for m in [1_000, 1_001] {
-                assert!(flash.apply(&j.append(&payload(m)).unwrap()));
+                assert!(flash.save(&mut j, &payload(m)));
                 assert_eq!(newest(&flash.recover().1), Some(payload(m)), "cut at byte {cut}, then save {m}");
             }
+        }
+    }
+
+    #[test]
+    fn failed_saves_never_cost_the_last_good_record() {
+        // Saves fail from save `from` on: the erase did nothing, or the slot
+        // does not take the record.
+        for (from, erases) in (1..=3 * SLOTS).flat_map(|from| [(from, true), (from, false)]) {
+            let mut flash = Flash::new();
+            let (mut j, _) = flash.recover();
+            for n in 1..from {
+                assert!(flash.save(&mut j, &payload(n)));
+            }
+            let good = newest(&flash.recover().1);
+            for n in from..from + 5 * SLOTS {
+                let a = j.append(&payload(n)).unwrap();
+                if let Some(at) = a.erase.filter(|_| erases) {
+                    flash.bytes[at as usize..at as usize + SECTOR].fill(ERASED);
+                }
+                flash.bytes[a.offset as usize] &= 0x0F;
+                assert_eq!(newest(&flash.recover().1), good, "failing from save {from}, at save {n}");
+            }
+            // The flash works again: so does the next save.
+            assert!(flash.save(&mut j, b"works"), "failing from save {from}, then not");
+            assert_eq!(newest(&flash.recover().1).as_deref(), Some(&b"works"[..]));
         }
     }
 

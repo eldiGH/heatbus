@@ -23,8 +23,9 @@
 //! other core paused (embassy-rp's `Flash`), so the chip stalls while they
 //! last: under 1 ms for a slot of up to 512 bytes, about 34 ms for a
 //! sector's erase (bench, 14.12.2026). The caller saves when its bus is quiet. A save after a
-//! power cut, or after a failed one, goes to the next slot; nothing is
-//! retried.
+//! power cut, or after a failed one, goes to the next slot, or erases the
+//! sector again where nothing in it holds. The caller tries a failed save
+//! again later (`heatbus_store::debounce`).
 
 use core::fmt;
 
@@ -204,6 +205,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         if back != append.bytes {
             return Err(SaveError::Verify);
         }
+        store.journal.confirm();
         store.newest = Some(append.offset);
         Ok(Saved { seq: store.journal.seq(), erased: append.erase.is_some(), len, dropped })
     }
