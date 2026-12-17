@@ -21,9 +21,16 @@
 
 1. **Start** from `docs/notes/next.md`: suggest what to take, the owner chooses. Branch from an up-to-date `main`, one branch a session, named after its topic.
 2. **Work** on the branch, in commits as above. Finish with everything under "Done means" passing, the notes and `next.md` updated, and what can be tried on the bench without hands tried. Then say that the branch is ready for review, what it changes, and what still needs the owner's hands.
-3. **Review:** the owner runs `/code-review` on the branch in a separate session, with another model. That session changes no code: it writes its findings to `notes.local/reviews/<branch>.md`.
+3. **Review:** the owner runs `/code-review` in a separate session, with another model ("In a review session", below).
 4. **Fix** in the working session: check each finding first, then fix it, or say there why not. A large fix is reviewed again. Then the tests that need the owner's hands.
 5. **Merge** once the review is positive and the tests passed, without asking again: fast-forward `main` (merge `main` into the branch first where it moved), push, and see CI pass. The next session takes the next item.
+
+**In a review session,** one where the owner runs `/code-review`, do this without being told:
+
+- Review the whole branch against `main`, not only its last commit or what is uncommitted, unless the owner names another target.
+- Change no code, commit nothing, and leave the bench alone, unless the owner asks for fixes (`--fix`).
+- Save the findings to `notes.local/reviews/<branch>.md` (a `/` in the branch's name becomes `-`), besides showing them. First the commit reviewed and the verdict: ready to merge, or not yet. Then each finding, worst first: the file and line, what goes wrong and when, how sure you are, and a suggested fix. Write the file also where nothing was found. A second review of the branch goes below the first, with its date.
+- End by telling the owner the verdict, and to say "review is in" in the working session, which reads the file.
 
 ## Notes by topic: read before you change
 
