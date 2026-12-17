@@ -439,6 +439,7 @@ impl Bench {
 
     fn touch(&mut self, now: Instant, reading: Option<Point>) {
         let reading = reading.map(|p| gesture::Point { x: p.x, y: p.y });
+        self.ui.touched(reading.is_some(), now.as_millis(), &mut self.unit);
         if let Some(input) = self.gestures.sample(now.as_millis(), reading) {
             info!("touch: {}", input);
             self.ui.input(input, now.as_millis(), &mut self.unit);

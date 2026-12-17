@@ -72,7 +72,9 @@
 //!   would (§9.5 dropped ADJUST's and TIMER's): someone who turns the ring
 //!   and walks away gets what they turned to. The first detent only shows
 //!   the setpoint, so a bump changes nothing; turning back, or a long
-//!   press, cancels;
+//!   press, cancels. The 3 s wait while a finger is on the glass (owner,
+//!   17.12.2026): a long press takes 2 s to tell, and one begun late was
+//!   overtaken by the timeout;
 //! - the hold lengths step by 30 minutes, from 30 min to 12 h ([`DURATIONS_S`];
 //!   §9.5 had 1 h steps above 3 h);
 //! - the baseline is never held at the wall (owner, 2026-12-10, who met a
@@ -331,6 +333,8 @@ pub struct Interaction {
     /// The setpoint when ADJUST opened. Still shown at its timeout, it was
     /// not chosen: a bump of the ring, whatever the setpoint is by then.
     opened_at: DeciCelsius,
+    /// A finger is on the glass.
+    touched: bool,
 }
 
 impl Default for Interaction {
@@ -342,7 +346,7 @@ impl Default for Interaction {
 impl Interaction {
     /// Dark, as after boot.
     pub const fn new() -> Self {
-        Interaction { screen: Screen::Off, deadline_ms: 0, opened_at: DeciCelsius(0) }
+        Interaction { screen: Screen::Off, deadline_ms: 0, opened_at: DeciCelsius(0), touched: false }
     }
 
     /// What the screen shows now.
@@ -351,10 +355,12 @@ impl Interaction {
     }
 
     /// When [`Interaction::tick`] has the next timeout to apply; `None`
-    /// while the screen is dark.
+    /// while the screen is dark, or while a finger keeps ADJUST, DURATION or
+    /// TIMER open ([`Interaction::touched`]).
     pub const fn deadline_ms(&self) -> Option<u64> {
         match self.screen {
             Screen::Off => None,
+            Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } if self.touched => None,
             Screen::Display { .. } | Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
                 Some(self.deadline_ms)
             }
@@ -405,6 +411,22 @@ impl Interaction {
                     self.show(HOME, deadline);
                 }
             }
+        }
+    }
+
+    /// A finger is on the glass, or has lifted, at `now_ms`: call it with
+    /// every reading of the touch layer, before the gesture it completes.
+    /// ADJUST, DURATION and TIMER wait while a finger is down (owner,
+    /// 17.12.2026), so a long press begun just before the timeout still
+    /// cancels, and count anew once it lifts.
+    pub fn touched(&mut self, down: bool, now_ms: u64, unit: &mut RoomUnit) {
+        if down == self.touched {
+            return;
+        }
+        self.tick(now_ms, unit);
+        self.touched = down;
+        if !down && !matches!(self.screen, Screen::Off | Screen::Display { .. }) {
+            self.show(self.screen, now_ms);
         }
     }
 
@@ -1083,6 +1105,33 @@ mod tests {
         assert_eq!(ui.screen(), HOME);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
+    }
+
+    #[test]
+    fn a_long_press_begun_just_before_the_timeout_still_cancels() {
+        let mut u = unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(3), 100, &mut u);
+        ui.touched(true, 1_600, &mut u);
+        ui.tick(100 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (adjusting(210), None), "the finger keeps it open");
+        ui.input(Input::LongPress, 3_600, &mut u);
+        ui.touched(false, 4_000, &mut u);
+        assert_eq!((ui.screen(), reg(&mut u, ru::SETPOINT_EFFECTIVE)), (HOME, 200), "dropped");
+    }
+
+    #[test]
+    fn the_timeout_counts_anew_once_the_finger_lifts() {
+        let mut u = unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(3), 100, &mut u);
+        ui.touched(true, 1_000, &mut u);
+        ui.touched(false, 9_000, &mut u);
+        assert_eq!(ui.deadline_ms(), Some(9_000 + EDIT_TIMEOUT_MS));
+        ui.tick(9_000 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), reg(&mut u, ru::SETPOINT_EFFECTIVE)), (HOME, 210), "applied as ever");
+        ui.touched(true, 12_500, &mut u);
+        assert!(ui.deadline_ms().is_some(), "DISPLAY goes dark all the same");
     }
 
     /// A unit with the temperature / humidity and pressure sensors only:
