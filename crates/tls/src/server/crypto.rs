@@ -243,7 +243,7 @@ fn expected(messages: &[u8]) -> bool {
 
 /// ECDHE over P-256 (RFC 8446 §4.2.8.2, §7.4.2), the one key exchange
 /// group, with the source of random numbers its keys are drawn from: the
-/// platform's, a CSPRNG seeded from hardware, which the provider also gives
+/// platform's hardware generator, which the provider also gives
 /// rustls. A `static` of the platform's, since rustls takes groups as
 /// `&'static`.
 #[derive(Debug)]

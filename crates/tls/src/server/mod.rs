@@ -4,8 +4,8 @@
 //! feature, the one part of this crate that needs a heap.
 //!
 //! The contract with the platform:
-//! - it gives a [`crypto::Secp256r1`] in a `static`, drawing on a CSPRNG
-//!   seeded from hardware;
+//! - it gives a [`crypto::Secp256r1`] in a `static`, drawing on its hardware
+//!   random number generator;
 //! - it gives the time, which rustls asks for but a server without session
 //!   tickets or client certificates never depends on;
 //! - it runs each connection through rustls's `UnbufferedServerConnection`
@@ -74,7 +74,7 @@ pub(crate) mod tests {
         rustls::crypto::ring::default_provider()
     }
 
-    /// A key exchange drawing on ring's random numbers, as a test's CSPRNG.
+    /// A key exchange drawing on ring's random numbers, in a test.
     static KX: std::sync::LazyLock<crypto::Secp256r1> =
         std::sync::LazyLock::new(|| crypto::Secp256r1::new(ring().secure_random));
 
