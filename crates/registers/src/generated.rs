@@ -2318,7 +2318,7 @@ pub mod room_unit {
 
     /// `0x000d` `mode`: u16, R/W.
     ///
-    /// off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot.
+    /// heat (2 is reserved). `off` is refused until a zone can be off (owner, 17.12.2026): it was taken and did nothing. Not in NVM per §5.6: reads heat after a reboot.
     pub const MODE: crate::Reg = crate::Reg {
         name: "mode",
         addr: 0x000d,
@@ -2328,13 +2328,13 @@ pub mod room_unit {
         decimals: 0,
         nvm: false,
         default: Some(1),
-        range: None,
+        range: Some((1, 1)),
         na: None,
         kind: crate::Kind::Enum(&crate::enums::Mode::DEF),
         alias_of: None,
         since_minor: 0,
         provisional: false,
-        doc: "off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot.",
+        doc: "heat (2 is reserved). `off` is refused until a zone can be off (owner, 17.12.2026): it was taken and did nothing. Not in NVM per §5.6: reads heat after a reboot.",
     };
 
     /// `0x000e` `lock_state`: u16, R/W.

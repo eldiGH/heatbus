@@ -591,8 +591,9 @@ name = "mode"
 type = "u16"
 access = "rw"
 enum = "Mode"
+range = [1, 1]
 default = 1
-doc = "off / heat (2 is reserved). Not in NVM per §5.6: reads heat after a reboot."
+doc = "heat (2 is reserved). `off` is refused until a zone can be off (owner, 17.12.2026): it was taken and did nothing. Not in NVM per §5.6: reads heat after a reboot."
 
 [[block.register]]
 addr = 0x000E

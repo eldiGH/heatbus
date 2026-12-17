@@ -1052,8 +1052,14 @@ mod tests {
     fn mode_hold_is_reserved() {
         let mut ru = unit();
         assert_eq!(exception(write(&mut ru, ru::MODE.addr, &[2])), Exception::IllegalDataValue);
-        write(&mut ru, ru::MODE.addr, &[0]).unwrap();
-        assert_eq!(ru.image().mode, 0);
+    }
+
+    #[test]
+    fn mode_off_is_refused_until_it_is_built() {
+        let mut ru = unit();
+        assert_eq!(exception(write(&mut ru, ru::MODE.addr, &[Mode::Off.raw()])), Exception::IllegalDataValue);
+        write(&mut ru, ru::MODE.addr, &[Mode::Heat.raw()]).unwrap();
+        assert_eq!(ru.image().mode, Mode::Heat.raw());
     }
 
     #[test]
@@ -1326,7 +1332,7 @@ mod tests {
         write(&mut ru, ru::LANGUAGE.addr, &[Language::Polish.raw()]).unwrap();
         assert!(!ru.take_persist_request(), "set already");
         // What is not stored sets nothing.
-        write(&mut ru, ru::MODE.addr, &[Mode::Off.raw()]).unwrap();
+        write(&mut ru, ru::MODE.addr, &[Mode::Heat.raw()]).unwrap();
         assert_eq!(ru.persistent().set, set_of(&[&ru::LANGUAGE, &ru::ACCENT]));
         assert_eq!(RoomUnit::new(CFG, ru.persistent()).persistent(), ru.persistent(), "kept over a restart");
     }
