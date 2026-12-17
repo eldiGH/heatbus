@@ -215,6 +215,23 @@ impl Device {
         };
         Ok(Device { block, base })
     }
+
+    /// Whether `words` registers from `addr` can be read: any at the port,
+    /// the window's through a coordinator.
+    fn reaches(&self, addr: u16, words: u16) -> bool {
+        let window = co::RANGE_WINDOW;
+        self.base == 0 || u32::from(addr) + u32::from(words) <= u32::from(window.last - window.first) + 1
+    }
+
+    /// Read `count` of its registers from `start`.
+    pub fn read(&self, master: &mut Master, start: u16, count: u16) -> Result<Vec<u16>> {
+        // Past the window are the coordinator's own registers, not the device's.
+        ensure!(
+            self.reaches(start, count),
+            "{start:#06x} is not among the registers a coordinator shows of a device: read it at the device's own port"
+        );
+        read(master, self.base + start, count)
+    }
 }
 
 /// A register named on the command line: by name, or by address (`0x0060`,
@@ -293,13 +310,13 @@ pub fn read(master: &mut Master, start: u16, count: u16) -> Result<Vec<u16>> {
     exchange(master, &req[..n], |adu| Ok(master::read_response(adu, unit, count)?.iter().collect()))
 }
 
-/// Every register of `device` worth showing ([`shown_registers`]), with
-/// its bits, in as few requests as fit (§5.2: at most 125 registers each).
+/// Every register of `device` worth showing ([`shown_registers`]) and
+/// within reach, with its bits, in as few requests as fit (§5.2: at most 125 registers each).
 pub fn read_all(master: &mut Master, device: &Device) -> Result<Vec<(&'static Reg, u32)>> {
     let mut shown = Vec::new();
-    for run in runs(shown_registers(device.block)) {
+    for run in runs(shown_registers(device.block).filter(|r| device.reaches(r.addr, r.words()))) {
         let (start, last) = (run[0].addr, run[run.len() - 1].last());
-        let words = read(master, device.base + start, last - start + 1)?;
+        let words = device.read(master, start, last - start + 1)?;
         shown.extend(run.iter().filter_map(|&reg| Some((reg, bits_in(&words, start, reg)?))));
     }
     Ok(shown)

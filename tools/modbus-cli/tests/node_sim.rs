@@ -100,6 +100,26 @@ fn registers_by_name() {
     assert!(write(&mut m, &unit, &["no_such_register=1".into()]).is_err());
 }
 
+/// A master on a pseudo-terminal nobody answers, and its other end.
+fn unanswered() -> (Port, Master) {
+    let port = Port::pty().unwrap();
+    let master = Master::new(Port::serial(port.name().to_str().unwrap(), 9600).unwrap(), 1, 9600);
+    (port, master)
+}
+
+#[test]
+fn through_a_coordinator_only_what_its_window_shows_is_read() {
+    use heatbus_registers::coordinator as co;
+    let (_port, mut m) = unanswered();
+    let below = Device { block: &co::BLOCK, base: co::RANGE_WINDOW.first };
+    let err = below.read(&mut m, co::ZONE.addr, 1).unwrap_err().to_string();
+    assert!(err.contains("own port"), "the coordinator's own register, not the device's: {err}");
+    let err = below.read(&mut m, 124, 2).unwrap_err().to_string();
+    assert!(err.contains("own port"), "{err}");
+    let err = below.read(&mut m, 123, 2).unwrap_err().to_string();
+    assert!(err.contains("no reply"), "asked for: {err}");
+}
+
 /// Run the session until `until_ms`, collecting its steps.
 fn run_until(s: &mut Session, until_ms: u64, steps: &mut Vec<Step>) {
     while s.now_ms() < until_ms {

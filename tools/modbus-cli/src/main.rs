@@ -8,8 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Master, Session, Target, baseline, clock_offset, firmware_image, fw_version, hold, inventory,
-    read, read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid,
-    write_name, zones,
+    read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid, write_name,
+    zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -172,7 +172,7 @@ fn main() -> Result<()> {
             let device = Device::find(&mut master, args.path)?;
             for name in registers {
                 let target = Target::parse(device.block, &name)?;
-                let words = read(&mut master, device.base + target.addr(), target.words())?;
+                let words = device.read(&mut master, target.addr(), target.words())?;
                 match target {
                     Target::Reg(reg) => print_reg(reg, reg.bits_from_words(&words).unwrap_or_default()),
                     Target::Addr(addr) => println!("{addr:#06x}  {:<24} {} ({:#06x})", "", words[0], words[0]),
