@@ -17,9 +17,9 @@
 //! is read from the NVM area at start-up (`heatbus_rp::store`, §12.8): what
 //! a region does not hold is at its default. The parent changes it through
 //! the upstream port. A change is kept on the unit at once, and saved
-//! [`SAVE_AFTER`] after the last one, between the room-unit port's
+//! [`SAVE_AFTER`] after the last one, between the ports'
 //! transactions and once the upstream line has been quiet for [`QUIET`],
-//! so that the stall of an erase falls where neither line expects a byte.
+//! so that the stall of an erase falls where no line expects a byte.
 //! A port's room unit is in the zone whose `zone_unit` is that port (`[1]`,
 //! `[2]`); with none, the unit is polled and shown the house's appearance,
 //! and no zone regulates on it. No outputs yet.
@@ -1136,9 +1136,10 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
             next_stats += STATS;
             shared.lock(|s| log_stats(number, &s.borrow().ports[number - 1], port.framing_errors(), now));
         }
-        // Between transactions, once the upstream line is quiet: the stall
-        // of an erase then falls where neither line expects a byte.
-        if upstream::quiet(now, QUIET) {
+        // Between transactions, the other port's too, and once the upstream
+        // line is quiet: the stall of an erase then falls where no line
+        // expects a byte.
+        if port::idle() && upstream::quiet(now, QUIET) {
             shared.lock(|s| {
                 s.borrow_mut().save_due(now);
             });
