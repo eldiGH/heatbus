@@ -456,8 +456,11 @@ async fn connection(
         // Answered at once, its request never read: what it sends after
         // the handshake stays in the socket, and in no buffer of ours.
         let extra = "Retry-After: 5\r\nConnection: close\r\n";
-        respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE).await?;
-        let _ = tls.close().await;
+        let page = async {
+            respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE).await?;
+            tls.close().await.map_err(|_| Ended::Tls)
+        };
+        with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)??;
         // Take in what the client sent meanwhile, unread, before closing:
         // a socket closed on unread data resets the connection, and a
         // browser may then show the reset rather than the page.
@@ -473,23 +476,13 @@ async fn connection(
     }
     let mut request = [0; 2048];
     loop {
-        let mut len = 0;
-        loop {
-            let n = match with_timeout(TIMEOUT, tls.read(&mut request[len..])).await {
-                Err(_) => return Err(Ended::Timeout),
-                Ok(Err(_)) => return Err(Ended::Tls),
-                Ok(Ok(n)) => n,
-            };
-            if n == 0 {
-                return Ok(());
-            }
-            len += n;
-            if http::end_of_head(&request[..len]).is_some() {
-                break;
-            }
-            if len == request.len() {
-                return Err(Ended::Request);
-            }
+        // The whole request within the limit, not each piece of it: a client
+        // sending a byte now and then would hold the slot for hours.
+        match with_timeout(TIMEOUT, request_head(&mut tls, &mut request)).await {
+            Err(_) => return Err(Ended::Timeout),
+            Ok(Err(e)) => return Err(e),
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Ok(Some(_))) => {}
         }
         let mut body = heapless::String::<512>::new();
         let _ = core::fmt::write(
@@ -502,7 +495,27 @@ async fn connection(
                 RESERVED.load(Ordering::Relaxed)
             ),
         );
-        respond(&mut tls, frame, "200 OK", "", &body).await?;
+        // And a client that does not take its response.
+        with_timeout(TIMEOUT, respond(&mut tls, frame, "200 OK", "", &body)).await.map_err(|_| Ended::Timeout)??;
+    }
+}
+
+/// Read a request's head into `request`: its length, or `None` where the
+/// client closed instead.
+async fn request_head<T: Read + Write>(tls: &mut TlsStream<T>, request: &mut [u8]) -> Result<Option<usize>, Ended> {
+    let mut len = 0;
+    loop {
+        let n = tls.read(&mut request[len..]).await.map_err(|_| Ended::Tls)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        len += n;
+        if let Some(end) = http::end_of_head(&request[..len]) {
+            return Ok(Some(end));
+        }
+        if len == request.len() {
+            return Err(Ended::Request);
+        }
     }
 }
 
