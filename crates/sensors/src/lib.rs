@@ -15,16 +15,17 @@
 //! | [`apds9960`] | APDS-9960 | ambient light (§7.2) |
 //!
 //! [`Sensors`] runs them all on one bus. Each sensor is looked for at
-//! start-up; one that never answers is left out, which is how the reduced
-//! variant of the board (no SCD41, no SGP41, §7.5) runs the same firmware.
+//! start-up, and once a minute after that; one that never answers is left
+//! out, which is how the reduced variant of the board (no SCD41, no SGP41,
+//! §7.5) runs the same firmware.
 //! Measurements come out in register units, so [`Measurements`] goes
 //! straight into the room unit's model.
 //!
 //! **Contract** (one transaction at a time, times in the platform's
 //! milliseconds):
 //!
-//! 1. Wait until [`Sensors::due_ms`]. It is `u64::MAX` when no sensor is
-//!    left, or while a transaction is out.
+//! 1. Wait until [`Sensors::due_ms`]. It is `u64::MAX` while a
+//!    transaction is out.
 //! 2. Take the transaction from [`Sensors::next`] and perform it: a write, a
 //!    write then a read after a repeated start, or a read ([`Op`]).
 //! 3. Hand the outcome to [`Sensors::done`]: the bytes read (empty for a
@@ -220,9 +221,10 @@ enum Progress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Event {
-    /// The sensor answered at start-up.
+    /// The sensor answered for the first time.
     Found(Sensor),
-    /// The sensor never answered at start-up, and is left out.
+    /// The sensor did not answer at start-up, and is left out until it
+    /// does.
     Missing(Sensor, Fault),
     /// A sensor that worked failed; it is started again.
     Failed(Sensor, Fault),

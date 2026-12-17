@@ -11,6 +11,9 @@ const RETRY_MS: u64 = 1_000;
 /// Tries at start-up before a sensor counts as not fitted: four, so the
 /// BMP390 is tried twice at each of its addresses.
 const PROBE_TRIES: u8 = 4;
+/// A sensor that counts as not fitted is looked for again this often: a
+/// loose contact or a slow supply at start-up must not cost a reboot.
+const LOOK_AGAIN_MS: u64 = 60_000;
 
 /// What the sensors measure, in the room unit's register units (§5.6), each
 /// `None` while its sensor is missing or failing. No value is ever its
@@ -34,7 +37,7 @@ pub struct Measurements {
     pub illuminance: Option<u16>,
 }
 
-/// Whether a sensor is fitted, as far as start-up has found.
+/// Whether a sensor is fitted, as far as is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Presence {
     /// Still being looked for; this many tries have failed.
@@ -82,13 +85,12 @@ impl Sensors {
         }
     }
 
-    /// When the next transaction is due: `u64::MAX` while one is out, or
-    /// when no sensor is left.
+    /// When the next transaction is due: `u64::MAX` while one is out.
     pub fn due_ms(&self) -> u64 {
         if self.pending.is_some() {
             return u64::MAX;
         }
-        self.live().map(|s| self.due_of(s)).min().unwrap_or(u64::MAX)
+        Sensor::ALL.into_iter().map(|s| self.due_of(s)).min().unwrap_or(u64::MAX)
     }
 
     /// The transaction to perform now, if one is due.
@@ -97,7 +99,7 @@ impl Sensors {
             return None;
         }
         // The first due in `Sensor::ALL`'s order among the earliest.
-        let sensor = self.live().filter(|&s| self.due_of(s) <= now_ms).min_by_key(|&s| self.due_of(s))?;
+        let sensor = Sensor::ALL.into_iter().filter(|&s| self.due_of(s) <= now_ms).min_by_key(|&s| self.due_of(s))?;
         self.pending = Some(sensor);
         Some(match sensor {
             Sensor::Sht4x => self.sht.request(),
@@ -132,19 +134,24 @@ impl Sensors {
         // A command taken does not: a sensor may take every command and
         // answer none, and its last good value would come back as new.
         slot.healthy = match outcome {
-            Ok(Progress::Step) => was_healthy || matches!(slot.presence, Presence::Probing(_)),
+            Ok(Progress::Step) => was_healthy || slot.presence != Presence::Present,
             Ok(Progress::Measured) => true,
             Err(_) => false,
         };
         match (outcome, slot.presence) {
-            (Ok(_), Presence::Probing(_)) => {
+            (Ok(_), Presence::Probing(_) | Presence::Absent) => {
                 slot.presence = Presence::Present;
                 Some(Event::Found(sensor))
             }
             (Ok(_), _) => (!was_healthy && slot.healthy).then_some(Event::Recovered(sensor)),
             (Err(fault), Presence::Probing(failed)) if failed + 1 >= PROBE_TRIES => {
                 slot.presence = Presence::Absent;
+                self.restart(sensor, now_ms + LOOK_AGAIN_MS);
                 Some(Event::Missing(sensor, fault))
+            }
+            (Err(_), Presence::Absent) => {
+                self.restart(sensor, now_ms + LOOK_AGAIN_MS);
+                None
             }
             (Err(fault), presence) => {
                 if let Presence::Probing(failed) = presence {
@@ -183,7 +190,7 @@ impl Sensors {
         })
     }
 
-    /// Whether `sensor` answered at start-up.
+    /// Whether `sensor` has answered since start-up.
     pub fn present(&self, sensor: Sensor) -> bool {
         self.slots[index(sensor)].presence == Presence::Present
     }
@@ -196,11 +203,6 @@ impl Sensors {
     /// Whether start-up has decided about every sensor.
     pub fn probed(&self) -> bool {
         self.slots.iter().all(|s| !matches!(s.presence, Presence::Probing(_)))
-    }
-
-    /// The sensors still being served: present, or still looked for.
-    fn live(&self) -> impl Iterator<Item = Sensor> + '_ {
-        Sensor::ALL.into_iter().filter(|&s| self.slots[index(s)].presence != Presence::Absent)
     }
 
     const fn due_of(&self, sensor: Sensor) -> u64 {
@@ -410,11 +412,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bus_with_nothing_on_it_gives_up() {
+    fn a_bus_with_nothing_on_it_is_asked_once_a_minute() {
         let mut sensors = Sensors::new(0);
         let events = run(&mut sensors, &mut Bus::with(&[]), 60_000);
         assert_eq!(events, Sensor::ALL.map(|s| Event::Missing(s, Fault::Bus)));
-        assert_eq!(sensors.due_ms(), u64::MAX, "nothing left to ask");
+        assert!((60_000..=65_000).contains(&sensors.due_ms()), "a minute after it gave up: {}", sensors.due_ms());
         assert_eq!(sensors.measurements(), Measurements::default());
         assert_eq!(sensors.flags(), 0);
         assert!(sensors.probed() && !sensors.fault());
@@ -431,6 +433,24 @@ mod tests {
         assert_eq!((m.co2, m.voc_index, m.nox_index), (None, None, None));
         assert_eq!(m.temp_air, Some(AIR.temp));
         assert_eq!(sensors.flags(), 0x1919);
+    }
+
+    #[test]
+    fn a_sensor_missing_at_start_up_is_found_once_it_answers() {
+        for address in [sht4x::ADDRESS, scd4x::ADDRESS, sgp41::ADDRESS, bmp390::ADDRESS, bmp390::ADDRESS_ALT] {
+            let mut sensors = Sensors::new(0);
+            let mut bus = Bus::all();
+            bus.fitted.retain(|&a| a != address && (address != bmp390::ADDRESS_ALT || a != bmp390::ADDRESS));
+            let events = run(&mut sensors, &mut bus, 600_000);
+            let missing = events.iter().filter(|e| matches!(e, Event::Missing(..))).count();
+            assert_eq!(missing, 1, "said once, though it is looked for again: {events:?}");
+            assert!(sensors.probed() && !sensors.fault(), "not fitted is no fault");
+
+            bus.fitted.push(address);
+            let events = run(&mut sensors, &mut bus, 730_000);
+            assert!(matches!(events[..], [Event::Found(_)]), "{events:?}");
+            assert_eq!(sensors.flags(), 0x1F1F, "every sensor present and healthy");
+        }
     }
 
     #[test]
