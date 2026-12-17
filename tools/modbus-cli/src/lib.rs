@@ -235,12 +235,13 @@ impl Device {
 }
 
 /// A register named on the command line: by name, or by address (`0x0060`,
-/// `96`) when the map has nothing there.
+/// `96`) when no register of the map starts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     /// A register of the map.
     Reg(&'static Reg),
-    /// An address where the map has no register: one word.
+    /// An address where no register of the map starts, a gap or the low
+    /// word of a 32-bit one: one word.
     Addr(u16),
 }
 
@@ -258,8 +259,8 @@ impl Target {
         }
         .ok_or_else(|| anyhow!("{text:?} is not a {} register or an address", block.name))?;
         Ok(match block.at(addr).or_else(|| up::BLOCK.at(addr)) {
-            Some(reg) => Target::Reg(reg),
-            None => Target::Addr(addr),
+            Some(reg) if reg.addr == addr => Target::Reg(reg),
+            _ => Target::Addr(addr),
         })
     }
 
@@ -877,5 +878,9 @@ mod tests {
         assert_eq!(Target::parse(&ru::BLOCK, "setpoint_min").unwrap(), Target::Reg(&ru::SETPOINT_MIN));
         assert_eq!(Target::parse(&co::BLOCK, "0x0101").unwrap(), Target::Reg(&co::SETPOINT_MIN));
         assert!(Target::parse(&co::BLOCK, "temp_air").is_err(), "a room unit's register");
+        // The low word of a 32-bit register: that word, not the register,
+        // which a write of a small value would clear the high word of.
+        let low = co::UTC_TIME.addr + 1;
+        assert_eq!(Target::parse(&co::BLOCK, &low.to_string()).unwrap(), Target::Addr(low));
     }
 }
