@@ -123,15 +123,14 @@ impl Knob {
         if !self.detents.rests_at(now) {
             return None;
         }
-        let changes = core::mem::take(&mut self.changes);
+        let changes = i16::from(core::mem::take(&mut self.changes));
         if changes.abs() < 2 {
             return None;
         }
         // Rounded to the nearest detent, so that a missed change or two
         // still count as the detent they belonged to.
-        let per = self.detents.changes();
-        let detents = (changes + changes.signum() * (per / 2)) / per;
-        Some(Input::Rotate(i16::from(detents)))
+        let per = i16::from(self.detents.changes());
+        Some(Input::Rotate((changes + changes.signum() * (per / 2)) / per))
     }
 }
 
@@ -174,6 +173,15 @@ mod tests {
         assert_eq!(turn(&mut knob, &[0b01, 0b00, 0b10, 0b11]), [1]);
         assert_eq!(turn(&mut knob, &[0b10, 0b00, 0b01, 0b11]), [-1]);
         assert_eq!(turn(&mut knob, &[0b01, 0b00, 0b10, 0b11, 0b01, 0b00, 0b10, 0b11]), [1, 1]);
+    }
+
+    #[test]
+    fn a_long_turn_whose_rests_were_all_missed_is_counted_without_overflow() {
+        for (way, rest) in [([0b01, 0b00, 0b10], 1), ([0b10, 0b00, 0b01], -1)] {
+            let mut knob = at_rest(Detents::EveryCycle);
+            assert_eq!(turn(&mut knob, &way.repeat(60)), [] as [i16; 0]);
+            assert_eq!(turn(&mut knob, &[0b11]), [32 * rest], "as many as the count holds");
+        }
     }
 
     #[test]
