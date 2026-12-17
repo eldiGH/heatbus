@@ -607,7 +607,6 @@ dependencies = [
  "heatbus-registers",
  "heatbus-serial",
  "jiff",
- "sha2 0.11.3",
 ]
 
 [[package]]
@@ -713,7 +712,6 @@ dependencies = [
  "hmac",
  "p256",
  "p384",
- "rand_core",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",

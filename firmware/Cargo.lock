@@ -1310,7 +1310,6 @@ dependencies = [
 name = "heatbus-room-unit"
 version = "0.1.0"
 dependencies = [
- "cortex-m",
  "cortex-m-rt",
  "defmt 1.2.0",
  "defmt-rtt",
@@ -1319,7 +1318,6 @@ dependencies = [
  "embassy-rp",
  "embassy-sync",
  "embassy-time",
- "embedded-io-async 0.7.0",
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
@@ -1379,7 +1377,6 @@ dependencies = [
  "hmac",
  "p256",
  "p384",
- "rand_core 0.6.4",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",

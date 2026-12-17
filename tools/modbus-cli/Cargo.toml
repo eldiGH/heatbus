@@ -16,7 +16,6 @@ heatbus-serial.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
-sha2.workspace = true
 
 [dev-dependencies]
 heatbus-node-sim.workspace = true

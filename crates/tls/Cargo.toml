@@ -20,7 +20,6 @@ heapless.workspace = true
 p256.workspace = true
 p384.workspace = true
 pki-types.workspace = true
-rand_core.workspace = true
 webpki.workspace = true
 rustls = { workspace = true, optional = true }
 aes-gcm = { workspace = true, optional = true }
