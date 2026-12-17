@@ -320,6 +320,7 @@ Values of `last_error_code` (§5.6 0x0052).
 | 5 | `port_link` | A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6). |
 | 6 | `port_incompatible` | A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls. |
 | 7 | `update_failed` | A coordinator: a device at or below it failed a firmware update (§12.7). |
+| 8 | `safe_mode` | The device kept crashing, and started in safe mode (§13.7). |
 
 ### `ClockStatus` *(provisional)*
 
@@ -600,6 +601,7 @@ Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts
 | 4 | `0x0010` | `port_link` | A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts. |
 | 5 | `0x0020` | `port_incompatible` | A coordinator: a port's device cannot be used, until a compatible one answers. |
 | 6 | `0x0040` | `update_failed` | A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it. |
+| 7 | `0x0080` | `safe_mode` | The watchdog reset the device 5 times within 10 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026). |
 
 ### `PendingFlags`
 

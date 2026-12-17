@@ -121,7 +121,8 @@ pub fn device_line(d: &DeviceInfo) -> String {
     };
     let age = d.entry.age_s.map_or_else(|| "never read".to_owned(), |s| format!("read {} ago", age(u64::from(s))));
     let stale = if d.entry.status & inventory_status::STALE != 0 { ", NOT ANSWERING" } else { "" };
-    format!("{kind}, firmware {}, {age}{stale}", version(d.fw_version))
+    let safe_mode = if d.error_flags & error_flags::SAFE_MODE != 0 { ", SAFE MODE: it kept crashing" } else { "" };
+    format!("{kind}, firmware {}, {age}{stale}{safe_mode}", version(d.fw_version))
 }
 
 /// The coordinator's own state.
@@ -143,6 +144,7 @@ pub fn own(own: &Own, local: &str) -> String {
     let _ = write!(out, "\nclock: {clock}");
     let [flags, count, ..] = own.errors;
     let problems = [
+        (error_flags::SAFE_MODE, "SAFE MODE, as it kept crashing: on defaults, takes only an update or a restart"),
         (error_flags::NVM_FAULT, "saving to flash fails"),
         (error_flags::BUS_ERRORS, "malformed frames from the parent"),
         (error_flags::PORT_LINK, "a device on a port does not answer"),
@@ -420,7 +422,7 @@ mod tests {
 
     fn device(path: Path, status: u16) -> DeviceInfo {
         let entry = Entry { path, status, age_s: Some(1) };
-        DeviceInfo { entry, kind: Some(DeviceType::RoomUnit), fw_version: 1 }
+        DeviceInfo { entry, kind: Some(DeviceType::RoomUnit), fw_version: 1, error_flags: 0 }
     }
 
     #[test]

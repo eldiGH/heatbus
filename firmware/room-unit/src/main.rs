@@ -33,6 +33,10 @@
 //! watchdog returns the unit to the old image after
 //! [`heatbus_rp::update::TRIAL`].
 //!
+//! A unit that keeps crashing starts in safe mode (`heatbus_node::safe_mode`):
+//! the spec's defaults, no sensors and no knob, nothing saved, and only an
+//! update or a restart taken over the bus.
+//!
 //! The bench knob stands in for the encoder until step 2: each press raises
 //! the setpoint by 0.5 °C, as a turn of the knob would, and wraps from
 //! `setpoint_max` back to `setpoint_min`. It lets a coordinator on the bench
@@ -60,6 +64,7 @@ use heatbus_node::baud::{self, Speed};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit, nvm};
+use heatbus_node::safe_mode::Guarded;
 use heatbus_node::update::trial::check_at;
 use heatbus_node::update::{Receiver as Update, WithUpdate};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
@@ -68,9 +73,10 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{Board, Command};
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
+use heatbus_rp::kept;
 use heatbus_rp::sensors::{self, Bus, Updates};
 use heatbus_rp::store::{Region, Store};
-use heatbus_rp::update::{Other, Slot, Trial};
+use heatbus_rp::update::{Boot, Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
 use heatbus_store::entries::Settings;
 use static_cell::StaticCell;
@@ -176,25 +182,24 @@ async fn main_task(spawner: Spawner) {
     watchdog.start(WATCHDOG);
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
-    let slot = Slot::find(&boot);
-    let mut trial = Trial::new(&boot, CONFIG.fw_version);
-    let mut update = Update::new();
-    update.set_trial(trial.is_on());
-    heatbus_rp::update::report_last_trial(&mut update, CONFIG.fw_version);
+    let crashes = kept::crashes(&watchdog, &boot, CONFIG.fw_version);
+    let safe_mode = crashes.safe();
+    let (slot, mut trial, mut update) = updates(&boot);
     let mut answered = false;
 
     let mut port = link(p.UART1, p.PIN_8, p.PIN_9, p.PIN_10).await;
     let mut speed = Speed::new();
 
     spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("the LED task is spawned once"));
-    spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
-    start_sensors(spawner, p.I2C0, p.PIN_5, p.PIN_4);
+    if !safe_mode {
+        spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
+        start_sensors(spawner, p.I2C0, p.PIN_5, p.PIN_4);
+    }
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
 
     let mut nvm = Nvm::new(p.FLASH);
-    let (mut settings, stored) = load(&mut nvm);
-    let mut unit = RoomUnit::new(CONFIG, stored);
+    let (mut settings, mut unit) = unit(&mut nvm, safe_mode);
     let mut save = Debounce::new(SAVE_AFTER.as_millis());
     let mut rx = Receiver::new(Direction::Request);
     let mut out = [0u8; MAX_ADU];
@@ -212,7 +217,7 @@ async fn main_task(spawner: Spawner) {
                 for &byte in &buf[..n] {
                     let Some(frame) = rx.push(byte) else { continue };
                     let partition = &mut Other::new(&mut nvm, slot);
-                    let reply = handle(frame, &mut unit, &mut update, partition, &mut speed, &mut out);
+                    let reply = handle(frame, &mut unit, safe_mode, &mut update, partition, &mut speed, &mut out);
                     if let Some(len) = reply {
                         answered = true;
                         port.transmit(&out[..len]).await;
@@ -238,9 +243,9 @@ async fn main_task(spawner: Spawner) {
                 if rx.in_frame() && now >= last_rx + RESYNC {
                     // Silence closes a frame of unknown length or drops a truncated one.
                     let partition = &mut Other::new(&mut nvm, slot);
-                    let reply = rx
-                        .idle()
-                        .and_then(|frame| handle(frame, &mut unit, &mut update, partition, &mut speed, &mut out));
+                    let reply = rx.idle().and_then(|frame| {
+                        handle(frame, &mut unit, safe_mode, &mut update, partition, &mut speed, &mut out)
+                    });
                     if let Some(len) = reply {
                         port.transmit(&out[..len]).await;
                     }
@@ -249,10 +254,11 @@ async fn main_task(spawner: Spawner) {
                 }
                 fall_back(&mut port, &mut speed, now);
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
-                    persist(&mut nvm, &mut settings, &mut unit, &mut save);
+                    persist(&mut nvm, settings.as_mut(), &mut unit, &mut save);
                 }
                 if now >= tick_at {
                     next_tick += TICK;
+                    kept::watch(&crashes, update.state()).await;
                     // A new image works once it has answered its coordinator;
                     // it confirms itself while the bus is quiet, as the boot
                     // ROM stalls the chip as an erase does.
@@ -274,6 +280,27 @@ async fn main_task(spawner: Spawner) {
             save.changed(Instant::now().as_millis());
         }
     }
+}
+
+/// Where an image goes, the trial of the running one, `boot`ed, and the
+/// update's registers, which show why the last trial failed.
+fn updates(boot: &Boot) -> (Slot, Trial, Update) {
+    let slot = Slot::find(boot);
+    let trial = Trial::new(boot, CONFIG.fw_version);
+    let mut update = Update::new();
+    update.set_trial(trial.is_on());
+    heatbus_rp::update::report_last_trial(&mut update, CONFIG.fw_version);
+    (slot, trial, update)
+}
+
+/// The unit with the settings `nvm` holds, and their store. In `safe_mode`
+/// on the spec's defaults and without a store: what is stored is neither
+/// read nor written.
+fn unit(nvm: &mut Nvm, safe_mode: bool) -> (Option<Store<SLOT>>, RoomUnit) {
+    let (settings, stored) = (!safe_mode).then(|| load(nvm)).unzip();
+    let mut unit = RoomUnit::new(CONFIG, stored.unwrap_or(Persistent::DEFAULT));
+    unit.set_condition(Condition::SafeMode, safe_mode);
+    (settings, unit)
 }
 
 /// The link to the coordinator: UART1 (`tx`, `rx`) and the transceiver's
@@ -384,11 +411,13 @@ async fn bench_knob(mut pin: Input<'static>) {
 }
 
 /// Serve one frame from the unit's registers and the firmware update's,
-/// whose image goes to `partition`, or count why it was dropped; a request
+/// whose image goes to `partition`, or count why it was dropped (in
+/// `safe_mode` the unit takes no settings); a request
 /// answered keeps a fast line fast (`speed`). Returns the reply length.
 fn handle(
     frame: Result<Adu<'_>, FrameError>,
     unit: &mut RoomUnit,
+    safe_mode: bool,
     update: &mut Update,
     partition: &mut Other<'_, FLASH_SIZE>,
     speed: &mut Speed,
@@ -396,8 +425,17 @@ fn handle(
 ) -> Option<usize> {
     match frame {
         Ok(adu) => {
-            let served =
-                serve(DEFAULT_UNIT_ID, adu, &mut WithUpdate { device: unit, update, partition, may_stall: true }, out);
+            let served = serve(
+                DEFAULT_UNIT_ID,
+                adu,
+                &mut WithUpdate {
+                    device: &mut Guarded { device: unit, safe: safe_mode },
+                    update,
+                    partition,
+                    may_stall: true,
+                },
+                out,
+            );
             if !served.ignored {
                 unit.heard();
                 speed.heard(Instant::now().as_millis());
@@ -432,8 +470,10 @@ fn load(nvm: &mut Nvm) -> (Store<SLOT>, Persistent) {
 }
 
 /// Save the settings as they are now. A save that fails raises `nvm_fault`
-/// until one succeeds, and is tried again later.
-fn persist(nvm: &mut Nvm, settings: &mut Store<SLOT>, unit: &mut RoomUnit, save: &mut Debounce) {
+/// until one succeeds, and is tried again later. Without a store, in safe
+/// mode, nothing is saved.
+fn persist(nvm: &mut Nvm, settings: Option<&mut Store<SLOT>>, unit: &mut RoomUnit, save: &mut Debounce) {
+    let Some(settings) = settings else { return };
     let started = Instant::now();
     let result = nvm.save(settings, &unit.persistent());
     let took = started.elapsed().as_micros();

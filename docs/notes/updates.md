@@ -30,8 +30,21 @@ On the bench (2026-12-16) release 0.20 went from the PC to K1, from K1 to K2 (it
 
 ## RAM kept across a reset
 
-**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, lies in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
+**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, and the crashes counted for safe mode, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
 
 On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its statics moved by 2000 bytes, returned K1 to 0.65, which gave the reason, `trial_reset`.
 
 **`explicit_buy` stops the watchdog** (found the same day): the boot ROM takes it for its own trial's, so a device that confirmed an image ran without a watchdog until its next restart, in every release before 0.69. A room unit that panicked after confirming 0.67 hung for good. `heatbus_rp::update` now starts it again at once; `firmware/CLAUDE.md` has how to check.
+
+## Safe mode
+
+**A device that keeps crashing starts on the defaults and can still be updated (17.12.2026, a proposal), `heatbus_node::safe_mode`:** a confirmed image that crashes on one stored setting or one date had no way back, as nothing clears the setting and an update needs a device that stays up.
+
+- **In:** 5 resets by the watchdog within 10 minutes of running (a panic, a fault and a hang all end in one). The window is long enough that a device outside safe mode stays up for a transfer at 115200 baud. Counted per release: a trial that failed does not count against the image the board returns to.
+- **In it:** the firmware's defaults; a room unit runs no sensors and no knob, a coordinator no master ports, no RTC and no network. The stored settings are neither read nor written. Every register reads, but only `cmd`, the selector and the window, and the `update` block are written; the rest answers exception 04.
+- **Shown:** `safe_mode` in `error_flags` (bit 7) and as `last_error_code` (8), in words by `heatbus status` for the device asked and those below it, under its name on MQTT, and on the LED, which blinks without a pause (not on a Pico 2 W, whose LED is on the Wi-Fi chip, off then).
+- **Out:** a new image, `cmd = reboot`, a loss of power; and by itself after an hour, as the cause may have passed and nobody may be looking. An image on its way or held puts that off, to two hours at most.
+- **Above it:** a parent takes nothing from a device in safe mode, whose setpoint and zones are only defaults, and writes it none (`subtree::keep`, the keeper in `Coordinator::advance`). Without that a child's refusal of its zone led the parent to take the default setpoint as a change made below. A coordinator's own zones are not regulated meanwhile; a unit's zone goes down the failsafe ladder (§10.4).
+- **The network's own rule stays** (`network::starts`): where core 1 crashes, the second reset already leaves the network off for an hour, so the count does not reach 5 for it.
+
+On the bench (17.12.2026), crashes built into test releases: the room unit, panicking 5 s after each start, was in safe mode after the fifth, 36 s after the first start, and stayed up; its zone kept its 22.5 °C while the unit showed the default 20.0. K2, crashing the same way from its confirmation on, came to safe mode by itself; K1's configuration read back identical. 0.69 then went over the bus to K1, to K2 in safe mode and from there to the unit, in safe mode since 0.67, and every device was back on its stored settings.

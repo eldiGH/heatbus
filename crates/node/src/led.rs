@@ -34,11 +34,15 @@ pub enum Fault {
     Incompatible,
     /// 4 blinks. The settings could not be saved to flash.
     Storage,
+    /// 5 blinks, which fill the period, so the light blinks without a
+    /// pause. The device kept crashing, and runs in safe mode
+    /// ([`crate::safe_mode`]).
+    SafeMode,
 }
 
 impl Fault {
     /// Every fault, from the least serious.
-    pub const ALL: [Fault; 3] = [Fault::Link, Fault::Incompatible, Fault::Storage];
+    pub const ALL: [Fault; 4] = [Fault::Link, Fault::Incompatible, Fault::Storage, Fault::SafeMode];
 
     /// How many times the LED blinks for it.
     pub const fn blinks(self) -> u64 {
@@ -134,6 +138,8 @@ mod tests {
         assert_eq!(pulses(link), [(0, 200), (400, 600)]);
         let storage = Faults::NONE.with(Fault::Storage, true);
         assert_eq!(pulses(storage), [(0, 200), (400, 600), (800, 1000), (1200, 1400)]);
+        let safe_mode = Faults::NONE.with(Fault::SafeMode, true);
+        assert_eq!(pulses(safe_mode), [(0, 200), (400, 600), (800, 1000), (1200, 1400), (1600, 1800)]);
     }
 
     #[test]

@@ -58,7 +58,7 @@ use super::{GRID, GRID_LEN, NAME};
 use crate::config::{Actuators, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
-use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN};
+use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
 
 /// The grid in two runs, each one request.
@@ -67,7 +67,20 @@ const GRID_HALF: u16 = GRID_LEN / 2;
 /// A step for `child`, on port `port`, at `now_ms`, `zones` being
 /// the parent's: the zones whose manual setpoint or unit the parent took
 /// from below, bit k for zone k.
+///
+/// A child in safe mode holds only the firmware's defaults and takes no
+/// setting: nothing is taken from it or written to it until it has left,
+/// and its zones are then compared afresh.
 pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8, now_ms: u64) -> u64 {
+    if child.in_safe_mode() {
+        child.take_page();
+        for k in 0..ZONES {
+            if let Some(sync) = child.sync_mut(k) {
+                *sync = ZoneSync::NONE;
+            }
+        }
+        return 0;
+    }
     // The zones whose unit is below the child, as the parent knows, and
     // those the child's subtree regulates, as it shows.
     let through = zones.iter().enumerate().filter(|(_, z)| {

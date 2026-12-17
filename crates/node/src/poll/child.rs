@@ -1275,6 +1275,13 @@ impl ChildPoller {
             && self.hot_rollout[1] == self.rollout[1]
     }
 
+    /// Whether the child runs in safe mode ([`crate::safe_mode`]), as its
+    /// last hot block showed: its settings are only the firmware's defaults,
+    /// and it takes none.
+    pub const fn in_safe_mode(&self) -> bool {
+        self.hot_error_flags & error_flags::SAFE_MODE != 0
+    }
+
     /// Whether the pause, retry counter or go is to be written: the child shows
     /// others, and did not refuse these.
     fn rollout_due(&self) -> bool {

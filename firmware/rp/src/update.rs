@@ -443,6 +443,7 @@ impl Trial {
 /// once the reply that asked for it is out.
 pub fn reboot_into(slot: Slot) -> ! {
     info!("update: rebooting into the image at {=u32:#x}", slot.start);
+    kept::forget_crashes();
     rom_data::reboot(REBOOT_FLASH_UPDATE | REBOOT_NO_RETURN, 100, XIP_BASE + slot.start, 0);
     // Only if the boot ROM refused: reset, into the image that runs now.
     cortex_m::peripheral::SCB::sys_reset()

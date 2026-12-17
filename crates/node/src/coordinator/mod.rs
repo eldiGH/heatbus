@@ -563,7 +563,11 @@ impl Coordinator {
             let mut changed = self.zone_commands[k].take().is_some_and(|command| command.apply(zone, unit, local));
             let base = Base::of(zone, local);
             unit.want_ahead(Some(baseline::ahead(zone, local)));
-            if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
+            // A unit in safe mode takes no baseline, and the one it shows is
+            // the firmware's default, set by nobody.
+            if !unit.in_safe_mode()
+                && let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit)
+            {
                 zone.set_manual(manual);
                 changed = true;
             }
@@ -1133,6 +1137,7 @@ pub(crate) mod tests {
     use crate::poll::tests::{Bench, bench};
     use crate::regulate;
     use crate::room_unit::RoomUnit;
+    use crate::safe_mode::Guarded;
     use crate::stored::Set;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
@@ -2779,6 +2784,93 @@ pub(crate) mod tests {
         assert_eq!((run(&mut b, 41_500, 50_500), setpoint(&b).0), (230, 230), "no one turned it at the wall");
         b.device.write(ru::SETPOINT_BASELINE.addr, &[215]).unwrap();
         assert_eq!((run(&mut b, 51_500, 55_500), setpoint(&b).0), (215, 215), "the wall still counts after it");
+    }
+
+    /// A room unit on the firmware's defaults, in safe mode or not.
+    fn guarded(safe: bool) -> Guarded<'static, RoomUnit> {
+        let mut device = bench().device;
+        device.set_condition(Condition::SafeMode, safe);
+        Guarded { device: Box::leak(Box::new(device)), safe }
+    }
+
+    #[test]
+    fn a_unit_in_safe_mode_leaves_its_zones_setpoint_alone_and_gets_it_again_after() {
+        let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
+        let mut zones = mapped();
+        zones.zones[0].set_manual(DeciCelsius(230));
+        zones.zones[0].policy.min = DeciCelsius(160);
+        let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
+        let mut c = Coordinator::new(&BOARD, zones);
+        let mut run = |b: &mut Bench<Guarded<'static, RoomUnit>>, from: u64, to: u64| {
+            for t in (from..=to).step_by(1_000) {
+                core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                b.run_until(t);
+                core::mem::swap(&mut b.poller, unit(&mut ports[0]));
+                c.advance(t, &mut ports);
+            }
+            let baseline = unit(&mut ports[0]).word(ru::SETPOINT_BASELINE.addr).unwrap();
+            (c.config().zones[0].manual_setpoint.0, baseline, unit(&mut ports[0]).counters().exceptions)
+        };
+        assert_eq!(run(&mut b, 1_500, 40_500), (230, 230, 0));
+        b.restart(guarded(true));
+        let (manual, baseline, refused) = run(&mut b, 41_500, 100_500);
+        assert_eq!((manual, baseline), (230, 200), "the default is nobody's setpoint");
+        assert!(refused <= 4, "each write is refused once, not every second: {refused}");
+        // Back to a normal start, its settings as they were or not.
+        b.restart(guarded(false));
+        let (manual, baseline, _) = run(&mut b, 101_500, 110_500);
+        assert_eq!((manual, baseline), (230, 230));
+    }
+
+    #[test]
+    fn a_child_in_safe_mode_changes_nothing_above_it_and_stays_reachable() {
+        let mut config = Config::DEFAULT;
+        config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
+        config.zones[0].set_manual(DeciCelsius(230));
+        config.zones[0].name = Name::of("Salon").unwrap();
+        let mut k1 = Coordinator::new(&BOARD, config);
+        let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        let mut b = bench();
+        b.run_until(1_500);
+        let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 12_000, 0));
+        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(230));
+        let before = *k1.config();
+
+        // K2 crashes until it starts in safe mode, K1 asking on throughout.
+        let mut safe = Coordinator::new(&BOARD, Config::DEFAULT);
+        safe.set_condition(Condition::SafeMode, true);
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        let failed = child.counters().failed_polls;
+        let (mut now, mut next_second) = (12_000, 12_000);
+        let mut req = [0u8; MAX_ADU];
+        while now < 120_000 {
+            if now >= next_second {
+                k1.advance(now, &mut k1_ports);
+                safe.advance(now - 12_000, &mut []);
+                next_second += 1_000;
+            }
+            let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+            if let Some((_, n)) = (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten() {
+                let reply = bus(&mut Guarded { device: &mut safe.bank(&[], now - 12_000), safe: true }, &req[..n]);
+                child.reply(now + 30, Ok(adu(&reply)));
+            }
+            now += 30;
+        }
+        assert_eq!(k1.config(), &before, "nothing taken from its defaults");
+        assert_eq!(safe.config(), &Config::DEFAULT, "nothing written to it");
+        let Port::Coordinator(child) = &mut k1_ports[0] else { unreachable!() };
+        assert!(child.in_safe_mode() && !child.is_stale());
+        assert!(child.counters().failed_polls <= failed + 1, "it can still be sent an image");
+
+        // It starts normally again, without its settings even: K1's go down.
+        let mut b = bench();
+        b.run_until(1_500);
+        let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (120_000, 140_000, 120_000));
+        let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
+        assert_eq!((two.manual_setpoint, two.name), (one.manual_setpoint, one.name));
+        assert_eq!(one.manual_setpoint, DeciCelsius(230));
     }
 
     #[test]

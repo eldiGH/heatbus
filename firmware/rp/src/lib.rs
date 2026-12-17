@@ -3,7 +3,8 @@
 //! ([`executor`]), the die's temperature from the chip's own sensor
 //! ([`die`]), settings kept in the chip's flash ([`store`]), the reboot a
 //! parent asks for ([`reset`]), the status LED's blink code ([`led`]),
-//! RAM kept across a reset (`kept`), a lock for what both cores share ([`sync`]), how much of core 0's
+//! RAM kept across a reset, and the crashes counted there ([`kept`]),
+//! a lock for what both cores share ([`sync`]), how much of core 0's
 //! stack was ever used ([`stack`]), and a room unit's link to its
 //! coordinator ([`rs485`]) and its sensors ([`sensors`]).
 
@@ -11,7 +12,7 @@
 
 pub mod die;
 pub mod executor;
-mod kept;
+pub mod kept;
 pub mod led;
 pub mod reset;
 pub mod rs485;

@@ -38,6 +38,9 @@ pub enum Condition {
     /// A coordinator: a device at or below it failed a firmware update, and
     /// its rollout is halted (§12.7).
     UpdateFailed,
+    /// The device kept crashing, and runs in safe mode
+    /// ([`crate::safe_mode`]).
+    SafeMode,
 }
 
 impl Condition {
@@ -50,6 +53,7 @@ impl Condition {
             Condition::PortLink => error_flags::PORT_LINK,
             Condition::PortIncompatible => error_flags::PORT_INCOMPATIBLE,
             Condition::UpdateFailed => error_flags::UPDATE_FAILED,
+            Condition::SafeMode => error_flags::SAFE_MODE,
         }
     }
 
@@ -62,6 +66,7 @@ impl Condition {
             Condition::PortLink => ErrorCode::PortLink,
             Condition::PortIncompatible => ErrorCode::PortIncompatible,
             Condition::UpdateFailed => ErrorCode::UpdateFailed,
+            Condition::SafeMode => ErrorCode::SafeMode,
         }
     }
 }

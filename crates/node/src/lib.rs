@@ -26,6 +26,8 @@
 //!   checks it.
 //! - [`errors`]: the error registers (§13.7), the same on every device.
 //! - [`led`]: the status LED's blink code, the same on every board.
+//! - [`safe_mode`]: what a device that keeps crashing starts in, so that it
+//!   can still be updated.
 //! - [`regulate`]: the coordinator's regulation of its zones (§10.3,
 //!   §10.4) and the zone state its parent reads.
 //! - [`baseline`]: each zone's base from its schedule or manual setpoint
@@ -52,6 +54,7 @@ pub mod poll;
 pub mod regulate;
 pub mod request;
 pub mod room_unit;
+pub mod safe_mode;
 pub mod stored;
 pub mod text;
 pub mod update;

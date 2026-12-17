@@ -43,7 +43,7 @@ What was built, decided, proposed and measured is in `docs/notes/`, one file a t
 | [`docs/notes/regulation.md`](docs/notes/regulation.md) | hysteresis, the failsafe ladder, the zone state, schedules, modes, setpoint limits |
 | [`docs/notes/storage.md`](docs/notes/storage.md) | `heatbus-store`, flash regions, tags, what counts as set |
 | [`docs/notes/clock.md`](docs/notes/clock.md) | the DS3231, time zones, how the time travels down, the unit's `local_time` |
-| [`docs/notes/updates.md`](docs/notes/updates.md) | the `update` block, trials, the rollout and its go, halts and retries |
+| [`docs/notes/updates.md`](docs/notes/updates.md) | the `update` block, trials, the rollout and its go, halts and retries, RAM kept across a reset, the safe mode |
 | [`docs/notes/network.md`](docs/notes/network.md) | Wi-Fi, NTP, the HTTPS admin page, MQTT, TLS, Home Assistant discovery |
 | [`docs/notes/room-unit.md`](docs/notes/room-unit.md) | the interaction state machine, screens, words, colours, the condensation guard on the glass, sensors, the case |
 | [`firmware/CLAUDE.md`](firmware/CLAUDE.md) | anything in `firmware/`: what the bench taught about the RP2350, embassy, flash, both cores, probes |
@@ -92,7 +92,7 @@ heatbus/
     │                        #   to its parent; on a Pico 2 W, the root's network on core 1
     ├── cyw43-firmware/      # the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's licence)
     ├── partition-table.json # the A/B partition table both boards boot from to take updates (§12.7)
-    ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use,
+    ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use, RAM kept across a reset,
     │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's link and sensors
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log
     ├── display-bench/       # heatbus-display-bench: step 2 bench, panel, touch, frame times (B8)

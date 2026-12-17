@@ -44,6 +44,11 @@
 //! reaches every level while the root tries it, and every device boots it
 //! on the go, once the root has confirmed it (`rollout_go`).
 //!
+//! A coordinator that keeps crashing starts in safe mode
+//! (`heatbus_node::safe_mode`): the default configuration, no master port, no
+//! RTC and no network, nothing saved, and only an update or a restart taken
+//! from its parent.
+//!
 //! Bench wiring (Pico 2 + two Waveshare 4777s): port 1 on the room unit's
 //! pins, the upstream port on the next three, port 2 on UART0's GP16/17
 //! without a transceiver (on the bench, the AMOLED room unit beside K1).
@@ -108,6 +113,7 @@ use heatbus_node::network::starts::Starts;
 use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
+use heatbus_node::safe_mode::Guarded;
 use heatbus_node::update::image::Image;
 use heatbus_node::update::rollout::{self, Rollout, Sending};
 use heatbus_node::update::sender::{Sender, Step};
@@ -119,6 +125,7 @@ use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::enums::{self, Command, PortMode, UpdateState, WifiState};
 use heatbus_registers::room_unit as ru;
+use heatbus_rp::kept;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::sync::CoreMutex;
 use heatbus_rp::update::{Other, Slot, Trial};
@@ -388,7 +395,10 @@ struct Shared {
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
-    stores: Stores,
+    /// `None` in safe mode, which saves nothing.
+    stores: Option<Stores>,
+    /// Whether the board runs in safe mode.
+    safe: bool,
     /// The firmware update's registers, and where an image goes.
     update: &'static mut Receiver,
     slot: Slot,
@@ -538,6 +548,8 @@ async fn main_task(spawner: Spawner) {
     watchdog.start(WATCHDOG);
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
+    let crashes = kept::crashes(&watchdog, &boot, FW_VERSION);
+    let safe = crashes.safe();
     // The boot ROM starts a new image through the watchdog too.
     let starts = Starts::new(watchdog.get_scratch(STARTS_SCRATCH), by_watchdog && !boot.trial);
     let slot = Slot::find(&boot);
@@ -561,18 +573,20 @@ async fn main_task(spawner: Spawner) {
     let uart = BufferedUart::new(p.UART0, p.PIN_16, p.PIN_17, Irqs, tx_buf, rx_buf, uart_config);
     let port_2 = UartLine::new(uart, PORT_2_RX_GPIO, baud::SLOW).await;
 
-    let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot);
-    spawner.spawn(master_port(1, Port::new(Line::Pio(line)), shared).expect("spawned once"));
-    spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
+    let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot, safe);
+    if !safe {
+        spawner.spawn(master_port(1, Port::new(Line::Pio(line)), shared).expect("spawned once"));
+        spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
+        spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
+    }
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
-    spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
     spawner.spawn(pass_on(shared).expect("spawned once"));
 
     // The Wi-Fi chip, where the board has one, and the status LED: the
-    // chip's, or GP25.
+    // chip's, or GP25. Safe mode leaves the chip off, and its LED dark.
     watchdog.feed(WATCHDOG);
-    let chip = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
-    let chip = chip.await;
+    let chip = !safe
+        && wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow()).await;
     let mut network = if chip {
         // The TLS client's random numbers.
         let rng = Trng::new(p.TRNG, Irqs, trng::Config::default());
@@ -599,6 +613,8 @@ async fn main_task(spawner: Spawner) {
     let mut zone_state_version = None;
     loop {
         let now_ms = Instant::now().as_millis();
+        let updating = shared.lock(|s| s.borrow().update.state());
+        kept::watch(&crashes, updating).await;
         if chip {
             watchdog.set_scratch(STARTS_SCRATCH, starts.word(now_ms));
         }
@@ -617,7 +633,8 @@ async fn main_task(spawner: Spawner) {
             network.is_some().then_some(WifiState::Failed)
         };
         shared.lock(|s| s.borrow_mut().tick(now, wifi, &mut zone_state_version));
-        let alive = PORT_ALIVE_MS.iter().all(|alive_ms| came_round(alive_ms, ALIVE_WITHIN));
+        // No port's task runs in safe mode.
+        let alive = safe || PORT_ALIVE_MS.iter().all(|alive_ms| came_round(alive_ms, ALIVE_WITHIN));
         // Core 1 runs once the network was started, root or not.
         let network_alive = !chip || network.is_some() || came_round(&NETWORK_ALIVE_MS, NETWORK_ALIVE_WITHIN);
         // A new image works once its master port runs and its parent has
@@ -642,11 +659,14 @@ async fn main_task(spawner: Spawner) {
 /// own, never inlined, so that what start-up holds on core 0's stack (the
 /// configuration read, the coordinator built from it, the port) is gone
 /// from the stack before the main loop runs, rather than part of the main
-/// task's frame for good. `trial` says whether this image is on trial.
+/// task's frame for good. `trial` says whether this image is on trial, and
+/// `safe` whether the board runs in safe mode: then what `nvm` stores stays
+/// unread.
 #[inline(never)]
-fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot) -> &'static SharedCell {
+fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static SharedCell {
     let coordinator = coordinator();
-    let stores = load(&mut nvm, coordinator);
+    coordinator.set_condition(Condition::SafeMode, safe);
+    let stores = (!safe).then(|| load(&mut nvm, coordinator));
     let ports = ports(coordinator.config());
     let update = update(trial);
     SHARED.init(Mutex::new(RefCell::new(Shared {
@@ -658,6 +678,7 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot) -> &'static SharedCell {
         unsaved: Changes::NONE,
         nvm,
         stores,
+        safe,
         update,
         slot,
         answered: false,
@@ -837,8 +858,9 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 }
                 let clock_before = *s.coordinator.clock();
                 let was_ready = s.update.state() == UpdateState::Ready;
+                let mut own = s.coordinator.bank(&s.ports[..], now.as_millis());
                 let mut bank = WithUpdate {
-                    device: &mut s.coordinator.bank(&s.ports[..], now.as_millis()),
+                    device: &mut Guarded { device: &mut own, safe: s.safe },
                     update: s.update,
                     partition: &mut Other::new(&mut s.nvm, s.slot),
                     may_stall: port::idle(),
@@ -1002,7 +1024,8 @@ impl Shared {
         if !self.save.take_due(now.as_millis()) {
             return;
         }
-        let ok = save(&mut self.nvm, &mut self.stores, self.coordinator.config(), self.unsaved);
+        let Some(stores) = &mut self.stores else { return };
+        let ok = save(&mut self.nvm, stores, self.coordinator.config(), self.unsaved);
         self.coordinator.set_condition(Condition::NvmFault, !ok);
         if ok {
             self.unsaved = Changes::NONE;

@@ -117,6 +117,8 @@ pub struct DeviceInfo {
     pub kind: Option<DeviceType>,
     /// Its `fw_version`.
     pub fw_version: u16,
+    /// Its `error_flags`.
+    pub error_flags: u16,
 }
 
 /// What the coordinator says of itself.
@@ -439,13 +441,15 @@ impl Network {
         for entry in entries {
             write_words(m, co::SELECTOR.addr, &entry.path.to_words())?;
             let status = read(m, co::SELECTOR_STATUS.addr, 1)?[0];
-            let (kind, fw_version) = if status == SelectorStatus::Ready.raw() {
+            let (kind, fw_version, error_flags) = if status == SelectorStatus::Ready.raw() {
                 let words = read(m, co::RANGE_WINDOW.first, 3)?;
-                (DeviceType::from_raw(words[usize::from(ru::DEVICE_TYPE.addr)]), words[2])
+                // At the same address on every device type.
+                let flags = read(m, co::RANGE_WINDOW.first + ru::ERROR_FLAGS.addr, 1)?[0];
+                (DeviceType::from_raw(words[usize::from(ru::DEVICE_TYPE.addr)]), words[2], flags)
             } else {
-                (None, 0)
+                (None, 0, 0)
             };
-            out.push(DeviceInfo { entry, kind, fw_version });
+            out.push(DeviceInfo { entry, kind, fw_version, error_flags });
         }
         write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
         Ok(out)

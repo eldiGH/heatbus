@@ -210,6 +210,8 @@ pub mod enums {
         PortIncompatible = 6,
         /// A coordinator: a device at or below it failed a firmware update (§12.7).
         UpdateFailed = 7,
+        /// The device kept crashing, and started in safe mode (§13.7).
+        SafeMode = 8,
     }
 
     impl ErrorCode {
@@ -227,6 +229,7 @@ pub mod enums {
                 crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
                 crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
                 crate::EnumValue { name: "update_failed", value: 7, doc: "A coordinator: a device at or below it failed a firmware update (§12.7)." },
+                crate::EnumValue { name: "safe_mode", value: 8, doc: "The device kept crashing, and started in safe mode (§13.7)." },
             ],
         };
 
@@ -241,6 +244,7 @@ pub mod enums {
                 5 => Some(Self::PortLink),
                 6 => Some(Self::PortIncompatible),
                 7 => Some(Self::UpdateFailed),
+                8 => Some(Self::SafeMode),
                 _ => None,
             }
         }
@@ -261,6 +265,7 @@ pub mod enums {
                 Self::PortLink => "port_link",
                 Self::PortIncompatible => "port_incompatible",
                 Self::UpdateFailed => "update_failed",
+                Self::SafeMode => "safe_mode",
             }
         }
     }
@@ -1769,6 +1774,8 @@ pub mod bits {
         pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
         /// A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it.
         pub const UPDATE_FAILED: u16 = 0x0040; // bit 6
+        /// The watchdog reset the device 5 times within 10 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026).
+        pub const SAFE_MODE: u16 = 0x0080; // bit 7
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1783,6 +1790,7 @@ pub mod bits {
                 crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
                 crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
                 crate::Bit { name: "update_failed", bit: 6, doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
+                crate::Bit { name: "safe_mode", bit: 7, doc: "The watchdog reset the device 5 times within 10 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
             ],
         };
     }

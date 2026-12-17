@@ -65,6 +65,7 @@ use core::fmt;
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::pdu::Words;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
+use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{DeviceType, PortMode};
 use heatbus_registers::room_unit as ru;
 
@@ -767,6 +768,13 @@ impl RoomUnitPoller {
     /// other firmware; wraps.
     pub const fn restarts(&self) -> u16 {
         self.restarts
+    }
+
+    /// Whether the unit runs in safe mode ([`crate::safe_mode`]), as the
+    /// mirror shows: its settings are only the firmware's defaults, and it
+    /// takes none.
+    pub fn in_safe_mode(&self) -> bool {
+        self.word(ru::ERROR_FLAGS.addr).is_some_and(|flags| flags & error_flags::SAFE_MODE != 0)
     }
 
     /// What shows a restart in the mirror: `fw_version` and `uptime`.

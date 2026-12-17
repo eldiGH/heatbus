@@ -8,11 +8,10 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 Claude's suggestion, best first; the owner chooses. Updated 2026-12-17.
 
-1. **The safe mode** ("Before anything is installed"): its count of crashes goes into the RAM the failed trial's reason now lies in.
-2. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart.
-3. **The actuator chain (B3)** ("Heating"), as soon as it is wired: the largest step towards heating a room, and the only one that waits for hardware.
-4. **The rollout's logic moved out of the coordinator's firmware** ("The code"): it can halt a whole house's updates and has no host tests.
-5. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+1. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart, and gives it the safe mode.
+2. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
+3. **The rollout's logic moved out of the coordinator's firmware** ("The code"): it can halt a whole house's updates and has no host tests.
+4. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
@@ -47,7 +46,9 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Before anything is installed
 
-- **A safe mode for a device that keeps crashing** (review, 17.12.2026; a proposal). A confirmed image that later crashes every few seconds, on one stored setting or one date, has no way back: nothing clears the setting, and an update needs a device that stays up. Count abnormal resets in RAM kept across them, and after about 5 in 10 minutes start with the defaults, no display and no sensors, only the bus and the `update` block. Before units go into walls.
+- **The safe mode on the AMOLED unit,** with the one room-unit firmware: `heatbus-ui-bench` counts no crashes, and has neither stored settings nor updates to fall back to. No display and no sensors there either (`updates.md`, "Safe mode").
+- **Safe mode's retry after an hour** has run on the host only, not on the bench.
+- **What crashed a device, kept for the next start** (an idea, 17.12.2026): the kept RAM (`heatbus_rp::kept`) has room for a panic's file and line, which a register could show, so a crash in a wall is not only counted.
 - **A wrong sensor noticed** (review, 17.12.2026; a proposal). A temperature that is plausible but wrong keeps a room hot or cold all winter, with no error. The unit has two more thermometers (SCD41, BMP390): raise an error where they disagree by about 3 K for an hour, or where the reading has not moved by one step in a day, and treat the zone as lost (§10.4).
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
 - **Touch and the sensors on one I²C bus for an hour,** once the sensors are on an AMOLED unit: the touch driver and the sensor task share it there.
