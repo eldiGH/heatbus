@@ -466,6 +466,9 @@ pub(super) struct Writes {
     written_ms: [Option<u64>; WRITES.len()],
     /// Each of [`WRITES`] the device refused, until what is wanted changes.
     refused: [bool; WRITES.len()],
+    /// What is wanted in the write on the wire changed since it was sent:
+    /// its reply says nothing of the newer words.
+    pub(super) outdated: bool,
     /// A write was accepted this cycle: read the full block once more.
     pub(super) confirm: bool,
 }
@@ -477,6 +480,7 @@ impl Writes {
         wall: None,
         written_ms: [None; WRITES.len()],
         refused: [false; WRITES.len()],
+        outdated: false,
         confirm: false,
     };
 
@@ -571,6 +575,7 @@ impl RoomUnitPoller {
                 let i = usize::from(write.index);
                 w.written_ms[i] = None;
                 w.refused[i] = false;
+                w.outdated |= self.step == Step::Sent(Request::Write(write));
             }
         }
     }
@@ -642,7 +647,9 @@ impl RoomUnitPoller {
             Ok(()) => {
                 self.link.answered();
                 bump(&mut self.link.counters.writes);
-                self.writes.written_ms[i] = Some(now_ms);
+                if !self.writes.outdated {
+                    self.writes.written_ms[i] = Some(now_ms);
+                }
                 self.writes.confirm = true;
                 self.link.next_request();
                 self.step = Step::Writes;
@@ -652,7 +659,7 @@ impl RoomUnitPoller {
             // poll, and not worth asking again.
             Err(p @ Problem::Exception(code)) => {
                 self.link.problem(p);
-                self.writes.refused[i] = true;
+                self.writes.refused[i] = !self.writes.outdated;
                 self.link.next_request();
                 self.step = Step::Writes;
                 Some(Event::Refused { request: Request::Write(write), code })
@@ -1023,6 +1030,28 @@ mod tests {
             }
             self.0.write(start, values)
         }
+    }
+
+    #[test]
+    fn a_setting_changed_while_the_older_is_on_the_wire_is_written_too() {
+        const POLISH: Appearance = Appearance { language: Language::Polish, ..ENGLISH };
+        let later = |poller: &mut RoomUnitPoller| {
+            poller.want(Wanted { appearance: Some(POLISH), ..ENGLISH_WANTED }).unwrap();
+        };
+        // Taken, then refused: the reply is the older one's either way.
+        let mut b = bench();
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.on_wire = Some(later);
+        b.run_until(5_000);
+        assert_eq!(writes(&b, 0), [APPEARANCE, APPEARANCE], "not 30 s later");
+        assert_eq!(device_word(&b, &ru::LANGUAGE), Language::Polish.raw());
+        assert_eq!(b.events(), [Event::Online], "nothing was not held");
+
+        let mut b = Bench::new(Updated { unit: unit(), refuses: true, booted_s: 0 }, |d, s| d.unit.advance(s));
+        b.poller.want(ENGLISH_WANTED).unwrap();
+        b.on_wire = Some(later);
+        b.run_until(5_000);
+        assert_eq!(writes(&b, 0), [APPEARANCE, APPEARANCE], "the newer was not refused yet");
     }
 
     #[test]

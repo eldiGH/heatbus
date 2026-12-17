@@ -211,12 +211,17 @@ impl RoomUnitPoller {
         let (start, count) = command.span();
         let outcome =
             adu.and_then(|adu| master::write_multiple_response(adu, self.unit, start, count).map_err(problem));
-        let slot = command.slot();
+        // The reply is to what was sent: a newer command that took the slot
+        // meanwhile still waits for its turn.
+        let slot = &mut self.commands.slots[command.slot()];
+        let sent = slot.as_mut().filter(|(held, _)| *held == command);
         match outcome {
             Ok(()) => {
                 self.link.answered();
                 bump(&mut self.link.counters.writes);
-                self.commands.slots[slot] = Some((command, State::Written));
+                if let Some((_, state)) = sent {
+                    *state = State::Written;
+                }
                 self.commands.ours_unread = true;
                 self.writes.confirm = true;
                 self.link.next_request();
@@ -226,14 +231,16 @@ impl RoomUnitPoller {
             // The unit answered: it will not take this command.
             Err(p @ Problem::Exception(code)) => {
                 self.link.problem(p);
-                self.commands.slots[slot] = None;
+                if sent.is_some() {
+                    *slot = None;
+                }
                 self.link.next_request();
                 self.step = Step::Writes;
                 Some(Event::Refused { request: Request::Command(command), code })
             }
             Err(p) => {
                 self.link.problem(p);
-                if let Some((_, State::Waiting { tried, .. })) = &mut self.commands.slots[slot] {
+                if let Some((_, State::Waiting { tried, .. })) = sent {
                     *tried = true;
                 }
                 self.commands.ours_unread = true;
@@ -316,6 +323,18 @@ mod tests {
         b.line = Line::Drop;
         b.run_until(4_500);
         assert!(b.poller.is_stale());
+    }
+
+    #[test]
+    fn a_command_given_while_an_older_one_is_on_the_wire_is_sent_too() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.poller.command(Command::Hold { value: d(230), seconds: 3_600 }).unwrap();
+        b.on_wire = Some(|poller| poller.command(Command::EndHold).unwrap());
+        b.run_until(5_000);
+        assert_eq!(sent(&b, 1_600), [Command::Hold { value: d(230), seconds: 3_600 }, Command::EndHold]);
+        assert_eq!(setpoint(&b).2, 0, "the hold ended");
+        assert!(!b.poller.pending(b.now).contains(Group::Setpoint));
     }
 
     #[test]
@@ -447,7 +466,7 @@ mod tests {
         assert!(!b.events().iter().any(|e| matches!(e, Event::Superseded(_))), "{:?}", b.events());
     }
 
-    /// A room unit that refuses setpoint writes with exception 03.
+    /// A room unit that refuses a baseline of 21.0 °C with exception 03.
     struct Refuses(RoomUnit);
 
     impl RegisterBank for Refuses {
@@ -455,20 +474,34 @@ mod tests {
             self.0.read(start, out)
         }
         fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-            if (start..).take(values.len()).any(|a| a == ru::SETPOINT_BASELINE.addr) {
+            if start == ru::SETPOINT_BASELINE.addr && values[0] == 210 {
                 return Err(Exception::IllegalDataValue);
             }
             self.0.write(start, values)
         }
     }
 
-    #[test]
-    fn a_refused_command_is_reported_and_dropped() {
+    fn refusing() -> Bench<Refuses> {
         let unit = RoomUnit::new(
             Config { fw_version: 0x0001, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
             Persistent::DEFAULT,
         );
-        let mut b = Bench::new(Refuses(unit), |d, s| d.0.advance(s));
+        Bench::new(Refuses(unit), |d, s| d.0.advance(s))
+    }
+
+    #[test]
+    fn a_command_given_while_an_older_one_is_refused_is_sent_too() {
+        let mut b = refusing();
+        b.poller.command(Command::Baseline(d(210))).unwrap();
+        b.on_wire = Some(|poller| poller.command(Command::Baseline(d(225))).unwrap());
+        b.run_until(5_500);
+        assert_eq!(sent(&b, 0), [Command::Baseline(d(210)), Command::Baseline(d(225))]);
+        assert_eq!(b.device.0.image().setpoint_baseline, 225);
+    }
+
+    #[test]
+    fn a_refused_command_is_reported_and_dropped() {
+        let mut b = refusing();
         b.poller.command(Command::Baseline(d(210))).unwrap();
         b.run_until(5_500);
         assert_eq!(sent(&b, 0), [Command::Baseline(d(210))]);

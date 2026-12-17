@@ -451,6 +451,7 @@ impl RoomUnitPoller {
             self.step = match self.next_write(now_ms) {
                 Some((write, words)) => {
                     self.step = Step::Sent(Request::Write(write));
+                    self.writes.outdated = false;
                     return Some((Request::Write(write), self.encode(write, &words, out)));
                 }
                 None => match self.next_command() {
@@ -852,6 +853,8 @@ pub(crate) mod tests {
         tick: fn(&mut B, u32),
         pub(crate) now: u64,
         pub(crate) line: Line,
+        /// Done to the poller once, while the reply to a write is awaited.
+        pub(crate) on_wire: Option<fn(&mut RoomUnitPoller)>,
         /// Every request sent, with the time it went out.
         pub(crate) log: std::vec::Vec<(u64, Request)>,
         pub(crate) events: std::vec::Vec<(u64, Event)>,
@@ -871,6 +874,7 @@ pub(crate) mod tests {
                 tick,
                 now: 0,
                 line: Line::Good,
+                on_wire: None,
                 log: vec![],
                 events: vec![],
             }
@@ -896,6 +900,11 @@ pub(crate) mod tests {
                 let mut req = [0u8; MAX_ADU];
                 let Some((read, n)) = self.poller.request(self.now, &mut req) else { continue };
                 self.log.push((self.now, read));
+                if matches!(read, Request::Write(_) | Request::Command(_))
+                    && let Some(act) = self.on_wire.take()
+                {
+                    act(&mut self.poller);
+                }
                 self.now += bytes_ms(n);
 
                 let mut rx = Receiver::new(Direction::Request);

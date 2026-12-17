@@ -488,6 +488,11 @@ pub struct ChildPoller {
     clock_at: Option<u64>,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
+    /// The command, house's settings and rollout's registers last sent:
+    /// what their reply is about, where a newer one is wanted by then.
+    sent_command: Option<ZoneCommand>,
+    sent_house: Option<House>,
+    sent_rollout: RolloutKept,
     /// The child's `down_pending`, as its last hot block showed it.
     hot_down_pending: u16,
     /// The child's `error_flags`, and its rollout's registers, as its last
@@ -546,6 +551,9 @@ impl ChildPoller {
             clock_synced_ms: None,
             clock_at: None,
             commands: [None; ZONES],
+            sent_command: None,
+            sent_house: None,
+            sent_rollout: [0; 3],
             hot_down_pending: 0,
             written_since_hot: 0,
             hot_error_flags: 0,
@@ -623,6 +631,7 @@ impl ChildPoller {
                 master::read_holding(self.unit, start, count, out)
             }
             Request::House => {
+                self.sent_house = self.house;
                 let (values, n) = self.house_values();
                 master::write_multiple(self.unit, HOUSE_FIRST, &values[..n], out)
                     .expect("the house's settings fit any request")
@@ -631,12 +640,16 @@ impl ChildPoller {
             #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
             Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
             Request::Command(k) => {
+                self.sent_command = self.commands[usize::from(k)];
                 let (registers, n) = self.command_registers(k);
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
                     .expect("four registers fit any request")
             }
-            Request::Rollout => master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
-                .expect("three registers fit any request"),
+            Request::Rollout => {
+                self.sent_rollout = self.rollout;
+                master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
+                    .expect("three registers fit any request")
+            }
             Request::Clock => {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
@@ -746,8 +759,11 @@ impl ChildPoller {
             }
             Request::House => {
                 bump(&mut self.link.counters.writes);
-                self.house_written_ms = Some(now_ms);
-                self.house_verify = true;
+                // Where another is wanted by now, it is written next.
+                if self.sent_house == self.house {
+                    self.house_written_ms = Some(now_ms);
+                    self.house_verify = true;
+                }
                 self.written_since_hot |= down_pending::HOUSE;
                 // Read back at once, so the mirror shows what the child holds.
                 self.step = Step::Send(Request::Own);
@@ -805,13 +821,13 @@ impl ChildPoller {
     fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
         if request == Request::Rollout {
             // A child of a release without them.
-            self.rollout_refused = Some(self.rollout);
+            self.rollout_refused = Some(self.sent_rollout);
             self.step = self.zone_state_or_sweep(now_ms);
             return Event::ChildRefused { kept: Kept::Rollout, code };
         }
         if let Request::Command(k) = request {
             // The child cannot reach the zone's unit, or will not take it.
-            self.commands[usize::from(k)] = None;
+            self.command_done(k);
             self.step = Step::Wait;
             return Event::ChildRefused { kept: Kept::Command(k), code };
         }
@@ -828,7 +844,7 @@ impl ChildPoller {
             self.step = self.sweep_or_wait(now_ms);
             return Event::ChildRefused { kept: Kept::Zone(k), code };
         }
-        self.house_refused = self.house;
+        self.house_refused = self.sent_house;
         self.step = self.next_device(0);
         Event::ChildRefused { kept: Kept::House, code }
     }
@@ -980,7 +996,7 @@ impl ChildPoller {
             Request::Rollout => {
                 bump(&mut self.link.counters.writes);
                 // Shown by the next hot block.
-                self.hot_rollout = self.rollout;
+                self.hot_rollout = self.sent_rollout;
                 self.zone_state_or_sweep(now_ms)
             }
             Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
@@ -1026,7 +1042,7 @@ impl ChildPoller {
             }
             Request::Command(k) => {
                 bump(&mut self.link.counters.writes);
-                self.commands[usize::from(k)] = None;
+                self.command_done(k);
                 self.written_since_hot |= down_pending::SETPOINT;
                 Step::Wait
             }
@@ -1100,9 +1116,19 @@ impl ChildPoller {
             | self.hot_down_pending
     }
 
-    /// The registers that pass on zone `k`'s command, and how many.
+    /// The registers that pass on the command for zone `k` being sent, and
+    /// how many.
     fn command_registers(&self, k: u8) -> ([u16; 4], usize) {
-        self.commands.get(usize::from(k)).copied().flatten().map_or(([0; 4], 0), |command| command.registers(k))
+        self.sent_command.map_or(([0; 4], 0), |command| command.registers(k))
+    }
+
+    /// The child answered the command sent for zone `k`: forget it, unless
+    /// a newer one took its place meanwhile.
+    fn command_done(&mut self, k: u8) {
+        let slot = &mut self.commands[usize::from(k)];
+        if *slot == self.sent_command {
+            *slot = None;
+        }
     }
 
     /// Pass `command` for zone `k` on to the child, whose subtree holds the
@@ -1555,6 +1581,78 @@ mod tests {
         assert!(!child.is_stale(), "it answers its polls");
         run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
         assert!(child.commands.iter().all(Option::is_none), "sent");
+    }
+
+    /// Take the child's next request of the kind `wanted` up to the wire,
+    /// do `meanwhile` to the poller, and give it the reply to what was
+    /// sent.
+    fn while_on_wire(
+        (child, k2, ports): &mut (ChildPoller, Coordinator, Vec<Port>),
+        wanted: fn(Request) -> bool,
+        meanwhile: impl FnOnce(&mut ChildPoller),
+    ) -> Option<Event> {
+        let mut req = [0u8; MAX_ADU];
+        let mut now = 2_500;
+        loop {
+            now = now.max(child.due_ms());
+            assert!(now < 60_000, "never sent");
+            let Some((request, n)) = child.request(now, &mut req) else { continue };
+            now += 30;
+            let found = wanted(request);
+            let reply = bus(&mut k2.bank(ports, now), &req[..n]);
+            if found {
+                meanwhile(child);
+                return child.reply(now, Ok(adu(&reply)));
+            }
+            child.reply(now, Ok(adu(&reply)));
+        }
+    }
+
+    #[test]
+    fn what_is_wanted_anew_while_the_older_is_on_the_wire_is_sent_too() {
+        use heatbus_protocol::units::DeciCelsius;
+        let mut tree = online();
+        tree.0.command(0, ZoneCommand::Set(DeciCelsius(210)));
+        while_on_wire(
+            &mut tree,
+            |r| matches!(r, Request::Command(_)),
+            |child| {
+                child.command(0, ZoneCommand::Hold { value: DeciCelsius(230), seconds: 60 });
+            },
+        );
+        assert_eq!(tree.0.commands[0], Some(ZoneCommand::Hold { value: DeciCelsius(230), seconds: 60 }));
+
+        // The room unit's setpoint limits refuse this one; not the newer.
+        let mut tree = online();
+        tree.0.command(40, ZoneCommand::EndHold);
+        let refused = while_on_wire(
+            &mut tree,
+            |r| matches!(r, Request::Command(_)),
+            |child| {
+                child.command(40, ZoneCommand::Set(DeciCelsius(210)));
+            },
+        );
+        assert!(matches!(refused, Some(Event::ChildRefused { kept: Kept::Command(40), .. })), "{refused:?}");
+        assert_eq!(tree.0.commands[40], Some(ZoneCommand::Set(DeciCelsius(210))));
+
+        let mut tree = online();
+        tree.0.want_rollout(true, 1, 0);
+        while_on_wire(&mut tree, |r| r == Request::Rollout, |child| child.want_rollout(false, 2, 0));
+        assert!(tree.0.rollout_due(), "the newer is still to be written");
+
+        let mut tree = online();
+        let mut house = House::DEFAULT;
+        house.set = Set::NONE.with(0);
+        tree.0.want_house(Some(&house));
+        house.set = Set::NONE.with(1);
+        while_on_wire(
+            &mut tree,
+            |r| r == Request::House,
+            |child| {
+                child.want_house(Some(&house));
+            },
+        );
+        assert_eq!(tree.0.house_written_ms, None, "the newer one was not written yet");
     }
 
     #[test]
