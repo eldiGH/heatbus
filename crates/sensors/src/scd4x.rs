@@ -4,7 +4,8 @@
 //!
 //! At start-up the sensor is stopped first, as it may still be measuring
 //! from before the microcontroller restarted, and then started. It is asked
-//! every 5 s whether a measurement is ready. The ambient pressure, from the
+//! every 5 s whether a measurement is ready; one that has had none for
+//! [`OVERDUE_MS`] failed, and is started again. The ambient pressure, from the
 //! BMP390, is passed on whenever it moves by a hectopascal: it compensates
 //! the reading for the altitude and the weather, so no altitude needs
 //! configuring (§11.2 asked for both; the pressure takes precedence over
@@ -13,7 +14,7 @@
 //! Commands and timings: SCD4x datasheet, §3.
 
 use crate::sensirion::{command, command_with, words};
-use crate::{Fault, Transaction};
+use crate::{Fault, Progress, Transaction};
 
 /// Its I²C address.
 pub const ADDRESS: u8 = 0x62;
@@ -28,6 +29,9 @@ const STOP_MS: u64 = 500;
 const COMMAND_MS: u64 = 1;
 /// How often to ask whether a measurement is ready.
 const CHECK_MS: u64 = 5_000;
+/// A measurement comes every 30 s: after three missed, the sensor has
+/// stopped measuring (it lost its power, say) and is started again.
+const OVERDUE_MS: u64 = 90_000;
 /// The ambient pressure the sensor accepts, hPa.
 const PRESSURE_HPA: core::ops::RangeInclusive<u16> = 700..=1_200;
 
@@ -68,6 +72,8 @@ enum Step {
 pub(crate) struct Driver {
     step: Step,
     pub(crate) due_ms: u64,
+    /// When it was started, or last measured.
+    measured_ms: u64,
     /// The pressure last passed on, hPa.
     sent_hpa: Option<u16>,
     co2: Option<u16>,
@@ -75,7 +81,7 @@ pub(crate) struct Driver {
 
 impl Driver {
     pub(crate) const fn new(due_ms: u64) -> Driver {
-        Driver { step: Step::Stop, due_ms, sent_hpa: None, co2: None }
+        Driver { step: Step::Stop, due_ms, measured_ms: due_ms, sent_hpa: None, co2: None }
     }
 
     /// The next exchange; `pressure` is the BMP390's, Pa.
@@ -98,11 +104,15 @@ impl Driver {
         }
     }
 
-    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<(), Fault> {
+    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<Progress, Fault> {
+        let mut progress = Progress::Step;
         let (step, after_ms) = match self.step {
             Step::Stop => (Step::Start, STOP_MS),
             // The first measurement comes 30 s after the start.
-            Step::Start => (Step::Check, CHECK_MS),
+            Step::Start => {
+                self.measured_ms = now_ms;
+                (Step::Check, CHECK_MS)
+            }
             Step::Pressure(hpa) => {
                 self.sent_hpa = Some(hpa);
                 (Step::Check, COMMAND_MS)
@@ -110,19 +120,27 @@ impl Driver {
             Step::Check => (Step::ReadyStatus, COMMAND_MS),
             Step::ReadyStatus => {
                 let [status] = words(reply)?;
-                if data_ready(status) { (Step::Measure, 0) } else { (Step::Check, CHECK_MS) }
+                if data_ready(status) {
+                    (Step::Measure, 0)
+                } else if now_ms.saturating_sub(self.measured_ms) > OVERDUE_MS {
+                    return Err(Fault::NotReady);
+                } else {
+                    (Step::Check, CHECK_MS)
+                }
             }
             Step::Measure => (Step::Read, COMMAND_MS),
             Step::Read => {
                 if let Some(ppm) = co2(words(reply)?) {
                     self.co2 = Some(ppm);
+                    self.measured_ms = now_ms;
+                    progress = Progress::Measured;
                 }
                 (Step::Check, CHECK_MS)
             }
         };
         self.step = step;
         self.due_ms = now_ms + after_ms;
-        Ok(())
+        Ok(progress)
     }
 
     /// From the start again: the sensor may have lost power. The pressure is

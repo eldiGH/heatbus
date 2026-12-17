@@ -10,7 +10,7 @@
 //! Its address is 0x77, or 0x76 where the board ties SDO low; both are
 //! tried at start-up.
 
-use crate::{Fault, Transaction};
+use crate::{Fault, Progress, Transaction};
 
 /// Its I²C address, with SDO high.
 pub const ADDRESS: u8 = 0x77;
@@ -162,7 +162,8 @@ impl Driver {
         }
     }
 
-    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<(), Fault> {
+    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<Progress, Fault> {
+        let mut progress = Progress::Step;
         let (step, due_ms) = match self.step {
             Step::ChipId => match *reply {
                 [CHIP_ID] => {
@@ -190,12 +191,13 @@ impl Driver {
                 let calibration = self.calibration.ok_or(Fault::NotReady)?;
                 let pressure = calibration.pressure(u24([p0, p1, p2]), u24([t0, t1, t2]));
                 self.pressure = Some(pressure.ok_or(Fault::OutOfRange)?);
+                progress = Progress::Measured;
                 (Step::Trigger, self.cycle_ms + PERIOD_MS)
             }
         };
         self.step = step;
         self.due_ms = due_ms;
-        Ok(())
+        Ok(progress)
     }
 
     /// From the identity check again; before a BMP390 has answered, at the

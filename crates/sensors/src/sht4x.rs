@@ -5,7 +5,7 @@
 //! words: temperature ticks and humidity ticks (SHT4x datasheet, §4).
 
 use crate::sensirion::words;
-use crate::{Fault, Transaction};
+use crate::{Fault, Progress, Transaction};
 
 /// Its I²C address.
 pub const ADDRESS: u8 = 0x44;
@@ -83,21 +83,22 @@ impl Driver {
         }
     }
 
-    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<(), Fault> {
+    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<Progress, Fault> {
         match self.step {
             Step::Measure => {
                 self.cycle_ms = now_ms;
                 self.step = Step::Read;
                 self.due_ms = now_ms + MEASURE_MS;
+                Ok(Progress::Step)
             }
             Step::Read => {
                 let [t, rh] = words(reply)?;
                 self.reading = Some(convert(t, rh));
                 self.step = Step::Measure;
                 self.due_ms = self.cycle_ms + PERIOD_MS;
+                Ok(Progress::Measured)
             }
         }
-        Ok(())
     }
 
     pub(crate) const fn restart(&mut self, due_ms: u64) {

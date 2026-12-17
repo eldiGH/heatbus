@@ -206,6 +206,16 @@ impl fmt::Display for Fault {
 
 impl core::error::Error for Fault {}
 
+/// What a successful exchange with a sensor did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    /// A step on the way: a command taken, a setting written, a status
+    /// read.
+    Step,
+    /// A measurement was read.
+    Measured,
+}
+
 /// What changed, for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

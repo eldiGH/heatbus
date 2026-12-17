@@ -1,7 +1,7 @@
 //! [`Sensors`]: every sensor on one bus, one transaction at a time, and
 //! what they measure in register units.
 
-use crate::{Event, Fault, Sensor, Transaction, apds9960, bmp390, scd4x, sgp41, sht4x};
+use crate::{Event, Fault, Progress, Sensor, Transaction, apds9960, bmp390, scd4x, sgp41, sht4x};
 
 /// The first transactions wait this long after start-up: the SCD4x needs
 /// up to a second after power-on before it takes commands.
@@ -47,7 +47,7 @@ enum Presence {
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     presence: Presence,
-    /// Its last exchange succeeded.
+    /// It has not failed since it was found, or it has measured since.
     healthy: bool,
 }
 
@@ -128,13 +128,20 @@ impl Sensors {
         };
         let slot = &mut self.slots[index(sensor)];
         let was_healthy = slot.healthy;
-        slot.healthy = outcome.is_ok();
+        // After a failure only a measurement makes a sensor healthy again.
+        // A command taken does not: a sensor may take every command and
+        // answer none, and its last good value would come back as new.
+        slot.healthy = match outcome {
+            Ok(Progress::Step) => was_healthy || matches!(slot.presence, Presence::Probing(_)),
+            Ok(Progress::Measured) => true,
+            Err(_) => false,
+        };
         match (outcome, slot.presence) {
-            (Ok(()), Presence::Probing(_)) => {
+            (Ok(_), Presence::Probing(_)) => {
                 slot.presence = Presence::Present;
                 Some(Event::Found(sensor))
             }
-            (Ok(()), _) => (!was_healthy).then_some(Event::Recovered(sensor)),
+            (Ok(_), _) => (!was_healthy && slot.healthy).then_some(Event::Recovered(sensor)),
             (Err(fault), Presence::Probing(failed)) if failed + 1 >= PROBE_TRIES => {
                 slot.presence = Presence::Absent;
                 Some(Event::Missing(sensor, fault))
@@ -216,7 +223,7 @@ impl Sensors {
         }
     }
 
-    /// `value` while `sensor` is present and its last exchange succeeded.
+    /// `value` while `sensor` is present and healthy.
     fn value<T>(&self, sensor: Sensor, value: Option<T>) -> Option<T> {
         let slot = self.slots[index(sensor)];
         value.filter(|_| slot.presence == Presence::Present && slot.healthy)
@@ -252,6 +259,10 @@ mod tests {
     struct Bus {
         /// The addresses that answer.
         fitted: Vec<u8>,
+        /// The addresses that answer, but whose replies arrive damaged.
+        damaged: Vec<u8>,
+        /// Whether the SCD4x lost its power and waits to be started.
+        scd_idle: bool,
         /// The last command written to each Sensirion sensor, which decides
         /// what its next read returns.
         last: Vec<(u8, Vec<u8>)>,
@@ -263,7 +274,14 @@ mod tests {
 
     impl Bus {
         fn with(fitted: &[u8]) -> Bus {
-            Bus { fitted: fitted.to_vec(), last: Vec::new(), pressures: Vec::new(), compensation: Vec::new() }
+            Bus {
+                fitted: fitted.to_vec(),
+                damaged: Vec::new(),
+                scd_idle: false,
+                last: Vec::new(),
+                pressures: Vec::new(),
+                compensation: Vec::new(),
+            }
         }
 
         fn all() -> Bus {
@@ -275,6 +293,16 @@ mod tests {
         }
 
         fn transact(&mut self, t: &Transaction) -> Option<Vec<u8>> {
+            let mut reply = self.answer(t)?;
+            if self.damaged.contains(&t.address)
+                && let Some(byte) = reply.first_mut()
+            {
+                *byte ^= 0xFF;
+            }
+            Some(reply)
+        }
+
+        fn answer(&mut self, t: &Transaction) -> Option<Vec<u8>> {
             if !self.fitted.contains(&t.address) {
                 return None;
             }
@@ -284,6 +312,9 @@ mod tests {
                     if t.address == scd4x::ADDRESS && bytes[..2] == [0xE0, 0x00] {
                         self.pressures.push(words::<1>(&bytes[2..]).unwrap()[0]);
                     }
+                    if t.address == scd4x::ADDRESS && bytes == [0x21, 0xAC] {
+                        self.scd_idle = false;
+                    }
                     if t.address == sgp41::ADDRESS {
                         self.compensation.push(words(&bytes[2..]).unwrap());
                     }
@@ -292,7 +323,7 @@ mod tests {
                 }
                 Op::Read(_) => Some(match (t.address, self.last(t.address)) {
                     (sht4x::ADDRESS, [0xFD]) => AIR_TICKS.iter().flat_map(|&w| word(w)).collect(),
-                    (scd4x::ADDRESS, [0xE4, 0xB8]) => word(0x8006).to_vec(),
+                    (scd4x::ADDRESS, [0xE4, 0xB8]) => word(if self.scd_idle { 0x8000 } else { 0x8006 }).to_vec(),
                     (scd4x::ADDRESS, [0xEC, 0x05]) => [612, 0x6667, 0x5EB9].iter().flat_map(|&w| word(w)).collect(),
                     (sgp41::ADDRESS, [0x26, 0x12, ..]) => word(30_000).to_vec(),
                     (sgp41::ADDRESS, [0x26, 0x19, ..]) => [30_000, 16_000].iter().flat_map(|&w| word(w)).collect(),
@@ -431,5 +462,58 @@ mod tests {
         assert_eq!(events, [Event::Recovered(Sensor::Sht4x)]);
         assert_eq!(sensors.measurements().temp_air, Some(AIR.temp));
         assert!(!sensors.fault());
+    }
+
+    /// As [`run`], but also gives every temperature seen on the way, after
+    /// each transaction: what the platform passes on.
+    fn temperatures(sensors: &mut Sensors, bus: &mut Bus, until_ms: u64) -> Vec<Option<i16>> {
+        let mut seen = Vec::new();
+        while sensors.due_ms() <= until_ms {
+            let due = sensors.due_ms();
+            let t = sensors.next(due).expect("a transaction is due");
+            let reply = bus.transact(&t);
+            sensors.done(due, reply.as_deref());
+            seen.push(sensors.measurements().temp_air);
+        }
+        seen
+    }
+
+    #[test]
+    fn a_sensor_that_answers_but_measures_nothing_stays_failed() {
+        let mut sensors = Sensors::new(0);
+        let mut bus = Bus::all();
+        run(&mut sensors, &mut bus, 20_000);
+
+        // It takes each command, and every reply fails its checksum: the
+        // last good temperature must not come back between the two.
+        bus.damaged.push(sht4x::ADDRESS);
+        let mut failed = sensors;
+        let events = run(&mut failed, &mut bus, 60_000);
+        assert_eq!(events, [Event::Failed(Sensor::Sht4x, Fault::Crc)], "once, though it is retried");
+        assert!(failed.fault());
+        assert_eq!(failed.flags() & 0x0101, 0x0001, "present, not healthy");
+        let seen = temperatures(&mut sensors, &mut bus, 60_000);
+        let until = seen.iter().position(Option::is_none).expect("it fails");
+        assert!(seen[until..].iter().all(Option::is_none), "no old temperature after the failure");
+
+        bus.damaged.clear();
+        let events = run(&mut sensors, &mut bus, 65_000);
+        assert_eq!(events, [Event::Recovered(Sensor::Sht4x)]);
+        assert_eq!(sensors.measurements().temp_air, Some(AIR.temp));
+        assert!(!sensors.fault());
+    }
+
+    #[test]
+    fn an_scd4x_that_lost_its_power_fails_and_is_started_again() {
+        let mut sensors = Sensors::new(0);
+        let mut bus = Bus::all();
+        run(&mut sensors, &mut bus, 60_000);
+        assert_eq!(sensors.measurements().co2, Some(612));
+
+        // A brown-out: it answers again, idle, with no measurement ready.
+        bus.scd_idle = true;
+        let events = run(&mut sensors, &mut bus, 200_000);
+        assert_eq!(events, [Event::Failed(Sensor::Scd4x, Fault::NotReady), Event::Recovered(Sensor::Scd4x)]);
+        assert_eq!(sensors.measurements().co2, Some(612), "measuring again");
     }
 }

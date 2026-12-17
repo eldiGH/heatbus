@@ -12,7 +12,7 @@
 use crate::gas_index::{Gas, GasIndex};
 use crate::sensirion::{command_with, words};
 use crate::sht4x;
-use crate::{Fault, Transaction};
+use crate::{Fault, Progress, Transaction};
 
 /// Its I²C address.
 pub const ADDRESS: u8 = 0x59;
@@ -82,19 +82,19 @@ impl Driver {
         }
     }
 
-    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<(), Fault> {
+    pub(crate) fn reply(&mut self, now_ms: u64, reply: &[u8]) -> Result<Progress, Fault> {
         let next = match self.step {
             Step::Condition(left) => {
                 self.cycle_ms = now_ms;
                 self.step = Step::ConditionRead(left);
                 self.due_ms = now_ms + MEASURE_MS;
-                return Ok(());
+                return Ok(Progress::Step);
             }
             Step::Measure => {
                 self.cycle_ms = now_ms;
                 self.step = Step::MeasureRead;
                 self.due_ms = now_ms + MEASURE_MS;
-                return Ok(());
+                return Ok(Progress::Step);
             }
             Step::ConditionRead(left) => {
                 let [voc] = words(reply)?;
@@ -109,7 +109,7 @@ impl Driver {
         };
         self.step = next;
         self.due_ms = self.cycle_ms + PERIOD_MS;
-        Ok(())
+        Ok(Progress::Measured)
     }
 
     fn process(&mut self, voc: u16, nox: u16) {
