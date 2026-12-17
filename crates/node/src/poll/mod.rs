@@ -18,6 +18,14 @@
 //!   ([`commands`]), and read the full block once more if anything was
 //!   written.
 //!
+//! Between the cycles, where the platform asks for it
+//! ([`RoomUnitPoller::look`]), a look every [`LOOK_MS`]: one register,
+//! `setpoint_version`. Where it moved, a hand was at the wall: the next
+//! cycle starts at once, with the settings first and then the full block. So does one for what the coordinator has to write
+//! ([`RoomUnitPoller::hurry`]). A look only hurries a cycle: one that fails
+//! is neither sent again nor a failed poll, and none is made while the polls
+//! fail.
+//!
 //! A failed request is sent once more at once ([`RETRIES`]). A cycle whose
 //! read still fails is a failed poll. Three failed polls in a row make the
 //! device stale; 30 min of staleness removes it (§4.6). Polling goes on in
@@ -55,6 +63,7 @@ pub mod writes;
 use core::fmt;
 
 use heatbus_protocol::master::{self, MasterError};
+use heatbus_protocol::pdu::Words;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::enums::{DeviceType, PortMode};
 use heatbus_registers::room_unit as ru;
@@ -65,6 +74,12 @@ use writes::{Write, Writes};
 
 /// One poll cycle.
 pub const CYCLE_MS: u64 = 1_000;
+/// How often a poller looks, between its cycles, whether something changed
+/// (owner, 17.12.2026): about 20 ms of the line each time.
+pub const LOOK_MS: u64 = 250;
+/// The line time kept free after a look, ms: one nearer than this to the
+/// next cycle, or a child's clock write, is left out.
+const LOOK_ROOM_MS: u64 = 100;
 /// The full block is read at least this often (§5.4).
 pub const FULL_EVERY_MS: u64 = 30_000;
 /// Extra attempts of a failed request within its cycle (§12.4). One catches
@@ -80,6 +95,9 @@ pub const REMOVE_AFTER_MS: u64 = 30 * 60 * 1_000;
 pub const REPLY_TIMEOUT_MS: u64 = 100;
 
 const LEN: usize = ru::LEN as usize;
+/// How much of a unit's block is read ahead of the rest where its setpoint
+/// changed: from its first register to `change_counter`.
+const FIRST_LEN: u16 = ru::CHANGE_COUNTER.addr - ru::BASE + 1;
 const CHANGE_COUNTER: usize = index(ru::CHANGE_COUNTER.addr);
 
 /// Where register `addr` sits in a mirror of the block.
@@ -127,6 +145,11 @@ pub enum Request {
     Header,
     /// Read the hot block, 6 registers.
     Hot,
+    /// Look whether the setpoint changed: `setpoint_version`.
+    Look,
+    /// Read the block's first part, to `change_counter`: the setpoint, the
+    /// hold and the policy, in a third of the whole block's time.
+    First,
     /// Read the whole device block, 125 registers.
     Full,
     /// Write registers the coordinator keeps on the unit ([`writes`]).
@@ -141,6 +164,8 @@ impl Request {
         match self {
             Request::Header => HEADER,
             Request::Hot => (ru::RANGE_HOT.first, ru::RANGE_HOT.len()),
+            Request::Look => (ru::SETPOINT_VERSION.addr, 1),
+            Request::First => (ru::BASE, FIRST_LEN),
             Request::Full => (ru::BASE, ru::LEN),
             Request::Write(w) => (w.first.addr, w.count()),
             Request::Command(c) => c.span(),
@@ -152,6 +177,8 @@ impl Request {
         match self {
             Request::Header => "header",
             Request::Hot => "hot block",
+            Request::Look => "look",
+            Request::First => "first part",
             Request::Full => "full block",
             Request::Write(w) => match w.group {
                 writes::Group::Policy => "policy write",
@@ -409,6 +436,15 @@ pub struct RoomUnitPoller {
     deferred: Option<Event>,
     /// The next cycle reads the full block ([`Self::refresh`]).
     refresh: bool,
+    /// A look found the setpoint changed: the next cycle reads it first.
+    changed: bool,
+    /// Whether to look between cycles ([`Self::look`]).
+    looking: bool,
+    /// When the next look is due; `u64::MAX` after one that failed, until
+    /// the next cycle.
+    next_look_ms: u64,
+    /// The setpoint changed ([`Self::take_news`]).
+    news: bool,
 }
 
 impl RoomUnitPoller {
@@ -434,6 +470,10 @@ impl RoomUnitPoller {
             commands: Commands::NONE,
             deferred: None,
             refresh: false,
+            changed: false,
+            looking: false,
+            next_look_ms: 0,
+            news: false,
         }
     }
 
@@ -441,7 +481,10 @@ impl RoomUnitPoller {
     /// `u64::MAX` while a reply is awaited.
     pub const fn due_ms(&self) -> u64 {
         match self.step {
-            Step::Wait => self.next_cycle_ms,
+            Step::Wait => {
+                let look_ms = self.look_ms();
+                if look_ms < self.next_cycle_ms { look_ms } else { self.next_cycle_ms }
+            }
             Step::Send(_) | Step::Writes => 0,
             Step::Sent(_) => u64::MAX,
         }
@@ -470,7 +513,14 @@ impl RoomUnitPoller {
         let request = match self.step {
             Step::Sent(_) | Step::Writes => return None,
             Step::Send(request) => request,
-            Step::Wait if now_ms < self.next_cycle_ms => return None,
+            Step::Wait if now_ms < self.next_cycle_ms => {
+                if now_ms < self.look_ms() {
+                    return None;
+                }
+                self.next_look_ms = now_ms + LOOK_MS;
+                self.link.next_request();
+                Request::Look
+            }
             Step::Wait => {
                 // Keep a steady 1 s rhythm; after a stall, restart it from now.
                 self.next_cycle_ms = if now_ms - self.next_cycle_ms < CYCLE_MS {
@@ -479,10 +529,13 @@ impl RoomUnitPoller {
                     now_ms + CYCLE_MS
                 };
                 self.cycle_start_ms = now_ms;
+                self.next_look_ms = now_ms + LOOK_MS;
                 self.link.start_cycle();
                 self.writes.confirm = false;
                 let request = if !self.identified {
                     Request::Header
+                } else if core::mem::take(&mut self.changed) {
+                    Request::First
                 } else if self.full_due(now_ms) {
                     Request::Full
                 } else {
@@ -512,7 +565,7 @@ impl RoomUnitPoller {
         let words = match request {
             Request::Write(write) => return self.written(write, now_ms, adu),
             Request::Command(command) => return self.commanded(command, now_ms, adu),
-            Request::Header | Request::Hot | Request::Full => {
+            Request::Header | Request::Hot | Request::Look | Request::First | Request::Full => {
                 adu.and_then(|adu| master::read_response(adu, self.unit, count).map_err(problem))
             }
         };
@@ -520,16 +573,18 @@ impl RoomUnitPoller {
             Ok(words) => words,
             Err(problem) => {
                 self.link.problem(problem);
+                if request == Request::Look {
+                    (self.step, self.next_look_ms) = (Step::Wait, u64::MAX);
+                    return None;
+                }
                 return self.failed(request, now_ms);
             }
         };
         self.link.answered();
         self.link.completed();
-        // The header, for the reads that start with it.
-        let header = || [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
         match request {
             Request::Header => {
-                let header = header();
+                let header = [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
                 if !compatible(header[0], header[1]) {
                     return self.incompatible(header);
                 }
@@ -557,38 +612,65 @@ impl RoomUnitPoller {
                 };
                 None
             }
-            Request::Full => {
-                self.step = Step::Writes;
-                let header = header();
-                if !compatible(header[0], header[1]) {
-                    return self.incompatible(header);
+            Request::Look => {
+                self.step = Step::Wait;
+                if words.get(0) != self.word(ru::SETPOINT_VERSION.addr) {
+                    self.changed = true;
+                    self.next_cycle_ms = now_ms;
                 }
-                bump(&mut self.link.counters.full_reads);
-                let before = self.have_image.then(|| self.restart_marks());
-                words.copy_to(&mut self.image);
-                // A unit that restarted, or runs other firmware, may take
-                // what it refused: an update may have added the registers.
-                if before.is_some_and(|before| self.restarted(before)) {
-                    self.writes.forget();
-                    self.restarts = self.restarts.wrapping_add(1);
-                }
-                self.have_image = true;
-                self.seen_counter = self.image[CHANGE_COUNTER];
-                self.last_full_ms = self.cycle_start_ms;
-                self.full_ms = now_ms;
-                self.last_ok_ms = now_ms;
-                let event = self.link.online();
-                let not_held = self.check_writes();
-                let superseded = self.check_commands();
-                // Online and a command that waited for it come together.
-                let mut events = [event, not_held, superseded].into_iter().flatten();
-                let first = events.next();
-                self.deferred = self.deferred.or_else(|| events.next());
-                first
+                None
             }
+            Request::First => {
+                self.link.next_request();
+                self.step = Step::Send(Request::Full);
+                // A unit that restarted is the full block's to find, which
+                // tells it by what the mirror held before.
+                let (held, before) = (self.image, self.restart_marks());
+                words.copy_to(&mut self.image[..usize::from(FIRST_LEN)]);
+                if self.restarted(before) {
+                    self.image = held;
+                } else {
+                    self.news = true;
+                }
+                None
+            }
+            Request::Full => self.full_read(now_ms, &words),
             // Answered above.
             Request::Write(_) | Request::Command(_) => None,
         }
+    }
+
+    /// The full block's `words`, just read.
+    fn full_read(&mut self, now_ms: u64, words: &Words<'_>) -> Option<Event> {
+        self.step = Step::Writes;
+        let header = [0, 1, 2].map(|i| words.get(i).unwrap_or(0));
+        if !compatible(header[0], header[1]) {
+            return self.incompatible(header);
+        }
+        bump(&mut self.link.counters.full_reads);
+        let before = self.have_image.then(|| self.restart_marks());
+        let setpoint = self.word(ru::SETPOINT_VERSION.addr);
+        words.copy_to(&mut self.image);
+        // A unit that restarted, or runs other firmware, may take
+        // what it refused: an update may have added the registers.
+        if before.is_some_and(|before| self.restarted(before)) {
+            self.writes.forget();
+            self.restarts = self.restarts.wrapping_add(1);
+        }
+        self.have_image = true;
+        self.news |= setpoint != self.word(ru::SETPOINT_VERSION.addr);
+        self.seen_counter = self.image[CHANGE_COUNTER];
+        self.last_full_ms = self.cycle_start_ms;
+        self.full_ms = now_ms;
+        self.last_ok_ms = now_ms;
+        let event = self.link.online();
+        let not_held = self.check_writes();
+        let superseded = self.check_commands();
+        // Online and a command that waited for it come together.
+        let mut events = [event, not_held, superseded].into_iter().flatten();
+        let first = events.next();
+        self.deferred = self.deferred.or_else(|| events.next());
+        first
     }
 
     /// The mirrored block, register `BASE + i` at index `i`; `None` before
@@ -637,6 +719,43 @@ impl RoomUnitPoller {
         if matches!(self.step, Step::Wait) && now_ms < self.next_cycle_ms {
             self.next_cycle_ms = now_ms;
         }
+    }
+
+    /// Look between the cycles for a change at the wall, or no more: not
+    /// while the port's line carries an update.
+    pub const fn look(&mut self, on: bool) {
+        self.looking = on;
+    }
+
+    /// When the next look is due, where one may be made: the device answers,
+    /// and the next cycle leaves the line free.
+    const fn look_ms(&self) -> u64 {
+        let may = self.looking && self.identified && self.have_image && !self.link.is_failing();
+        if may && self.next_look_ms.saturating_add(LOOK_ROOM_MS) <= self.next_cycle_ms {
+            self.next_look_ms
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// Start the next cycle at once where something waits to be written: a
+    /// command, or a group that differs. Not while the polls fail, so that a
+    /// device that is gone is asked no more often. Wake the port, since
+    /// [`Self::due_ms`] may have moved earlier.
+    pub fn hurry(&mut self, now_ms: u64) {
+        if self.step == Step::Wait
+            && now_ms < self.next_cycle_ms
+            && !self.link.is_failing()
+            && (self.next_command().is_some() || self.next_write(now_ms).is_some())
+        {
+            self.next_cycle_ms = now_ms;
+        }
+    }
+
+    /// Whether the unit's setpoint changed since the last call, for the
+    /// coordinator to take up at once.
+    pub const fn take_news(&mut self) -> bool {
+        core::mem::replace(&mut self.news, false)
     }
 
     /// The link's health since start.
@@ -807,6 +926,45 @@ impl Port {
         match self {
             Port::RoomUnit(poller) => poller.is_incompatible(),
             Port::Coordinator(poller) => poller.is_incompatible(),
+            Port::Listening(_) | Port::Off => false,
+        }
+    }
+
+    /// When its next request is due; `u64::MAX` where it makes none.
+    pub fn due_ms(&self) -> u64 {
+        match self {
+            Port::RoomUnit(poller) => poller.due_ms(),
+            Port::Coordinator(poller) => poller.due_ms(),
+            Port::Listening(_) | Port::Off => u64::MAX,
+        }
+    }
+
+    /// Start its next cycle at once where something waits to be written
+    /// ([`RoomUnitPoller::hurry`], [`child::ChildPoller::hurry`]).
+    pub fn hurry(&mut self, now_ms: u64) {
+        match self {
+            Port::RoomUnit(poller) => poller.hurry(now_ms),
+            Port::Coordinator(poller) => poller.hurry(now_ms),
+            Port::Listening(_) | Port::Off => {}
+        }
+    }
+
+    /// Look between the cycles for changes ([`RoomUnitPoller::look`]), or
+    /// no more.
+    pub const fn look(&mut self, on: bool) {
+        match self {
+            Port::RoomUnit(poller) => poller.look(on),
+            Port::Coordinator(poller) => poller.look(on),
+            Port::Listening(_) | Port::Off => {}
+        }
+    }
+
+    /// Whether the last replies brought something the coordinator is to take
+    /// up at once, by [`Coordinator::advance`](crate::coordinator::Coordinator::advance).
+    pub const fn take_news(&mut self) -> bool {
+        match self {
+            Port::RoomUnit(poller) => poller.take_news(),
+            Port::Coordinator(poller) => poller.take_news(),
             Port::Listening(_) | Port::Off => false,
         }
     }

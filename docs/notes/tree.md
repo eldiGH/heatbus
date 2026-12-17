@@ -30,7 +30,14 @@ On the bench (2026-12-15), release 0.5 sent over the bus: no port configured, no
 
 **What is still on its way down shows (built 2026-12-16, provisional in 1.1):** `down_pending` (0x0007, copied into the hot block at 0x0075; bits house, zones, setpoint): raised the moment a request changes the house, a zone or passes a command, and held while a child poller still has a write, a round of zones or a command for its child, or has written since its last hot block read, while a reachable room unit on a port does not hold its appearance, policy, schedule ahead or command yet, and while a child's own `down_pending` is raised; so the root clears only once the bottom of the tree holds the change. A stale child or unit, or a refused write, is not waited for. `heatbus` waits on it after each change.
 
-How long a change travels, timed on the bench (17.12.2026, release 0.62, PC → K1 → K2 → room unit, so two links; from K1 holding it to the unit applying it, and from the ring's press to K1 showing it):
+**Changes do not wait for the next second (owner, 17.12.2026: pass them on as soon as they arrive, both ways; reliability first, so a child still never speaks unasked), provisional in 1.1:**
+
+- *Down:* a parent's write, a command over MQTT, or a reply that brought news runs `Coordinator::advance` at once (the firmware's `pass_on` task), and `Port::hurry` starts the port's next cycle where something waits to be written. A zone the parent changed is checked ahead of the round. A setpoint command no longer waits for a sweep to end.
+- *Up:* between its cycles a poller looks, every `poll::LOOK_MS` (250 ms): at a room unit's `setpoint_version`, and at a child's `zone_changes` and `recent_zones` (0x0079–0x007B, new), which name the last four zones whose setpoint changed there or below. What moved is read first: the front of the unit's block, then the zone's page. More than four at once, or a child of an older build, whose registers read 0, go the old way.
+- *What keeps it safe:* looks and hurry only bring forward what the versions, the round of zones and the sweep do anyway, so a lost hint costs time, not a change. A failed look is not sent again and is no failed poll: a device is stale after three failed cycles, as before. Nothing hurries while polls fail, and there are no looks while the line carries an update. Regulation's own times do not depend on how often `advance` runs.
+- *Its price:* the simulated lines at rest are 22 % busy to a child of one unit and 12 % to a room unit (`a_change_goes_down_and_up_two_levels_without_waiting_for_the_seconds`). With a look every 250 ms the line to the parent is rarely quiet for 200 ms, so flash saves and a trial's check now wait for 60 ms: longer than between two requests of one cycle.
+
+Before that, timed on the bench (17.12.2026, release 0.62, PC → K1 → K2 → room unit, so two links; from K1 holding it to the unit applying it, and from the ring's press to K1 showing it):
 
 | | fastest | median | slowest |
 | --- | --- | --- | --- |
@@ -39,7 +46,7 @@ How long a change travels, timed on the bench (17.12.2026, release 0.62, PC → 
 | up, the setpoint on the unit's mirror (what MQTT shows), n = 10 | 3.35 s | 3.71 s | 4.05 s |
 | up, the zone's manual setpoint, n = 10 | 3.92 s | 4.32 s | 5.45 s |
 
-Almost all of it is waiting, not the line: a coordinator passes on what it was given only as its `advance` comes round, once a second, and then the port's next cycle takes it, up to a second later. A setting also waits for the child's zone page to be read and compared first.
+Almost all of it was waiting, not the line: a coordinator passed on what it was given only as its `advance` came round, once a second, and then the port's next cycle took it, up to a second later. A setting also waited for the child's zone page to be read and compared first.
 
 On the bench (2026-12-16, release 0.21, PC → K1 → K2 → room unit) a house change cleared in 8–10 s, a zone's limit in 3–4 s and a hold in 2–3 s, each held by the room unit two hops down. Not yet: refresh_now past the child, and `refresh_now` on a deeper path only sweeps the child at once rather than asking it to read the device.
 

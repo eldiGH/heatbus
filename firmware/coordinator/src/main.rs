@@ -335,8 +335,11 @@ const _: () = assert!(FIRST_ZONE + ZONES <= REGIONS, "every zone has a region");
 /// The configuration is saved this long after the parent last changed it,
 /// so that a run of writes costs one record a region.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
-/// ... and only once the upstream line has been this long without a byte.
-const QUIET: Duration = Duration::from_millis(200);
+/// ... and only once the upstream line has been this long without a byte:
+/// longer than between two requests of one cycle, so the parent is between
+/// cycles, and short enough to leave most of the time to its next look
+/// ([`poll::LOOK_MS`]) for the erase.
+const QUIET: Duration = Duration::from_millis(60);
 /// While a save waits for the upstream line to go quiet, look again this
 /// often.
 const SAVE_RETRY: Duration = Duration::from_millis(50);
@@ -409,10 +412,25 @@ static PORT_2_RX: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 /// Wakes the RTC's task: the parent set the time, for the RTC to take.
 static RTC_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Wakes a master port's task before its poller's next due time: the
-/// parent asked for a device's full block out of turn (`refresh_now`), or
-/// changed the port's mode.
+/// Wakes a master port's task before its poller's next due time: something
+/// is to be written at once, the parent asked for a device's full block out
+/// of turn (`refresh_now`), or changed the port's mode.
 static PORT_WAKE: [Signal<CriticalSectionRawMutex, ()>; MASTERS] = [const { Signal::new() }; MASTERS];
+
+/// Something came that does not wait for the second ([`pass_on`]).
+static NEWS: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Passes on at once what the parent wrote, what came over MQTT and what a
+/// port's replies brought (owner, 17.12.2026): a change goes up and down
+/// the tree without waiting for each coordinator's second.
+#[embassy_executor::task]
+async fn pass_on(shared: &'static SharedCell) -> ! {
+    loop {
+        NEWS.wait().await;
+        shared.lock(|s| s.borrow_mut().advance(Instant::now()));
+        mqtt::wake();
+    }
+}
 
 /// Wake port `port`'s task, where it is a master port.
 fn wake(port: usize) {
@@ -548,6 +566,7 @@ async fn main_task(spawner: Spawner) {
     spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
     spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
+    spawner.spawn(pass_on(shared).expect("spawned once"));
 
     // The Wi-Fi chip, where the board has one, and the status LED: the
     // chip's, or GP25.
@@ -847,17 +866,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                         }
                     }
                 }
-                s.configured(now);
-                log_clock_set(&clock_before, s.coordinator.clock(), now);
-                if s.coordinator.clock().rtc_write(now.as_millis()).is_some() {
-                    RTC_WAKE.signal(());
-                }
-                for i in s.coordinator.take_refresh() {
-                    if let Some(poller) = s.ports.get_mut(i) {
-                        poller.refresh(now.as_millis());
-                        wake(i + 1);
-                    }
-                }
+                s.requested(&clock_before, now);
                 served.reply
             }),
             Err(e) => {
@@ -871,6 +880,10 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
         }
         if heard {
             speed.heard(Instant::now().as_millis());
+        }
+        // After the reply, which it would hold up.
+        if shared.lock(|s| s.borrow().coordinator.has_news()) {
+            NEWS.signal(());
         }
         match shared.lock(|s| s.borrow_mut().coordinator.take_command()) {
             Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
@@ -899,10 +912,7 @@ impl Shared {
     /// the network waits after a reset ([`Starts`]). `logged` is the version
     /// of the zones' state last logged.
     fn tick(&mut self, now: Instant, wifi: Option<WifiState>, logged: &mut Option<u16>) {
-        self.coordinator.advance(now.as_millis(), &mut self.ports[..]);
-        // What it took from the wall and from below, and what came over
-        // MQTT: a root has no parent whose requests would save it.
-        self.configured(now);
+        self.advance(now);
         // The outputs are only the zone state until the actuators'
         // chain is fitted (B3): log what they would do.
         let regulator = self.coordinator.regulator();
@@ -919,6 +929,36 @@ impl Shared {
         // The same conditions as `port_link` and `port_incompatible`.
         heatbus_rp::led::set(Fault::Link, self.ports.iter().any(poll::Port::is_unreachable));
         heatbus_rp::led::set(Fault::Incompatible, self.ports.iter().any(poll::Port::is_incompatible));
+    }
+
+    /// Carry out what a request from the parent changed: the configuration,
+    /// the clock, which was `clock_before`, and a forced read.
+    fn requested(&mut self, clock_before: &Clock, now: Instant) {
+        self.configured(now);
+        log_clock_set(clock_before, self.coordinator.clock(), now);
+        if self.coordinator.clock().rtc_write(now.as_millis()).is_some() {
+            RTC_WAKE.signal(());
+        }
+        for i in self.coordinator.take_refresh() {
+            if let Some(poller) = self.ports.get_mut(i) {
+                poller.refresh(now.as_millis());
+                wake(i + 1);
+            }
+        }
+    }
+
+    /// Advance the coordinator, and wake the ports: what changed may be due
+    /// on them now.
+    fn advance(&mut self, now: Instant) {
+        self.coordinator.advance(now.as_millis(), &mut self.ports[..]);
+        // What it took from the wall and from below, and what came over
+        // MQTT: a root has no parent whose requests would save it.
+        self.configured(now);
+        for port in MASTER_PORTS {
+            if self.ports[port - 1].due_ms() <= now.as_millis() {
+                wake(port);
+            }
+        }
     }
 
     /// Keep what changed in the configuration on the units, and ask for a
@@ -981,9 +1021,10 @@ impl Shared {
 fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, now: Instant) -> Watched {
     let Shared { coordinator, ports, images, rollout, update, slot, save, .. } = s;
     let polled = &mut ports[port - 1];
+    // The line is the update's while one is sent.
+    polled.look(sender.is_none());
     let due = match polled {
-        poll::Port::RoomUnit(unit) => Some(unit.due_ms()),
-        poll::Port::Coordinator(child) => Some(child.due_ms()),
+        poll::Port::RoomUnit(_) | poll::Port::Coordinator(_) => Some(polled.due_ms()),
         poll::Port::Listening(prober) => coordinator.may_probe(port, now.as_millis()).then(|| prober.due_ms()),
         poll::Port::Off => None,
     };
@@ -1184,6 +1225,9 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
                     }
                 }
                 _ => {}
+            }
+            if s.ports[number - 1].take_news() {
+                NEWS.signal(());
             }
         });
     }

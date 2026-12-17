@@ -133,9 +133,9 @@ const _: () = assert!(nvm::BYTES <= Region::<SLOT>::MAX_PAYLOAD, "the settings f
 /// groups) costs one record.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
 /// ... and only once the bus has been this long without a byte: the
-/// coordinator's requests come in a burst once a second, so this falls
-/// after a cycle's last reply.
-const QUIET: Duration = Duration::from_millis(200);
+/// coordinator's requests come in bursts about 10 ms apart, and a look four
+/// times a second, so this falls after a burst's last reply.
+const QUIET: Duration = Duration::from_millis(60);
 
 /// The flash's NVM area.
 type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;

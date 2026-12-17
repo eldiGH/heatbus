@@ -37,7 +37,9 @@
 //! checksum of the grid last written, rather than read back, which would
 //! cost two long reads a zone; a parent that restarts writes each grid once.
 //!
-//! The contract: [`keep`] once a second for each port holding a child.
+//! The contract: [`keep`] once a second for each port holding a child, and
+//! at once when something came for it ([`super::Coordinator::advance`]). A
+//! zone the parent changed, or whose setpoint changed below, goes first.
 //! It reads one zone's page at a time ([`ChildPoller::read_page`]) and, where
 //! anything differs, writes it ([`ChildPoller::write`]); the page read after
 //! the write shows whether the child holds it. One it refuses is not
@@ -62,7 +64,7 @@ use crate::stored::Set;
 /// The grid in two runs, each one request.
 const GRID_HALF: u16 = GRID_LEN / 2;
 
-/// One second's step for `child`, on port `port`, at `now_ms`, `zones` being
+/// A step for `child`, on port `port`, at `now_ms`, `zones` being
 /// the parent's: the zones whose manual setpoint or unit the parent took
 /// from below, bit k for zone k.
 pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8, now_ms: u64) -> u64 {
@@ -80,7 +82,15 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
         let retry = sync.retry_ms.is_some_and(|at| now_ms >= at);
         if sync.digest != Some(digest) || retry {
             (sync.digest, sync.retry_ms) = (Some(digest), None);
-            child.check(u8::try_from(k).expect("48 zones"));
+            let k = u8::try_from(k).expect("48 zones");
+            if retry { child.check(k) } else { child.check_first(k) }
+        }
+    }
+    let touched = child.take_touched() & subtree;
+    for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| touched & 1 << k != 0) {
+        child.check_first(u8::try_from(k).expect("48 zones"));
+        if zone.unit.first() == Some(port) {
+            child.read_first(zone.unit.rest());
         }
     }
     let mut taken = 0;

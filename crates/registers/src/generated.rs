@@ -5192,6 +5192,48 @@ pub mod coordinator {
         doc: "Hot block: alias of `rollout_go`, likewise.",
     };
 
+    /// `0x0079` `zone_changes`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How often a zone's setpoint changed here or below, at its unit or in what this coordinator took from below (owner, 17.12.2026): a parent looks at it several times a second and, where it moved by up to four, reads the zones `recent_zones` names ahead of everything else. Only a hint: what it misses, the versions and the sweep still find. From 0 after a boot; wraps.
+    pub const ZONE_CHANGES: crate::Reg = crate::Reg {
+        name: "zone_changes",
+        addr: 0x0079,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How often a zone's setpoint changed here or below, at its unit or in what this coordinator took from below (owner, 17.12.2026): a parent looks at it several times a second and, where it moved by up to four, reads the zones `recent_zones` names ahead of everything else. Only a hint: what it misses, the versions and the sweep still find. From 0 after a boot; wraps.",
+    };
+
+    /// `0x007a` `recent_zones`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none.
+    pub const RECENT_ZONES: crate::Reg = crate::Reg {
+        name: "recent_zones",
+        addr: 0x007a,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none.",
+    };
+
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.
@@ -6479,6 +6521,8 @@ pub mod coordinator {
         HOT_ROLLOUT_PAUSE,
         HOT_ROLLOUT_RETRY,
         HOT_ROLLOUT_GO,
+        ZONE_CHANGES,
+        RECENT_ZONES,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,

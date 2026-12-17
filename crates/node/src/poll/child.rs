@@ -7,9 +7,10 @@
 //! - read the header first while the child is not identified: it must be a
 //!   coordinator of this map's major; then set its `window_base` to 0, as
 //!   its one master, so its window starts at each device's first register;
-//! - read the child's hot block (`0x0070`, 9 registers: its configuration's,
+//! - read the child's hot block (`0x0070`, 12 registers: its configuration's,
 //!   inventory's and zone state's versions, error flags, clock status,
-//!   what waits on its way down, and its rollout);
+//!   what waits on its way down, its rollout, and the zones that changed
+//!   last);
 //!   when the inventory's version moved, read its count and entries again,
 //!   up to 31 entries a request; when its zone state's version moved, read
 //!   the zone state (§10.3), in two requests, so the parent shows the
@@ -61,6 +62,17 @@
 //! frame's time on the wire: it lands on the tick, and each hop adds about
 //! a millisecond of error, not the second a plain write would.
 //!
+//! Changes do not wait for the next second (owner, 17.12.2026). Where the
+//! platform asks for it ([`ChildPoller::look`]) the poller looks between
+//! cycles, every [`super::LOOK_MS`], at the child's `zone_changes`; where it
+//! moved, the coordinator asks for those zones ahead of everything else
+//! ([`ChildPoller::take_touched`]): the settings of the zone's unit, through
+//! the window ([`ChildPoller::read_first`]), and the zone's page
+//! ([`ChildPoller::check_first`]). And what waits to go down starts the next
+//! cycle at once ([`ChildPoller::hurry`]). Both only hurry what the cycles,
+//! the versions and the sweep do anyway, and neither happens while the
+//! polls fail.
+//!
 //! A failed request is sent once more at once, a cycle whose request still
 //! fails is a failed poll, and staleness and removal follow the same rules
 //! as a room-unit port's ([`super::RoomUnitPoller`]). The platform contract
@@ -74,7 +86,7 @@ use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
-use heatbus_registers::na;
+use heatbus_registers::{na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
 use crate::clock::Clock;
@@ -83,7 +95,7 @@ use crate::regulate;
 use crate::stored::Set;
 
 use super::link::{Link, Next};
-use super::{CYCLE_MS, Counters, Event, Failure, Problem, bump, problem};
+use super::{CYCLE_MS, Counters, Event, Failure, LOOK_MS, LOOK_ROOM_MS, Problem, bump, problem};
 
 /// How often the subtree is read through the window (§4.5, 10 s).
 pub const SWEEP_MS: u64 = 10_000;
@@ -265,7 +277,7 @@ const _: () = assert!(
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
         && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
-        && co::HOT_ROLLOUT_GO.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::RECENT_ZONES.addr + 1 == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
         && co::HOT_ROLLOUT_RETRY.addr == co::HOT_ROLLOUT_PAUSE.addr + 1
         && co::HOT_ROLLOUT_GO.addr == co::HOT_ROLLOUT_PAUSE.addr + 2
         && co::ROLLOUT_RETRY.addr == co::ROLLOUT_PAUSE.addr + 1
@@ -276,12 +288,26 @@ const _: () = assert!(
 
 /// Registers in the child's hot block. A child of an earlier 1.1 build
 /// has fewer; the rest then read 0, gaps.
-const HOT_LEN: u16 = 9;
+const HOT_LEN: u16 = 12;
 /// Where registers are in the hot block.
 const HOT_ERRORS: usize = (co::HOT_ERROR_FLAGS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_CLOCK: usize = (co::HOT_CLOCK_STATUS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PENDING: usize = (co::HOT_DOWN_PENDING.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PAUSE: usize = (co::HOT_ROLLOUT_PAUSE.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+
+/// How much of a unit's block [`ChildPoller::read_first`] reads: from its
+/// first register to `change_counter`, its setpoint, hold and policy among
+/// them, in a third of the whole block's time.
+const FIRST_LEN: u16 = ru::CHANGE_COUNTER.addr - ru::BASE + 1;
+/// What a look reads: `zone_changes` and `recent_zones`.
+const CHANGES_LEN: u16 = 3;
+const HOT_CHANGES: usize = (co::ZONE_CHANGES.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const _: () = assert!(
+    co::RECENT_ZONES.addr == co::ZONE_CHANGES.addr + 1
+        && co::ZONE_CHANGES.addr + CHANGES_LEN == co::HOT_CONFIG_VERSION.addr + HOT_LEN,
+    "a look is one read, and the hot block's end"
+);
+const _: () = assert!(MAX_DEVICES <= u64::BITS as usize, "a device's first read is one bit");
 
 /// The rollout's registers a parent keeps on its child: `rollout_pause`,
 /// `rollout_retry` and `rollout_go`, adjacent in its block and in its hot
@@ -309,6 +335,14 @@ pub enum Request {
     Base,
     /// Read the hot block, every second.
     Hot,
+    /// Look whether a zone's setpoint changed below: `zone_changes` and
+    /// `recent_zones`.
+    Look,
+    /// Write the selector, for [`Request::First`].
+    FirstSelect(u16),
+    /// Read the settings of the `i`th device, a room unit, ahead of the
+    /// sweep.
+    First(u16),
     /// Read the inventory's count and version.
     Inventory,
     /// Read inventory entries, from the `n`th.
@@ -347,6 +381,9 @@ impl fmt::Display for Request {
             Request::Header => f.write_str("header"),
             Request::Base => f.write_str("window base"),
             Request::Hot => f.write_str("hot block"),
+            Request::Look => f.write_str("look"),
+            Request::FirstSelect(i) => write!(f, "selector: device {i}, first"),
+            Request::First(i) => write!(f, "window: device {i}, first"),
             Request::Inventory => f.write_str("inventory"),
             Request::Entries(n) => write!(f, "inventory entries from {n}"),
             Request::Own => f.write_str("own block"),
@@ -533,6 +570,25 @@ pub struct ChildPoller {
     /// What was written to the child since its last hot block was read
     /// (`DownPending` bits): the child may not show it as its own yet.
     written_since_hot: u16,
+    /// Whether to look between cycles.
+    looking: bool,
+    /// When the next look is due; `u64::MAX` after one that failed, until
+    /// the next cycle.
+    next_look_ms: u64,
+    /// The child's `zone_changes`, as last looked at.
+    zone_changes: Option<u16>,
+    /// The zones whose setpoint changed below, bit k for zone k, until the
+    /// coordinator takes them.
+    touched: u64,
+    /// Of the zones to check, those to check first.
+    urgent: u64,
+    /// The page to read is one of those.
+    page_urgent: bool,
+    /// The devices whose settings to read ahead of the sweep, bit i for the
+    /// `i`th of `devices`.
+    first: u64,
+    /// Something for the coordinator to take up at once.
+    news: bool,
 }
 
 impl ChildPoller {
@@ -589,6 +645,14 @@ impl ChildPoller {
             retry_taken_ms: None,
             hot_down_pending: 0,
             written_since_hot: 0,
+            looking: false,
+            next_look_ms: 0,
+            zone_changes: None,
+            touched: 0,
+            urgent: 0,
+            page_urgent: false,
+            first: 0,
+            news: false,
             hot_error_flags: 0,
             hot_rollout: [0; 3],
             rollout: [0; 3],
@@ -597,12 +661,16 @@ impl ChildPoller {
     }
 
     /// When the next request is due; `u64::MAX` while a reply is awaited.
-    pub const fn due_ms(&self) -> u64 {
+    pub fn due_ms(&self) -> u64 {
         match self.step {
-            Step::Wait => match self.clock_at {
-                Some(at) if at <= self.next_cycle_ms + CLOCK_HOLD_MS => at,
-                _ => self.next_cycle_ms,
-            },
+            Step::Wait if self.next_command().is_some() => 0,
+            Step::Wait => {
+                let cycle_ms = match self.clock_at {
+                    Some(at) if at <= self.next_cycle_ms + CLOCK_HOLD_MS => at,
+                    _ => self.next_cycle_ms,
+                };
+                cycle_ms.min(self.look_ms())
+            }
             Step::Send(_) => 0,
             Step::Sent(_) => u64::MAX,
         }
@@ -611,11 +679,7 @@ impl ChildPoller {
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
         let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
-        // After a failed poll a command waits for the next cycle's hot read
-        // to succeed: tried again and again ahead of the cycles, it would
-        // keep the parent from seeing that the child is gone.
-        let ready = self.identified && !self.link.is_failing();
-        let command = self.commands.iter().position(Option::is_some).filter(|_| ready);
+        let command = self.next_command();
         let request = match self.step {
             Step::Sent(_) => return None,
             Step::Send(request) => request,
@@ -628,6 +692,11 @@ impl ChildPoller {
                 self.link.next_request();
                 Request::Command(u8::try_from(k).expect("48 zones"))
             }
+            Step::Wait if now_ms >= self.look_ms() => {
+                self.next_look_ms = now_ms + LOOK_MS;
+                self.link.next_request();
+                Request::Look
+            }
             // The clock's write is near: the cycle waits for it.
             Step::Wait if self.clock_at.is_some_and(|at| at <= self.next_cycle_ms + CLOCK_HOLD_MS) => return None,
             Step::Wait if now_ms < self.next_cycle_ms => return None,
@@ -638,6 +707,7 @@ impl ChildPoller {
                     now_ms + CYCLE_MS
                 };
                 self.cycle_ms = now_ms;
+                self.next_look_ms = now_ms + LOOK_MS;
                 self.link.start_cycle();
                 if self.identified { Request::Hot } else { Request::Header }
             }
@@ -647,13 +717,15 @@ impl ChildPoller {
             Request::Header => master::read_holding(self.unit, co::PROTOCOL_VERSION.addr, 3, out),
             Request::Base => master::write_single(self.unit, co::WINDOW_BASE.addr, 0, out),
             Request::Hot => master::read_holding(self.unit, co::HOT_CONFIG_VERSION.addr, HOT_LEN, out),
+            Request::Look => master::read_holding(self.unit, co::ZONE_CHANGES.addr, CHANGES_LEN, out),
+            Request::First(_) => master::read_holding(self.unit, co::RANGE_WINDOW.first, FIRST_LEN, out),
             Request::Inventory => master::read_holding(self.unit, co::INVENTORY_COUNT.addr, 2, out),
             Request::Entries(first) => {
                 let count = self.announced.saturating_sub(first).min(ENTRIES_PER_READ);
                 master::read_holding(self.unit, ENTRIES + first * ENTRY_LEN, count * ENTRY_LEN, out)
             }
             Request::Own => master::read_holding(self.unit, co::BASE, WORDS, out),
-            Request::Select(i) => {
+            Request::Select(i) | Request::FirstSelect(i) => {
                 let words = self.devices[usize::from(i)].path.to_words();
                 master::write_multiple(self.unit, co::SELECTOR.addr, &words, out)
                     .expect("two registers fit any request")
@@ -711,6 +783,9 @@ impl ChildPoller {
         if self.step == Step::Wait && self.link.last_problem().is_none() {
             self.link.completed();
         }
+        if self.step == Step::Wait && (self.job.is_some() || self.urgent_read()) {
+            self.start_now(now_ms);
+        }
         event.or_else(|| self.noted.take())
     }
 
@@ -745,6 +820,13 @@ impl ChildPoller {
                 self.link.problem(p);
                 self.link.next_request();
                 return Some(self.refused(request, code, now_ms));
+            }
+            // The child lists the device no more: the inventory says so.
+            Err(p @ Problem::Exception(_)) if matches!(request, Request::First(_) | Request::FirstSelect(_)) => {
+                self.link.problem(p);
+                self.link.next_request();
+                self.step = self.first_or_rest(now_ms);
+                return None;
             }
             Err(problem) => return self.unanswered(request, problem, now_ms),
         };
@@ -788,6 +870,9 @@ impl ChildPoller {
             }
             Request::Base
             | Request::Hot
+            | Request::Look
+            | Request::FirstSelect(_)
+            | Request::First(_)
             | Request::Inventory
             | Request::Entries(_)
             | Request::Select(_)
@@ -810,6 +895,11 @@ impl ChildPoller {
     /// failed poll.
     fn unanswered(&mut self, request: Request, problem: Problem, now_ms: u64) -> Option<Event> {
         self.link.problem(problem);
+        if request == Request::Look {
+            // Not a failed poll: the next cycle finds what it would have.
+            (self.step, self.next_look_ms) = (Step::Wait, u64::MAX);
+            return None;
+        }
         match self.link.failed(now_ms) {
             // Not at once: at the next tick of the parent's second.
             Next::Retry if request == Request::Clock => {
@@ -861,7 +951,9 @@ impl ChildPoller {
                 let n = u16::try_from(words.len()).unwrap_or(u16::MAX);
                 master::write_multiple_response(adu, self.unit, start, n)
             }
-            Request::Select(_) => master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2),
+            Request::Select(_) | Request::FirstSelect(_) => {
+                master::write_multiple_response(adu, self.unit, co::SELECTOR.addr, 2)
+            }
             Request::Clock => master::write_multiple_response(adu, self.unit, co::UTC_TIME.addr, 2),
             Request::Rollout => master::write_multiple_response(adu, self.unit, co::ROLLOUT_PAUSE.addr, 3),
             Request::Command(k) => {
@@ -879,7 +971,7 @@ impl ChildPoller {
         if request == Request::Rollout {
             // A child of a release without them.
             self.rollout_refused = Some(self.sent_rollout);
-            self.step = self.zone_state_or_sweep(now_ms);
+            self.step = self.first_or_rest(now_ms);
             return Event::ChildRefused { kept: Kept::Rollout, code };
         }
         if let Request::Command(k) = request {
@@ -911,6 +1003,8 @@ impl ChildPoller {
         match request {
             Request::Header => 3,
             Request::Hot => HOT_LEN,
+            Request::Look => CHANGES_LEN,
+            Request::First(_) => FIRST_LEN,
             Request::Inventory | Request::Status(_) => 2,
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
@@ -919,6 +1013,7 @@ impl ChildPoller {
             Request::ZonePage(_) => PAGE_LEN as u16,
             Request::Base
             | Request::Select(_)
+            | Request::FirstSelect(_)
             | Request::House
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
@@ -935,46 +1030,29 @@ impl ChildPoller {
             Request::Header
             | Request::Base
             | Request::Select(_)
+            | Request::FirstSelect(_)
             | Request::House
             | Request::ZoneSelect(_)
             | Request::ZoneWrite(..)
             | Request::Clock
             | Request::Command(_)
             | Request::Rollout => {}
+            Request::Look => self.zones_changed([word(0), word(1), word(2)]),
+            Request::First(i) => {
+                let device = &mut self.devices[usize::from(i)];
+                if device.is_read() {
+                    let _ = words.copy_to(&mut device.block[..usize::from(FIRST_LEN)]);
+                    self.news = true;
+                }
+            }
             Request::ZonePage(k) => {
                 let mut page = [0; PAGE_LEN];
                 let _ = words.copy_to(&mut page);
                 self.page = Some((k, page));
-                self.page_for = None;
+                (self.page_for, self.page_urgent) = (None, false);
+                self.news = true;
             }
-            Request::Hot => {
-                bump(&mut self.link.counters.hot_reads);
-                self.hot_inventory_version = word(1);
-                self.hot_zone_state_version = word(2);
-                // Its configuration changed: read its own block and its
-                // subtree at once, so what changed there shows now rather
-                // than at the next sweep.
-                if self.hot_config_version.is_some_and(|v| v != word(0)) {
-                    self.refresh = true;
-                }
-                self.hot_config_version = Some(word(0));
-                // What it still passes down, as it shows after every write
-                // made before this read.
-                self.hot_down_pending = word(HOT_PENDING);
-                self.written_since_hot = 0;
-                self.hot_error_flags = word(HOT_ERRORS);
-                if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
-                    self.hot_error_flags &= !error_flags::UPDATE_FAILED;
-                }
-                self.hot_rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
-                // Its clock unset (it restarted with no RTC, or its RTC lost
-                // the time): written again, if not within the last moments.
-                if word(HOT_CLOCK) == ClockStatus::Unset.raw()
-                    && self.clock_synced_ms.is_some_and(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
-                {
-                    self.clock_synced_ms = None;
-                }
-            }
+            Request::Hot => self.take_hot(now_ms, words),
             Request::ZoneState(half) => {
                 let (start, _) = zone_state_span(half);
                 if half == 0 {
@@ -1041,6 +1119,53 @@ impl ChildPoller {
         }
     }
 
+    /// Keep what the hot block, just read, shows.
+    fn take_hot(&mut self, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
+        let word = |i: usize| words.get(i).unwrap_or(0);
+        bump(&mut self.link.counters.hot_reads);
+        self.hot_inventory_version = word(1);
+        self.hot_zone_state_version = word(2);
+        // Its configuration changed: read its own block and its
+        // subtree at once, so what changed there shows now rather
+        // than at the next sweep.
+        if self.hot_config_version.is_some_and(|v| v != word(0)) {
+            self.refresh = true;
+        }
+        self.hot_config_version = Some(word(0));
+        // What it still passes down, as it shows after every write
+        // made before this read.
+        self.hot_down_pending = word(HOT_PENDING);
+        self.written_since_hot = 0;
+        self.hot_error_flags = word(HOT_ERRORS);
+        if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
+            self.hot_error_flags &= !error_flags::UPDATE_FAILED;
+        }
+        self.hot_rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
+        self.zones_changed([word(HOT_CHANGES), word(HOT_CHANGES + 1), word(HOT_CHANGES + 2)]);
+        // Its clock unset (it restarted with no RTC, or its RTC lost
+        // the time): written again, if not within the last moments.
+        if word(HOT_CLOCK) == ClockStatus::Unset.raw()
+            && self.clock_synced_ms.is_some_and(|at| now_ms.saturating_sub(at) >= KEEP_RETRY_MS)
+        {
+            self.clock_synced_ms = None;
+        }
+    }
+
+    /// The child's `zone_changes` and `recent_zones`, as just read: the
+    /// zones that changed since the last time are touched. More than the
+    /// four it names, as after it restarted: the versions and the sweep
+    /// find them.
+    fn zones_changed(&mut self, [count, high, low]: [u16; 3]) {
+        let moved = self.zone_changes.replace(count).map_or(0, |before| count.wrapping_sub(before));
+        if self.looking && (1..=4).contains(&moved) {
+            let [b3, b2] = high.to_be_bytes();
+            let [b1, b0] = low.to_be_bytes();
+            let zones = [b0, b1, b2, b3].into_iter().take(moved.into()).filter(|&k| usize::from(k) < ZONES);
+            self.touched = zones.fold(self.touched, |mask, k| mask | 1 << k);
+            self.news = true;
+        }
+    }
+
     /// Put the device at `path` in place `n`, keeping its mirror if it was
     /// listed before, and those of the devices it comes before.
     fn place(&mut self, n: usize, path: Path, status: u16) {
@@ -1061,6 +1186,9 @@ impl ChildPoller {
     fn after(&mut self, request: Request, now_ms: u64) -> Step {
         match request {
             Request::Base => Step::Send(Request::Inventory),
+            // The coordinator says first what to read of the zones that
+            // changed, and starts the next cycle at once.
+            Request::Hot if self.touched != 0 => Step::Wait,
             Request::Hot if self.rollout_due() => Step::Send(Request::Rollout),
             Request::Rollout => {
                 bump(&mut self.link.counters.writes);
@@ -1070,10 +1198,11 @@ impl ChildPoller {
                 }
                 // Shown by the next hot block.
                 self.hot_rollout = self.sent_rollout;
-                self.zone_state_or_sweep(now_ms)
+                self.first_or_rest(now_ms)
             }
             Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
-            Request::Hot => self.zone_state_or_sweep(now_ms),
+            Request::Hot | Request::First(_) => self.first_or_rest(now_ms),
+            Request::FirstSelect(i) => Step::Send(Request::First(i)),
             Request::Inventory if self.relist && self.announced > 0 => Step::Send(Request::Entries(0)),
             Request::Inventory | Request::Entries(_) => {
                 if let Request::Entries(first) = request
@@ -1083,11 +1212,13 @@ impl ChildPoller {
                 }
                 if self.relist {
                     self.relist = false;
+                    // Its devices may have other places now.
+                    self.first = 0;
                     self.count = usize::from(self.announced);
                     self.listed_version = Some(self.announced_version);
                     self.shown_version = self.shown_version.wrapping_add(1);
                 }
-                self.zone_state_or_sweep(now_ms)
+                self.first_or_rest(now_ms)
             }
             Request::ZoneState(0) => Step::Send(Request::ZoneState(1)),
             Request::ZoneState(_) => self.zone_or_sweep(now_ms),
@@ -1105,7 +1236,7 @@ impl ChildPoller {
                 self.written_since_hot |= down_pending::ZONES;
                 // Read back, so the parent sees what the child holds; in
                 // the next cycle, should the line lose it now.
-                self.page_for = Some(k);
+                (self.page_for, self.page_urgent) = (Some(k), true);
                 Step::Send(Request::ZonePage(k))
             }
             Request::ZonePage(_) => self.sweep_or_wait(now_ms),
@@ -1123,7 +1254,7 @@ impl ChildPoller {
                 self.written_since_hot |= down_pending::SETPOINT;
                 Step::Wait
             }
-            Request::Header | Request::Own | Request::House => Step::Wait,
+            Request::Header | Request::Own | Request::House | Request::Look => Step::Wait,
         }
     }
 
@@ -1310,9 +1441,104 @@ impl ChildPoller {
         (values, self.house_present())
     }
 
+    /// What goes ahead of the rest of a cycle: the settings of a unit whose
+    /// setpoint changed, the house's settings where they differ, a zone's
+    /// job, and the page of a zone that changed; then the rest.
+    fn first_or_rest(&mut self, now_ms: u64) -> Step {
+        if self.first != 0 {
+            let i = self.first.trailing_zeros();
+            self.first &= self.first - 1;
+            return Step::Send(Request::FirstSelect(u16::try_from(i).expect("64 bits")));
+        }
+        if self.house_due(now_ms) {
+            return Step::Send(Request::House);
+        }
+        if self.job.is_some() || self.urgent_read() {
+            return self.zone_or_sweep(now_ms);
+        }
+        self.zone_state_or_sweep(now_ms)
+    }
+
+    /// Whether a unit's settings or a zone's page is to be read ahead of
+    /// everything else.
+    const fn urgent_read(&self) -> bool {
+        self.first != 0 || (self.page_for.is_some() && self.page_urgent)
+    }
+
+    /// The next zone whose command is to be passed on, where it may be.
+    /// After a failed poll it waits for the next cycle's hot read to
+    /// succeed: tried again and again ahead of the cycles, it would keep the
+    /// parent from seeing that the child is gone.
+    fn next_command(&self) -> Option<usize> {
+        self.commands.iter().position(Option::is_some).filter(|_| self.identified && !self.link.is_failing())
+    }
+
+    /// Look between the cycles for a zone that changed below, or no more:
+    /// not while the port's line carries an update.
+    pub const fn look(&mut self, on: bool) {
+        self.looking = on;
+    }
+
+    /// When the next look is due, where one may be made: the child answers,
+    /// and neither the next cycle nor the clock's write is near.
+    fn look_ms(&self) -> u64 {
+        let may = self.looking && self.identified && self.own_ms.is_some() && !self.link.is_failing();
+        let until = self.next_look_ms.saturating_add(LOOK_ROOM_MS);
+        if may && until <= self.next_cycle_ms && self.clock_at.is_none_or(|at| until <= at) {
+            self.next_look_ms
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// Whether a command, or a look that is due, waits for the line: the
+    /// sweep then goes on in the next cycle, which always takes it a step
+    /// further.
+    fn waits(&self, now_ms: u64) -> bool {
+        self.next_command().is_some() || (self.looking && now_ms >= self.next_look_ms)
+    }
+
+    /// Start the next cycle now, where none is under way and the polls do
+    /// not fail.
+    fn start_now(&mut self, now_ms: u64) {
+        if self.step == Step::Wait && self.identified && !self.link.is_failing() && now_ms < self.next_cycle_ms {
+            self.next_cycle_ms = now_ms;
+        }
+    }
+
+    /// Start the next cycle at once where something waits for it: a zone's
+    /// job or urgent read, the house's settings, the rollout's registers.
+    /// Wake the port, since [`Self::due_ms`] may have moved earlier.
+    pub fn hurry(&mut self, now_ms: u64) {
+        if self.job.is_some() || self.urgent_read() || self.house_due(now_ms) || self.rollout_due() {
+            self.start_now(now_ms);
+        }
+    }
+
+    /// Whether something came since the last call that the coordinator is to
+    /// take up at once.
+    pub const fn take_news(&mut self) -> bool {
+        core::mem::replace(&mut self.news, false)
+    }
+
+    /// The zones whose setpoint changed below since the last call, bit k
+    /// for zone k.
+    pub const fn take_touched(&mut self) -> u64 {
+        core::mem::replace(&mut self.touched, 0)
+    }
+
+    /// Read the settings of the room unit at `path`, relative to the child,
+    /// ahead of everything else.
+    pub fn read_first(&mut self, path: Path) {
+        if let Some(i) = self.devices[..self.count.min(MAX_DEVICES)].iter().position(|d| d.is_read() && d.path == path)
+        {
+            self.first |= 1 << i;
+        }
+    }
+
     /// The zone state, if its version moved, else a zone's page or job,
     /// else the sweep if it is due.
-    const fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
+    fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
         match self.zone_state_version {
             Some(version) if version == self.hot_zone_state_version => self.zone_or_sweep(now_ms),
             _ => Step::Send(Request::ZoneState(0)),
@@ -1320,7 +1546,7 @@ impl ChildPoller {
     }
 
     /// A zone's job or page, if one is due, else the sweep if it is due.
-    const fn zone_or_sweep(&mut self, now_ms: u64) -> Step {
+    fn zone_or_sweep(&mut self, now_ms: u64) -> Step {
         if let Some(job) = &self.job {
             return Step::Send(Request::ZoneSelect(job.zone));
         }
@@ -1347,14 +1573,22 @@ impl ChildPoller {
         if due == 0 {
             return None;
         }
-        let k = due.trailing_zeros();
-        self.zone_check &= !(1 << k);
+        let first = due & self.urgent;
+        let k = if first != 0 { first } else { due }.trailing_zeros();
+        self.page_urgent = first != 0;
+        (self.zone_check, self.urgent) = (self.zone_check & !(1 << k), self.urgent & !(1 << k));
         u8::try_from(k).ok()
     }
 
     /// Check zone `k` in the next round.
     pub const fn check(&mut self, k: u8) {
         self.zone_check |= 1 << k;
+    }
+
+    /// Check zone `k` ahead of the others, and of everything else.
+    pub const fn check_first(&mut self, k: u8) {
+        self.check(k);
+        self.urgent |= 1 << k;
     }
 
     /// Read zone `k`'s page in the next cycle.
@@ -1406,12 +1640,15 @@ impl ChildPoller {
     }
 
     /// The sweep, if it is due, or the end of the cycle.
-    const fn sweep_or_wait(&mut self, now_ms: u64) -> Step {
+    fn sweep_or_wait(&mut self, now_ms: u64) -> Step {
         if self.refresh || self.own_ms.is_none() || self.link.is_stale() {
             self.sweep_next = None;
         } else if let Some(i) = self.sweep_next {
             return self.next_device(i, now_ms);
         } else if now_ms < self.next_sweep_ms {
+            return Step::Wait;
+        }
+        if self.own_ms.is_some() && !self.link.is_stale() && self.waits(now_ms) {
             return Step::Wait;
         }
         self.refresh = false;
@@ -1423,12 +1660,12 @@ impl ChildPoller {
     /// cycle, the sweep going on with that device in the next one, so that
     /// the hot block, the clock and an update keep their turns however many
     /// devices there are.
-    const fn next_device(&mut self, i: u16, now_ms: u64) -> Step {
+    fn next_device(&mut self, i: u16, now_ms: u64) -> Step {
         self.sweep_next = None;
         if i as usize >= self.count || i as usize >= MAX_DEVICES {
             return Step::Wait;
         }
-        if now_ms.saturating_sub(self.cycle_ms) < SWEEP_SLICE_MS {
+        if now_ms.saturating_sub(self.cycle_ms) < SWEEP_SLICE_MS && !self.waits(now_ms) {
             return Step::Send(Request::Select(i));
         }
         self.sweep_next = Some(i);
@@ -1471,6 +1708,7 @@ impl ChildPoller {
         self.count = 0;
         self.commands = [None; ZONES];
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
+        (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
         (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, [0; 3], None);
     }
 

@@ -132,6 +132,11 @@ pub struct Coordinator {
     /// Moves when any of `below` does: added to the regulator's version, so
     /// `zone_state_version` moves with the zones below too.
     below_version: u16,
+    /// `zone_changes` and `recent_zones`, the newest first.
+    zone_changes: u16,
+    recent_zones: [u8; 4],
+    /// Each zone's unit's `setpoint_version`, as last held.
+    setpoint_versions: [Option<u16>; ZONES],
     /// What each zone's base last was on its unit.
     keepers: [Keeper; ZONES],
     /// Each zone's `schedule_version`.
@@ -283,6 +288,9 @@ impl Coordinator {
             regulator: Regulator::new(),
             below: [None; MAX_PORTS],
             below_version: 0,
+            zone_changes: 0,
+            recent_zones: [0xFF; 4],
+            setpoint_versions: [None; ZONES],
             keepers: [Keeper::NEW; ZONES],
             schedule_versions: [0; ZONES],
             zone_commands: [None; ZONES],
@@ -383,6 +391,12 @@ impl Coordinator {
         *slot = Some(command);
         self.down_changed |= down_pending::SETPOINT;
         true
+    }
+
+    /// Whether something changed here that the pollers have not seen:
+    /// [`Coordinator::advance`] is to be called at once.
+    pub const fn has_news(&self) -> bool {
+        self.down_changed != 0
     }
 
     /// Set zone `k`'s mode, as a parent's write of `zone_mode` would (the
@@ -501,8 +515,12 @@ impl Coordinator {
         })
     }
 
-    /// Once a second, at `now_ms` since boot, with the ports' pollers
-    /// (port `p` at index `p − 1`): the error registers show their devices'
+    /// At `now_ms` since boot, once a second, and at once when a request or
+    /// a command changed something ([`Coordinator::has_news`]) or a port's
+    /// replies did ([`Port::take_news`]), so that changes do not wait for
+    /// the second (owner, 17.12.2026); then wake the ports whose
+    /// [`Port::due_ms`] has come. With the ports' pollers (port `p` at index
+    /// `p − 1`): what changed is passed on, the error registers show their devices'
     /// state, and the zones are regulated on their room units' readings
     /// ([`crate::regulate`]).
     pub fn advance(&mut self, now_ms: u64, ports: &mut [Port]) {
@@ -583,8 +601,22 @@ impl Coordinator {
                 self.below_version = self.below_version.wrapping_add(1);
             }
         }
-        // Every poller has now seen what changed.
+        for k in 0..ZONES {
+            let unit = self.config.zones[k].unit;
+            let held = (!unit.is_here()).then(|| tree::at(ports, unit)).flatten();
+            let version = held.and_then(|unit| unit.word(heatbus_registers::room_unit::SETPOINT_VERSION.addr));
+            let before = core::mem::replace(&mut self.setpoint_versions[k], version);
+            if zones & 1 << k != 0 || before.is_some_and(|before| version.is_some_and(|v| v != before)) {
+                self.zone_changes = self.zone_changes.wrapping_add(1);
+                self.recent_zones.rotate_right(1);
+                self.recent_zones[0] = u8::try_from(k).expect("48 zones");
+            }
+        }
+        // Every poller has now seen what changed, and sends it at once.
         self.down_changed = 0;
+        for port in ports.iter_mut() {
+            port.hurry(now_ms);
+        }
         self.errors.advance(uptime_s);
         self.errors.set(Condition::PortLink, ports.iter().any(Port::is_unreachable));
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
@@ -782,6 +814,9 @@ impl Bank<'_> {
         let selected = self.selected();
         Ok(match addr {
             a if a == co::PROTOCOL_VERSION.addr => PROTOCOL_VERSION,
+            a if a == co::ZONE_CHANGES.addr => c.zone_changes,
+            a if a == co::RECENT_ZONES.addr => u16::from_be_bytes([c.recent_zones[3], c.recent_zones[2]]),
+            a if a == co::RECENT_ZONES.addr + 1 => u16::from_be_bytes([c.recent_zones[1], c.recent_zones[0]]),
             a if a == co::DEVICE_TYPE.addr => DeviceType::Coordinator.raw(),
             a if a == co::FW_VERSION.addr => c.board.fw_version,
             a if a == co::PORT_COUNT.addr => u16::try_from(c.board.ports.len()).unwrap_or(u16::MAX),
@@ -1726,6 +1761,172 @@ pub(crate) mod tests {
         }
     }
 
+    /// K1, K2 on its port 1 and a room unit on K2's, each line with its
+    /// time on the wire at 9600 baud, and each coordinator advanced as the
+    /// firmware does: every second, and when something came.
+    struct Tree {
+        k: Vec<Coordinator>,
+        ports: [Vec<Port>; 2],
+        unit: RoomUnit,
+        /// Each line's reply on its way: when it is there, and what; none
+        /// where it is lost.
+        wire: [Option<(u64, Option<Vec<u8>>)>; 2],
+        now: u64,
+        /// Every nth reply is lost; 0 for none.
+        lose: u32,
+        replies: u32,
+        /// The line time each line used, ms.
+        busy: [u64; 2],
+    }
+
+    impl Tree {
+        fn new() -> Tree {
+            let mut config = Config::DEFAULT;
+            config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
+            config.zones[0].set_mode(ZoneMode::Manual);
+            let unit = bench().device;
+            let mut ports = [vec![Port::Coordinator(ChildPoller::new(1))], vec![Port::of(PortMode::RoomUnit, 1)]];
+            ports.iter_mut().flatten().for_each(|port| port.look(true));
+            Tree {
+                k: vec![Coordinator::new(&BOARD, config), Coordinator::new(&BOARD, mapped())],
+                ports,
+                unit,
+                wire: [None, None],
+                now: 0,
+                lose: 0,
+                replies: 0,
+                busy: [0; 2],
+            }
+        }
+
+        /// One millisecond.
+        fn step(&mut self) {
+            let now = self.now;
+            if now.is_multiple_of(1_000) {
+                self.unit.advance(u32::try_from(now / 1_000).unwrap());
+            }
+            for i in [1, 0] {
+                if let Some((_, reply)) = self.wire[i].take_if(|(at, _)| *at <= now) {
+                    let reply = reply.as_deref().map(adu).ok_or(crate::poll::Failure::Timeout);
+                    match &mut self.ports[i][0] {
+                        Port::RoomUnit(unit) => drop(unit.reply(now, reply)),
+                        Port::Coordinator(child) => drop(child.reply(now, reply)),
+                        _ => unreachable!(),
+                    }
+                }
+                let news = self.ports[i][0].take_news() || self.k[i].has_news();
+                if news || now.is_multiple_of(1_000) {
+                    self.k[i].advance(now, &mut self.ports[i]);
+                }
+                if self.wire[i].is_some() || self.ports[i][0].due_ms() > now {
+                    continue;
+                }
+                let mut req = [0u8; MAX_ADU];
+                let n = match &mut self.ports[i][0] {
+                    Port::RoomUnit(unit) => unit.request(now, &mut req).map(|(_, n)| n),
+                    Port::Coordinator(child) => child.request(now, &mut req).map(|(_, n)| n),
+                    _ => unreachable!(),
+                };
+                let Some(n) = n else { continue };
+                let reply = if i == 0 {
+                    let (below, bank) = (&self.ports[1], &mut self.k[1]);
+                    bus(&mut bank.bank(below, now), &req[..n])
+                } else {
+                    bus(&mut self.unit, &req[..n])
+                };
+                self.replies += 1;
+                let lost = self.lose != 0 && self.replies.is_multiple_of(self.lose);
+                let bytes = n + if lost { 0 } else { reply.len() };
+                let took = bytes as u64 * 1_042 / 1_000 + if lost { 100 } else { 12 };
+                self.busy[i] += took;
+                self.wire[i] = Some((now + took, (!lost).then_some(reply)));
+            }
+            self.now += 1;
+        }
+
+        /// Run until `done`, at most 60 s: how long it took, ms.
+        fn until(&mut self, done: impl Fn(&Tree) -> bool) -> u64 {
+            let from = self.now;
+            while !done(self) {
+                assert!(self.now < from + 60_000, "never");
+                self.step();
+            }
+            self.now - from
+        }
+
+        fn run(&mut self, ms: u64) {
+            let to = self.now + ms;
+            while self.now < to {
+                self.step();
+            }
+        }
+
+        /// The setpoint in effect on the unit, as K1 shows it.
+        fn shown(&self) -> Option<u16> {
+            let unit = Path::from_hops(&[1, 1]).unwrap();
+            tree::at(&self.ports[0], unit).and_then(|u| u.word(ru::SETPOINT_EFFECTIVE.addr))
+        }
+
+        fn turn(&mut self, to: i16) {
+            self.unit.keep_local(DeciCelsius(to));
+        }
+
+        fn worst(&mut self, change: impl Fn(&mut Tree, i16), done: impl Fn(&Tree, i16) -> bool + Copy) -> u64 {
+            (0..40i16)
+                .map(|i| {
+                    // At every phase of the seconds and the looks.
+                    self.run(3_037);
+                    let value = if i % 2 == 0 { 215 } else { 225 };
+                    change(self, value);
+                    self.until(|t| done(t, value))
+                })
+                .max()
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn a_change_goes_down_and_up_two_levels_without_waiting_for_the_seconds() {
+        let mut t = Tree::new();
+        t.run(20_000);
+        let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
+        let set = t.worst(|t, v| assert!(t.k[0].command(&t.ports[0], 0, ZoneCommand::Set(DeciCelsius(v)))), on_unit);
+        let normal = t.worst(|t, v| assert!(t.k[0].set_manual(0, DeciCelsius(v))), on_unit);
+        let shown = t.worst(Tree::turn, |t, v| t.shown() == Some(v.cast_unsigned()));
+        let manual = t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].manual_setpoint == DeciCelsius(v));
+        std::println!("worst: set {set}, normal {normal}, shown {shown}, manual {manual} ms");
+        assert!(set <= 1_000 && normal <= 1_500, "down: {set}, {normal} ms");
+        assert!(shown <= 1_800 && manual <= 1_800, "up: {shown}, {manual} ms");
+
+        // At rest the lines stay mostly free.
+        let before = t.busy;
+        t.run(60_000);
+        let used = [0, 1].map(|i| (t.busy[i] - before[i]) / 600);
+        std::println!("the lines at rest: {used:?} %");
+        assert!(used.iter().all(|&pct| pct < 35), "{used:?} %");
+    }
+
+    #[test]
+    fn changes_arrive_on_a_bad_line_too_and_a_dead_one_is_asked_no_more_often() {
+        let mut t = Tree::new();
+        t.run(20_000);
+        t.lose = 7;
+        let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
+        t.worst(|t, v| assert!(t.k[0].set_manual(0, DeciCelsius(v))), on_unit);
+        t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].manual_setpoint == DeciCelsius(v));
+        assert!(!t.ports[0][0].is_stale() && !t.ports[1][0].is_stale());
+
+        t.lose = 1;
+        let took = t.until(|t| t.ports[0][0].is_stale());
+        assert!((2_000..5_000).contains(&took), "stale after three polls: {took} ms");
+        let before = t.replies;
+        t.k[0].set_manual(0, DeciCelsius(190));
+        t.run(10_000);
+        assert!(t.replies - before <= 2 * 2 * 11, "a retry a second on each line: {}", t.replies - before);
+        t.lose = 0;
+        t.until(|t| t.unit.setpoint().effective() == DeciCelsius(190));
+    }
+
     #[test]
     fn a_zones_unit_comes_up_where_the_parent_knew_nothing_and_goes_down_from_then_on() {
         let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
@@ -1972,7 +2173,7 @@ pub(crate) mod tests {
         b.run_until(1_500);
         let mut k2 = Coordinator::new(&BOARD, mapped());
         let mut k2_ports = vec![Port::RoomUnit(b.poller)];
-        let manual_on = |k: &mut Coordinator| read(&mut k.bank(&[], 0), co::MANUAL_SETPOINT.addr, 1).unwrap()[0];
+        let manual_on = |k: &mut Coordinator| k.config().zones[0].manual_setpoint.0.cast_unsigned();
         // A manual setpoint set on K2 before K1 knew it: the regulating
         // coordinator's wins.
         write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50, 0, 205]).unwrap();
@@ -2014,7 +2215,7 @@ pub(crate) mod tests {
         }
 
         // Changed on K2 (at the wall, in Manual): it comes up.
-        write(&mut k2.bank(&[], 45_000), co::MANUAL_SETPOINT.addr, &[190]).unwrap();
+        assert!(k2.set_manual(0, DeciCelsius(190)));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (45_000, 50_000, 0));
         assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190));
         assert_eq!(manual_on(&mut k2), 190, "and stays");
@@ -2501,7 +2702,9 @@ pub(crate) mod tests {
         let (mut c, mut b) = scheduled();
         b.device.write(ru::SETPOINT_OVERRIDE.addr, &[230, 600]).unwrap();
         b.run_until(6_000);
-        assert_eq!(setpoint(&b), (200, 230, 598));
+        let (baseline, effective, left) = setpoint(&b);
+        assert_eq!((baseline, effective), (200, 230));
+        assert!((597..=599).contains(&left), "{left} s");
         // The unit cannot be reached as the base changes, and its hold ends
         // meanwhile: once it is reached, the version has moved, and the
         // command that waited is dropped, as a change at the wall would

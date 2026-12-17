@@ -28,8 +28,9 @@ use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
 use embassy_net::Stack;
 use embassy_net::tcp::{self, TcpReader, TcpSocket, TcpWriter};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_io_async::{ErrorType, Read, Write};
 use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, TlsError};
@@ -68,6 +69,14 @@ const RETRY: Duration = Duration::from_secs(10);
 const REFUSED_RETRY: Duration = Duration::from_secs(60);
 /// How often the publisher is asked for what is due, at the least.
 const TICK: Duration = Duration::from_secs(1);
+
+/// Wakes the publisher before its next [`TICK`].
+static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Ask the publisher at once for what is due: a zone changed.
+pub fn wake() {
+    WAKE.signal(());
+}
 
 /// The largest packet the root sends: a PUBLISH of the longest topic and
 /// payload, with its headers.
@@ -399,6 +408,9 @@ impl Link<'_> {
                             let mut held = cell.borrow_mut();
                             let held = &mut *held;
                             publisher.borrow_mut().take(held.coordinator, &held.ports[..], topic, payload, retain);
+                            if held.coordinator.has_news() {
+                                crate::NEWS.signal(());
+                            }
                         }),
                         Ok(Some(Packet::SubAck { granted: false, .. })) => {
                             warn!("mqtt: {=str} refused a subscription: commands may not arrive", host);
@@ -457,7 +469,7 @@ impl Link<'_> {
                     warn!("mqtt: {=str} went silent", host);
                     return Ended::Unreachable;
                 }
-                Timer::after(TICK).await;
+                select(Timer::after(TICK), WAKE.wait()).await;
             }
         };
         match select(receive, transmit).await {

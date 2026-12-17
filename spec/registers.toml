@@ -1867,6 +1867,24 @@ provisional = true
 doc = "Hot block: alias of `rollout_go`, likewise."
 
 [[block.register]]
+addr = 0x0079
+name = "zone_changes"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How often a zone's setpoint changed here or below, at its unit or in what this coordinator took from below (owner, 17.12.2026): a parent looks at it several times a second and, where it moved by up to four, reads the zones `recent_zones` names ahead of everything else. Only a hint: what it misses, the versions and the sweep still find. From 0 after a boot; wraps."
+
+[[block.register]]
+addr = 0x007A
+name = "recent_zones"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none."
+
+[[block.register]]
 addr = 0x0100
 name = "zone"
 type = "u16"
