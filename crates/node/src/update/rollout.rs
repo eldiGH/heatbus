@@ -14,10 +14,11 @@
 //!   coordinator restarts. A transfer cut off because the device stopped
 //!   answering, or put off by the device's own trial, is no failure of the
 //!   image: it is tried again after [`RETRY_MS`], without a halt. Each
-//!   port's device is a device of its own: a room unit's image on one port,
-//!   the coordinator's own on another, where a child coordinator is.
-//! - [`SETTLE_MS`] have passed since the last offer ended, so the mirror
-//!   shows what the device now runs; a sender that finds the device already
+//!   port's device is a device of its own, and so is its image: a room
+//!   unit's on one port, on another, where a child coordinator is, the
+//!   coordinator's own, or a newer one it holds and does not run yet.
+//! - [`SETTLE_MS`] have passed since the last offer to it ended, so the
+//!   mirror shows what the device now runs; a sender that finds the device already
 //!   at the version ends at once ([`Outcome::Current`]);
 //! - the rollout is not paused (`rollout_pause`, §12.7's pause from HA).
 //!
@@ -58,26 +59,39 @@ pub const RETRY_MS: u64 = 10 * 60 * 1000;
 /// The ports a coordinator can have: a hop is 4 bits, and 0 ends a path.
 const PORTS: usize = 16;
 
-/// The rollout of one image to one device.
+/// The image for one port's device, and how that device took it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct Aim {
+    /// The image's `fw_version`.
+    version: u16,
+    /// The device failed it: not offered it again until a retry.
+    failed: bool,
+    /// Offered it no sooner, in ms since the coordinator's boot: an offer
+    /// ended, and the mirror is to show what the device now runs, or the
+    /// transfer was cut off.
+    not_before_ms: u64,
+}
+
+impl Aim {
+    /// An image not offered yet.
+    const fn new(version: u16) -> Aim {
+        Aim { version, failed: false, not_before_ms: 0 }
+    }
+}
+
+/// The rollout of a coordinator's release to the devices on its ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Rollout {
-    /// The image's `fw_version`.
-    version: u16,
-    /// The ports whose device failed the image, bit p for port p: not
-    /// offered it again until a retry.
-    failed: u16,
-    /// When each port's device, whose transfer was cut off, is offered the
-    /// image again; 0 for none waiting.
-    retry_at: [u64; PORTS],
+    /// Each port's image, by its number.
+    aims: [Aim; PORTS],
     /// Whether a device at or below this coordinator failed the image.
     halted: bool,
     /// `rollout_retry` when last taken.
     retry: u16,
     /// Why the last offer failed, where the device said.
     error: UpdateError,
-    /// When the last offer ended, in ms since the coordinator's boot.
-    ended_ms: Option<u64>,
     /// How the last offer ended.
     last: RolloutOutcome,
     /// The device of the last offer.
@@ -128,43 +142,39 @@ impl View {
 }
 
 impl Rollout {
-    /// The rollout of an image of `fw_version` `version`.
+    /// The rollout of a release of `fw_version` `version`.
     pub const fn new(version: u16) -> Rollout {
         Rollout {
-            version,
-            failed: 0,
-            retry_at: [0; PORTS],
+            aims: [Aim::new(version); PORTS],
             halted: false,
             retry: 0,
             error: UpdateError::None,
-            ended_ms: None,
             last: RolloutOutcome::None,
             device: Path::HERE,
         }
     }
 
-    /// Aim at the image of `fw_version` `version`: where it is another, as
-    /// when the coordinator came to hold a newer image than it runs, which
-    /// devices failed the old one, and when, is forgotten. A halt stays.
-    pub const fn aim(&mut self, version: u16) {
-        if version != self.version {
-            self.version = version;
-            self.failed = 0;
-            self.retry_at = [0; PORTS];
-            self.ended_ms = None;
+    /// Aim at the image of `fw_version` `version` on `port`: where it is
+    /// another, as when the coordinator came to hold a newer image than it
+    /// runs, whether the port's device failed the old one, and when, is
+    /// forgotten. A halt stays.
+    pub const fn aim(&mut self, port: u8, version: u16) {
+        let aim = &mut self.aims[index(port)];
+        if version != aim.version {
+            *aim = Aim::new(version);
         }
     }
 
-    /// The image's `fw_version`.
-    pub const fn version(&self) -> u16 {
-        self.version
+    /// The `fw_version` of the image for `port`'s device.
+    pub const fn version(&self, port: u8) -> u16 {
+        self.aims[index(port)].version
     }
 
-    /// Whether a device that holds the image may boot it, on the go `go`
-    /// (the `fw_version` that may be booted, 0 for none: [`go`]), the
-    /// rollout `paused` or not.
-    pub const fn may_apply(&self, go: u16, paused: bool) -> bool {
-        !paused && !self.halted && go != 0 && go == self.version
+    /// Whether the device on `port` that holds the image may boot it, on
+    /// the go `go` (the `fw_version` that may be booted, 0 for none:
+    /// [`go`]), the rollout `paused` or not.
+    pub const fn may_apply(&self, port: u8, go: u16, paused: bool) -> bool {
+        !paused && !self.halted && go != 0 && go == self.version(port)
     }
 
     /// Whether the rollout is halted: a device at or below this coordinator
@@ -180,12 +190,11 @@ impl Rollout {
 
     /// Take `rollout_retry`: where it changed, lift the halt and forget
     /// which devices failed, so they are offered the image again.
-    pub const fn retry(&mut self, retry: u16) {
+    pub fn retry(&mut self, retry: u16) {
         if retry != self.retry {
             self.retry = retry;
             self.halted = false;
-            self.failed = 0;
-            self.retry_at = [0; PORTS];
+            self.aims = self.aims.map(|aim| Aim::new(aim.version));
         }
     }
 
@@ -214,16 +223,13 @@ impl Rollout {
     /// What the rollout waits for, or [`RolloutState::Sending`] where it
     /// would offer the image now.
     const fn waits(&self, now_ms: u64, port: u8, running: Option<u16>, paused: bool) -> RolloutState {
-        let settled = match self.ended_ms {
-            Some(ended) => now_ms >= ended + SETTLE_MS,
-            None => true,
-        } && (port as usize >= PORTS || now_ms >= self.retry_at[port as usize]);
+        let aim = &self.aims[index(port)];
         match running {
             _ if self.halted => RolloutState::Halted,
-            Some(running) if running != self.version && !self.failed(port) => {
+            Some(running) if running != aim.version && !aim.failed => {
                 if paused {
                     RolloutState::Paused
-                } else if !settled {
+                } else if now_ms < aim.not_before_ms {
                     RolloutState::Settling
                 } else {
                     RolloutState::Sending
@@ -245,21 +251,13 @@ impl Rollout {
     /// own offer, so another may have started since.
     pub const fn ended(&mut self, now_ms: u64, device: Path, outcome: Outcome) {
         self.device = device;
-        self.ended_ms = Some(now_ms);
-        let port = match self.device.first() {
-            Some(port) if (port as usize) < PORTS => Some(port as usize),
-            _ => None,
-        };
         let cut_off = matches!(outcome, Outcome::Failed(SendError::Unreachable(_) | SendError::OnTrial));
-        match (outcome, port) {
-            (Outcome::Confirmed | Outcome::Current, _) => {}
-            (_, Some(port)) if cut_off => self.retry_at[port] = now_ms + RETRY_MS,
-            (_, port) => {
-                if let Some(port) = port {
-                    self.failed |= 1 << port;
-                }
-                self.halted = true;
-            }
+        let failed = !cut_off && !matches!(outcome, Outcome::Confirmed | Outcome::Current);
+        self.halted |= failed;
+        if let Some(port) = device.first() {
+            let aim = &mut self.aims[index(port)];
+            aim.not_before_ms = now_ms + if cut_off { RETRY_MS } else { SETTLE_MS };
+            aim.failed |= failed;
         }
         self.error = match outcome {
             Outcome::RolledBack(why) | Outcome::Failed(SendError::Failed(why)) => why,
@@ -288,7 +286,7 @@ impl Rollout {
                 Some(_) => RolloutState::Sending,
                 None => self.waits(now_ms, port, running, paused),
             },
-            version: self.version,
+            version: self.version(port),
             outcome: self.last,
             device: self.device,
             progress_pct,
@@ -298,8 +296,13 @@ impl Rollout {
 
     /// Whether the device on `port` failed the image.
     pub const fn failed(&self, port: u8) -> bool {
-        (port as usize) < PORTS && self.failed & (1 << port) != 0
+        self.aims[index(port)].failed
     }
+}
+
+/// Where `port` is in [`Rollout`]'s `aims`: a port is a hop, of 4 bits.
+const fn index(port: u8) -> usize {
+    port as usize % PORTS
 }
 
 /// The go a coordinator acts on and keeps on its children (`rollout_go`):
@@ -332,10 +335,10 @@ mod tests {
         assert!(r.offer(0, 1, Some(0x0103), false), "newer: a rollback spreads too");
         assert!(!r.offer(0, 1, Some(0x0102), false), "the same");
         assert!(!r.offer(0, 1, None, false), "not known yet");
-        assert!(!r.may_apply(0, false), "no go");
-        assert!(!r.may_apply(0x0101, false), "the go of another version");
-        assert!(r.may_apply(0x0102, false));
-        assert!(!r.may_apply(0x0102, true), "nor while paused");
+        assert!(!r.may_apply(1, 0, false), "no go");
+        assert!(!r.may_apply(1, 0x0101, false), "the go of another version");
+        assert!(r.may_apply(1, 0x0102, false));
+        assert!(!r.may_apply(1, 0x0102, true), "nor while paused");
     }
 
     #[test]
@@ -352,13 +355,36 @@ mod tests {
         r.started(port(1));
         r.ended(1_000, port(1), Outcome::Failed(SendError::Unreachable(crate::poll::Failure::Timeout)));
         assert!(!r.offer(2_000, 1, Some(0x0101), false), "waits to try again");
-        r.aim(0x0103);
-        assert_eq!(r.version(), 0x0103);
+        r.aim(1, 0x0103);
+        assert_eq!(r.version(1), 0x0103);
         assert!(r.offer(2_000, 1, Some(0x0101), false), "a new image: at once");
         r.started(port(1));
         r.ended(3_000, port(1), Outcome::RolledBack(UpdateError::TrialReset));
-        r.aim(0x0104);
+        r.aim(1, 0x0104);
         assert!(r.halted() && !r.failed(1), "the halt waits for a retry");
+    }
+
+    #[test]
+    fn ports_with_different_images_keep_their_own_failures_and_waits() {
+        // The coordinator holds 0x0103 for the child on port 1, and still
+        // runs 0x0102, whose room unit's image is for the unit on port 2.
+        let mut r = Rollout::new(0x0102);
+        let pass = |r: &mut Rollout| {
+            r.aim(1, 0x0103);
+            r.aim(2, 0x0102);
+        };
+        pass(&mut r);
+        assert!(r.offer(0, 1, Some(0x0102), false) && !r.offer(0, 2, Some(0x0102), false));
+        r.ended(0, port(1), Outcome::Failed(SendError::Unreachable(crate::poll::Failure::Timeout)));
+        pass(&mut r);
+        assert!(!r.offer(RETRY_MS - 1, 1, Some(0x0102), false), "waits, though port 2 aims at another");
+        assert!(r.offer(RETRY_MS, 1, Some(0x0102), false));
+        r.ended(RETRY_MS, port(1), Outcome::RolledBack(UpdateError::TrialReset));
+        pass(&mut r);
+        assert!(r.failed(1) && !r.failed(2));
+        assert_eq!((r.version(1), r.version(2)), (0x0103, 0x0102));
+        r.retry(1);
+        assert!(r.may_apply(1, 0x0103, false) && !r.may_apply(2, 0x0103, false));
     }
 
     #[test]
@@ -370,7 +396,7 @@ mod tests {
             r.ended(0, port(1), outcome);
             assert!(r.failed(1) && !r.failed(2) && r.halted());
             assert!(!r.offer(after, 2, Some(0x0101), false), "halted: no other port's either");
-            assert!(!r.may_apply(0x0102, false), "nor does a held image boot");
+            assert!(!r.may_apply(1, 0x0102, false), "nor does a held image boot");
             assert_eq!(r.view(after, 2, Some(0x0101), false, None).state, RolloutState::Halted);
             r.retry(0);
             assert!(r.halted(), "the counter as it was: nothing changes");

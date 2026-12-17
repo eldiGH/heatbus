@@ -986,7 +986,7 @@ fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, 
     images.hold(update, *slot);
     let target = images.for_port(polled);
     if let Some((_, _, version, _)) = target {
-        rollout.aim(version);
+        rollout.aim(hop(port), version);
     }
     // The go: the parent's, else this coordinator's own release once it
     // has confirmed it, so the root's confirmation reaches the whole tree.
@@ -1006,7 +1006,7 @@ fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, 
     let offer = target
         .filter(|_| rollout.offer(now.as_millis(), hop(port), running, paused))
         .map(|(target, image, version, _)| (target, image, version));
-    Watched { due, save_due: save.due(), offer, may_apply: rollout.may_apply(go, paused), go }
+    Watched { due, save_due: save.due(), offer, may_apply: rollout.may_apply(hop(port), go, paused), go }
 }
 
 /// What [`watch_rollout`] found.
