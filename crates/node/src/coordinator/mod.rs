@@ -543,9 +543,12 @@ impl Coordinator {
             self.config_version = self.config_version.wrapping_add(1);
             self.changes = self.changes.union(Changes { zones, ..Changes::NONE });
         }
-        // A port's first cycle is done once its device was read in full or
-        // found unreachable; a port with no room unit has none to wait for.
-        let cycle_done = ports.iter().all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable()));
+        // A port's first cycle is done once its device was read in full, or
+        // found unreachable or of another kind, which it never reads in
+        // full; a port with no room unit has none to wait for.
+        let cycle_done = ports
+            .iter()
+            .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
         self.regulator.step(uptime_s, cycle_done, &readings);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
             let now = match port {
@@ -2043,6 +2046,27 @@ pub(crate) mod tests {
         let Some(crate::poll::Event::Incompatible { device_type, .. }) = event else { panic!("{event:?}") };
         assert_eq!(device_type, DeviceType::RoomUnit.raw());
         assert!(child.is_incompatible() && child.own().is_none());
+    }
+
+    #[test]
+    fn a_wrong_device_on_one_port_does_not_keep_the_others_zones_booting() {
+        use heatbus_registers::bits::zone_flags;
+        let mut b = bench();
+        b.run_until(1_500);
+        // A coordinator wired to port 2, set for a room unit.
+        let mut other = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut wrong = RoomUnitPoller::new(1);
+        let mut req = [0u8; MAX_ADU];
+        let (_, n) = wrong.request(0, &mut req).unwrap();
+        let reply = bus(&mut other.bank(&[], 0), &req[..n]);
+        wrong.reply(30, Ok(adu(&reply)));
+        assert!(wrong.is_incompatible());
+
+        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut ports = vec![Port::RoomUnit(b.poller), Port::RoomUnit(wrong)];
+        c.advance(1_500, &mut ports);
+        let zone = c.regulator().zone(0).unwrap();
+        assert_eq!(zone.flags & zone_flags::BOOT, 0, "zone 0 has its reading");
     }
 
     #[test]
