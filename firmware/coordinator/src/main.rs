@@ -541,6 +541,9 @@ async fn main_task(spawner: Spawner) {
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
             s.coordinator.advance(now.as_millis(), &mut s.ports[..]);
+            // What it took from the wall and from below, and what came over
+            // MQTT: a root has no parent whose requests would save it.
+            s.configured(now);
             // The outputs are only the zone state until the actuators'
             // chain is fitted (B3): log what they would do.
             let regulator = s.coordinator.regulator();
@@ -852,8 +855,9 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
 }
 
 impl Shared {
-    /// After a request from the parent: keep what it changed in the
-    /// configuration on the units, and ask for a save.
+    /// Keep what changed in the configuration on the units, and ask for a
+    /// save: after a request from the parent, and each second after
+    /// `Coordinator::advance`.
     fn configured(&mut self, now: Instant) {
         let changes = self.coordinator.take_changes();
         if changes.is_empty() {

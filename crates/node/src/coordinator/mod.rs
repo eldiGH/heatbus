@@ -440,8 +440,11 @@ impl Coordinator {
         self.uplink = Uplink::new(&self.config.ports, 0);
     }
 
-    /// What the parent changed in the configuration since the last call:
-    /// the house or the zones to store, and to keep on their units.
+    /// What changed in the configuration since the last call: the house or
+    /// the zones to store, and to keep on their units. The platform takes it
+    /// after each request it served and after each [`Coordinator::advance`],
+    /// which changes it too: a setpoint turned at the wall, or taken from a
+    /// child.
     pub const fn take_changes(&mut self) -> Changes {
         core::mem::replace(&mut self.changes, Changes::NONE)
     }
