@@ -70,13 +70,13 @@ heatbus/
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 ├── docs/notes/              # design notes by topic (the table above)
 └── firmware/
-    ├── room-unit/           # heatbus-room-unit: RP2350 room unit, a Modbus slave on UART1, its settings in flash
+    ├── room-unit/           # heatbus-room-unit: RP2350 room unit, a Modbus slave on UART1, its settings in flash, sensors on I²C0
     ├── coordinator/         # heatbus-coordinator: RP2350 coordinator: ports 1 (PIO UART) and 2 (UART0) master, port 3 (PIO UART)
     │                        #   to its parent; on a Pico 2 W, the root's network on core 1
     ├── cyw43-firmware/      # the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's licence)
     ├── partition-table.json # the A/B partition table both boards boot from to take updates (§12.7)
     ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use,
-    │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's link
+    │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's link and sensors
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log
     ├── display-bench/       # heatbus-display-bench: step 2 bench, panel, touch, frame times (B8)
     └── ui-bench/            # heatbus-ui-bench: step 2 bench, the room unit's interface with sensors and ring
