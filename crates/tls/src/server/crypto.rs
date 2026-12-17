@@ -214,7 +214,30 @@ impl MessageDecrypter for Gcm {
             .decrypt_in_place_detached(GcmNonce::from_slice(&nonce), &aad, plain, &tag)
             .map_err(|_| Error::DecryptError)?;
         payload.truncate(plain_len);
-        msg.into_tls13_unpadded_message()
+        let message = msg.into_tls13_unpadded_message()?;
+        if message.typ == ContentType::Handshake && !expected(message.payload) {
+            return Err(Error::General("a handshake message no client sends here".into()));
+        }
+        Ok(message)
+    }
+}
+
+/// Whether an encrypted record's handshake `messages` are what a client may
+/// send a server that asks it for no certificate and takes no early data:
+/// one Finished, or one `KeyUpdate`, whole. rustls would unpack any other
+/// message into the heap before refusing it: a certificate list of one full
+/// record, sent by a client nobody checked, asks for more than the board has
+/// (found in review, 17.12.2026). This is the only place that sees them
+/// first, and the server the only user of this provider.
+fn expected(messages: &[u8]) -> bool {
+    /// `HandshakeType`s (RFC 8446 §B.3).
+    const FINISHED: u8 = 20;
+    const KEY_UPDATE: u8 = 24;
+    match messages {
+        // SHA-256's verify_data.
+        [FINISHED, 0, 0, 32, data @ ..] => data.len() == 32,
+        [KEY_UPDATE, 0, 0, 1, data @ ..] => data.len() == 1,
+        _ => false,
     }
 }
 
@@ -346,5 +369,41 @@ impl Signer for P256Signing {
 
     fn scheme(&self) -> SignatureScheme {
         SignatureScheme::ECDSA_NISTP256_SHA256
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `payload` encrypted as a record's `typ`, then opened.
+    fn opened(typ: ContentType, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let keys = || (AeadKey::from([7; 32]), Iv::new([9; 12]));
+        // AES-128 takes 16 bytes of it.
+        let new = || Gcm { cipher: Aes128Gcm::new_from_slice(&keys().0.as_ref()[..16]).unwrap(), iv: keys().1 };
+        let message = OutboundPlainMessage { typ, version: ProtocolVersion::TLSv1_3, payload: payload.into() };
+        let mut record = new().encrypt(message, 0).unwrap().payload.as_ref().to_vec();
+        let opaque = InboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, &mut record);
+        new().decrypt(opaque, 0).map(|m| m.payload.to_vec())
+    }
+
+    #[test]
+    fn of_handshake_messages_only_a_whole_finished_or_key_update_is_let_through() {
+        let mut finished = alloc::vec![20, 0, 0, 32];
+        finished.extend([5; 32]);
+        assert_eq!(opened(ContentType::Handshake, &finished).unwrap(), finished);
+        assert_eq!(opened(ContentType::Handshake, &[24, 0, 0, 1, 1]).unwrap(), [24, 0, 0, 1, 1]);
+
+        // A certificate list of thousands of empty entries, a hello, a
+        // request for certificates, and messages split or joined.
+        let mut certificates = alloc::vec![11, 0, 0x3A, 0x9C, 0, 0, 0x3A, 0x98];
+        certificates.extend([0; 15_000]);
+        let twice = [&finished[..], &finished[..]].concat();
+        for message in [&certificates[..], &[1, 0, 0, 0], &[13, 0, 0, 3, 0, 0, 0], &finished[..20], &twice, &[], &[24]]
+        {
+            assert!(matches!(opened(ContentType::Handshake, message), Err(Error::General(_))), "{:?}", message.first());
+        }
+        // Data is none of this check's business.
+        assert_eq!(opened(ContentType::ApplicationData, &certificates).unwrap(), certificates);
     }
 }

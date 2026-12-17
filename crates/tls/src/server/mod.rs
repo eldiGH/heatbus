@@ -14,6 +14,7 @@
 
 pub mod cert;
 pub mod crypto;
+pub mod hello;
 pub mod stream;
 
 use alloc::sync::Arc;

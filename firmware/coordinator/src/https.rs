@@ -38,6 +38,7 @@ use heatbus_node::network::{self, KEY_BYTES};
 use heatbus_registers::enums::HttpsState;
 use heatbus_tls::server::cert;
 use heatbus_tls::server::crypto::{P256Signing, Secp256r1};
+use heatbus_tls::server::hello;
 use heatbus_tls::server::stream::{self, TlsStream};
 use rand_core::RngCore as _;
 use rustls::ServerConfig;
@@ -61,11 +62,15 @@ const HEAP_BYTES: usize = 160 * 1024;
 /// A connection served: the most it can take ([`stream::WORST`]).
 const FULL: usize = stream::WORST;
 /// The busy page's connection reads nothing after its handshake, so its
-/// buffer for records takes only the handshake's ([`BUSY_INCOMING`]).
-const BUSY: usize = 18 * 1024;
-/// Records the busy page's connection takes: a `ClientHello`, even one with
-/// a post-quantum key share (about 1.8 KB), and the client's Finished.
+/// buffer for records takes only the handshake's ([`BUSY_INCOMING`]). The
+/// most it took was 18.3 KB, with a hello at every limit of
+/// `heatbus_tls::server::hello` (an emulated Cortex-M, 17.12.2026).
+const BUSY: usize = 20 * 1024;
+/// Records the busy page's connection takes: the longest `ClientHello`
+/// taken, or the client's Finished.
 const BUSY_INCOMING: usize = 4096;
+const _: () =
+    assert!(BUSY_INCOMING >= 5 + hello::MAX_HELLO, "the busy page's connection takes every hello a full one does");
 /// The heap reserved for connections, out of [`HEAP_BYTES`].
 const RESERVABLE: usize = CONNECTIONS * FULL + BUSY;
 const _: () = assert!(RESERVABLE + 16 * 1024 <= HEAP_BYTES, "room for the configuration and the allocator's overhead");

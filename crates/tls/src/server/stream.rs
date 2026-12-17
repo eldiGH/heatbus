@@ -8,11 +8,13 @@
 //! peer may send ([`INCOMING`]), one for records going out ([`OUTGOING`]),
 //! and the plaintext of a record the reader has not taken yet.
 //!
-//! What a connection can take from the heap is bounded: records are read
-//! from the transport only once the plaintext before them is taken, so at
-//! most a buffer of records, one record's plaintext in rustls and one in
-//! [`TlsStream`] are held at once ([`WORST`]); a handshake message larger
-//! than the buffer ends the connection.
+//! What a connection can take from the heap is bounded ([`WORST`]),
+//! whatever the peer sends: a record is opened only once the plaintext
+//! before it is taken, so at most a buffer of records, one record's
+//! plaintext in rustls and one in [`TlsStream`] are held at once; and
+//! rustls, which unpacks a message's lists into the heap before it checks
+//! the message, is shown no handshake message a client has no reason to
+//! send ([`hello`] in the clear, [`super::crypto`] encrypted).
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -24,6 +26,8 @@ use rustls::server::UnbufferedServerConnection;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
 use rustls::{Error as TlsError, ServerConfig};
 
+use super::hello;
+
 /// The largest TLS 1.3 record a peer may send (RFC 8446 §5.2): a header of
 /// 5, 2^14 bytes of plaintext, its content type and up to 255 of expansion.
 pub const INCOMING: usize = 5 + (1 << 14) + 256;
@@ -33,8 +37,9 @@ pub const OUTGOING: usize = 4096;
 /// What a record adds to its plaintext: header 5, content type 1, tag 16.
 const OVERHEAD: usize = 22;
 /// The most a connection with an [`INCOMING`] buffer takes from the heap,
-/// measured with a full record from the peer (55 KB, bench 16.12.2026),
-/// with a margin.
+/// with a margin: measured 55 KB with a full record from the peer (bench,
+/// 16.12.2026; another record behind it adds nothing), 31 KB with a hello at
+/// every limit of [`hello`] (an emulated Cortex-M, 17.12.2026).
 pub const WORST: usize = 58 * 1024;
 
 /// Why a connection ended.
@@ -44,6 +49,8 @@ pub enum Error<E> {
     Io(E),
     /// TLS failed: the handshake, a record, or an alert from the peer.
     Tls(TlsError),
+    /// What the peer sent for a `ClientHello` was not shown to rustls.
+    Hello(hello::Refused),
     /// The peer closed the transport in the middle of a record or the
     /// handshake.
     Closed,
@@ -54,6 +61,7 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
         match self {
             Error::Io(e) => write!(f, "transport: {e:?}"),
             Error::Tls(e) => write!(f, "TLS: {e}"),
+            Error::Hello(e) => write!(f, "refused: {e}"),
             Error::Closed => f.write_str("closed mid-record"),
         }
     }
@@ -65,7 +73,7 @@ impl<E: embedded_io_async::Error> embedded_io_async::Error for Error<E> {
     fn kind(&self) -> ErrorKind {
         match self {
             Error::Io(e) => e.kind(),
-            Error::Tls(_) => ErrorKind::InvalidData,
+            Error::Tls(_) | Error::Hello(_) => ErrorKind::InvalidData,
             Error::Closed => ErrorKind::ConnectionReset,
         }
     }
@@ -133,7 +141,12 @@ impl<T: Read + Write> TlsStream<T> {
     /// more has been received for it.
     async fn advance(&mut self, wait: bool) -> Result<Step, Error<T::Error>> {
         loop {
-            let status = self.conn.process_tls_records(&mut self.incoming[..self.received]);
+            let shown = if self.conn.is_handshaking() {
+                hello::checked(&self.incoming[..self.received]).map_err(Error::Hello)?
+            } else {
+                self.received
+            };
+            let status = self.conn.process_tls_records(&mut self.incoming[..shown]);
             let discard = status.discard;
             let mut need_input = false;
             let step = match status.state.map_err(Error::Tls)? {
@@ -224,8 +237,9 @@ impl<T: Read + Write> TlsStream<T> {
     /// Encrypt `data` as one record and send it.
     async fn send(&mut self, data: &[u8]) -> Result<(), Error<T::Error>> {
         loop {
-            let status = self.conn.process_tls_records(&mut self.incoming[..self.received]);
-            let discard = status.discard;
+            // rustls is shown no record: one waiting in `incoming` is opened
+            // by the next read, when the plaintext before it is taken.
+            let status = self.conn.process_tls_records(&mut []);
             let sent = match status.state.map_err(Error::Tls)? {
                 ConnectionState::WriteTraffic(mut traffic) => {
                     let n = traffic.encrypt(data, &mut self.outgoing).map_err(|e| encrypt_error(&e))?;
@@ -234,10 +248,6 @@ impl<T: Read + Write> TlsStream<T> {
                 }
                 _ => false,
             };
-            if discard > 0 {
-                self.incoming.copy_within(discard..self.received, 0);
-                self.received -= discard;
-            }
             if sent {
                 return Ok(());
             }
@@ -251,7 +261,7 @@ impl<T: Read + Write> TlsStream<T> {
 
     /// Send `close_notify`, then flush the transport.
     pub async fn close(&mut self) -> Result<(), Error<T::Error>> {
-        let status = self.conn.process_tls_records(&mut self.incoming[..self.received]);
+        let status = self.conn.process_tls_records(&mut []);
         if let Ok(ConnectionState::WriteTraffic(mut traffic)) = status.state {
             let n = traffic.queue_close_notify(&mut self.outgoing).map_err(|e| encrypt_error(&e))?;
             flush(&mut self.io, &self.outgoing[..n]).await?;
@@ -396,6 +406,76 @@ mod tests {
         c.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty());
         server.join().unwrap();
+    }
+
+    /// A transport that gives `input`, at most 1000 bytes at a time, and
+    /// keeps nothing of what it is sent.
+    struct Given<'a>(&'a [u8]);
+
+    impl ErrorType for Given<'_> {
+        type Error = ErrorKind;
+    }
+
+    impl Read for Given<'_> {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ErrorKind> {
+            let n = buf.len().min(1000);
+            std::io::Read::read(&mut self.0, &mut buf[..n]).map_err(|_| ErrorKind::Other)
+        }
+    }
+
+    impl Write for Given<'_> {
+        async fn write(&mut self, buf: &[u8]) -> Result<usize, ErrorKind> {
+            Ok(buf.len())
+        }
+
+        async fn flush(&mut self) -> Result<(), ErrorKind> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_hello_that_would_fill_the_heap_is_refused_before_rustls_sees_it() {
+        use crate::server::hello::tests::{hello, names};
+        for (n, refused) in [(5000, hello::Refused::TooLong), (1900, hello::Refused::TooMany)] {
+            let input = hello(1, &[names(n)]);
+            let mut tls = TlsStream::new(Arc::new(server_config()), Given(&input), INCOMING).unwrap();
+            let ended = embassy_futures::block_on(tls.handshake());
+            assert!(matches!(ended, Err(Error::Hello(r)) if r == refused), "{n} names: {ended:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_behind_one_not_read_yet_waits_and_both_arrive_around_a_write() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = TlsStream::new(Arc::new(server_config()), Blocking(socket), INCOMING).unwrap();
+            embassy_futures::block_on(async {
+                let mut got = alloc::vec![0; 5];
+                tls.read_exact(&mut got).await.unwrap();
+                for _ in 0..4 {
+                    // Most of the first record is still held, the second
+                    // received: a write opens no other record.
+                    tls.write_all(b"reply").await.unwrap();
+                    assert!(tls.plain.len() <= 1 << 14 && tls.plain.capacity() <= 1 << 14);
+                }
+                got.resize(16_384 + 200, 0);
+                tls.read_exact(&mut got[5..]).await.unwrap();
+                tls.write_all(b"done!").await.unwrap();
+                got
+            })
+        });
+        let name = ServerName::try_from("heatbus.example.test").unwrap();
+        let conn = rustls::ClientConnection::new(Arc::new(client_config()), name).unwrap();
+        let mut c = rustls::StreamOwned::new(conn, TcpStream::connect(addr).unwrap());
+        let sent: Vec<u8> = (0..16_384 + 200).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        c.write_all(&sent[..16_384]).unwrap();
+        c.write_all(&sent[16_384..]).unwrap();
+        let mut replies = [0; 25];
+        c.read_exact(&mut replies).unwrap();
+        assert_eq!(&replies, b"replyreplyreplyreplydone!");
+        assert_eq!(server.join().unwrap(), sent);
     }
 
     #[test]
