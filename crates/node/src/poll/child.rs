@@ -428,14 +428,20 @@ pub struct ChildPoller {
     own: [u16; LEN],
     /// When the own block was last read; `None` before.
     own_ms: Option<u64>,
-    /// The child's `inventory_version` its entries were read at.
+    /// The child's `inventory_version` its entries were read at, all of
+    /// them.
     listed_version: Option<u16>,
+    /// The one the entries being read were announced with.
+    announced_version: u16,
     /// The inventory's version as the last hot block showed it.
     hot_inventory_version: u16,
     /// The zone state's version as the last hot block showed it.
     hot_zone_state_version: u16,
-    /// The `zone_state_version` the zone state was read at; `None` before.
+    /// The `zone_state_version` the zone state was read at, both halves;
+    /// `None` before.
     zone_state_version: Option<u16>,
+    /// The one the first half showed, the second still to be read.
+    half_read_version: u16,
     /// Each zone's entry, as the child's zone state showed it.
     zone_states: [ZoneEntry; ZONES],
     /// The count the entries now being read were announced with.
@@ -468,7 +474,7 @@ pub struct ChildPoller {
     round_config_version: Option<u16>,
     /// Zones still to check in this round, bit k for zone k.
     zone_check: u64,
-    /// The zone whose page is to be read.
+    /// The zone whose page is to be read, until it is.
     page_for: Option<u8>,
     /// A zone's page as read, until taken.
     page: Option<(u8, [u16; PAGE_LEN])>,
@@ -523,9 +529,11 @@ impl ChildPoller {
             own: [0; LEN],
             own_ms: None,
             listed_version: None,
+            announced_version: 0,
             hot_inventory_version: 0,
             hot_zone_state_version: 0,
             zone_state_version: None,
+            half_read_version: 0,
             zone_states: [[0; regulate::ENTRY_LEN as usize]; ZONES],
             announced: 0,
             relist: false,
@@ -707,30 +715,7 @@ impl ChildPoller {
                 self.link.next_request();
                 return Some(self.refused(request, code, now_ms));
             }
-            Err(problem) => {
-                self.link.problem(problem);
-                return match self.link.failed(now_ms) {
-                    // Not at once: at the next tick of the parent's second.
-                    Next::Retry if request == Request::Clock => {
-                        self.step = Step::Wait;
-                        self.schedule_clock(now_ms);
-                        None
-                    }
-                    Next::Retry => {
-                        self.step = Step::Send(request);
-                        None
-                    }
-                    Next::GiveUp(event) => {
-                        self.step = Step::Wait;
-                        match event {
-                            Some(Event::Stale) => self.unidentified(),
-                            Some(Event::Removed) => self.forget(),
-                            _ => {}
-                        }
-                        event
-                    }
-                };
-            }
+            Err(problem) => return self.unanswered(request, problem, now_ms),
         };
         self.link.answered();
         self.link.next_request();
@@ -785,6 +770,38 @@ impl ChildPoller {
             | Request::Rollout => {
                 self.step = self.after(request, now_ms);
                 None
+            }
+        }
+    }
+
+    /// `request` got no good reply: it is sent again, or the cycle ends, a
+    /// failed poll.
+    fn unanswered(&mut self, request: Request, problem: Problem, now_ms: u64) -> Option<Event> {
+        self.link.problem(problem);
+        match self.link.failed(now_ms) {
+            // Not at once: at the next tick of the parent's second.
+            Next::Retry if request == Request::Clock => {
+                self.step = Step::Wait;
+                self.schedule_clock(now_ms);
+                None
+            }
+            Next::Retry => {
+                self.step = Step::Send(request);
+                None
+            }
+            Next::GiveUp(event) => {
+                self.step = Step::Wait;
+                // A page the child refuses is not asked for in every cycle,
+                // which would never come to the sweep.
+                if matches!(problem, Problem::Exception(_)) {
+                    self.page_for = None;
+                }
+                match event {
+                    Some(Event::Stale) => self.unidentified(),
+                    Some(Event::Removed) => self.forget(),
+                    _ => {}
+                }
+                event
             }
         }
     }
@@ -888,6 +905,7 @@ impl ChildPoller {
                 let mut page = [0; PAGE_LEN];
                 let _ = words.copy_to(&mut page);
                 self.page = Some((k, page));
+                self.page_for = None;
             }
             Request::Hot => {
                 bump(&mut self.link.counters.hot_reads);
@@ -917,7 +935,9 @@ impl ChildPoller {
             Request::ZoneState(half) => {
                 let (start, _) = zone_state_span(half);
                 if half == 0 {
-                    self.zone_state_version = Some(word(0));
+                    self.half_read_version = word(0);
+                } else {
+                    self.zone_state_version = Some(self.half_read_version);
                 }
                 let first = usize::from(half) * usize::from(ZONES_PER_READ);
                 let skip = usize::from(regulate::ENTRIES.saturating_sub(start));
@@ -928,10 +948,8 @@ impl ChildPoller {
             }
             Request::Inventory => {
                 self.announced = word(0).min(MAX_LISTED);
-                if self.listed_version != Some(word(1)) {
-                    self.listed_version = Some(word(1));
-                    self.relist = true;
-                }
+                self.announced_version = word(1);
+                self.relist = self.listed_version != Some(word(1));
             }
             Request::Entries(first) => {
                 for (k, n) in
@@ -1011,6 +1029,7 @@ impl ChildPoller {
                 if self.relist {
                     self.relist = false;
                     self.count = usize::from(self.announced);
+                    self.listed_version = Some(self.announced_version);
                 }
                 self.zone_state_or_sweep(now_ms)
             }
@@ -1028,7 +1047,9 @@ impl ChildPoller {
                 bump(&mut self.link.counters.writes);
                 self.job = None;
                 self.written_since_hot |= down_pending::ZONES;
-                // Read back, so the parent sees what the child holds.
+                // Read back, so the parent sees what the child holds; in
+                // the next cycle, should the line lose it now.
+                self.page_for = Some(k);
                 Step::Send(Request::ZonePage(k))
             }
             Request::ZonePage(_) => self.sweep_or_wait(now_ms),
@@ -1247,7 +1268,7 @@ impl ChildPoller {
         if let Some(job) = &self.job {
             return Step::Send(Request::ZoneSelect(job.zone));
         }
-        if let Some(k) = self.page_for.take() {
+        if let Some(k) = self.page_for {
             return Step::Send(Request::ZoneSelect(k));
         }
         self.sweep_or_wait(now_ms)
@@ -1653,6 +1674,43 @@ mod tests {
             },
         );
         assert_eq!(tree.0.house_written_ms, None, "the newer one was not written yet");
+    }
+
+    /// Loses the first two requests of the kind `wanted`: one with its
+    /// retry, a failed poll.
+    fn twice(wanted: fn(Request) -> bool) -> impl FnMut(Request) -> bool {
+        let mut left = 2;
+        move |request| {
+            let lose = left > 0 && wanted(request);
+            left -= u32::from(lose);
+            lose
+        }
+    }
+
+    #[test]
+    fn what_a_failed_poll_cut_short_is_read_again() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut child = ChildPoller::new(1);
+        run(&mut child, &mut k2, &ports, (0, 5_000), twice(|r| matches!(r, Request::Entries(_))));
+        assert_eq!(child.devices().count(), 1, "the inventory's entries");
+
+        for half in [0, 1] {
+            let mut child = ChildPoller::new(1);
+            let wanted = if half == 0 { |r| r == Request::ZoneState(0) } else { |r| r == Request::ZoneState(1) };
+            let sent = run(&mut child, &mut k2, &ports, (0, 5_000), twice(wanted));
+            let last = sent.iter().rposition(|(_, r)| *r == Request::ZoneState(0)).unwrap();
+            assert_eq!(sent[last + 1].1, Request::ZoneState(1), "both halves, the {half}th lost first");
+        }
+
+        for wanted in [|r| matches!(r, Request::ZoneSelect(_)), |r| matches!(r, Request::ZonePage(_))] {
+            let (mut child, mut k2, ports) = online();
+            child.read_page(3);
+            run(&mut child, &mut k2, &ports, (2_500, 6_000), twice(wanted));
+            assert_eq!(child.take_page().map(|(k, _)| k), Some(3), "the zone's page");
+        }
     }
 
     #[test]
