@@ -33,3 +33,5 @@ On the bench (2026-12-16) release 0.20 went from the PC to K1, from K1 to K2 (it
 **One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, lies in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
 
 On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its statics moved by 2000 bytes, returned K1 to 0.65, which gave the reason, `trial_reset`.
+
+**`explicit_buy` stops the watchdog** (found the same day): the boot ROM takes it for its own trial's, so a device that confirmed an image ran without a watchdog until its next restart, in every release before 0.69. A room unit that panicked after confirming 0.67 hung for good. `heatbus_rp::update` now starts it again at once; `firmware/CLAUDE.md` has how to check.

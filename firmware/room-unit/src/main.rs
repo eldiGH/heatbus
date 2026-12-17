@@ -257,7 +257,7 @@ async fn main_task(spawner: Spawner) {
                     // it confirms itself while the bus is quiet, as the boot
                     // ROM stalls the chip as an erase does.
                     let blocked = heatbus_rp::update::blocked(true, answered, now >= last_rx + QUIET);
-                    if trial.tick(now, blocked) {
+                    if trial.tick(now, blocked, &mut watchdog, WATCHDOG) {
                         watchdog.feed(WATCHDOG);
                     }
                     update.set_trial(trial.is_on());

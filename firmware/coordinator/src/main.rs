@@ -625,7 +625,7 @@ async fn main_task(spawner: Spawner) {
         // quiet, as the boot ROM stalls the chip as an erase does.
         let answered = shared.lock(|s| s.borrow().answered);
         let blocked = heatbus_rp::update::blocked(alive, answered, upstream::quiet(now, QUIET));
-        let trial_ok = trial.tick(now, blocked);
+        let trial_ok = trial.tick(now, blocked, &mut watchdog, WATCHDOG);
         shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
         if !alive {
             warn!("a port task stopped; the watchdog will reset");

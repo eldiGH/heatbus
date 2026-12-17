@@ -32,6 +32,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{info, warn};
 use embassy_rp::rom_data;
+use embassy_rp::watchdog::Watchdog;
 use embassy_time::{Duration, Instant};
 
 use heatbus_node::update::image::{Image, ImageError};
@@ -251,7 +252,12 @@ impl<const FLASH_SIZE: usize> Partition for Other<'_, FLASH_SIZE> {
 /// and erases the old image's first sector, so the board boots this one
 /// from now on. Interrupts are held off meanwhile, as the boot ROM takes
 /// the flash from under the running code: a stall like a sector's erase.
-pub fn buy() -> Result<(), i32> {
+///
+/// The boot ROM stops the watchdog as it does so, taking it for its own
+/// trial's: it is started again here, to reset the board after `period`, or
+/// a confirmed image would run without one until its next restart (bench,
+/// 17.12.2026: every release before 0.69 did).
+fn buy(watchdog: &mut Watchdog, period: Duration) -> Result<(), i32> {
     let mut workarea = [0u32; 1024];
     // Core 1, where it runs, waits in RAM meanwhile, as embassy-rp's flash
     // driver has it wait: paused before the critical section, which it
@@ -266,6 +272,7 @@ pub fn buy() -> Result<(), i32> {
         }
     });
     embassy_rp::multicore::resume_core1();
+    watchdog.start(period);
     if result < 0 { Err(result) } else { Ok(()) }
 }
 
@@ -389,8 +396,14 @@ impl Trial {
 
     /// At `now`, since boot: confirm the image if it is on trial and works,
     /// `blocked` being `None`, or why it does not yet. Whether to feed the
-    /// watchdog.
-    pub fn tick(&mut self, now: Instant, blocked: Option<UpdateError>) -> bool {
+    /// `watchdog`, which resets the board after `period`.
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        blocked: Option<UpdateError>,
+        watchdog: &mut Watchdog,
+        period: Duration,
+    ) -> bool {
         if !self.on {
             return true;
         }
@@ -403,7 +416,7 @@ impl Trial {
         }
         let why = match blocked {
             None if now.as_millis() < CONFIRM_AFTER.as_millis() => UpdateError::TrialReset,
-            None => match buy() {
+            None => match buy(watchdog, period) {
                 Ok(()) => {
                     info!("update: the new image confirmed itself after {=u64} ms", now.as_millis());
                     self.on = false;
