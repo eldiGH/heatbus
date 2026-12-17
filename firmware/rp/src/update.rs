@@ -39,6 +39,7 @@ use heatbus_node::update::trial::PUT_OFF_MS;
 use heatbus_node::update::{Announced, Partition, PartitionError, SECTOR};
 use heatbus_registers::enums::UpdateError;
 
+use crate::kept;
 use crate::store::Nvm;
 
 /// How long a new image has to confirm itself (§12.7: about a minute).
@@ -270,8 +271,8 @@ pub fn buy() -> Result<(), i32> {
 
 /// A new image's trial, as a firmware runs it: once a second, put off while
 /// its upstream line is busy (`heatbus_node::update::trial`), [`Trial::tick`]
-/// confirms the image once it works past [`CONFIRM_AFTER`], and says whether to feed the
-/// watchdog, which it no longer does once [`TRIAL`] has passed unconfirmed.
+/// confirms the image once it works past [`CONFIRM_AFTER`], and says whether to feed
+/// the watchdog, which it no longer does once [`TRIAL`] has passed unconfirmed.
 /// Meanwhile it keeps why it has not confirmed yet in the [`Record`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 pub struct Trial {
@@ -283,7 +284,8 @@ pub struct Trial {
 }
 
 /// What a trial image leaves in RAM for the image the board returns to.
-/// Its layout is fixed for good: every release reads what any other wrote.
+/// Its layout is fixed for good, as its place is ([`kept`]): every release
+/// from 0.65 on reads what any other wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Record {
     /// [`RECORD_MAGIC`].
@@ -302,13 +304,6 @@ const RECORD_MAGIC: u32 = 0x7472_6961;
 /// [`Record::state`]'s bit for a trial that ran its full minute.
 const RECORD_ENDED: u32 = 1 << 16;
 
-/// The record, in RAM that neither a reset nor the start-up code clears.
-// SAFETY: `.uninit` is NOLOAD RAM that cortex-m-rt's start-up neither zeroes
-// nor initialises; the static is `MaybeUninit`, and read only as plain words.
-#[expect(unsafe_code, reason = "a static kept across a reset")]
-#[unsafe(link_section = ".uninit.heatbus_trial")]
-static mut RECORD: core::mem::MaybeUninit<Record> = core::mem::MaybeUninit::uninit();
-
 impl Record {
     const fn new(version: u16, ended: bool, why: UpdateError) -> Record {
         let state = (if ended { RECORD_ENDED } else { 0 }) | why.raw() as u32;
@@ -320,22 +315,17 @@ impl Record {
         self.magic == RECORD_MAGIC && self.check == !(self.magic ^ self.version ^ self.state)
     }
 
+    /// Keep it, in RAM at the address every release looks at.
     fn write(self) {
-        // SAFETY: one core touches the record, from the main task only; a
-        // volatile write keeps it from being optimised away before a reset.
-        #[expect(unsafe_code, reason = "RAM kept across a reset")]
-        unsafe {
-            core::ptr::write_volatile(core::ptr::addr_of_mut!(RECORD).cast::<Record>(), self);
-        }
+        kept::TRIAL.write([self.magic, self.version, self.state, self.check]);
     }
 
+    /// The record as it was left, and none from now on. Anything may be
+    /// there after a power-up, which [`Self::valid`] rejects.
     fn take() -> Record {
-        // SAFETY: as `write`; the bytes may be anything after a power-up,
-        // which `valid` rejects, and every bit pattern is a valid `Record`.
-        #[expect(unsafe_code, reason = "RAM kept across a reset")]
-        let record = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(RECORD).cast::<Record>()) };
-        Record { magic: 0, version: 0, state: 0, check: 0 }.write();
-        record
+        let [magic, version, state, check] = kept::TRIAL.read();
+        kept::TRIAL.write([0; 4]);
+        Record { magic, version, state, check }
     }
 }
 

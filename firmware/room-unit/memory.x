@@ -12,8 +12,11 @@ MEMORY {
     RAM : ORIGIN = 0x20000000, LENGTH = 512K
     /* SRAM8-9, directly mapped. */
     SRAM8 : ORIGIN = 0x20080000, LENGTH = 4K
-    SRAM9 : ORIGIN = 0x20081000, LENGTH = 4K
+    SRAM9 : ORIGIN = 0x20081000, LENGTH = 4K - 256
+    /* SRAM9's last 256 bytes are RAM kept across a reset, at one address in
+     * every release (heatbus_rp::kept): never the linker's. */
 }
+ASSERT(ORIGIN(SRAM9) + LENGTH(SRAM9) == 0x20081F00, "heatbus_rp::kept starts where the linker's SRAM9 ends");
 
 SECTIONS {
     /* Boot ROM info (IMAGE_DEF): within the first 4 KiB of flash, where the

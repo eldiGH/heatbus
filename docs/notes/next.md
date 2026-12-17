@@ -8,7 +8,7 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 Claude's suggestion, best first; the owner chooses. Updated 2026-12-17.
 
-1. **A failed trial's reason at a fixed address** (below, "The coordinator"). Small, and every failed update after it explains itself. Goes well with **the safe mode** ("Before anything is installed"), which needs the same kind of record.
+1. **The safe mode** ("Before anything is installed"): its count of crashes goes into the RAM the failed trial's reason now lies in.
 2. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart.
 3. **The actuator chain (B3)** ("Heating"), as soon as it is wired: the largest step towards heating a room, and the only one that waits for hardware.
 4. **The rollout's logic moved out of the coordinator's firmware** ("The code"): it can halt a whole house's updates and has no host tests.
@@ -38,7 +38,6 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 - **Its board (§6):** the RP2350B, ports with their protection and switched 24 V, the shift registers, the relay, the clock chip. To decide with it: whether it has a USB port.
 - **The root's button and recovery AP (§4.9).** Root is a flag set over the bus for now. With the button: root mode, the AP, the factory reset, two roots wired together raising an error.
 - **The root finding its own ports.** The design has the root probe its unconfigured ports; the code (`Coordinator::may_probe`) wants a parent heard within 5 minutes and does not count the root flag. On the bench the PC plays that parent. Without it, set the mode: `write port_2_mode=room_unit`.
-- **A failed trial's reason does not survive a change of release.** The trial leaves it in RAM at an address the linker chooses (`RECORD` in `firmware/rp/src/update.rs`), and the old image reads it at its own: `0x2006c324` in 0.52, `0x2007255c` in 0.53. So K1's rollbacks from 0.53 and 0.54 said `none`, and the cause took a probe to find. The record needs an address fixed for good.
 
 ### The network
 
