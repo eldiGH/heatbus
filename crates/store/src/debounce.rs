@@ -4,7 +4,8 @@
 //!
 //! The platform calls [`Debounce::changed`] whenever its settings change,
 //! and [`Debounce::take_due`] when it could save, at a quiet moment no
-//! earlier than [`Debounce::due`]. Then it says how the save went, with
+//! earlier than [`Debounce::due`], or [`Debounce::take_waiting`] before a
+//! restart it makes itself. Then it says how the save went, with
 //! [`Debounce::saved`] or [`Debounce::failed`]: a save that failed is tried
 //! again, without wearing out a flash that is failing.
 
@@ -70,12 +71,27 @@ impl Debounce {
         }
         due
     }
+
+    /// Whether a change waits for its save, due yet or not: for a platform
+    /// about to restart, which would lose it.
+    pub const fn take_waiting(&mut self) -> bool {
+        self.due_ms.take().is_some()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::vec::Vec;
+
+    #[test]
+    fn a_restart_saves_what_waits_and_nothing_else() {
+        let mut d = Debounce::new(5_000);
+        assert!(!d.take_waiting());
+        d.changed(1_000);
+        assert!(d.take_waiting(), "before it is due");
+        assert!(!d.take_waiting() && !d.take_due(9_000), "once");
+    }
 
     #[test]
     fn a_run_of_changes_is_saved_once_after_the_last() {

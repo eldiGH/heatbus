@@ -908,7 +908,10 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             NEWS.signal(());
         }
         match shared.lock(|s| s.borrow_mut().coordinator.take_command()) {
-            Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
+            Some(Command::Reboot) => {
+                shared.lock(|s| s.borrow_mut().save_waiting());
+                heatbus_rp::reset::reboot().await;
+            }
             Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
                 if let Some(baud) = speed.command(cmd, Instant::now().as_millis()) {
                     info!("up: {=u32} baud", baud);
@@ -922,6 +925,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             let s = &mut *s.borrow_mut();
             s.update.take_apply().then_some(s.slot)
         }) {
+            shared.lock(|s| s.borrow_mut().save_waiting());
             heatbus_rp::update::reboot_into(slot);
         }
     }
@@ -1021,9 +1025,21 @@ impl Shared {
     /// Save what waits to be saved, once it is due; where that fails, again
     /// later, all of it.
     fn save_due(&mut self, now: Instant) {
-        if !self.save.take_due(now.as_millis()) {
-            return;
+        if self.save.take_due(now.as_millis()) {
+            self.save_now(now);
         }
+    }
+
+    /// Save what waits to be saved, due or not: before a restart, which
+    /// would lose it. A transfer keeps the upstream line from going quiet,
+    /// so a change made just before one or during it waits until its end.
+    fn save_waiting(&mut self) {
+        if self.save.take_waiting() {
+            self.save_now(Instant::now());
+        }
+    }
+
+    fn save_now(&mut self, now: Instant) {
         let Some(stores) = &mut self.stores else { return };
         let ok = save(&mut self.nvm, stores, self.coordinator.config(), self.unsaved);
         self.coordinator.set_condition(Condition::NvmFault, !ok);

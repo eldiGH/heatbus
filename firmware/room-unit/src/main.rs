@@ -177,9 +177,7 @@ async fn main_task(spawner: Spawner) {
         baud::SLOW
     );
 
-    let mut watchdog = Watchdog::new(p.WATCHDOG);
-    watchdog.pause_on_debug(true);
-    watchdog.start(WATCHDOG);
+    let mut watchdog = watchdog(p.WATCHDOG);
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
     let crashes = kept::crashes(&watchdog, &boot, CONFIG.fw_version);
@@ -223,7 +221,8 @@ async fn main_task(spawner: Spawner) {
                         port.transmit(&out[..len]).await;
                         rx.clear();
                     }
-                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed).await;
+                    let keep = |unit: &mut _| persist_waiting(&mut nvm, settings.as_mut(), unit, &mut save);
+                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed, keep).await;
                 }
             }
             Either4::First(Err(e)) => {
@@ -250,7 +249,8 @@ async fn main_task(spawner: Spawner) {
                         port.transmit(&out[..len]).await;
                     }
                     rx.clear();
-                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed).await;
+                    let keep = |unit: &mut _| persist_waiting(&mut nvm, settings.as_mut(), unit, &mut save);
+                    after_reply(&mut unit, &mut update, slot, &mut port, &mut speed, keep).await;
                 }
                 fall_back(&mut port, &mut speed, now);
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
@@ -280,6 +280,14 @@ async fn main_task(spawner: Spawner) {
             save.changed(Instant::now().as_millis());
         }
     }
+}
+
+/// The watchdog, started: it resets the unit after [`WATCHDOG`] unfed.
+fn watchdog(peripheral: Peri<'static, embassy_rp::peripherals::WATCHDOG>) -> Watchdog {
+    let mut watchdog = Watchdog::new(peripheral);
+    watchdog.pause_on_debug(true);
+    watchdog.start(WATCHDOG);
+    watchdog
 }
 
 /// Where an image goes, the trial of the running one, `boot`ed, and the
@@ -495,10 +503,29 @@ fn persist(nvm: &mut Nvm, settings: Option<&mut Store<SLOT>>, unit: &mut RoomUni
     heatbus_rp::led::set(Fault::Storage, result.is_err());
 }
 
-/// Act on what the last request asked for, now that its reply is out.
-async fn after_reply(unit: &mut RoomUnit, update: &mut Update, slot: Slot, port: &mut Port, speed: &mut Speed) {
+/// [`persist`], where a change waits for it, due or not: before a restart,
+/// which would lose it.
+fn persist_waiting(nvm: &mut Nvm, settings: Option<&mut Store<SLOT>>, unit: &mut RoomUnit, save: &mut Debounce) {
+    if save.take_waiting() {
+        persist(nvm, settings, unit, save);
+    }
+}
+
+/// Act on what the last request asked for, now that its reply is out:
+/// `keep` saves what waits to be saved before a restart.
+async fn after_reply(
+    unit: &mut RoomUnit,
+    update: &mut Update,
+    slot: Slot,
+    port: &mut Port,
+    speed: &mut Speed,
+    keep: impl FnOnce(&mut RoomUnit),
+) {
     match unit.take_command() {
-        Some(Command::Reboot) => heatbus_rp::reset::reboot().await,
+        Some(Command::Reboot) => {
+            keep(unit);
+            heatbus_rp::reset::reboot().await;
+        }
         Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
             if let Some(baud) = speed.command(cmd, Instant::now().as_millis()) {
                 info!("line: {=u32} baud", baud);
@@ -509,6 +536,7 @@ async fn after_reply(unit: &mut RoomUnit, update: &mut Update, slot: Slot, port:
         None => {}
     }
     if update.take_apply() {
+        keep(unit);
         heatbus_rp::update::reboot_into(slot);
     }
 }
