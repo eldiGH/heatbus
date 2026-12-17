@@ -188,9 +188,17 @@ struct Refusal {
 /// What the root publishes, and what it already did.
 pub struct Publisher {
     online_sent: bool,
-    /// Each zone's discovery as last sent, and how far a new one has come.
+    /// Each zone's discovery as last sent.
     announced: [Option<Announced>; ZONES],
-    step: [usize; ZONES],
+    /// The discovery being sent: whose, what it says, and which of
+    /// [`DISCOVERY`] is next.
+    announcing: Option<(usize, Option<Announced>, usize)>,
+    /// The zones the broker may hold messages of from an earlier
+    /// connection, or from before the root restarted, bit k for zone k:
+    /// cleared where they have no unit any more.
+    old: u64,
+    /// How many of such a zone's messages were cleared.
+    old_step: usize,
     /// Each zone's state as last published, and when.
     shown: [Option<(Shown, u64)>; ZONES],
     heartbeat_ms: Option<u64>,
@@ -302,6 +310,23 @@ fn version_text(v: u16) -> Line<8> {
     line
 }
 
+/// The topic of zone `k`'s discovery as `entity`.
+fn discovery_topic(v: &View<'_>, k: usize, entity: Entity, topic: &mut Line<TOPIC_BYTES>) {
+    let component = if entity == Entity::Climate { "climate" } else { "sensor" };
+    let _ = write!(topic, "homeassistant/{component}/");
+    // The node id is the prefix's, so a broker's ACL can allow
+    // `homeassistant/+/<node>/#` alone.
+    object_id(topic, v.prefix());
+    let _ = write!(topic, "/zone_{k}");
+    let suffix = match entity {
+        Entity::Climate => "",
+        Entity::Temperature => "_temperature",
+        Entity::Humidity => "_humidity",
+        Entity::Co2 => "_co2",
+    };
+    let _ = write!(topic, "{suffix}/config");
+}
+
 /// The prefix as part of an identifier: letters, digits and `_`.
 fn object_id(line: &mut impl Write, prefix: &str) {
     for c in prefix.chars() {
@@ -315,7 +340,9 @@ impl Publisher {
         Publisher {
             online_sent: false,
             announced: [None; ZONES],
-            step: [0; ZONES],
+            announcing: None,
+            old: (1 << ZONES) - 1,
+            old_step: 0,
             shown: [None; ZONES],
             heartbeat_ms: None,
             seq: 0,
@@ -331,14 +358,20 @@ impl Publisher {
     /// The broker accepted a new connection: everything is published
     /// afresh, `online` first. What the events follow is kept.
     pub const fn connected(&mut self) {
-        *self = Publisher { tracked: self.tracked, root_flags: self.root_flags, seq: self.seq, ..Publisher::new() };
+        *self = Publisher {
+            tracked: self.tracked,
+            root_flags: self.root_flags,
+            seq: self.seq,
+            old: self.old,
+            ..Publisher::new()
+        };
     }
 
     /// Home Assistant (re)started: the discovery and the zones' state go
     /// again.
     pub const fn rediscover(&mut self) {
         self.announced = [None; ZONES];
-        self.step = [0; ZONES];
+        self.announcing = None;
         self.shown = [None; ZONES];
     }
 
@@ -449,7 +482,23 @@ impl Publisher {
                 None => self.diagnostics.next = None,
             }
         }
-        None
+        self.clear_old(v, topic)
+    }
+
+    /// The next message that clears what the broker may still hold of a
+    /// zone without a room unit, after everything else is out: its
+    /// discovery, then its state.
+    fn clear_old(&mut self, v: &View<'_>, topic: &mut Line<TOPIC_BYTES>) -> Option<(usize, bool)> {
+        let k = (0..ZONES).find(|&k| self.old & 1 << k != 0 && v.announced(k).is_none())?;
+        if let Some(&entity) = DISCOVERY.get(self.old_step) {
+            self.old_step += 1;
+            discovery_topic(v, k, entity, topic);
+        } else {
+            self.old_step = 0;
+            self.old &= !(1 << k);
+            let _ = write!(topic, "{}/zone/{k}/state", v.prefix());
+        }
+        Some((0, true))
     }
 
     /// Zone `k`'s next discovery message, where its discovery changed:
@@ -466,27 +515,25 @@ impl Publisher {
         if want == self.announced[k] {
             return None;
         }
-        let step = self.step[k];
+        // From the first again where it changed since: each entity says the
+        // same of the zone.
+        let step = match self.announcing {
+            Some((zone, said, step)) if zone == k && said == want => step,
+            _ => 0,
+        };
         let entity = DISCOVERY[step];
         if step + 1 == DISCOVERY.len() {
             self.announced[k] = want;
-            self.step[k] = 0;
+            self.announcing = None;
         } else {
-            self.step[k] = step + 1;
+            self.announcing = Some((k, want, step + 1));
         }
-        let component = if entity == Entity::Climate { "climate" } else { "sensor" };
-        let _ = write!(topic, "homeassistant/{component}/");
-        // The node id is the prefix's, so a broker's ACL can allow
-        // `homeassistant/+/<node>/#` alone.
-        object_id(topic, v.prefix());
-        let _ = write!(topic, "/zone_{k}");
-        let suffix = match entity {
-            Entity::Climate => "",
-            Entity::Temperature => "_temperature",
-            Entity::Humidity => "_humidity",
-            Entity::Co2 => "_co2",
-        };
-        let _ = write!(topic, "{suffix}/config");
+        if want.is_some() {
+            self.old |= 1 << k;
+        } else if step + 1 == DISCOVERY.len() && self.shown[k].is_none() {
+            self.old &= !(1 << k);
+        }
+        discovery_topic(v, k, entity, topic);
         let Some(want) = want else { return Some((0, true)) };
         Some((discovery_payload(v, k, &want, entity, payload)?, true))
     }
@@ -504,6 +551,7 @@ impl Publisher {
         let p = v.prefix();
         if v.announced(k).is_none() {
             self.shown[k].take()?;
+            self.old &= !(1 << k);
             let _ = write!(topic, "{p}/zone/{k}/state");
             return Some((0, true));
         }
@@ -942,7 +990,7 @@ mod tests {
                 serde_json::from_slice(m.payload).unwrap_or_else(|e| panic!("{}: {e}", m.topic))
             };
             out.push((m.topic.to_string(), payload, m.retain));
-            assert!(out.len() < 100, "it ends");
+            assert!(out.len() < 400, "it ends");
         }
         out
     }
@@ -994,7 +1042,10 @@ mod tests {
         assert_eq!((state["action"].as_str(), state["open"].as_bool()), (Some("idle"), Some(false)));
         assert_eq!((state["regulation"].as_str(), state["stale"].as_bool()), (Some("ok"), Some(false)));
         assert_eq!((state["hold"].is_null(), state["next"].is_null()), (true, true), "no hold, an empty week");
-        assert!(msgs.iter().all(|(t, ..)| !t.starts_with("heatbus/zone/1/")), "zone 1 has no unit");
+        assert!(
+            msgs.iter().filter(|(t, ..)| t.contains("zone_1/") || t.contains("zone/1/")).all(|(_, v, _)| v == ""),
+            "zone 1 has no unit: only cleared, where an earlier run left it"
+        );
 
         let (_, heartbeat, retained) = find(&msgs, "heatbus/heartbeat");
         assert!(!retained);
@@ -1099,6 +1150,41 @@ mod tests {
                 "heatbus/zone/0/state",
             ]
         );
+    }
+
+    #[test]
+    fn a_zone_that_lost_its_unit_while_the_broker_was_away_is_withdrawn() {
+        let with_unit = root();
+        let mut config = *with_unit.config();
+        config.zones[0].set_unit(Path::HERE);
+        let without = Coordinator::new(&BOARD, config);
+        let withdrawn = |p: &mut Publisher| {
+            p.connected();
+            let msgs = drain(p, &without, &[], 1_000);
+            let cleared = |t: &str| msgs.iter().any(|(topic, v, retained)| topic == t && v == "" && *retained);
+            cleared("homeassistant/climate/heatbus/zone_0/config") && cleared("heatbus/zone/0/state")
+        };
+        // Since the last connection, and since the root last ran.
+        let mut p = Publisher::new();
+        p.connected();
+        drain(&mut p, &with_unit, &[], 0);
+        assert!(withdrawn(&mut p), "reconnected");
+        assert!(!withdrawn(&mut p), "once");
+        assert!(withdrawn(&mut Publisher::new()), "restarted");
+    }
+
+    #[test]
+    fn a_zone_renamed_while_it_is_announced_is_announced_whole_by_its_new_name() {
+        let mut c = root();
+        let mut p = Publisher::new();
+        p.connected();
+        let mut buf = Buffers::new();
+        let next = |p: &mut Publisher, c: &Coordinator, buf: &mut Buffers| p.next(c, &[], 0, buf).is_some();
+        assert!(next(&mut p, &c, &mut buf) && next(&mut p, &c, &mut buf), "online, and the climate entity");
+        c.restore(|config| config.zones[0].name = Text::of("Kuchnia").unwrap());
+        let msgs = drain(&mut p, &c, &[], 0);
+        let (_, climate, _) = find(&msgs, "homeassistant/climate/heatbus/zone_0/config");
+        assert!(climate.to_string().contains("Kuchnia"), "{climate}");
     }
 
     #[test]
