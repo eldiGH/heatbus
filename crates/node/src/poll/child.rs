@@ -459,6 +459,8 @@ pub struct ChildPoller {
     devices: [Device; MAX_DEVICES],
     /// How many of `devices` the child lists.
     count: usize,
+    /// Moves with [`ChildPoller::devices`]: [`ChildPoller::shown_version`].
+    shown_version: u16,
     next_sweep_ms: u64,
     refresh: bool,
     /// The child holds the device being swept.
@@ -549,6 +551,7 @@ impl ChildPoller {
             relist: false,
             devices: [Device::NONE; MAX_DEVICES],
             count: 0,
+            shown_version: 0,
             next_sweep_ms: 0,
             refresh: false,
             sweep_ready: false,
@@ -1004,25 +1007,33 @@ impl ChildPoller {
                 self.sweep_age_ms = (word(1) != na::U16).then(|| u64::from(word(1)) * 1_000);
                 if !self.sweep_ready {
                     // The child no longer holds it: its next inventory says so.
-                    self.devices[usize::from(i)].read_ms = None;
+                    if self.devices[usize::from(i)].read_ms.take().is_some() {
+                        self.shown_version = self.shown_version.wrapping_add(1);
+                    }
                 }
             }
             Request::Window(i) => {
                 let device = &mut self.devices[usize::from(i)];
                 let _ = words.copy_to(&mut device.block);
-                device.read_ms = Some(now_ms);
+                if device.read_ms.replace(now_ms).is_none() {
+                    self.shown_version = self.shown_version.wrapping_add(1);
+                }
                 device.age_then_ms = self.sweep_age_ms;
             }
         }
     }
 
     /// Put the device at `path` in place `n`, keeping its mirror if it was
-    /// listed before.
+    /// listed before, and those of the devices it comes before.
     fn place(&mut self, n: usize, path: Path, status: u16) {
         let listed = self.count.min(MAX_DEVICES);
         if let Some(j) = (n..listed).find(|&j| self.devices[j].path == path) {
             self.devices.swap(n, j);
-        } else if self.devices[n].path != path || n >= listed {
+        } else {
+            // The others move one on, until the entries after this one put
+            // them in their places.
+            self.count = (listed + 1).clamp(n + 1, MAX_DEVICES);
+            self.devices[n..self.count].rotate_right(1);
             self.devices[n] = Device { path, ..Device::NONE };
         }
         self.devices[n].status = status;
@@ -1056,6 +1067,7 @@ impl ChildPoller {
                     self.relist = false;
                     self.count = usize::from(self.announced);
                     self.listed_version = Some(self.announced_version);
+                    self.shown_version = self.shown_version.wrapping_add(1);
                 }
                 self.zone_state_or_sweep(now_ms)
             }
@@ -1452,10 +1464,13 @@ impl ChildPoller {
         self.devices().find(|d| d.path == path)
     }
 
-    /// The child's `inventory_version` as last read: it moves when a device
-    /// below joins, leaves, or turns stale or fresh.
-    pub const fn inventory_version(&self) -> Option<u16> {
-        self.listed_version
+    /// Moves whenever [`ChildPoller::devices`] changes: a device below was
+    /// read for the first time, left, or turned stale or fresh. Not the
+    /// child's own `inventory_version`, which moves before a new device's
+    /// window was read here: a coordinator above, told by that, would list
+    /// this one's devices too early, and not again.
+    pub const fn shown_version(&self) -> u16 {
+        self.shown_version
     }
 
     /// Zone `k`'s entry in the child's zone state (§10.3): `None` where
@@ -1787,6 +1802,27 @@ mod tests {
         k2.set_condition(Condition::UpdateFailed, true);
         run(&mut child, &mut k2, &ports, (12_000, 14_000), |_| false);
         assert!(pass(&mut rollout, &mut child, 1));
+    }
+
+    #[test]
+    fn a_device_listed_before_the_others_leaves_their_mirrors() {
+        let unit = || {
+            let mut b = bench();
+            b.run_until(1_500);
+            Port::RoomUnit(b.poller)
+        };
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut ports = vec![Port::Off, unit()];
+        let mut child = ChildPoller::new(1);
+        run(&mut child, &mut k2, &ports, (0, 2_500), |_| false);
+        let second = Path::from_hops(&[2]).unwrap();
+        assert!(child.device(second).is_some());
+        ports[0] = unit();
+        for t in (2_500..15_000).step_by(100) {
+            run(&mut child, &mut k2, &ports, (t, t + 99), |_| false);
+            assert!(child.device(second).is_some(), "gone at {t}");
+        }
+        assert_eq!(child.devices().count(), 2);
     }
 
     #[test]

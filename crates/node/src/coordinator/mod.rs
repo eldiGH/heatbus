@@ -189,7 +189,8 @@ const _: () = assert!(MAX_PORTS <= u16::BITS as usize, "a port's refresh is one 
 enum Listing {
     /// No device the selector can name.
     Absent,
-    /// A device, answering; a coordinator's with its `inventory_version`.
+    /// A device, answering; a coordinator's with the version of what its
+    /// poller shows below it (`ChildPoller::shown_version`).
     Fresh(Option<u16>),
     /// A device whose polls fail, its data ageing (§4.6).
     Stale(Option<u16>),
@@ -199,7 +200,7 @@ impl Listing {
     fn of(port: &Port) -> Listing {
         let (held, below) = match port {
             Port::RoomUnit(poller) => (poller.mirror().is_some(), None),
-            Port::Coordinator(poller) => (poller.own().is_some(), poller.inventory_version()),
+            Port::Coordinator(poller) => (poller.own().is_some(), Some(poller.shown_version())),
             Port::Listening(_) | Port::Off => (false, None),
         };
         match (held, port.is_stale()) {
@@ -1747,6 +1748,31 @@ pub(crate) mod tests {
                 due = due.min(child.due_ms());
             }
             now = due.max(now + 30);
+        }
+    }
+
+    #[test]
+    fn a_unit_joining_two_coordinators_down_shows_at_the_root() {
+        let unit = || {
+            let mut b = bench();
+            b.run_until(1_500);
+            Port::RoomUnit(b.poller)
+        };
+        for joins in [0, 1] {
+            let mut chain = vec![
+                (Coordinator::new(&BOARD, Config::DEFAULT), vec![Port::Coordinator(ChildPoller::new(1))]),
+                (Coordinator::new(&BOARD, Config::DEFAULT), vec![Port::Coordinator(ChildPoller::new(1))]),
+                (
+                    Coordinator::new(&BOARD, mapped()),
+                    vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)],
+                ),
+            ];
+            chain[2].1[1 - joins] = unit();
+            run_chain(&mut chain, 0, 34_000);
+            assert_eq!(tree::held(&chain[0].1, 34_000).count(), 3, "K1, K2 and its unit");
+            chain[2].1[joins] = unit();
+            run_chain(&mut chain, 34_000, 70_000);
+            assert_eq!(tree::held(&chain[0].1, 70_000).count(), 4, "and the one that joined port {}", joins + 1);
         }
     }
 
