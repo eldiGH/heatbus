@@ -396,3 +396,37 @@ pub fn down(bits: u16) -> String {
     let names = down_pending::DEF.bits.iter().filter(|b| bits & 1 << b.bit != 0).map(|b| b.name);
     names.collect::<Vec<_>>().join(", ")
 }
+
+/// How far a change got once nothing is on its way down any more:
+/// `down_pending` does not wait for a device that does not answer, so each
+/// such one is named.
+pub fn reached(devices: &[DeviceInfo]) -> String {
+    let stale = devices.iter().filter(|d| d.entry.status & inventory_status::STALE != 0);
+    let paths = stale.map(|d| d.entry.path.to_string()).collect::<Vec<_>>();
+    match paths.len() {
+        0 => "everywhere".to_owned(),
+        1 => format!("everywhere but {}, not answering: it gets it once it is back", paths[0]),
+        _ => format!("everywhere but {}, not answering: they get it once they are back", paths.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use heatbus_modbus_cli::Entry;
+    use heatbus_protocol::path::Path;
+
+    use super::*;
+
+    fn device(path: Path, status: u16) -> DeviceInfo {
+        let entry = Entry { path, status, age_s: Some(1) };
+        DeviceInfo { entry, kind: Some(DeviceType::RoomUnit), fw_version: 1 }
+    }
+
+    #[test]
+    fn a_change_is_not_everywhere_while_a_device_does_not_answer() {
+        let there = device(Path::from_hops(&[2]).unwrap(), 0);
+        let gone = device(Path::from_hops(&[1]).unwrap(), inventory_status::STALE);
+        assert_eq!(reached(&[there]), "everywhere");
+        assert_eq!(reached(&[there, gone]), "everywhere but [1], not answering: it gets it once it is back");
+    }
+}

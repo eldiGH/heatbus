@@ -471,7 +471,7 @@ fn map(net: &mut Network, unit: Path, zone: &str) -> Result<()> {
 /// Wait until what was just changed has reached every device it concerns,
 /// as the coordinator's `down_pending` shows: room units on its ports and
 /// coordinators below, each passing it on. Devices that cannot be reached
-/// are not waited for.
+/// are not waited for, but named.
 fn wait_down(net: &mut Network) -> Result<()> {
     let started = Instant::now();
     let mut shown = false;
@@ -495,7 +495,8 @@ fn wait_down(net: &mut Network) -> Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     if shown {
-        eprintln!(" everywhere after {} s", started.elapsed().as_secs());
+        let took = started.elapsed().as_secs();
+        eprintln!(" after {took} s: {}", show::reached(&net.devices()?));
     }
     Ok(())
 }
