@@ -29,6 +29,7 @@
 //! each).
 
 use crate::network::Network;
+use heatbus_control::condensation::Guard;
 use heatbus_control::schedule::{self, Grid};
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
@@ -131,9 +132,9 @@ impl Config {
         }
     }
 
-    /// The condensation guard's margin for the room unit on `port`: its
+    /// The condensation guard for the room unit on `port`: its
     /// zone's, where it has one and its guard runs ([`Zone::guard`]).
-    pub fn guard(&self, port: usize) -> Option<DeciCelsius> {
+    pub fn guard(&self, port: usize) -> Option<Guard> {
         self.zone_on(port).and_then(|k| self.zones.get(k)).and_then(Zone::guard)
     }
 }
@@ -675,9 +676,9 @@ impl Zone {
         }
     }
 
-    /// The guard's margin over the dew point, where the guard runs.
-    pub const fn guard(&self) -> Option<DeciCelsius> {
-        if self.condensation_guard { Some(self.condensation_margin) } else { None }
+    /// The zone's condensation guard, where it runs.
+    pub const fn guard(&self) -> Option<Guard> {
+        if self.condensation_guard { Some(Guard::new(self.condensation_margin, self.policy.max)) } else { None }
     }
 
     /// What the coordinator keeps on the zone's unit from its
@@ -924,7 +925,7 @@ mod tests {
     fn what_is_kept_on_the_units_is_stored_as_their_registers_where_it_was_set() {
         assert_eq!(tags(&payload(|w| english().encode(w))), [0x1043, 0x1047]);
         assert_eq!(tags(&payload(|w| narrow().encode(w))), [0x1040, CONDENSATION_MARGIN]);
-        assert_eq!(narrow().guard(), Some(DeciCelsius(30)));
+        assert_eq!(narrow().guard(), Some(Guard::new(DeciCelsius(30), narrow().policy.max)));
         assert_eq!(
             (payload(|w| House::DEFAULT.encode(w)), payload(|w| Zone::DEFAULT.encode(w))),
             (vec![FORMAT], vec![FORMAT])

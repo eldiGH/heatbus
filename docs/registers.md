@@ -644,6 +644,7 @@ One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the 
 | 5 | `0x0020` | `boot` | Failsafe level 5 (§10.4): open until the first poll cycle completes. |
 | 6 | `0x0040` | `clamped` | The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3). |
 | 7 | `0x0080` | `no_clock` | An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4). |
+| 8 | `0x0100` | `condensation_capped` | The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong. |
 
 ### `HouseSet`
 

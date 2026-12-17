@@ -747,6 +747,7 @@ fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Op
         j.string("ok");
     }
     j.key("condensation_floor").fixed_or_null(shown.floor, ru::CONDENSATION_FLOOR.decimals);
+    j.key("condensation_capped").bool(flags & zone_flags::CONDENSATION_CAPPED != 0);
     j.key("clamped").bool(flags & zone_flags::CLAMPED != 0);
     j.key("stale").bool(shown.stale);
     j.close();

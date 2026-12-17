@@ -78,8 +78,8 @@ pub struct Reading {
     pub floor: Option<DeciCelsius>,
     /// What sets the setpoint (§8.3).
     pub source: SetpointSource,
-    /// The zone's flags from its base: [`zone_flags::CLAMPED`] and
-    /// [`zone_flags::NO_CLOCK`].
+    /// The zone's flags from its base, [`zone_flags::CLAMPED`] and
+    /// [`zone_flags::NO_CLOCK`], and [`zone_flags::CONDENSATION_CAPPED`].
     pub base_flags: u16,
 }
 
@@ -110,16 +110,14 @@ impl Reading {
         let word = |reg: &heatbus_registers::Reg| {
             unit.word(reg.addr).filter(|&w| fresh && w != na::I16.cast_unsigned()).map(u16::cast_signed)
         };
-        let floor = match unit.wanted().floor {
-            Some(Floor::At(floor)) => Some(floor),
-            Some(Floor::Off) | None => None,
-        };
+        let floor = unit.wanted().floor;
+        let capped = if matches!(floor, Some(Floor::Capped(_))) { zone_flags::CONDENSATION_CAPPED } else { 0 };
         Reading {
             temperature: word(&ru::TEMP_AIR).map(CentiCelsius),
             setpoint: word(&ru::SETPOINT_EFFECTIVE).map(DeciCelsius),
-            floor,
+            floor: floor.and_then(Floor::value),
             source: base.source(unit),
-            base_flags: Self::base_flags(*base),
+            base_flags: Self::base_flags(*base) | capped,
         }
     }
 }
@@ -327,6 +325,23 @@ mod tests {
         assert!(r.zone(0).unwrap().is_open(), "warm again, but open for 15 minutes at least");
         r.step(3 + 15 * 60, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(!r.zone(0).unwrap().is_open());
+    }
+
+    #[test]
+    fn a_capped_floor_shows_in_the_zones_flags() {
+        use crate::poll::tests::bench;
+        let mut b = bench();
+        b.run_until(500);
+        let base = Base { value: DeciCelsius(200), source: Source::Manual, clamped: false };
+        let mut flags = |floor| {
+            b.poller.want_floor(Some(floor));
+            let r = Reading::of(&b.poller, 500, &base);
+            (r.floor, r.base_flags)
+        };
+        assert_eq!(flags(Floor::At(DeciCelsius(220))), (Some(DeciCelsius(220)), 0));
+        let capped = (Some(DeciCelsius(220)), zone_flags::CONDENSATION_CAPPED);
+        assert_eq!(flags(Floor::Capped(DeciCelsius(220))), capped);
+        assert_eq!(flags(Floor::Off), (None, 0));
     }
 
     #[test]

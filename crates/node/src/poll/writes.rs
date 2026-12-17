@@ -37,7 +37,7 @@
 
 use core::fmt;
 
-use heatbus_control::condensation;
+use heatbus_control::condensation::{self, Guard};
 use heatbus_control::schedule::Ahead;
 use heatbus_control::setpoint::{Policy, PolicyError};
 use heatbus_protocol::master;
@@ -239,14 +239,25 @@ pub enum Floor {
     Off,
     /// At least this. Outside `condensation_floor`'s range it is saturated.
     At(DeciCelsius),
+    /// The guard's cap ([`condensation::Guard`]), as it asks for more: the
+    /// room is very humid, or its humidity reading is wrong.
+    Capped(DeciCelsius),
 }
 
 impl Floor {
+    /// The floor, where there is one.
+    pub const fn value(self) -> Option<DeciCelsius> {
+        match self {
+            Floor::Off => None,
+            Floor::At(floor) | Floor::Capped(floor) => Some(floor),
+        }
+    }
+
     /// The register's raw value.
     pub const fn raw(self) -> u16 {
         match self {
             Floor::Off => na::I16.cast_unsigned(),
-            Floor::At(DeciCelsius(v)) => {
+            Floor::At(DeciCelsius(v)) | Floor::Capped(DeciCelsius(v)) => {
                 let v = if v < FLOOR_RANGE.0 {
                     FLOOR_RANGE.0
                 } else if v > FLOOR_RANGE.1 {
@@ -540,21 +551,19 @@ impl RoomUnitPoller {
 
     /// What the condensation guard heats the zone to, by the room's
     /// temperature and humidity in the mirror (§10.5): the dew point plus
-    /// `margin`, as [`condensation::glass_floor`] steps it from the floor
-    /// kept now. [`Floor::Off`] where `margin` is `None`, the zone's guard
-    /// off, or without both readings.
-    pub fn condensation_floor(&self, margin: Option<DeciCelsius>) -> Floor {
+    /// `guard`'s margin, as [`condensation::glass_floor`] steps it from the
+    /// floor kept now, but no higher than its cap. [`Floor::Off`] where
+    /// `guard` is `None`, the zone's guard off, or without both readings.
+    pub fn condensation_floor(&self, guard: Option<Guard>) -> Floor {
         let temp = self.word(ru::TEMP_AIR.addr).filter(|&t| t != na::I16.cast_unsigned());
         let rh = self.word(ru::HUMIDITY.addr).filter(|&h| h != na::U16);
-        let (Some(margin), Some(temp), Some(rh)) = (margin, temp, rh) else { return Floor::Off };
+        let (Some(guard), Some(temp), Some(rh)) = (guard, temp, rh) else { return Floor::Off };
         let Some(dew) = condensation::dew_point(CentiCelsius(temp.cast_signed()), CentiPercent(rh)) else {
             return Floor::Off;
         };
-        let shown = match self.writes.wanted.floor {
-            Some(Floor::At(floor)) => Some(floor),
-            Some(Floor::Off) | None => None,
-        };
-        Floor::At(condensation::glass_floor(dew, margin, shown))
+        let shown = self.writes.wanted.floor.and_then(Floor::value);
+        let floor = condensation::glass_floor(dew, guard.margin, shown);
+        if floor > guard.cap { Floor::Capped(guard.cap) } else { Floor::At(floor) }
     }
 
     /// Take `wanted`, its policy checked; a group that changed is written
@@ -719,6 +728,8 @@ mod tests {
     const DURATION: Write = WRITES[1];
     const APPEARANCE: Write = WRITES[3];
     const FLOOR: Write = WRITES[4];
+    /// 5 K over the dew point, in a zone that may go to 30 °C.
+    const GUARD: Option<Guard> = Some(Guard::new(DeciCelsius(50), DeciCelsius(300)));
     const CLOCK: Write = WRITES[5];
     const ENGLISH: Appearance =
         Appearance { language: Language::English, accent: Accent::Blue, ..Persistent::DEFAULT.appearance };
@@ -1174,9 +1185,9 @@ mod tests {
     fn the_floor_follows_the_rooms_dew_point() {
         // The bench's room: 21.37 °C at 45.5 %RH, dew point ≈ 9.1 °C, and 5 K above it rounds up to 14.5 °C.
         let mut b = bench();
-        assert_eq!(b.poller.condensation_floor(Some(DeciCelsius(50))), Floor::Off, "nothing mirrored yet");
+        assert_eq!(b.poller.condensation_floor(GUARD), Floor::Off, "nothing mirrored yet");
         b.run_until(500);
-        let floor = b.poller.condensation_floor(Some(DeciCelsius(50)));
+        let floor = b.poller.condensation_floor(GUARD);
         assert_eq!(floor, Floor::At(DeciCelsius(145)));
         assert_eq!(b.poller.condensation_floor(None), Floor::Off, "the guard off");
         b.poller.want_floor(Some(floor));
@@ -1187,7 +1198,26 @@ mod tests {
         let dry = crate::room_unit::Readings { temp_air: Some(2137), ..crate::room_unit::Readings::default() };
         b.device.update_readings(dry);
         b.run_until(2_500);
-        assert_eq!(b.poller.condensation_floor(Some(DeciCelsius(50))), Floor::Off);
+        assert_eq!(b.poller.condensation_floor(GUARD), Floor::Off);
+    }
+
+    #[test]
+    fn the_floor_rises_no_higher_than_the_cap() {
+        // Humidity stuck at 100 %: the dew point is the room's temperature.
+        let wet = |temp| crate::room_unit::Readings {
+            temp_air: Some(temp),
+            humidity: Some(10_000),
+            ..crate::room_unit::Readings::default()
+        };
+        let mut b = bench();
+        b.device.update_readings(wet(2350));
+        b.run_until(500);
+        let guard = |t_max| Some(Guard::new(DeciCelsius(50), DeciCelsius(t_max)));
+        assert_eq!(b.poller.condensation_floor(guard(300)), Floor::Capped(DeciCelsius(220)), "22 °C, not 28.5");
+        assert_eq!(b.poller.condensation_floor(guard(200)), Floor::Capped(DeciCelsius(200)), "the zone's own maximum");
+        b.device.update_readings(wet(1690));
+        b.run_until(2_500);
+        assert_eq!(b.poller.condensation_floor(guard(300)), Floor::At(DeciCelsius(220)), "just what it asks");
     }
 
     #[test]

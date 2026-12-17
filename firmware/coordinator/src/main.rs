@@ -1161,14 +1161,14 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
         let outcome = port.transact(&req[..n]).await;
         shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-            let margin = s.coordinator.config().guard(number);
+            let guard = s.coordinator.config().guard(number);
             let at = Instant::now().as_millis();
             // The mode may have changed while the transaction ran: a reply
             // goes only to the poller that asked.
             match (&mut s.ports[number - 1], asked) {
                 (poll::Port::RoomUnit(unit), Asked::Unit(request)) => {
                     let event = unit.reply(at, outcome);
-                    unit.want_floor(Some(unit.condensation_floor(margin)));
+                    unit.want_floor(Some(unit.condensation_floor(guard)));
                     log_transaction(unit, request, event, &mut full_reads);
                 }
                 (poll::Port::Coordinator(child), Asked::Child(request)) => {

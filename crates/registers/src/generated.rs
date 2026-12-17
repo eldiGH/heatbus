@@ -1877,6 +1877,8 @@ pub mod bits {
         pub const CLAMPED: u16 = 0x0040; // bit 6
         /// An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4).
         pub const NO_CLOCK: u16 = 0x0080; // bit 7
+        /// The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
+        pub const CONDENSATION_CAPPED: u16 = 0x0100; // bit 8
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1892,6 +1894,7 @@ pub mod bits {
                 crate::Bit { name: "boot", bit: 5, doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
                 crate::Bit { name: "clamped", bit: 6, doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
                 crate::Bit { name: "no_clock", bit: 7, doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
+                crate::Bit { name: "condensation_capped", bit: 8, doc: "The condensation guard asks for a floor above the zone's highest setpoint or 22 °C, and gets the lower of these (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
             ],
         };
     }

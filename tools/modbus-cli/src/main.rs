@@ -485,6 +485,7 @@ fn print_zones(master: &mut Master) -> Result<()> {
             (zone_flags::HOLDING, "holding"),
             (zone_flags::LOST, "lost"),
             (zone_flags::CONDENSATION, "condensation"),
+            (zone_flags::CONDENSATION_CAPPED, "condensation-capped"),
             (zone_flags::BOOT, "boot"),
             (zone_flags::CLAMPED, "clamped"),
             (zone_flags::NO_CLOCK, "no-clock"),

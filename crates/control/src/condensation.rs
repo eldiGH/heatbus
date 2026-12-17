@@ -61,6 +61,29 @@ pub fn glass_floor(dew: CentiCelsius, margin: DeciCelsius, shown: Option<DeciCel
     DeciCelsius(i16::try_from(centi / 10).unwrap_or(if centi < 0 { i16::MIN } else { i16::MAX }))
 }
 
+/// The highest the guard heats any zone (owner, 17.12.2026): a humidity
+/// sensor that reads too much would otherwise raise the floor with the
+/// room, without end.
+pub const FLOOR_MAX: DeciCelsius = DeciCelsius(220);
+
+/// How the guard runs in a zone (§10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Guard {
+    /// How far above the dew point it keeps the floor.
+    pub margin: DeciCelsius,
+    /// The highest floor it asks for.
+    pub cap: DeciCelsius,
+}
+
+impl Guard {
+    /// The guard of a zone whose highest setpoint is `t_max`: its floor
+    /// goes to that or [`FLOOR_MAX`], whichever is lower.
+    pub const fn new(margin: DeciCelsius, t_max: DeciCelsius) -> Guard {
+        Guard { margin, cap: if t_max.0 < FLOOR_MAX.0 { t_max } else { FLOOR_MAX } }
+    }
+}
+
 /// Whether the guard, not `T_min`, sets the floor: published as
 /// `condensation_guard_active` so HA can ask for ventilation.
 pub fn guard_active(t_min: DeciCelsius, floor: DeciCelsius) -> bool {

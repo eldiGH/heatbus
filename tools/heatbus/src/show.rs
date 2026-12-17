@@ -55,6 +55,7 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
         (zone_flags::LOST, "no reading: safe duty"),
         (zone_flags::BOOT, "starting: open until its unit is read"),
         (zone_flags::CONDENSATION, "raised to the condensation floor"),
+        (zone_flags::CONDENSATION_CAPPED, "very humid, or its humidity reading is wrong: the guard is at its limit"),
         (zone_flags::CLAMPED, "the week asks for more than its limits"),
         (zone_flags::NO_CLOCK, "the clock is not set"),
     ];
