@@ -456,34 +456,20 @@ async fn connection(
         // Answered at once, its request never read: what it sends after
         // the handshake stays in the socket, and in no buffer of ours.
         let extra = "Retry-After: 5\r\nConnection: close\r\n";
-        let page = async {
-            respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE).await?;
-            tls.close().await.map_err(|_| Ended::Tls)
-        };
+        let page = respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE);
         with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)??;
-        // Take in what the client sent meanwhile, unread, before closing:
-        // a socket closed on unread data resets the connection, and a
-        // browser may then show the reset rather than the page.
-        let socket = tls.into_inner();
-        let mut sink = [0; 256];
-        let _ = with_timeout(LINGER, async {
-            while let Ok(n) = socket.read(&mut sink).await
-                && n > 0
-            {}
-        })
-        .await;
-        return Ok(());
+        return end(tls).await;
     }
     let mut request = [0; 2048];
     loop {
         // The whole request within the limit, not each piece of it: a client
         // sending a byte now and then would hold the slot for hours.
-        match with_timeout(TIMEOUT, request_head(&mut tls, &mut request)).await {
+        let close = match with_timeout(TIMEOUT, request_head(&mut tls, &mut request)).await {
             Err(_) => return Err(Ended::Timeout),
             Ok(Err(e)) => return Err(e),
             Ok(Ok(None)) => return Ok(()),
-            Ok(Ok(Some(_))) => {}
-        }
+            Ok(Ok(Some(n))) => http::Head::parse(&request[..n]).is_none_or(|head| head.close),
+        };
         let mut body = heapless::String::<512>::new();
         let _ = core::fmt::write(
             &mut body,
@@ -495,9 +481,30 @@ async fn connection(
                 RESERVED.load(Ordering::Relaxed)
             ),
         );
+        let extra = if close { "Connection: close\r\n" } else { "" };
         // And a client that does not take its response.
-        with_timeout(TIMEOUT, respond(&mut tls, frame, "200 OK", "", &body)).await.map_err(|_| Ended::Timeout)??;
+        with_timeout(TIMEOUT, respond(&mut tls, frame, "200 OK", extra, &body)).await.map_err(|_| Ended::Timeout)??;
+        if close {
+            return end(tls).await;
+        }
     }
+}
+
+/// End the connection after its last response: say so, and take in what
+/// the client sent meanwhile, unread. A socket closed on unread data resets
+/// the connection, and a browser may then show the reset rather than the
+/// page.
+async fn end(mut tls: TlsStream<&mut TcpSocket<'_>>) -> Result<(), Ended> {
+    with_timeout(TIMEOUT, tls.close()).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)?;
+    let socket = tls.into_inner();
+    let mut sink = [0; 256];
+    let _ = with_timeout(LINGER, async {
+        while let Ok(n) = socket.read(&mut sink).await
+            && n > 0
+        {}
+    })
+    .await;
+    Ok(())
 }
 
 /// Read a request's head into `request`: its length, or `None` where the

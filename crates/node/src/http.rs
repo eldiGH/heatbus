@@ -30,6 +30,9 @@ pub struct Head<'a> {
     pub target: &'a str,
     /// The `Host` header's value, as sent, if there is one.
     pub host: Option<&'a str>,
+    /// The connection ends with this request's response: the client asked
+    /// for that (`Connection: close`), or speaks HTTP/1.0.
+    pub close: bool,
 }
 
 impl<'a> Head<'a> {
@@ -43,11 +46,16 @@ impl<'a> Head<'a> {
         if request.next().is_some() || !version.starts_with("HTTP/1.") || method.is_empty() || target.is_empty() {
             return None;
         }
-        let host = lines.take_while(|l| !l.is_empty()).find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("host").then(|| value.trim_matches([' ', '\t']))
-        });
-        Some(Head { method, target, host })
+        let mut host = None;
+        let mut close = version == "HTTP/1.0";
+        for (name, value) in lines.take_while(|l| !l.is_empty()).filter_map(|line| line.split_once(':')) {
+            if name.eq_ignore_ascii_case("host") {
+                host = host.or_else(|| Some(value.trim_matches([' ', '\t'])));
+            } else if name.eq_ignore_ascii_case("connection") {
+                close |= value.split(',').any(|option| option.trim().eq_ignore_ascii_case("close"));
+            }
+        }
+        Some(Head { method, target, host, close })
     }
 }
 
@@ -156,11 +164,20 @@ mod tests {
     #[test]
     fn a_head_gives_its_method_target_and_host() {
         let h = head("GET /zones?x=1 HTTP/1.1\r\nUser-Agent: t\r\nhOsT:  heatbus.local:80 \r\n\r\n");
-        assert_eq!(h, Head { method: "GET", target: "/zones?x=1", host: Some("heatbus.local:80") });
+        assert_eq!(h, Head { method: "GET", target: "/zones?x=1", host: Some("heatbus.local:80"), close: false });
         assert_eq!(head("GET / HTTP/1.0\r\n\r\n").host, None);
         assert_eq!(Head::parse(b"GET /\r\n\r\n"), None, "HTTP/0.9");
         assert_eq!(Head::parse(b"\x16\x03\x01\x00\xa5"), None, "a TLS hello on port 80");
         assert_eq!(Head::parse(b"GET / SPDY/3\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn a_client_may_ask_for_the_connection_to_end_with_the_response() {
+        assert!(!head("GET / HTTP/1.1\r\nHost: heatbus\r\n\r\n").close);
+        assert!(!head("GET / HTTP/1.1\r\nConnection: keep-alive\r\n\r\n").close);
+        assert!(head("GET / HTTP/1.1\r\nconnection: Close\r\nHost: heatbus\r\n\r\n").close);
+        assert!(head("GET / HTTP/1.1\r\nConnection: TE, close\r\n\r\n").close);
+        assert!(head("GET / HTTP/1.0\r\n\r\n").close, "HTTP/1.0 ends each");
     }
 
     #[test]
