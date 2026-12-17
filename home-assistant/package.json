@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "scripts": { "test": "node --test" }
+}

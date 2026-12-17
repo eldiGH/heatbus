@@ -83,6 +83,7 @@ firmware/
   amoled-board/       board support for Waveshare's RP2350 boards with the round AMOLED (1.43", 1.75"): panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   ui-bench/           the room unit's interface on that board (bench step 2)
+home-assistant/       a dashboard card for Home Assistant: a zone's temperature now, its normal one, and the hold running
 ```
 
 The `crates/*` libraries are `no_std`, contain no I/O, and are tested on the host. There are two Cargo workspaces:

@@ -70,6 +70,7 @@ heatbus/
 ├── third-party/embedded-tls/ # embedded-tls 0.19.0 with two panics fixed, in place of the published crate; its README says when to drop it
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 ├── docs/notes/              # design notes by topic (the table above)
+├── home-assistant/          # the thermostat card for Home Assistant: one JavaScript file, no dependencies, and its tests
 └── firmware/
     ├── room-unit/           # heatbus-room-unit: RP2350 room unit, a Modbus slave on UART1, its settings in flash, sensors on I²C0
     ├── coordinator/         # heatbus-coordinator: RP2350 coordinator: ports 1 (PIO UART) and 2 (UART0) master, port 3 (PIO UART)
@@ -186,7 +187,7 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
 - Both workspaces pass `cargo fmt --check`.
 - They show zero warnings under `cargo clippy` (host: `--workspace --all-targets`; firmware: `--release`).
 - `cargo test` passes on the host, and `cargo build --release` in `firmware/`.
-- `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change.
+- `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change, and `node --test` in `home-assistant/` when the card does.
 - The docs that describe the change are updated in the same commit: this file, its topic's notes in `docs/notes/`, the README, the bench READMEs, and the design document where the owner decided something.
 
 The lint list in both workspace manifests enforces part of this:
