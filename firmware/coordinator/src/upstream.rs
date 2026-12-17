@@ -39,6 +39,15 @@ pub fn quiet(now: Instant, quiet: Duration) -> bool {
     !BUSY.load(Ordering::Relaxed) && u64::from(since) >= quiet.as_millis()
 }
 
+/// Wait until the upstream line has been quiet for `long_enough`, but at
+/// most `at_most`.
+pub async fn until_quiet(long_enough: Duration, at_most: Duration) {
+    let end = Instant::now() + at_most;
+    while !quiet(Instant::now(), long_enough) && Instant::now() < end {
+        Timer::after_millis(10).await;
+    }
+}
+
 /// The line goes quiet at `now`.
 fn went_quiet(now: Instant) {
     QUIET_SINCE_MS.store(low_ms(now), Ordering::Relaxed);

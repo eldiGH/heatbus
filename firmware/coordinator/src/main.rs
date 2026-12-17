@@ -111,6 +111,7 @@ use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::update::image::Image;
 use heatbus_node::update::rollout::{self, Rollout, Sending};
 use heatbus_node::update::sender::{Sender, Step};
+use heatbus_node::update::trial::PUT_OFF_MS;
 use heatbus_node::update::{Announced, Receiver, WithUpdate};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::MAX_ADU;
@@ -586,6 +587,9 @@ async fn main_task(spawner: Spawner) {
             start_network(core1, shared, chip);
         }
         Timer::after_secs(1).await;
+        if trial.is_on() {
+            upstream::until_quiet(QUIET, Duration::from_millis(PUT_OFF_MS)).await;
+        }
         let now = Instant::now();
         // What the network's status says while its tasks do not run.
         let wifi = if !chip || NO_WIFI.load(Ordering::Relaxed) {

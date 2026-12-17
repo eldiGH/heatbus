@@ -60,6 +60,7 @@ use heatbus_node::baud::{self, Speed};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
 use heatbus_node::room_unit::{Config, Persistent, Readings, RoomUnit, nvm};
+use heatbus_node::update::trial::check_at;
 use heatbus_node::update::{Receiver as Update, WithUpdate};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
@@ -198,13 +199,13 @@ async fn main_task(spawner: Spawner) {
     let mut rx = Receiver::new(Direction::Request);
     let mut out = [0u8; MAX_ADU];
     let mut buf = [0u8; 64];
-    let mut next_tick = Instant::now();
-    let mut last_rx = Instant::now();
+    let (mut next_tick, mut last_rx) = (Instant::now(), Instant::now());
     // What the sensors and the die last measured.
     let (mut sensed, mut temp_mcu) = (sensors::Update::default(), None);
 
     loop {
-        let deadline = wake_at(&rx, next_tick, last_rx, &save, &speed);
+        let tick_at = tick_at(next_tick, last_rx, trial.is_on());
+        let deadline = wake_at(&rx, tick_at, last_rx, &save, &speed);
         match select4(port.read(&mut buf), Timer::at(deadline), KNOB.wait(), SENSED.wait()).await {
             Either4::First(Ok(n)) => {
                 last_rx = Instant::now();
@@ -250,7 +251,7 @@ async fn main_task(spawner: Spawner) {
                 if now >= last_rx + QUIET && save.take_due(now.as_millis()) {
                     persist(&mut nvm, &mut settings, &mut unit, &mut save);
                 }
-                if now >= next_tick {
+                if now >= tick_at {
                     next_tick += TICK;
                     // A new image works once it has answered its coordinator;
                     // it confirms itself while the bus is quiet, as the boot
@@ -327,10 +328,20 @@ fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>)
     unit.set_condition(Condition::SensorFault, sensed.fault);
 }
 
+/// When the tick due at `next_tick` runs: with an image on trial, once the bus is quiet,
+/// as the image can be confirmed only then.
+fn tick_at(next_tick: Instant, last_rx: Instant, on_trial: bool) -> Instant {
+    if on_trial {
+        Instant::from_millis(check_at(next_tick.as_millis(), (last_rx + QUIET).as_millis() + 1))
+    } else {
+        next_tick
+    }
+}
+
 /// When the main loop has something to do without input: the next tick,
 /// closing a frame cut off, a save due, or a fast line falling back.
-fn wake_at(rx: &Receiver, next_tick: Instant, last_rx: Instant, save: &Debounce, speed: &Speed) -> Instant {
-    let at = if rx.in_frame() { next_tick.min(last_rx + RESYNC) } else { next_tick };
+fn wake_at(rx: &Receiver, tick_at: Instant, last_rx: Instant, save: &Debounce, speed: &Speed) -> Instant {
+    let at = if rx.in_frame() { tick_at.min(last_rx + RESYNC) } else { tick_at };
     let at = save.due().map_or(at, |due| at.min(Instant::from_millis(due).max(last_rx + QUIET)));
     speed.fallback_ms().map_or(at, |fallback| at.min(Instant::from_millis(fallback)))
 }

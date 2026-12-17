@@ -35,6 +35,7 @@ use embassy_rp::rom_data;
 use embassy_time::{Duration, Instant};
 
 use heatbus_node::update::image::{Image, ImageError};
+use heatbus_node::update::trial::PUT_OFF_MS;
 use heatbus_node::update::{Announced, Partition, PartitionError, SECTOR};
 use heatbus_registers::enums::UpdateError;
 
@@ -267,7 +268,8 @@ pub fn buy() -> Result<(), i32> {
     if result < 0 { Err(result) } else { Ok(()) }
 }
 
-/// A new image's trial, as a firmware runs it: once a second, [`Trial::tick`]
+/// A new image's trial, as a firmware runs it: once a second, put off while
+/// its upstream line is busy (`heatbus_node::update::trial`), [`Trial::tick`]
 /// confirms the image once it works past [`CONFIRM_AFTER`], and says whether to feed the
 /// watchdog, which it no longer does once [`TRIAL`] has passed unconfirmed.
 /// Meanwhile it keeps why it has not confirmed yet in the [`Record`].
@@ -426,8 +428,9 @@ impl Trial {
             },
             Some(why) => why,
         };
-        // Ended: the next tick past the minute; until then, a restart.
-        let ends = now.as_millis() + 1_000 >= TRIAL.as_millis();
+        // Ended: the next tick, a second on and perhaps put off, may be past
+        // the minute; until then, a restart.
+        let ends = now.as_millis() + 1_000 + PUT_OFF_MS >= TRIAL.as_millis();
         Record::new(self.version, ends, why).write();
         true
     }

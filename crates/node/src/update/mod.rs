@@ -43,6 +43,7 @@
 pub mod image;
 pub mod rollout;
 pub mod sender;
+pub mod trial;
 
 use core::fmt;
 
