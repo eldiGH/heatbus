@@ -88,6 +88,12 @@ impl Port {
             return Ok(0);
         }
         match self.file.read(buf) {
+            // Ready, yet nothing: the other end hung up, as an adapter
+            // pulled out does, and would be ready at once every time.
+            Ok(0) => {
+                std::thread::sleep(timeout);
+                Ok(0)
+            }
             Ok(n) => Ok(n),
             Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => Ok(0),
             Err(e) => Err(e.into()),
@@ -122,4 +128,24 @@ fn rate(baud: u32) -> Result<BaudRate> {
         115_200 => BaudRate::B115200,
         _ => bail!("unsupported baud rate {baud}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_port_whose_other_end_is_gone_reads_nothing_and_takes_its_time() {
+        let other_end = Port::pty().unwrap();
+        let mut port = Port::serial(other_end.name().to_str().unwrap(), 9600).unwrap();
+        drop(other_end);
+        let started = Instant::now();
+        let wait = Duration::from_millis(50);
+        // Nothing, or an error: either way no loop around it spins.
+        if let Ok(n) = port.read_timeout(&mut [0; 8], wait) {
+            assert_eq!(n, 0);
+            assert!(started.elapsed() >= wait, "returned after {:?}", started.elapsed());
+        }
+    }
 }
