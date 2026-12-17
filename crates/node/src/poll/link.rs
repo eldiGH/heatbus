@@ -6,8 +6,9 @@
 //!
 //! The poller calls [`Link::start_cycle`] as a cycle begins; for each reply
 //! either [`Link::answered`] or [`Link::problem`] and then [`Link::failed`];
-//! and [`Link::online`] for each good read of the device's block, the one
-//! that ends staleness.
+//! [`Link::next_request`] as it goes over to another request, never for a
+//! retry, which would then be retried for ever; and [`Link::online`] for
+//! each good read of the device's block, the one that ends staleness.
 
 use super::{Counters, Event, Problem, REMOVE_AFTER_MS, RETRIES, STALE_AFTER, bump};
 
@@ -118,6 +119,11 @@ impl Link {
     /// the block came since.
     pub(crate) const fn is_stale(&self) -> bool {
         self.stale_since_ms.is_some()
+    }
+
+    /// Whether the last poll failed, and nothing was answered since.
+    pub(crate) const fn is_failing(&self) -> bool {
+        self.failed_in_row > 0
     }
 
     /// Whether the device does not answer: [`STALE_AFTER`] polls in a row

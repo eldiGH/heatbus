@@ -569,13 +569,23 @@ impl ChildPoller {
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
         let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
-        let command = self.commands.iter().position(Option::is_some).filter(|_| self.identified);
+        // After a failed poll a command waits for the next cycle's hot read
+        // to succeed: tried again and again ahead of the cycles, it would
+        // keep the parent from seeing that the child is gone.
+        let ready = self.identified && !self.link.is_failing();
+        let command = self.commands.iter().position(Option::is_some).filter(|_| ready);
         let request = match self.step {
             Step::Sent(_) => return None,
             Step::Send(request) => request,
-            Step::Wait if clock_now => Request::Clock,
+            Step::Wait if clock_now => {
+                self.link.next_request();
+                Request::Clock
+            }
             // A command goes before the next cycle.
-            Step::Wait if let Some(k) = command => Request::Command(u8::try_from(k).expect("48 zones")),
+            Step::Wait if let Some(k) = command => {
+                self.link.next_request();
+                Request::Command(u8::try_from(k).expect("48 zones"))
+            }
             // The clock's write is near: the cycle waits for it.
             Step::Wait if self.clock_at.is_some_and(|at| at <= self.next_cycle_ms + CLOCK_HOLD_MS) => return None,
             Step::Wait if now_ms < self.next_cycle_ms => return None,
@@ -621,21 +631,16 @@ impl ChildPoller {
             Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
             Request::Command(k) => {
                 let (registers, n) = self.command_registers(k);
-                self.link.next_request();
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
                     .expect("four registers fit any request")
             }
-            Request::Rollout => {
-                self.link.next_request();
-                master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
-                    .expect("three registers fit any request")
-            }
+            Request::Rollout => master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
+                .expect("three registers fit any request"),
             Request::Clock => {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
                 let second = u32::try_from(lands_ms / 1_000).unwrap_or(na::U32);
                 self.clock_at = None;
-                self.link.next_request();
                 let [a, b, c, d] = second.to_be_bytes();
                 let words = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
                 master::write_multiple(self.unit, co::UTC_TIME.addr, &words, out)
@@ -1101,8 +1106,9 @@ impl ChildPoller {
 
     /// Pass `command` for zone `k` on to the child, whose subtree holds the
     /// zone's unit: before its next cycle, a newer one for the zone
-    /// replacing it. It waits while the child is stale, and is dropped if
-    /// the child is removed or refuses it ([`Event::ChildRefused`]).
+    /// replacing it. One the line lost is tried again each cycle. It waits
+    /// while the child is stale, and is dropped if the child is removed or
+    /// refuses it ([`Event::ChildRefused`]).
     pub fn command(&mut self, k: usize, command: ZoneCommand) {
         if let Some(slot) = self.commands.get_mut(k) {
             *slot = Some(command);
@@ -1456,4 +1462,89 @@ fn restart_marks(own: &[u16; LEN]) -> (u16, u32) {
 /// A coordinator speaking this map's major.
 const fn compatible(protocol_version: u16, device_type: u16) -> bool {
     heatbus_registers::compatible(protocol_version) && device_type == DeviceType::Coordinator.raw()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinator::Coordinator;
+    use crate::coordinator::tests::{BOARD, adu, bus, mapped};
+    use crate::poll::Port;
+    use crate::poll::tests::bench;
+
+    /// Run `child` against `k2` from `span.0` to `span.1` ms, 30 ms a
+    /// request; a request `lost` says yes to gets no reply for 100 ms more.
+    /// Returns what was sent, and when. A poller that is due without
+    /// sending or waiting is stuck: its task would spin.
+    fn run(
+        child: &mut ChildPoller,
+        k2: &mut Coordinator,
+        ports: &[Port],
+        span: (u64, u64),
+        mut lost: impl FnMut(Request) -> bool,
+    ) -> Vec<(u64, Request)> {
+        let (mut now, to) = span;
+        let mut req = [0u8; MAX_ADU];
+        let mut sent = Vec::new();
+        while child.due_ms().max(now) <= to {
+            now = now.max(child.due_ms());
+            let Some((request, n)) = child.request(now, &mut req) else {
+                assert!(child.due_ms() > now, "due at {now}, and nothing to send");
+                continue;
+            };
+            sent.push((now, request));
+            now += 30;
+            if lost(request) {
+                now += 100;
+                child.reply(now, Err(Failure::Timeout));
+            } else {
+                let reply = bus(&mut k2.bank(ports, now), &req[..n]);
+                child.reply(now, Ok(adu(&reply)));
+            }
+        }
+        sent
+    }
+
+    /// A child with one room unit, read whole by 2.5 s.
+    fn online() -> (ChildPoller, Coordinator, Vec<Port>) {
+        let mut b = bench();
+        b.run_until(1_500);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let mut child = ChildPoller::new(1);
+        run(&mut child, &mut k2, &ports, (0, 2_500), |_| false);
+        assert_eq!(child.devices().count(), 1);
+        (child, k2, ports)
+    }
+
+    #[test]
+    fn a_child_that_dies_with_a_command_or_a_rollout_write_waiting_turns_stale() {
+        let set_up: [fn(&mut ChildPoller); 2] =
+            [|child| child.command(0, ZoneCommand::EndHold), |child| child.want_rollout(true, 1, 0)];
+        for set_up in set_up {
+            let (mut child, mut k2, ports) = online();
+            set_up(&mut child);
+            // The rollout's write follows a hot read that succeeds.
+            let mut hot = 0;
+            run(&mut child, &mut k2, &ports, (2_500, 10_000), |request| {
+                hot += u32::from(request == Request::Hot);
+                request != Request::Hot || hot > 1
+            });
+            assert!(child.is_stale(), "three failed polls");
+            assert!(child.zone_state_version().is_none(), "its zones are not shown as current");
+            assert_eq!(child.down_pending(), 0, "nobody waits for a stale child");
+        }
+    }
+
+    #[test]
+    fn a_command_the_line_lost_goes_out_once_the_child_answers_again() {
+        let (mut child, mut k2, ports) = online();
+        child.command(0, ZoneCommand::EndHold);
+        let sent = run(&mut child, &mut k2, &ports, (2_500, 4_000), |request| matches!(request, Request::Command(_)));
+        let commands = sent.iter().filter(|(_, request)| matches!(request, Request::Command(_))).count();
+        assert!((2..=6).contains(&commands), "a try and a retry a cycle, not one after another: {commands}");
+        assert!(!child.is_stale(), "it answers its polls");
+        run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
+        assert!(child.commands.iter().all(Option::is_none), "sent");
+    }
 }

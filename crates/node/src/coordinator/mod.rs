@@ -1063,7 +1063,7 @@ impl Bank<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::{Actuators, House};
     use crate::name::Name;
@@ -1084,7 +1084,7 @@ mod tests {
     const COMMANDS: &[Command] = &[Command::Reboot];
     /// A board of three ports: two for room units or child coordinators,
     /// and an uplink.
-    const BOARD: Board = Board {
+    pub(crate) const BOARD: Board = Board {
         fw_version: 0x0102,
         commands: COMMANDS,
         ports: &[
@@ -1097,7 +1097,7 @@ mod tests {
 
     /// Nothing set but where zones 0 and 1's room units are: on ports 1
     /// and 2, as a parent would map them.
-    fn mapped() -> Config {
+    pub(crate) fn mapped() -> Config {
         let mut config = Config::DEFAULT;
         for (k, port) in [(0, 1), (1, 2)] {
             config.zones[k].set_unit(Path::from_hops(&[port]).unwrap());
@@ -1121,7 +1121,7 @@ mod tests {
 
     /// Send a request through the RTU receiver and `serve`, as a firmware
     /// does; return the reply frame.
-    fn bus(bank: &mut impl RegisterBank, request: &[u8]) -> Vec<u8> {
+    pub(crate) fn bus(bank: &mut impl RegisterBank, request: &[u8]) -> Vec<u8> {
         let mut rx = Receiver::new(Direction::Request);
         let mut out = [0u8; MAX_ADU];
         for &b in request {
@@ -1133,7 +1133,7 @@ mod tests {
         panic!("incomplete request");
     }
 
-    fn adu(reply: &[u8]) -> Adu<'_> {
+    pub(crate) fn adu(reply: &[u8]) -> Adu<'_> {
         Adu { unit: reply[0], pdu: &reply[1..reply.len() - 2] }
     }
 
