@@ -432,6 +432,19 @@ At 9600 baud, both boards on the partition table:
 
 Releases 0.56, 0.57 and 0.58, 1.22 MB each, from the PC to K1 at 115200 baud in 4 minutes, the trial included; every device below it ran the release 2.5 minutes after K1 confirmed. While K1 sent the image on at 115200 baud, about every second read of K2's own block (255 bytes) came back cut short and was read again at once, with success; at 9600 baud none did. Bytes are probably lost while the once-a-second work holds core 0 for longer than the PIO's receive FIFO lasts at that speed (8 bytes, 0.7 ms); not measured.
 
+**By hand, the same day (releases 0.59 and 0.60; K1 → K2 → the sensor unit and, from noon, the AMOLED unit on K2's port 2):**
+
+- **K2's cable** pulled for 15 s, then some 8 times for 1 to 10 s while holds and limits changed: stale within about 6 s, back each time, K1 never restarted, and the unit two levels down ended with the last hold and limit.
+- **K1's power** cut 10 s after a change at the wall: the setpoint kept.
+- **The sensors** (SHT45, the BMP390 behind it): SDA pulled, temperature and pressure gone, CO₂ and light still read; SDA shorted to ground, every reading gone and the unit running on; all back within a reading. The BMP390 missing at power-up was found later without a restart.
+- **K2 on a port set for a room unit**, K1 restarted: the fault shown, and the other port's zone regulated from the first second (closed, its target below the room).
+- **A second unit below K2:** found by K2's probe, and neither unit left K1's list in 90 s. A zone without its unit ran the 30 % safe duty.
+- **MQTT:** a retained setpoint applied once, when it was sent, and not again after the broker restarted; a zone unmapped while the broker was down left Home Assistant, and came back once mapped; K1 online within 10 s of the broker; after a change of prefix the old `status` read `offline`.
+- **The ring** nudged one detent as a 24.0 °C hold ended, three times in time: the zone's 23.0 °C kept.
+- **Found:** a unit that restarts without its settings set its zone to 20.0 °C. Fixed, and seen to keep 23.0 °C on 0.60.
+
+Not done: touch and sensors on one I²C bus for an hour (the sensors are on the other unit), and the setpoint set and set back while the unit's cable is out.
+
 ## The root's network and MQTT
 
 On a Pico 2 W made the root (`heatbus network root=on wifi=NAME --password`), the coordinator joins the Wi-Fi, takes the time from the NTP server its DHCP server advertises, and, with a broker set, publishes to MQTT (topics and payloads: `heatbus_node::mqtt`):
