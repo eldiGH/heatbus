@@ -483,7 +483,8 @@ pub struct ChildPoller {
     /// When the clock was last written to the child, the platform's ms;
     /// `None` while it is to be written as soon as it can be.
     clock_synced_ms: Option<u64>,
-    /// When the next clock write is to start, the platform's ms.
+    /// When the next clock write is to start, the platform's ms; only while
+    /// the child is identified.
     clock_at: Option<u64>,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
@@ -709,7 +710,7 @@ impl ChildPoller {
                     Next::GiveUp(event) => {
                         self.step = Step::Wait;
                         match event {
-                            Some(Event::Stale) => self.identified = false,
+                            Some(Event::Stale) => self.unidentified(),
                             Some(Event::Removed) => self.forget(),
                             _ => {}
                         }
@@ -1321,12 +1322,20 @@ impl ChildPoller {
     /// mirrors. Reported once, until a compatible header is seen again.
     fn incompatible(&mut self, [protocol_version, device_type, fw_version]: [u16; 3]) -> Option<Event> {
         self.step = Step::Wait;
-        self.identified = false;
+        self.unidentified();
         self.forget();
         self.link.forget();
         let first = self.compatible;
         self.compatible = false;
         first.then_some(Event::Incompatible { protocol_version, device_type, fw_version })
+    }
+
+    /// The child is not known to be there: its header is read first, and
+    /// no clock's write is due until then, or the poller would be due for
+    /// one it does not send.
+    const fn unidentified(&mut self) {
+        self.identified = false;
+        self.clock_at = None;
     }
 
     /// Drop every mirror.
@@ -1546,5 +1555,28 @@ mod tests {
         assert!(!child.is_stale(), "it answers its polls");
         run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
         assert!(child.commands.iter().all(Option::is_none), "sent");
+    }
+
+    #[test]
+    fn a_child_that_dies_before_the_clocks_write_leaves_no_poll_due_with_nothing_to_send() {
+        let mut clock = Clock::NEW;
+        clock.set(0, 1_000);
+        // It goes silent at each tenth of a second around the write.
+        for dies_ms in (CLOCK_SYNC_MS - 3_000..CLOCK_SYNC_MS + 3_000).step_by(100) {
+            let (mut child, mut k2, ports) = online();
+            let mut dead_ms = u64::MAX;
+            for s in 0..(CLOCK_SYNC_MS / 1_000 + 20) {
+                let from = 3_000 + s * 1_000;
+                child.want_clock(&clock, from);
+                // Runs a tenth of a second at a time, to die within it.
+                for t in (from..from + 1_000).step_by(100) {
+                    if t >= 3_000 + dies_ms {
+                        dead_ms = dead_ms.min(t);
+                    }
+                    run(&mut child, &mut k2, &ports, (t, t + 99), |_| t >= dead_ms);
+                }
+            }
+            assert!(child.is_stale(), "silent from {dies_ms}");
+        }
     }
 }

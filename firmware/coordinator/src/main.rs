@@ -347,6 +347,8 @@ const WATCHDOG: Duration = Duration::from_secs(5);
 /// How often a master port's task comes round at the least, whatever its
 /// port polls: well inside [`ALIVE_WITHIN`].
 const IDLE: Duration = Duration::from_secs(1);
+/// How long it waits where its poller was due and had nothing to send.
+const NOTHING_DUE: Duration = Duration::from_millis(1);
 
 /// When each master port's task last came round its loop: ms since boot,
 /// wrapping (no 64-bit atomics on the Cortex-M33).
@@ -1078,6 +1080,10 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
             continue;
         }
         let Some((asked, n)) = shared.lock(|s| ask(&mut s.borrow_mut(), number, now.as_millis(), &mut req)) else {
+            // Due, and nothing to send after all: the next pass finds when.
+            // Never without a wait, which would keep every other task of
+            // this core from running, the one that feeds the watchdog too.
+            Timer::after(NOTHING_DUE).await;
             continue;
         };
         let outcome = port.transact(&req[..n]).await;
