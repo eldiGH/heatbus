@@ -193,7 +193,9 @@ impl Keeper {
         if self.last != Some(base) {
             self.last = Some(base);
             self.from = (held != base).then_some(held);
-            if held != base {
+            // Also where the unit holds it but an older base is still on
+            // its way there: this one takes its place.
+            if held != base || unit.commands().any(|c| matches!(c, Command::Baseline(_))) {
                 unit.command(Command::Baseline(base)).ok();
             }
             return None;

@@ -2006,6 +2006,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_base_that_went_back_while_the_unit_was_silent_is_the_one_that_reaches_it() {
+        use crate::poll::tests::Line;
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut c = Coordinator::new(&BOARD, mapped());
+        with_port(&mut b, |ports| c.advance(1_500, ports));
+        b.run_until(4_000);
+        b.line = Line::Drop;
+        b.run_until(9_000);
+        for (t, value) in [(9_000, 230), (20_000, 200)] {
+            b.run_until(t);
+            with_port(&mut b, |ports| {
+                let set = [0, SetpointCommand::Set.raw(), value];
+                write(&mut c.bank(ports, t), co::COMMAND_ZONE.addr, &set).unwrap();
+                c.advance(t, ports);
+            });
+        }
+        b.line = Line::Good;
+        for t in (21_000..40_000).step_by(1_000) {
+            b.run_until(t);
+            with_port(&mut b, |ports| c.advance(t, ports));
+        }
+        assert_eq!((setpoint(&b).0, c.config().zones[0].manual_setpoint.0), (200, 200));
+    }
+
+    #[test]
     fn a_setpoint_command_for_a_zone_below_a_child_goes_down_to_the_coordinator_with_its_unit() {
         let mut k2 = Coordinator::new(&BOARD, mapped());
         let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
