@@ -348,12 +348,13 @@ fn on_off(text: &str) -> Result<bool> {
     match text {
         "on" | "yes" | "true" | "1" => Ok(true),
         "off" | "no" | "false" | "0" => Ok(false),
-        _ => bail!("root: on or off"),
+        _ => bail!("{text:?}: expected on or off"),
     }
 }
 
 /// A password, `what`, typed without echo at a terminal, else stdin's
-/// first line.
+/// first line. An empty one is an error, as clearing a password has a flag
+/// of its own: Enter pressed too soon must not open the network.
 fn ask_password(what: &str) -> Result<String> {
     use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
     use std::io::{BufRead, IsTerminal, Write};
@@ -374,7 +375,14 @@ fn ask_password(what: &str) -> Result<String> {
     } else {
         stdin.lock().read_line(&mut line).context("reading the password")?;
     }
-    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+    typed(what, &line)
+}
+
+/// The password `what` in `line`, as typed.
+fn typed(what: &str, line: &str) -> Result<String> {
+    let password = line.trim_end_matches(['\r', '\n']);
+    ensure!(!password.is_empty(), "{what}: nothing was typed (--no-password or --no-mqtt-password clears it)");
+    Ok(password.to_owned())
 }
 
 fn status(net: &mut Network) -> Result<()> {
@@ -815,5 +823,13 @@ mod tests {
         assert_eq!(parse(&["channels=0"]).unwrap().actuators, Change::Set(one), "the other type goes with its channel");
         assert_eq!(parse(&["actuators=default"]).unwrap().actuators, Change::Reset);
         assert!(parse(&["loop=42.5", "actuators=some"]).is_err());
+    }
+
+    #[test]
+    fn an_empty_password_is_not_taken_for_clearing_it() {
+        assert_eq!(typed("the password", "secret word \r\n").unwrap(), "secret word ");
+        for nothing in ["", "\n", "\r\n"] {
+            assert!(typed("the password", nothing).is_err(), "{nothing:?}");
+        }
     }
 }
