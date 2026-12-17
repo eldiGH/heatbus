@@ -542,6 +542,15 @@ impl Coordinator {
             }
             readings[k] = Some(Reading::of(unit, now_ms, &base));
         }
+        // A zone whose unit is to be on a port of this board that reads no
+        // room unit (its mode is another, or its number past the board's)
+        // has lost its unit: it must not stay shut, so it goes down the
+        // failsafe ladder too (§10.4).
+        for (zone, reading) in self.config.zones.iter().zip(&mut readings) {
+            if reading.is_none() && zone.unit.len() == 1 {
+                *reading = Some(Reading::lost(&Base::of(zone, local)));
+            }
+        }
         if zones != 0 {
             self.config_version = self.config_version.wrapping_add(1);
             self.changes = self.changes.union(Changes { zones, ..Changes::NONE });
@@ -1172,7 +1181,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_header_identifies_a_coordinator() {
-        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         c.advance(70_000_000, &mut []);
         let mut bank = c.bank(&[], 0);
         assert_eq!(
@@ -1205,15 +1214,33 @@ pub(crate) mod tests {
         let mut ports = vec![Port::RoomUnit(b.poller)];
         c.advance(1_500, &mut ports);
         let mut bank = c.bank(&ports, 1_500);
-        let entry = read(&mut bank, regulate::ENTRIES, 6).unwrap();
+        let entry = read(&mut bank, regulate::ENTRIES, 5).unwrap();
         let no_clock = SetpointSource::NoClock.raw();
         assert_eq!(
             entry,
-            [zone_flags::REGULATED | zone_flags::NO_CLOCK, 200, 2137, 0, no_clock, 0],
-            "21.37 °C against 20.0 °C: closed; zone 1 none"
+            [zone_flags::REGULATED | zone_flags::NO_CLOCK, 200, 2137, 0, no_clock],
+            "21.37 °C against 20.0 °C: closed"
         );
         let hot = read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap();
         assert_eq!(hot, [2], "moved twice: booting, then regulating");
+    }
+
+    #[test]
+    fn a_zone_whose_units_port_reads_no_room_unit_runs_the_safe_duty() {
+        use heatbus_registers::bits::zone_flags;
+        for ports in [vec![Port::Off], vec![], vec![Port::of(PortMode::UplinkMaster, 1)]] {
+            let mut ports = ports;
+            let mut c = Coordinator::new(&BOARD, mapped());
+            let mut open = 0;
+            for s in 0..3_600 {
+                c.advance(s * 1_000, &mut ports);
+                let zone = c.regulator().zone(0).unwrap();
+                assert!(zone.flags & zone_flags::LOST != 0 && zone.duty_pct == 30, "{zone:?}");
+                open += u32::from(zone.flags & zone_flags::OPEN != 0);
+            }
+            assert!((1_070..=1_090).contains(&open), "30 % of an hour, after the first cycle: {open} s");
+            assert!(c.regulator().zone(2).is_some_and(|z| z.flags == 0), "zone 2 has no unit anywhere");
+        }
     }
 
     #[test]
@@ -1641,7 +1668,7 @@ pub(crate) mod tests {
         k1.advance(1_200, &mut k1_ports);
         let mut bank = k1.bank(&k1_ports, 1_200);
         assert_eq!(entry(&mut bank, 0), k2_zone_0, "zone 0, as K2 regulates it");
-        assert_eq!(entry(&mut bank, 1), [0; 5], "regulated nowhere");
+        assert_eq!(entry(&mut bank, 2), [0; 5], "regulated nowhere");
         assert_ne!(read(&mut bank, co::ZONE_STATE_VERSION.addr, 1).unwrap(), before, "the version moved");
         assert_eq!(
             read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap(),

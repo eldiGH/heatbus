@@ -27,7 +27,8 @@
 //!
 //! The caller's contract: call [`Regulator::step`] once a second with the
 //! seconds since boot and each zone's [`Reading`] (`None` for a zone with
-//! no room unit).
+//! no room unit of this coordinator's own; [`Reading::lost`] for one whose
+//! unit is to be on a port that reads no room unit).
 
 use heatbus_control::failsafe::{self, BootGate, Freshness, StalenessConfig};
 use heatbus_control::hysteresis::{Hysteresis, HysteresisConfig};
@@ -83,6 +84,25 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// No reading, of a zone whose unit cannot be read at all, with the
+    /// zone's `base`: it goes down the failsafe ladder.
+    pub const fn lost(base: &Base) -> Reading {
+        Reading {
+            temperature: None,
+            setpoint: None,
+            floor: None,
+            source: base.own_source(),
+            base_flags: Self::base_flags(*base),
+        }
+    }
+
+    /// `base`'s flags in the zone state.
+    const fn base_flags(base: Base) -> u16 {
+        let clamped = if base.clamped { zone_flags::CLAMPED } else { 0 };
+        let no_clock = if matches!(base.source, Source::NoClock) { zone_flags::NO_CLOCK } else { 0 };
+        clamped | no_clock
+    }
+
     /// The reading in `unit`'s mirror at `now_ms`, with the floor the
     /// coordinator keeps on it and the zone's `base`.
     pub fn of(unit: &RoomUnitPoller, now_ms: u64, base: &Base) -> Reading {
@@ -94,16 +114,12 @@ impl Reading {
             Some(Floor::At(floor)) => Some(floor),
             Some(Floor::Off) | None => None,
         };
-        let mut base_flags = if base.clamped { zone_flags::CLAMPED } else { 0 };
-        if base.source == Source::NoClock {
-            base_flags |= zone_flags::NO_CLOCK;
-        }
         Reading {
             temperature: word(&ru::TEMP_AIR).map(CentiCelsius),
             setpoint: word(&ru::SETPOINT_EFFECTIVE).map(DeciCelsius),
             floor,
             source: base.source(unit),
-            base_flags,
+            base_flags: Self::base_flags(*base),
         }
     }
 }

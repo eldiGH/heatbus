@@ -69,6 +69,11 @@ impl Base {
         if unit.word(ru::OVERRIDE_REMAINING.addr).is_some_and(|s| s != 0) {
             return SetpointSource::Hold;
         }
+        self.own_source()
+    }
+
+    /// The same without a unit to hold anything.
+    pub const fn own_source(&self) -> SetpointSource {
         match self.source {
             Source::Manual => SetpointSource::Manual,
             Source::Schedule => SetpointSource::Schedule,
