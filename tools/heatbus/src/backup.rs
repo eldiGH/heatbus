@@ -10,7 +10,11 @@
 //! values, so a restore leaves everything else at the firmware's defaults,
 //! as the stored configuration does (§12.8). A restore makes the
 //! coordinator hold what the file says: what it lists is written, and what
-//! is set on the coordinator but not in the file is reset.
+//! is set on the coordinator but not in the file is reset, but for the
+//! modes of its ports, one of which the PC may be talking through. As so
+//! much is reset, a file with anything unknown in it, or with nothing, is
+//! refused as no backup, and the whole file is checked before the first
+//! write.
 //!
 //! The modes of ports below the coordinator at the port are not kept: each
 //! coordinator finds them (§4.9). What the actuator channels drive is the
@@ -21,19 +25,22 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
-use heatbus_node::config::Actuators;
-use heatbus_node::network as node_network;
+use heatbus_node::config::{Actuators, ZONES};
+use heatbus_node::name::{NAME_BYTES, Name};
+use heatbus_node::network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::network_set;
+use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::PortMode;
 use serde::{Deserialize, Serialize};
 
 use crate::cert;
-use crate::net::Network;
+use crate::net::{Network, ZonePage};
 use crate::setting::{self, Setting};
 
 /// A backup file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Backup {
     /// The house's settings that were set, by friendly name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -51,6 +58,7 @@ pub struct Backup {
 
 /// The root's network in a backup, without the password.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkBackup {
     /// Whether the coordinator is the root, where that was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,8 +96,34 @@ pub struct NetworkBackup {
     pub admin_frame: String,
 }
 
+impl NetworkBackup {
+    /// Check its texts' lengths and its certificate: the latter's DER, empty
+    /// for none.
+    fn checked(&self) -> Result<Vec<u8>> {
+        let texts = [
+            ("wifi", &self.wifi, network::SSID_BYTES),
+            ("ntp", &self.ntp, network::NTP_BYTES),
+            ("mqtt", &self.mqtt, network::MQTT_BYTES),
+            ("mqtt_user", &self.mqtt_user, network::MQTT_BYTES),
+            ("mqtt_prefix", &self.mqtt_prefix, network::PREFIX_BYTES),
+            ("admin_frame", &self.admin_frame, network::FRAME_BYTES),
+        ];
+        for (key, text, bytes) in texts {
+            anyhow::ensure!(
+                text.len() <= bytes && !text.contains('\0'),
+                "{key}: at most {bytes} bytes, none of them 0"
+            );
+        }
+        if self.mqtt_ca.is_empty() {
+            return Ok(Vec::new());
+        }
+        cert::from_pem(&self.mqtt_ca).and_then(cert::checked).context("mqtt_ca")
+    }
+}
+
 /// A port in a backup.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PortBackup {
     /// Its mode, where it is not `unconfigured`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +158,7 @@ pub struct ZoneBackup {
 
 /// Where a zone's actuators are, in a backup.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActuatorsBackup {
     /// The board: "here", or its path from the coordinator at the port.
     pub board: String,
@@ -172,7 +207,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     for port in net.ports()? {
         let mode = port.mode.filter(|&m| m != PortMode::Unconfigured);
         if let Some(mode) = mode {
-            let mode = Some(heatbus_registers::coordinator::PORT_1_MODE.display(mode.raw().into()).to_string());
+            let mode = Some(co::PORT_1_MODE.display(mode.raw().into()).to_string());
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
@@ -233,87 +268,128 @@ fn wanted(settings: &'static [Setting], values: &BTreeMap<String, String>, set: 
     Ok(out)
 }
 
+impl Backup {
+    /// The backup in a file's `text`. Anything it does not know is an
+    /// error, and so is a file that sets nothing: restored, either would
+    /// reset the house.
+    pub fn parse(text: &str) -> Result<Backup> {
+        let backup: Backup = toml::from_str(text)?;
+        anyhow::ensure!(backup != Backup::default(), "nothing is set in it");
+        Ok(backup)
+    }
+}
+
+/// A zone of a backup, its values checked.
+struct Checked<'a> {
+    zone: &'a ZoneBackup,
+    grid: Grid,
+    unit: Option<Path>,
+    actuators: Option<Actuators>,
+    loop_length: Option<u16>,
+}
+
+impl Checked<'_> {
+    fn of(zone: &ZoneBackup) -> Result<Checked<'_>> {
+        wanted(&setting::ZONE, &zone.settings, 0)?;
+        Name::of(&zone.name)
+            .with_context(|| format!("its name: up to {NAME_BYTES} bytes, without control characters"))?;
+        Ok(Checked {
+            zone,
+            grid: week::parse(&zone.week).context("its week")?,
+            unit: zone.unit.as_deref().map(parse_unit).transpose().context("its unit")?,
+            actuators: zone.actuators.as_ref().map(ActuatorsBackup::actuators).transpose().context("its actuators")?,
+            loop_length: zone.loop_length.as_deref().map(|l| setting::LOOP.parse(l)).transpose().context("its loop")?,
+        })
+    }
+}
+
+/// The zones of a backup by number, checked.
+fn checked_zones(zones: &[ZoneBackup]) -> Result<BTreeMap<u16, Checked<'_>>> {
+    let mut out = BTreeMap::new();
+    for zone in zones {
+        let k = zone.number;
+        anyhow::ensure!(usize::from(k) < ZONES, "zone {k}: the zones are 0 to {}", ZONES - 1);
+        let checked = Checked::of(zone).with_context(|| format!("zone {k}"))?;
+        anyhow::ensure!(out.insert(k, checked).is_none(), "zone {k} is in it twice");
+    }
+    Ok(out)
+}
+
+/// The modes a backup gives the ports, for a coordinator that has the ports
+/// `there`.
+fn checked_ports(ports: &BTreeMap<String, PortBackup>, there: &[u16]) -> Result<Vec<(u16, PortMode)>> {
+    let mut out = Vec::new();
+    for (number, port) in ports {
+        let name = format!("[ports.{number}]");
+        let number: u16 = number.parse().with_context(|| format!("{name}: a port's number"))?;
+        anyhow::ensure!(there.contains(&number), "{name}: the coordinator has no such port");
+        if let Some(text) = &port.mode {
+            let raw = co::PORT_1_MODE.parse(text).map_err(anyhow::Error::msg).with_context(|| name.clone())?;
+            let mode = PortMode::from_raw(u16::try_from(raw)?).with_context(|| format!("{name}: no mode {text:?}"))?;
+            out.push((number, mode));
+        }
+    }
+    Ok(out)
+}
+
 /// Make the coordinator behind `net` hold what `backup` says, `progress`
 /// called after each zone.
 pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usize)) -> Result<()> {
     // Check the whole file before writing anything.
     let house_set = net.house()?.set;
     let house = wanted(&setting::HOUSE, &backup.house, house_set).context("[house]")?;
-    let mut zones = Vec::new();
-    for z in &backup.zones {
-        let grid = week::parse(&z.week).with_context(|| format!("zone {}'s week", z.number))?;
-        let unit =
-            z.unit.as_deref().map(parse_unit).transpose().with_context(|| format!("zone {}'s unit", z.number))?;
-        let actuators = z
-            .actuators
-            .as_ref()
-            .map(ActuatorsBackup::actuators)
-            .transpose()
-            .with_context(|| format!("zone {}'s actuators", z.number))?;
-        let length = z
-            .loop_length
-            .as_deref()
-            .map(|l| setting::LOOP.parse(l))
-            .transpose()
-            .with_context(|| format!("zone {}'s loop", z.number))?;
-        zones.push((z, grid, unit, actuators, length));
-    }
-    let mut ports = Vec::new();
-    for (number, p) in &backup.ports {
-        let number: u16 = number.parse().with_context(|| format!("[ports.{number}]: a port's number"))?;
-        let mode = p
-            .mode
-            .as_deref()
-            .map(|m| {
-                PortMode::from_raw(u16::try_from(
-                    heatbus_registers::coordinator::PORT_1_MODE.parse(m).map_err(anyhow::Error::msg)?,
-                )?)
-                .with_context(|| format!("[ports.{number}]: no mode {m:?}"))
-            })
-            .transpose()?;
-        ports.push((number, mode));
-    }
+    let zones = checked_zones(&backup.zones)?;
+    let there: Vec<u16> = net.ports()?.iter().map(|port| port.number).collect();
+    let ports = checked_ports(&backup.ports, &there)?;
+    let network = backup.network.clone().unwrap_or_default();
+    let ca = network.checked().context("[network]")?;
 
-    net.set_house(house)?;
-    restore_network(net, &backup.network.clone().unwrap_or_default())?;
-    for page in net.all_zones(|_| {})? {
-        let k = page.number;
-        let from_file = zones.iter().find(|(z, ..)| z.number == k);
-        let empty = BTreeMap::new();
-        let values = from_file.map_or(&empty, |(z, ..)| &z.settings);
-        let changes = wanted(&setting::ZONE, values, page.set).with_context(|| format!("zone {k}"))?;
-        if !changes.is_empty() {
-            net.set_zone(k, changes)?;
-        }
-        let name = from_file.map_or("", |(z, ..)| z.name.as_str());
-        if page.name != name {
-            net.name_zone(k, name)?;
-        }
-        // A unit another zone held moves to this one.
-        match from_file.and_then(|(_, _, unit, ..)| *unit) {
-            Some(unit) if !page.unit_set() || page.unit != unit => net.set_unit(k, unit)?,
-            None if page.unit_set() => net.reset_unit(k)?,
-            _ => {}
-        }
-        match from_file.and_then(|(.., a, _)| *a) {
-            Some(a) if !page.actuators_given() || page.actuators != a => net.set_actuators(k, a)?,
-            None if page.actuators_given() => net.reset_actuators(k)?,
-            _ => {}
-        }
-        let length = from_file.and_then(|(.., l)| *l);
-        if page.loop_length != length {
-            net.set_loop_length(k, length)?;
-        }
-        let grid = from_file.map_or(Grid::EMPTY, |(_, g, ..)| *g);
-        if net.grid(k)? != grid {
-            net.set_grid(k, &grid)?;
-        }
-        progress(usize::from(k));
+    net.set_house(house).context(STOPPED)?;
+    restore_network(net, &network, &ca).context(STOPPED)?;
+    for page in net.all_zones(|_| {}).context(STOPPED)? {
+        restore_zone(net, &page, zones.get(&page.number)).context(STOPPED)?;
+        progress(usize::from(page.number));
     }
     for (number, mode) in ports {
-        if let Some(mode) = mode {
-            net.set_port_mode(number, mode)?;
-        }
+        net.set_port_mode(number, mode).context(STOPPED)?;
+    }
+    Ok(())
+}
+
+/// What a person is told where writing fails.
+const STOPPED: &str = "the restore stopped part way: some settings are the file's, others not yet; run it again";
+
+/// Make the zone that `page` shows hold what the file says of it, or
+/// nothing where it says nothing.
+fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'_>>) -> Result<()> {
+    let k = page.number;
+    let empty = BTreeMap::new();
+    let changes = wanted(&setting::ZONE, from_file.map_or(&empty, |z| &z.zone.settings), page.set)?;
+    if !changes.is_empty() {
+        net.set_zone(k, changes)?;
+    }
+    let name = from_file.map_or("", |z| z.zone.name.as_str());
+    if page.name != name {
+        net.name_zone(k, name)?;
+    }
+    // A unit another zone held moves to this one.
+    match from_file.and_then(|z| z.unit) {
+        Some(unit) if !page.unit_set() || page.unit != unit => net.set_unit(k, unit)?,
+        None if page.unit_set() => net.reset_unit(k)?,
+        _ => {}
+    }
+    match from_file.and_then(|z| z.actuators) {
+        Some(a) if !page.actuators_given() || page.actuators != a => net.set_actuators(k, a)?,
+        None if page.actuators_given() => net.reset_actuators(k)?,
+        _ => {}
+    }
+    let length = from_file.and_then(|z| z.loop_length);
+    if page.loop_length != length {
+        net.set_loop_length(k, length)?;
+    }
+    let grid = from_file.map_or(Grid::EMPTY, |z| z.grid);
+    if net.grid(k)? != grid {
+        net.set_grid(k, &grid)?;
     }
     Ok(())
 }
@@ -328,33 +404,28 @@ fn parse_unit(text: &str) -> Result<Path> {
     if text.trim() == "none" { Ok(Path::HERE) } else { Ok(text.parse()?) }
 }
 
-/// Make the root's network, its passwords aside, as `wanted` says.
-fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
+/// Make the root's network, its passwords aside, as `wanted` says, `ca` its
+/// certificate as DER.
+fn restore_network(net: &mut Network, wanted: &NetworkBackup, ca: &[u8]) -> Result<()> {
     let network = net.network()?;
     if wanted.root != (network.set & network_set::ROOT != 0).then_some(network.root) {
         net.set_root(wanted.root)?;
     }
     if wanted.wifi != network.ssid {
-        net.set_network_text(node_network::SSID, node_network::SSID_BYTES, &wanted.wifi, "the Wi-Fi's name")?;
+        net.set_network_text(network::SSID, network::SSID_BYTES, &wanted.wifi, "the Wi-Fi's name")?;
     }
     if wanted.ntp != network.ntp_server {
-        net.set_network_text(node_network::NTP_SERVER, node_network::NTP_BYTES, &wanted.ntp, "the NTP server")?;
+        net.set_network_text(network::NTP_SERVER, network::NTP_BYTES, &wanted.ntp, "the NTP server")?;
     }
     let texts = [
-        (&wanted.mqtt, &network.mqtt_host, node_network::MQTT_HOST, node_network::MQTT_BYTES, "the MQTT broker"),
-        (&wanted.mqtt_user, &network.mqtt_user, node_network::MQTT_USER, node_network::MQTT_BYTES, "the MQTT user"),
-        (
-            &wanted.mqtt_prefix,
-            &network.mqtt_prefix,
-            node_network::MQTT_PREFIX,
-            node_network::PREFIX_BYTES,
-            "the MQTT prefix",
-        ),
+        (&wanted.mqtt, &network.mqtt_host, network::MQTT_HOST, network::MQTT_BYTES, "the MQTT broker"),
+        (&wanted.mqtt_user, &network.mqtt_user, network::MQTT_USER, network::MQTT_BYTES, "the MQTT user"),
+        (&wanted.mqtt_prefix, &network.mqtt_prefix, network::MQTT_PREFIX, network::PREFIX_BYTES, "the MQTT prefix"),
         (
             &wanted.admin_frame,
             &network.admin_frame,
-            node_network::ADMIN_FRAME,
-            node_network::FRAME_BYTES,
+            network::ADMIN_FRAME,
+            network::FRAME_BYTES,
             "who may frame the admin page",
         ),
     ];
@@ -372,13 +443,8 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup) -> Result<()> {
     if wanted.mqtt_tls_check != network.mqtt_tls_check_set().then_some(!network.mqtt_tls_insecure) {
         net.set_mqtt_tls_check(wanted.mqtt_tls_check)?;
     }
-    let ca = if wanted.mqtt_ca.is_empty() {
-        Vec::new()
-    } else {
-        cert::checked(cert::from_pem(&wanted.mqtt_ca)?).context("the backup's mqtt_ca")?
-    };
     if ca != network.mqtt_ca {
-        net.set_mqtt_ca(&ca)?;
+        net.set_mqtt_ca(ca)?;
     }
     Ok(())
 }

@@ -131,7 +131,7 @@ enum Command {
     /// zone's settings, name and week, and the ports.
     Backup { file: PathBuf },
     /// Make the coordinator hold what FILE says: what it lists is written,
-    /// what is set but missing from it is reset.
+    /// what is set but missing from it is reset, but for the ports' modes.
     Restore { file: PathBuf },
 }
 
@@ -761,7 +761,7 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
 /// Restore the configuration from `file`.
 fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
-    let backup: Backup = toml::from_str(&text).with_context(|| format!("{} is not a backup", file.display()))?;
+    let backup = Backup::parse(&text).with_context(|| format!("{} is not a backup", file.display()))?;
     eprint!("writing the zones ");
     backup::restore(net, &backup, |_| eprint!("."))?;
     eprintln!();

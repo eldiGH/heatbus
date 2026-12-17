@@ -61,6 +61,8 @@ pub struct Master {
     rx: Receiver,
     /// When the line last carried a byte, as far as the master knows.
     busy_until: Instant,
+    /// How often [`read`] and [`write_words`] ask again.
+    retries: u8,
 }
 
 impl Master {
@@ -74,7 +76,17 @@ impl Master {
             t35: Duration::from_micros(u64::from(timing::t35_us(baud, timing::BITS_8N1))),
             rx: Receiver::new(Direction::Response),
             busy_until: Instant::now(),
+            retries: 0,
         }
+    }
+
+    /// Ask again up to `retries` times where [`read`] or [`write_words`]
+    /// get no good reply, for a tool whose work is many requests long. None
+    /// from the start: a lost reply is worth seeing in a tool for the bus
+    /// itself. A request repeated may be carried out twice, which changes
+    /// nothing where it writes a value.
+    pub const fn set_retries(&mut self, retries: u8) {
+        self.retries = retries;
     }
 
     /// Run the line at `baud` (§5.5), where it runs at another.
@@ -251,14 +263,34 @@ impl Target {
     }
 }
 
+/// Send `request` and take its reply with `parse`, asking again as
+/// [`Master::set_retries`] says, but not after an exception: that is an
+/// answer.
+fn exchange<T>(
+    master: &mut Master,
+    request: &[u8],
+    parse: impl Fn(Adu<'_>) -> Result<T, master::MasterError>,
+) -> Result<T> {
+    let mut left = master.retries;
+    loop {
+        let failed: anyhow::Error = match master.transact(request)?.map(&parse) {
+            Ok(Err(e)) if e.exception().is_none() => e.into(),
+            Ok(answer) => return Ok(answer?),
+            Err(failure) => failure.into(),
+        };
+        left = match left.checked_sub(1) {
+            Some(left) => left,
+            None => return Err(failed),
+        };
+    }
+}
+
 /// Read `count` registers from `start`.
 pub fn read(master: &mut Master, start: u16, count: u16) -> Result<Vec<u16>> {
     let mut req = [0u8; MAX_ADU];
     let n = master::read_holding(master.unit(), start, count, &mut req);
     let unit = master.unit();
-    let adu = master.transact(&req[..n])??;
-    let words = master::read_response(adu, unit, count)?;
-    Ok(words.iter().collect())
+    exchange(master, &req[..n], |adu| Ok(master::read_response(adu, unit, count)?.iter().collect()))
 }
 
 /// Every register of `device` worth showing ([`shown_registers`]), with
@@ -561,14 +593,13 @@ pub fn write_words(master: &mut Master, start: u16, words: &[u16]) -> Result<()>
     let mut req = [0u8; MAX_ADU];
     if let [value] = *words {
         let n = master::write_single(unit, start, value, &mut req);
-        let adu = master.transact(&req[..n])??;
-        Ok(master::write_single_response(adu, unit, start, value)?)
+        exchange(master, &req[..n], |adu| master::write_single_response(adu, unit, start, value))
     } else {
         let Some(n) = master::write_multiple(unit, start, words, &mut req) else {
             bail!("{} registers do not fit one request", words.len());
         };
-        let adu = master.transact(&req[..n])??;
-        Ok(master::write_multiple_response(adu, unit, start, u16::try_from(words.len())?)?)
+        let count = u16::try_from(words.len())?;
+        exchange(master, &req[..n], |adu| master::write_multiple_response(adu, unit, start, count))
     }
 }
 

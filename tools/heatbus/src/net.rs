@@ -17,6 +17,8 @@ use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_node::network::ca::{self, CA_BYTES, Ca};
+use heatbus_protocol::Exception;
+use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
 use heatbus_registers::enums::{
@@ -146,6 +148,7 @@ impl Network {
     /// The coordinator `master` talks to; an error if it is no coordinator
     /// of this map's major.
     pub fn new(mut master: Master) -> Result<Network> {
+        master.set_retries(RETRIES);
         let [version, kind] = read(&mut master, co::PROTOCOL_VERSION.addr, 2)?[..] else {
             unreachable!("a read of 2 registers returns 2")
         };
@@ -487,12 +490,12 @@ impl Network {
             ca = ca.written(k * CA_READ, &words).ok_or_else(|| anyhow!("the certificate's range is shorter"))?;
         }
         // The admin page's, past the block of a release before it: none.
-        let https = read(m, co::HTTPS_STATE.addr, 1).ok().and_then(|w| HttpsState::from_raw(w[0]));
-        let fingerprint = read(m, network::FINGERPRINT, 16).ok().and_then(|words| {
+        let https = if_there(read(m, co::HTTPS_STATE.addr, 1))?.and_then(|w| HttpsState::from_raw(w[0]));
+        let fingerprint = if_there(read(m, network::FINGERPRINT, 16))?.and_then(|words| {
             let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
             Some(bytes).filter(|b| b.iter().any(|&x| x != 0))
         });
-        let admin_frame = mqtt_text(m, network::ADMIN_FRAME, network::FRAME_BYTES).unwrap_or_default();
+        let admin_frame = if_there(mqtt_text(m, network::ADMIN_FRAME, network::FRAME_BYTES))?.unwrap_or_default();
         let address = u32::from(head[4]) << 16 | u32::from(head[5]);
         Ok(NetworkPage {
             https,
@@ -513,7 +516,8 @@ impl Network {
             mqtt_port: mqtt[1],
             mqtt_tls: mqtt[2] == 1,
             mqtt_tls_insecure: mqtt[3] == 1,
-            mqtt_ca: ca.stored().to_vec(),
+            // By the length it states: it may end in a byte of 0.
+            mqtt_ca: ca.der().unwrap_or_else(|| ca.stored()).to_vec(),
             mqtt_host,
             mqtt_user,
             mqtt_prefix,
@@ -587,6 +591,23 @@ impl Network {
     pub fn retry_rollout(&mut self) -> Result<()> {
         let retry = read(&mut self.master, co::ROLLOUT_RETRY.addr, 1)?[0];
         write_words(&mut self.master, co::ROLLOUT_RETRY.addr, &[retry.wrapping_add(1)])
+    }
+}
+
+/// How often a request is sent again where no good reply comes. A restore
+/// is several hundred requests, and one lost reply must not stop it half
+/// way.
+const RETRIES: u8 = 3;
+
+/// What was read, or `None` where the coordinator's release has no such
+/// registers (exception 02). Any other failure stays one.
+fn if_there<T>(read: Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => match e.downcast_ref::<MasterError>().and_then(MasterError::exception) {
+            Some(Exception::IllegalDataAddress) => Ok(None),
+            _ => Err(e),
+        },
     }
 }
 
