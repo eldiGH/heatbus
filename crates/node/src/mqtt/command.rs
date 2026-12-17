@@ -51,6 +51,9 @@ pub enum Refused {
     Payload,
     /// The zone has no room unit a command can reach.
     NoUnit,
+    /// The broker had retained it: a command counts when it is given, not
+    /// on every connection after.
+    Retained,
 }
 
 impl Refused {
@@ -61,6 +64,7 @@ impl Refused {
             Refused::Zone => "unknown_zone",
             Refused::Payload => "invalid_payload",
             Refused::NoUnit => "no_unit",
+            Refused::Retained => "retained",
         }
     }
 }
@@ -72,6 +76,7 @@ impl fmt::Display for Refused {
             Refused::Zone => "no such zone",
             Refused::Payload => "a payload the topic does not take",
             Refused::NoUnit => "the zone has no room unit to take it",
+            Refused::Retained => "a command must not be retained",
         })
     }
 }

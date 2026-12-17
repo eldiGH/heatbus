@@ -395,10 +395,10 @@ impl Link<'_> {
                 }
                 loop {
                     match reader.packet() {
-                        Ok(Some(Packet::Publish { topic, payload, .. })) => shared.lock(|cell| {
+                        Ok(Some(Packet::Publish { topic, payload, retain })) => shared.lock(|cell| {
                             let mut held = cell.borrow_mut();
                             let held = &mut *held;
-                            publisher.borrow_mut().take(held.coordinator, &held.ports[..], topic, payload);
+                            publisher.borrow_mut().take(held.coordinator, &held.ports[..], topic, payload, retain);
                         }),
                         Ok(Some(Packet::SubAck { granted: false, .. })) => {
                             warn!("mqtt: {=str} refused a subscription: commands may not arrive", host);

@@ -344,9 +344,12 @@ impl Publisher {
 
     /// A message from the broker, on `topic` with `payload`: the command
     /// it carries is passed on to `c`, with its `ports`, or reported as an
-    /// event where it is refused.
-    pub fn take(&mut self, c: &mut Coordinator, ports: &[Port], topic: &str, payload: &[u8]) {
+    /// event where it is refused. A command the broker `retained` is one:
+    /// it comes again on every connection, long after it was given, and
+    /// would undo what was set since.
+    pub fn take(&mut self, c: &mut Coordinator, ports: &[Port], topic: &str, payload: &[u8], retained: bool) {
         let refused = match command::parse(c.config().network.prefix(), topic, payload) {
+            Ok(Command::Setpoint(..) | Command::Mode(..)) if retained => Some(Refused::Retained),
             Ok(Command::HomeAssistantOnline) => {
                 self.rediscover();
                 None
@@ -1025,7 +1028,7 @@ mod tests {
         p.connected();
         drain(&mut p, &c, &ports, 1_500);
 
-        p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"22.5");
+        p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"22.5", false);
         assert_eq!(c.down_pending(&ports, 1_500) & down_pending::SETPOINT, down_pending::SETPOINT, "on its way");
         c.advance(2_000, &mut ports);
         assert_eq!(
@@ -1033,13 +1036,17 @@ mod tests {
             heatbus_registers::bits::pending_flags::SETPOINT,
             "the unit's poller carries it"
         );
-        p.take(&mut c, &ports, "heatbus/zone/0/mode/set", b"heat");
+        p.take(&mut c, &ports, "heatbus/zone/0/mode/set", b"heat", false);
         assert_eq!(c.config().zones[0].mode, ZoneMode::Manual);
-        p.take(&mut c, &ports, "heatbus/zone/5/setpoint/set", b"21");
-        p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"warm");
+        p.take(&mut c, &ports, "heatbus/zone/5/setpoint/set", b"21", false);
+        p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"warm", false);
+        // As the broker sends it after a reconnection: not a new command.
+        p.take(&mut c, &ports, "heatbus/zone/0/mode/set", b"auto", true);
+        assert_eq!(c.config().zones[0].mode, ZoneMode::Manual, "what was set since stands");
         let msgs = drain(&mut p, &c, &ports, 2_000);
         let events: Vec<_> = msgs.iter().filter(|(t, ..)| t == "heatbus/events").map(|(_, v, _)| v).collect();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2]["reason"], "retained");
         assert_eq!(
             (events[0]["reason"].as_str(), events[0]["topic"].as_str()),
             (Some("no_unit"), Some("heatbus/zone/5/setpoint/set"))
