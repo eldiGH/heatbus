@@ -18,7 +18,8 @@
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
 //!   the selector, read `selector_status` and `data_age`, and read the
-//!   window.
+//!   window; two devices a cycle, so with more than about twenty a sweep
+//!   takes as many half seconds, and the next follows it at once.
 //!
 //! The owner's choices (15.12.2026), where §4.5's rates leave room: the hot
 //! block every second, as a room unit's; a sweep is the "iterate subtree measurements" row, every 10 s. A
@@ -86,6 +87,11 @@ use super::{CYCLE_MS, Counters, Event, Failure, Problem, bump, problem};
 
 /// How often the subtree is read through the window (§4.5, 10 s).
 pub const SWEEP_MS: u64 = 10_000;
+/// How long into a cycle a sweep still starts on a device, which takes the
+/// line about 350 ms at 9600 baud: two a cycle. From about 29 devices on,
+/// a sweep in one go filled the line from one to the next: the hot block was
+/// read every 10 s, and no clock or update went down.
+const SWEEP_SLICE_MS: u64 = 400;
 /// The window's length, and of every mirrored block here.
 pub const LEN: usize = WORDS as usize;
 /// The most devices below one child: a coordinator's inventory has room for
@@ -461,6 +467,10 @@ pub struct ChildPoller {
     /// Moves with [`ChildPoller::devices`]: [`ChildPoller::shown_version`].
     shown_version: u16,
     next_sweep_ms: u64,
+    /// The sweep under way goes on with this device in the next cycle.
+    sweep_next: Option<u16>,
+    /// When the cycle under way began.
+    cycle_ms: u64,
     refresh: bool,
     /// The child holds the device being swept.
     sweep_ready: bool,
@@ -552,6 +562,8 @@ impl ChildPoller {
             count: 0,
             shown_version: 0,
             next_sweep_ms: 0,
+            sweep_next: None,
+            cycle_ms: 0,
             refresh: false,
             sweep_ready: false,
             sweep_age_ms: None,
@@ -625,6 +637,7 @@ impl ChildPoller {
                 } else {
                     now_ms + CYCLE_MS
                 };
+                self.cycle_ms = now_ms;
                 self.link.start_cycle();
                 if self.identified { Request::Hot } else { Request::Header }
             }
@@ -757,7 +770,8 @@ impl ChildPoller {
                 }
                 bump(&mut self.link.counters.full_reads);
                 let not_held = core::mem::take(&mut self.house_verify) && self.house_differs();
-                self.step = if self.house_due(now_ms) { Step::Send(Request::House) } else { self.next_device(0) };
+                self.step =
+                    if self.house_due(now_ms) { Step::Send(Request::House) } else { self.next_device(0, now_ms) };
                 self.link.online().or_else(|| not_held.then_some(Event::ChildNotHeld(Kept::House)))
             }
             Request::House => {
@@ -817,6 +831,11 @@ impl ChildPoller {
                 // Its own block is asked for again in the next cycle, not the
                 // next sweep: lost three times, the child is stale.
                 self.refresh |= request == Request::Own;
+                // A device whose window does not get through is read in the
+                // next sweep; those after it, in this one.
+                if let Request::Select(i) | Request::Status(i) | Request::Window(i) = request {
+                    self.sweep_next = Some(i + 1);
+                }
                 match event {
                     Some(Event::Stale) => self.unidentified(),
                     Some(Event::Removed) => self.forget(),
@@ -883,7 +902,7 @@ impl ChildPoller {
             return Event::ChildRefused { kept: Kept::Zone(k), code };
         }
         self.house_refused = self.sent_house;
-        self.step = self.next_device(0);
+        self.step = self.next_device(0, now_ms);
         Event::ChildRefused { kept: Kept::House, code }
     }
 
@@ -1092,7 +1111,7 @@ impl ChildPoller {
             Request::ZonePage(_) => self.sweep_or_wait(now_ms),
             Request::Select(i) => Step::Send(Request::Status(i)),
             Request::Status(i) if self.sweep_ready => Step::Send(Request::Window(i)),
-            Request::Status(i) | Request::Window(i) => self.next_device(i + 1),
+            Request::Status(i) | Request::Window(i) => self.next_device(i + 1, now_ms),
             Request::Clock => {
                 bump(&mut self.link.counters.writes);
                 self.clock_synced_ms = Some(now_ms);
@@ -1388,18 +1407,32 @@ impl ChildPoller {
 
     /// The sweep, if it is due, or the end of the cycle.
     const fn sweep_or_wait(&mut self, now_ms: u64) -> Step {
-        if self.refresh || self.own_ms.is_none() || self.link.is_stale() || now_ms >= self.next_sweep_ms {
-            self.refresh = false;
-            self.next_sweep_ms = now_ms + SWEEP_MS;
-            Step::Send(Request::Own)
-        } else {
-            Step::Wait
+        if self.refresh || self.own_ms.is_none() || self.link.is_stale() {
+            self.sweep_next = None;
+        } else if let Some(i) = self.sweep_next {
+            return self.next_device(i, now_ms);
+        } else if now_ms < self.next_sweep_ms {
+            return Step::Wait;
         }
+        self.refresh = false;
+        self.next_sweep_ms = now_ms + SWEEP_MS;
+        Step::Send(Request::Own)
     }
 
-    /// The sweep's next device from the `i`th, or its end.
-    fn next_device(&self, i: u16) -> Step {
-        if usize::from(i) < self.count.min(MAX_DEVICES) { Step::Send(Request::Select(i)) } else { Step::Wait }
+    /// The sweep's next device from the `i`th, or its end; or the end of the
+    /// cycle, the sweep going on with that device in the next one, so that
+    /// the hot block, the clock and an update keep their turns however many
+    /// devices there are.
+    const fn next_device(&mut self, i: u16, now_ms: u64) -> Step {
+        self.sweep_next = None;
+        if i as usize >= self.count || i as usize >= MAX_DEVICES {
+            return Step::Wait;
+        }
+        if now_ms.saturating_sub(self.cycle_ms) < SWEEP_SLICE_MS {
+            return Step::Send(Request::Select(i));
+        }
+        self.sweep_next = Some(i);
+        Step::Wait
     }
 
     /// The header is not a coordinator of this map's major: drop the
@@ -1822,6 +1855,53 @@ mod tests {
             assert!(child.device(second).is_some(), "gone at {t}");
         }
         assert_eq!(child.devices().count(), 2);
+    }
+
+    #[test]
+    fn many_devices_below_the_child_leave_the_line_time_for_the_rest() {
+        let (mut child, mut k2, ports) = online();
+        // As many as the house's 48 zones and a few coordinators: copies of
+        // the one the child holds, which it answers for as for any.
+        let one = child.devices[0];
+        child.count = 55;
+        child.devices[..55].fill(one);
+        let mut clock = Clock::NEW;
+        clock.set_ms(2_500, 1_790_000_000_000);
+
+        // At 9600 baud, as the line carries it: 1.04 ms a character, and the
+        // gap before a request and before a reply.
+        let mut req = [0u8; MAX_ADU];
+        let (mut now, mut busy, mut clocks) = (2_500, 0, 0);
+        let (mut last_hot, mut longest) = (now, 0);
+        let mut read_at = [2_500; 55];
+        let mut stalest = 0;
+        while now < 120_000 {
+            child.want_clock(&clock, now);
+            let Some((request, n)) = child.request(now, &mut req) else {
+                now += 1;
+                continue;
+            };
+            let reply = bus(&mut k2.bank(&ports, now), &req[..n]);
+            let took = 12 + u64::try_from(n + reply.len()).unwrap() * 25 / 24;
+            (now, busy) = (now + took, busy + took);
+            child.reply(now, Ok(adu(&reply)));
+            match request {
+                Request::Hot => {
+                    longest = longest.max(now - last_hot);
+                    last_hot = now;
+                }
+                Request::Clock => clocks += 1,
+                Request::Window(i) => {
+                    let at = core::mem::replace(&mut read_at[usize::from(i)], now);
+                    stalest = stalest.max(now - at);
+                }
+                _ => {}
+            }
+        }
+        assert!(longest < 2_000, "what changes at once is read every second: {longest} ms");
+        assert!(clocks >= 1, "the clock goes down");
+        assert!(busy * 10 < 117_500 * 9, "time for an update's transfer: {busy} ms of 117,500 busy");
+        assert!(stalest < 45_000, "each device in turn: {stalest} ms");
     }
 
     #[test]
