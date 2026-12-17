@@ -5272,7 +5272,7 @@ pub mod coordinator {
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
+    /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
     pub const ZONE: crate::Reg = crate::Reg {
         name: "zone",
         addr: 0x0100,
@@ -5288,7 +5288,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
+        doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
     };
 
     /// `0x0101` `setpoint_min`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
@@ -5629,7 +5629,7 @@ pub mod coordinator {
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet.
+    /// Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot.
     pub const ZONE_STATE_VERSION: crate::Reg = crate::Reg {
         name: "zone_state_version",
         addr: 0x0400,
@@ -5645,7 +5645,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet.",
+        doc: "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot.",
     };
 
     /// `0x0500` `selector`: u32, R/W.

@@ -457,8 +457,6 @@ fn main() -> ! {
     heatbus_rp::executor::run(|spawner| spawner.spawn(main_task(spawner).expect("the main task is spawned once")))
 }
 
-/// Sets the coordinator up, spawns the port tasks, and feeds the watchdog
-/// while the room-unit port lives.
 /// The status LED on GP25, on a board without the Wi-Fi chip.
 fn spawn_gp25_led(spawner: Spawner) {
     // SAFETY: GP25 was only reborrowed by the probe, or moved into the
@@ -469,6 +467,8 @@ fn spawn_gp25_led(spawner: Spawner) {
     spawner.spawn(heatbus_rp::led::run(Output::new(led, Level::Low)).expect("spawned once"));
 }
 
+/// Sets the coordinator up, spawns the port tasks, and feeds the watchdog
+/// while every port's task lives.
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
     let mut p = embassy_rp::init(embassy_rp::config::Config::default());

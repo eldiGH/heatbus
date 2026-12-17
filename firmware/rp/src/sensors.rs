@@ -53,7 +53,7 @@ pub async fn run<T: Instance>(bus: &Bus<T>, out: &Updates) -> ! {
     loop {
         let due = sensors.due_ms();
         if due == u64::MAX {
-            info!("no sensor on the bus: the readings stay simulated");
+            info!("no sensor answers on the bus; none is looked for until a restart");
             core::future::pending::<()>().await;
         }
         Timer::at(Instant::from_millis(due)).await;

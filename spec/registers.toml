@@ -1871,7 +1871,7 @@ access = "rw"
 range = [0, 47]
 since_minor = 1
 provisional = true
-doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0107 show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
+doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
 
 [[block.register]]
 addr = 0x011E
@@ -2058,7 +2058,7 @@ type = "u16"
 access = "r"
 since_minor = 1
 provisional = true
-doc = "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot. The zone state itself is not laid out yet, so it does not move yet."
+doc = "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot."
 
 [[block.register]]
 addr = 0x0500

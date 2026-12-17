@@ -141,7 +141,6 @@ type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
 
 /// A press of the bench knob, for the main loop.
 static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// The UART's transmit buffer, one frame long.
 /// What the sensors measure, from their task.
 static SENSED: Updates = Updates::new();
 /// The sensors' bus.
@@ -150,6 +149,7 @@ static SENSOR_BUS: StaticCell<Bus<I2C0>> = StaticCell::new();
 /// add capacitance; every sensor takes 400 kHz.
 const SENSOR_BUS_HZ: u32 = 100_000;
 
+/// The UART's transmit buffer, one frame long.
 static TX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 /// The UART's receive buffer, one frame long.
 static RX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();

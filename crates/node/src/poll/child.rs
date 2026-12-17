@@ -7,8 +7,9 @@
 //! - read the header first while the child is not identified: it must be a
 //!   coordinator of this map's major; then set its `window_base` to 0, as
 //!   its one master, so its window starts at each device's first register;
-//! - read the child's hot block (`0x0070`, 5 registers: its configuration's,
-//!   inventory's and zone state's versions, error flags, clock status);
+//! - read the child's hot block (`0x0070`, 9 registers: its configuration's,
+//!   inventory's and zone state's versions, error flags, clock status,
+//!   what waits on its way down, and its rollout);
 //!   when the inventory's version moved, read its count and entries again,
 //!   up to 31 entries a request; when its zone state's version moved, read
 //!   the zone state (§10.3), in two requests, so the parent shows the
@@ -20,8 +21,7 @@
 //!   window.
 //!
 //! The owner's choices (15.12.2026), where §4.5's rates leave room: the hot
-//! block every second, as a room unit's (the zone state it announces is not
-//! laid out yet); a sweep is the "iterate subtree measurements" row, every 10 s. A
+//! block every second, as a room unit's; a sweep is the "iterate subtree measurements" row, every 10 s. A
 //! device's age is absolute (§4.5): the child's `data_age` when its window
 //! was read, plus the time since. A device the child holds as stale is
 //! stale here too, and so is every device below a child that is stale.
@@ -183,8 +183,7 @@ impl Job {
     }
 
     /// Write `words` from `start`, in one request: at most 123 registers,
-    /// within [`JOB_WORDS`] and five runs a job, a broken invariant
-    /// otherwise.
+    /// within [`JOB_WORDS`] and [`JOB_RUNS`], a broken invariant otherwise.
     pub fn push(&mut self, start: u16, words: &[u16]) {
         let n = u16::try_from(words.len()).expect("a run fits one request");
         assert!(n <= 123 && self.count < JOB_RUNS && self.len + words.len() <= JOB_WORDS, "a job's runs fit it");
@@ -528,7 +527,7 @@ pub struct ChildPoller {
 
 impl ChildPoller {
     /// Poll the coordinator at `unit`. The first request is due at once.
-    /// About 16 KB: a firmware keeps it in a static.
+    /// About 23 KB: a firmware keeps it in a static.
     #[expect(clippy::large_stack_arrays, reason = "the mirrors of the subtree, built once at start")]
     pub const fn new(unit: u8) -> ChildPoller {
         ChildPoller {
@@ -659,7 +658,7 @@ impl ChildPoller {
                     .expect("the house's settings fit any request")
             }
             Request::ZoneSelect(k) => master::write_single(self.unit, co::ZONE.addr, k.into(), out),
-            #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
+            #[expect(clippy::cast_possible_truncation, reason = "a page fits one request")]
             Request::ZonePage(_) => master::read_holding(self.unit, PAGE_FIRST, PAGE_LEN as u16, out),
             Request::Command(k) => {
                 self.sent_command = self.commands[usize::from(k)];
@@ -897,7 +896,7 @@ impl ChildPoller {
             Request::Entries(first) => self.announced.saturating_sub(first).min(ENTRIES_PER_READ) * ENTRY_LEN,
             Request::Own | Request::Window(_) => WORDS,
             Request::ZoneState(half) => zone_state_span(half).1,
-            #[expect(clippy::cast_possible_truncation, reason = "a page of 30 registers")]
+            #[expect(clippy::cast_possible_truncation, reason = "a page fits one request")]
             Request::ZonePage(_) => PAGE_LEN as u16,
             Request::Base
             | Request::Select(_)

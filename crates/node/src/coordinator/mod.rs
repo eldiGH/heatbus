@@ -5,9 +5,8 @@
 //! child (§4.5).
 //!
 //! A path (§4.3) is relative to this coordinator: 0 is the coordinator
-//! itself, `[p]` the room unit on its port `p`. A deeper path names a device
-//! below a child coordinator, which this firmware does not poll yet, so it
-//! is unknown. A device on a port is known once its poller has identified it
+//! itself, `[p]` the device on its port `p`, a deeper one a device below the
+//! child coordinator there, as that child shows it. A device on a port is known once its poller has identified it
 //! and read it in full, and stays known while stale, its data ageing (§4.6),
 //! until the poller removes it.
 //!
@@ -450,8 +449,6 @@ impl Coordinator {
         core::mem::replace(&mut self.changes, Changes::NONE)
     }
 
-    /// Record `changes` made through the bank: to store, and on their way
-    /// down until the pollers have seen them.
     /// Take `network` as the root's network settings, where they differ.
     fn set_network(&mut self, network: &Network) {
         if *network != self.config.network {
@@ -461,6 +458,8 @@ impl Coordinator {
         }
     }
 
+    /// Record `changes` of the configuration: to store, and on their way
+    /// down until the pollers have seen them.
     const fn record(&mut self, changes: Changes) {
         self.changes = self.changes.union(changes);
         self.down_changed |= changes.down();
@@ -697,7 +696,6 @@ impl Bank<'_> {
         }
     }
 
-    /// The register at `addr`.
     /// The zone state's register at `addr` (§10.3): a zone this
     /// coordinator regulates shows its own state, any other the state of
     /// the first child below which it is regulated. The version moves with
