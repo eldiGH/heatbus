@@ -148,6 +148,10 @@ fn read_test(cs: &mut Output<'_>, clk: &mut Output<'_>, dio: &mut Flex<'_>) -> u
 
 /// How soon a failed join is tried again.
 const JOIN_RETRY: Duration = Duration::from_secs(30);
+/// How long a join may take; a few seconds as a rule. The driver waits for
+/// the chip's word on it without end, and one that never comes would leave
+/// Wi-Fi `joining` until a restart. Its join may be dropped while it waits.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a join's link has to come up.
 const LINK_UP: Duration = Duration::from_secs(10);
 /// How often the signal is read while online.
@@ -269,24 +273,26 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
             (None, Some(wifi)) if now >= retry_at => {
                 report(shared, |s| *s = Status { wifi: WifiState::Joining, ..*s });
                 info!("wifi: joining {=str}", wifi.ssid);
-                match control.join(wifi.ssid, options(wifi.password)).await {
+                match with_timeout(JOIN_TIMEOUT, control.join(wifi.ssid, options(wifi.password))).await {
                     // The join returns once authenticated; the link comes up
                     // a moment later (bench, 16.12.2026: 60 ms). Taken for a
                     // loss before then, a second join collided with the
                     // first, and the driver panicked on its IOCTL error.
-                    Ok(()) if with_timeout(LINK_UP, stack.wait_link_up()).await.is_ok() => {
+                    Ok(Ok(())) if with_timeout(LINK_UP, stack.wait_link_up()).await.is_ok() => {
                         info!("wifi: joined {=str}; asking for an address", wifi.ssid);
                         joined = Some(network);
                         WifiState::Joining
                     }
-                    Ok(()) => {
-                        warn!("wifi: joined {=str}, but its link never came up", wifi.ssid);
+                    late @ (Ok(Ok(())) | Err(_)) => {
+                        let what = if late.is_ok() { "its link never came up" } else { "the join never ended" };
+                        warn!("wifi: joining {=str}: {=str}", wifi.ssid, what);
+                        failure = WifiState::Failed;
+                        report(shared, |s| *s = Status { wifi: failure, ..*s });
                         control.leave().await;
                         retry_at = Instant::now() + JOIN_RETRY;
-                        failure = WifiState::Failed;
                         failure
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         warn!("wifi: joining {=str} failed: {}", wifi.ssid, e);
                         retry_at = Instant::now() + JOIN_RETRY;
                         failure = match e {
