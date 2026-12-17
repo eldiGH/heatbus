@@ -469,6 +469,8 @@ heatbus -d PATH network mqtt-tls-check=off                             # encrypt
 - From `mosquitto_pub` on the PC: a setpoint of 22.5 °C was the unit's within a second; a hold of 19 °C for 90 minutes showed in the state within 5 s with its end and the setpoint after it, and `end` and `heat` (Manual) applied; a zone without a unit and 45 °C were refused as events.
 - A broker requiring a user, and K1 with a user and no password: refused ("not authorised"), `refused`, retried every 60 s.
 
+**A hold and both temperatures in Home Assistant (17.12.2026, release 0.61; the zone's unit two hops down):** with a hold of 24.0 °C for an hour begun at the wall, the thermostat set to 22.0 changed the hold and kept its end; the normal temperature set to 21.5 left the hold alone; "End hold" returned the zone to 21.5, at the wall too.
+
 **Over TLS (16.12.2026, releases 0.34 and 0.35; K1 → the owner's Mosquitto, TLS 1.3 on 8883, a Let's Encrypt ECDSA certificate under ISRG Root X2):**
 
 - Release 0.34, built for size, never finished a handshake: each attempt left the bus unanswered for about 10 s (the executor blocked by the signature checks, in pieces shorter than the watchdog's 5 s), then counted the broker unreachable.

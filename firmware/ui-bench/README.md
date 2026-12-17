@@ -279,3 +279,5 @@ A long run, 2026-12-11/12, the struck-through build. 16.7 h were logged, from Fr
 - **The room:** CO₂ fell from about 1,000 ppm in the evening to 498 ppm by morning with nobody there, and humidity went down to 22 %.
 
 The edit timeout, 2026-12-14 (owner: 8 s after turning was too long; then 5 s still a tad). ADJUST, DURATION and TIMER then ended 4 s after the last input, and since 2026-12-15 (owner) 3 s. From the console, four detents and then nothing: the last detent at 4.88 s, applied and back to home at 8.88 s, dark 10 s later.
+
+A finger on the glass, 17.12.2026, the unit on a coordinator: the ring turned, a finger put down about 2 s later and held until the screen closed: the setpoint stayed as it was, three times of three. Before, the 3 s timeout applied the new value under the finger.
