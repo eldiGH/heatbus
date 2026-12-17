@@ -4,10 +4,6 @@ The pieces heatbus still needs before it can run a house, not in order. Ideas an
 
 Take a piece off this list in the commit that finishes it. Written 2026-12-17, against `main`.
 
-## Waiting to be merged
-
-- **The branch `review/2026-12-17`** (worktree `../heatbus-review`): a review of the whole code with its fixes, CI, the Home Assistant card, and releases 0.56 to 0.62, which the bench has run since. `main` stops at 0.55. Its work on changes travelling faster through the tree goes on in `faster-propagation`.
-
 ## Heating
 
 - **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** Regulation works out each zone's state and drives nothing: the outputs are registers and a log line. Missing: the driver for the 74HC595 chain, the NC/NO mapping applied to it (`heatbus_control` has it), the staggered switch-on, the minimum open pipe length. The channels and loop lengths can already be configured. On the bench: inrush and travel times of the chosen actuator, NO and NC, with the INA226.
@@ -35,10 +31,13 @@ Take a piece off this list in the commit that finishes it. Written 2026-12-17, a
 - **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it.
 - **Signed releases (§4.9, §12.7),** before the page takes an upload: the key, the signature, its check at the root.
 - **MQTT's deadbands as settings (§13.4);** fixed in code today.
-- **Check whether MQTT needs throttling (owner, 2026-12-17),** as sensor values may change fast. What limits it today (`heatbus_node::mqtt::publish`): CO₂, pressure, light and the other measurements go out every 30 s whatever they do; a zone's state goes out on a change past its deadband (0.05 °C, 0.5 % humidity, 2 % duty; anything else at any change), with no minimum time between two messages. So the case to measure is a zone whose temperature or humidity keeps crossing its band, such as a draught or a hand on the sensor: count the messages a minute, for one zone and for all, and what Home Assistant's recorder stores. If it is too much, a minimum interval a zone for the measured values; a setpoint, mode or output change should still go out at once.
+- **Check whether MQTT needs throttling (owner, 2026-12-17),** as sensor values may change fast. What limits it today (`heatbus_node::mqtt::publish`): CO₂, pressure, light and the other measurements go out every 30 s whatever they do; a zone's state goes out on a change past its deadband (0.05 °C, 0.5 % humidity, 2 % duty; anything else at any change), with no minimum time between two messages. Since the same day a change of a setpoint is published at once, at most as often as the looks find one (four times a second, `tree.md`); a measurement still waits for the publisher's second. So the case to measure is a zone whose temperature or humidity keeps crossing its band, such as a draught or a hand on the sensor: count the messages a minute, for one zone and for all, and what Home Assistant's recorder stores. If it is too much, a minimum interval a zone for the measured values; a setpoint, mode or output change should still go out at once.
 
 ## Before anything is installed
 
+- **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
+- **Touch and the sensors on one I²C bus for an hour,** once the sensors are on an AMOLED unit: the touch driver and the sensor task share it there.
+- **The embedded-tls fixes reported upstream,** so that the copy in `third-party/` can go.
 - **Protocol 1.1 released:** the owner confirms the provisional registers (`docs/registers.md` lists them), after which the `update` block never moves.
 - **The open proposals** in the notes beside this file, confirmed or changed.
 - **A release made by one command** instead of the steps in `firmware/coordinator/README.md`, so that no release goes out under a number already used.
@@ -47,7 +46,6 @@ Take a piece off this list in the commit that finishes it. Written 2026-12-17, a
 
 Suggestions of 2026-12-17, the owner chooses:
 
-1. Merge the review branch, so that everything after starts from what the bench runs.
-2. The trial record at a fixed address: small, and every later failed update then explains itself.
-3. The actuator chain (B3) once it is wired: the largest step towards heating a room.
-4. One room-unit firmware for the 1.75" board, which also settles the settings it loses at a restart (`backlog.md`, "What the room unit shows without its coordinator").
+1. The trial record at a fixed address: small, and every later failed update then explains itself.
+2. The actuator chain (B3) once it is wired: the largest step towards heating a room.
+3. One room-unit firmware for the 1.75" board, which also settles the settings it loses at a restart (`backlog.md`, "What the room unit shows without its coordinator").
