@@ -2539,6 +2539,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_unit_that_restarts_without_its_setpoint_gets_the_coordinators() {
+        let mut b = bench();
+        let mut zones = mapped();
+        zones.zones[0].set_manual(DeciCelsius(230));
+        let mut c = Coordinator::new(&BOARD, zones);
+        let mut run = |b: &mut Bench<RoomUnit>, from: u64, to: u64| {
+            for t in (from..=to).step_by(1_000) {
+                b.run_until(t);
+                with_port(b, |ports| c.advance(t, ports));
+            }
+            c.config().zones[0].manual_setpoint.0
+        };
+        assert_eq!((run(&mut b, 1_500, 40_500), setpoint(&b).0), (230, 230));
+        // Replaced, or its memory lost: the spec's 20.0 °C.
+        b.restart(bench().device);
+        assert_eq!((run(&mut b, 41_500, 50_500), setpoint(&b).0), (230, 230), "no one turned it at the wall");
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[215]).unwrap();
+        assert_eq!((run(&mut b, 51_500, 55_500), setpoint(&b).0), (215, 215), "the wall still counts after it");
+    }
+
+    #[test]
+    fn a_change_at_the_wall_that_stands_in_auto_outlives_the_units_restart() {
+        let (mut c, mut b) = scheduled();
+        b.run_until(38_000);
+        with_port(&mut b, |ports| c.advance(38_000, ports));
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        for t in (39_000..=42_000).step_by(1_000) {
+            b.run_until(t);
+            with_port(&mut b, |ports| c.advance(t, ports));
+        }
+        assert_eq!(setpoint(&b).0, 225);
+        b.restart(bench().device);
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        for t in (43_000..=50_000).step_by(1_000) {
+            b.run_until(t);
+            with_port(&mut b, |ports| c.advance(t, ports));
+        }
+        assert_eq!(setpoint(&b).0, 225, "the unit kept it, and no base changed since");
+    }
+
+    #[test]
     fn the_parent_sets_the_clock_through_utc_time() {
         use heatbus_registers::enums::ClockStatus;
         let mut c = Coordinator::new(&BOARD, mapped());

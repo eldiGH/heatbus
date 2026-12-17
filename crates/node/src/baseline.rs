@@ -22,6 +22,9 @@
 //!   changes its baseline for good only where no change is within a hold's
 //!   reach, or it does not know the schedule.
 //!
+//! A baseline that is another after the unit restarted is neither: the unit
+//! was replaced or lost its settings, and the base is sent again.
+//!
 //! A baseline sent at the same moment as the unit's hold ends is dropped as
 //! if the wall had changed the setpoint meanwhile ([`crate::poll::commands`]
 //! cannot tell which came later), and now that a hold lasts until the next
@@ -180,11 +183,13 @@ pub struct Keeper {
     /// shows it: while the unit still holds this, a change at the wall did
     /// not drop the command, and it is sent again.
     from: Option<DeciCelsius>,
+    /// The unit's baseline at the last step, and the restarts seen of it.
+    seen: Option<(DeciCelsius, u16)>,
 }
 
 impl Keeper {
     /// None sent yet.
-    pub const NEW: Keeper = Keeper { last: None, from: None };
+    pub const NEW: Keeper = Keeper { last: None, from: None, seen: None };
 
     /// Keep `base` on `unit`. Returns the unit's baseline where the unit
     /// changed it and `takes_manual` ([`takes_manual`]): the zone's new
@@ -195,6 +200,11 @@ impl Keeper {
             *self = Keeper::NEW;
             return None;
         };
+        let now = (held, unit.restarts());
+        if self.seen.replace(now).is_some_and(|was| was.0 != now.0 && was.1 != now.1) {
+            // Not a hand at the wall: replaced, or its settings lost.
+            self.last = None;
+        }
         if self.last != Some(base) {
             self.last = Some(base);
             self.from = (held != base).then_some(held);

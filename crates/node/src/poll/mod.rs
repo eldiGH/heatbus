@@ -399,6 +399,8 @@ pub struct RoomUnitPoller {
     next_cycle_ms: u64,
     step: Step,
     link: Link,
+    /// The restarts seen of the device, and changes of its firmware.
+    restarts: u16,
     /// The last full read identified a compatible device (or none was made).
     compatible: bool,
     writes: Writes,
@@ -426,6 +428,7 @@ impl RoomUnitPoller {
             next_cycle_ms: 0,
             step: Step::Wait,
             link: Link::NEW,
+            restarts: 0,
             compatible: true,
             writes: Writes::NONE,
             commands: Commands::NONE,
@@ -567,6 +570,7 @@ impl RoomUnitPoller {
                 // what it refused: an update may have added the registers.
                 if before.is_some_and(|before| self.restarted(before)) {
                     self.writes.forget();
+                    self.restarts = self.restarts.wrapping_add(1);
                 }
                 self.have_image = true;
                 self.seen_counter = self.image[CHANGE_COUNTER];
@@ -638,6 +642,12 @@ impl RoomUnitPoller {
     /// The link's health since start.
     pub const fn counters(&self) -> &Counters {
         &self.link.counters
+    }
+
+    /// How many times the mirror showed the device restarted, or running
+    /// other firmware; wraps.
+    pub const fn restarts(&self) -> u16 {
+        self.restarts
     }
 
     /// What shows a restart in the mirror: `fw_version` and `uptime`.
@@ -853,6 +863,8 @@ pub(crate) mod tests {
         pub(crate) device: B,
         tick: fn(&mut B, u32),
         pub(crate) now: u64,
+        /// When the device last started, s: its uptime counts from there.
+        booted_s: u64,
         pub(crate) line: Line,
         /// Done to the poller once, while the reply to a write is awaited.
         pub(crate) on_wire: Option<fn(&mut RoomUnitPoller)>,
@@ -874,6 +886,7 @@ pub(crate) mod tests {
                 device,
                 tick,
                 now: 0,
+                booted_s: 0,
                 line: Line::Good,
                 on_wire: None,
                 log: vec![],
@@ -881,10 +894,16 @@ pub(crate) mod tests {
             }
         }
 
+        /// The device restarts as `device`.
+        pub(crate) fn restart(&mut self, device: B) {
+            self.device = device;
+            self.booted_s = self.now / 1000;
+        }
+
         /// Move the clock, ticking the device on whole seconds.
         pub(crate) fn advance_to(&mut self, t: u64) {
             if t / 1000 > self.now / 1000 {
-                (self.tick)(&mut self.device, u32::try_from(t / 1000).unwrap());
+                (self.tick)(&mut self.device, u32::try_from(t / 1000 - self.booted_s).unwrap());
             }
             self.now = self.now.max(t);
         }
