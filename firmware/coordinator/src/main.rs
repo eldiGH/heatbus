@@ -915,14 +915,9 @@ fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, 
     // has confirmed it, so the root's confirmation reaches the whole tree.
     let confirmed = update.state() != UpdateState::Trial;
     let go = rollout::go(coordinator.rollout_go(), FW_VERSION, confirmed);
-    // Halt and alert (§12.7): a failure below a child halts this rollout
-    // too; the pause, or a halt, the retry and the go go down to the child.
     rollout.retry(coordinator.rollout_retry());
     if let poll::Port::Coordinator(child) = polled {
-        if child.update_failed() {
-            rollout.halt();
-        }
-        child.want_rollout(coordinator.rollout_paused() || rollout.halted(), coordinator.rollout_retry(), go);
+        rollout.keep_below(child, coordinator.rollout_paused(), coordinator.rollout_retry(), go);
     }
     coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
     let paused = coordinator.rollout_paused();

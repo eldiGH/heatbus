@@ -44,6 +44,7 @@ use heatbus_protocol::path::Path;
 use heatbus_registers::enums::{RolloutOutcome, RolloutState, UpdateError};
 
 use super::sender::{Outcome, SendError};
+use crate::poll::child::ChildPoller;
 
 /// How long after an offer ends before the device is offered the image
 /// again: the mirror's `fw_version` is the version before the update until
@@ -185,6 +186,21 @@ impl Rollout {
             self.halted = false;
             self.failed = 0;
             self.retry_at = [0; PORTS];
+        }
+    }
+
+    /// Keep the rollout on the child coordinator on a port, and halt with
+    /// it (§12.7): a failure below the child halts this rollout too; this
+    /// coordinator's pause (`paused`) or halt, its `rollout_retry` and its
+    /// go go down to the child. On every pass, after [`Rollout::retry`].
+    pub fn keep_below(&mut self, child: &mut ChildPoller, paused: bool, retry: u16, go: u16) {
+        // First what is wanted, the retry counter with it: the child's flag
+        // counts only against the counter the child has, so a retry that
+        // has yet to reach it is not answered with the failure before.
+        child.want_rollout(paused || self.halted, retry, go);
+        if child.update_failed() {
+            self.halt();
+            child.want_rollout(true, retry, go);
         }
     }
 

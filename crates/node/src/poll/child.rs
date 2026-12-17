@@ -115,6 +115,11 @@ const CLOCK_SLACK_MS: u64 = 1;
 /// a cycle that starts as each second ticks over cannot keep it out.
 const CLOCK_HOLD_MS: u64 = 100;
 
+/// How long after the child took another retry counter its `update_failed`
+/// is not believed: it lowers the flag within a second, as its own ports'
+/// tasks come round, and until then the flag is the failure before.
+const RETRY_TAKEN_MS: u64 = 5_000;
+
 /// The parent's clock moving by more than this, ms, is a jump: it is
 /// written to the child at once.
 const CLOCK_JUMP_MS: u64 = 50;
@@ -499,6 +504,8 @@ pub struct ChildPoller {
     sent_command: Option<ZoneCommand>,
     sent_house: Option<House>,
     sent_rollout: RolloutKept,
+    /// When the child last took another retry counter.
+    retry_taken_ms: Option<u64>,
     /// The child's `down_pending`, as its last hot block showed it.
     hot_down_pending: u16,
     /// The child's `error_flags`, and its rollout's registers, as its last
@@ -562,6 +569,7 @@ impl ChildPoller {
             sent_command: None,
             sent_house: None,
             sent_rollout: [0; 3],
+            retry_taken_ms: None,
             hot_down_pending: 0,
             written_since_hot: 0,
             hot_error_flags: 0,
@@ -931,6 +939,9 @@ impl ChildPoller {
                 self.hot_down_pending = word(HOT_PENDING);
                 self.written_since_hot = 0;
                 self.hot_error_flags = word(HOT_ERRORS);
+                if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
+                    self.hot_error_flags &= !error_flags::UPDATE_FAILED;
+                }
                 self.hot_rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
                 // Its clock unset (it restarted with no RTC, or its RTC lost
                 // the time): written again, if not within the last moments.
@@ -1021,6 +1032,10 @@ impl ChildPoller {
             Request::Hot if self.rollout_due() => Step::Send(Request::Rollout),
             Request::Rollout => {
                 bump(&mut self.link.counters.writes);
+                if self.hot_rollout[1] != self.sent_rollout[1] {
+                    self.retry_taken_ms = Some(now_ms);
+                    self.hot_error_flags &= !error_flags::UPDATE_FAILED;
+                }
                 // Shown by the next hot block.
                 self.hot_rollout = self.sent_rollout;
                 self.zone_state_or_sweep(now_ms)
@@ -1734,6 +1749,41 @@ mod tests {
         let (mut child, mut k2, ports) = online();
         run(&mut child, &mut k2, &ports, (2_500, 30_000), |r| r == Request::Own);
         assert!(child.is_stale(), "read whole once, and no more");
+    }
+
+    #[test]
+    fn a_retry_lifts_a_halt_that_came_from_below_the_child() {
+        use crate::errors::Condition;
+        use crate::update::rollout::Rollout;
+        let (mut child, mut k2, ports) = online();
+        let mut rollout = Rollout::new(0x0102);
+        k2.set_condition(Condition::UpdateFailed, true);
+        let pass = |rollout: &mut Rollout, child: &mut ChildPoller, retry| {
+            rollout.retry(retry);
+            rollout.keep_below(child, false, retry, 0);
+            rollout.halted()
+        };
+        run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
+        assert!(pass(&mut rollout, &mut child, 0), "a device below the child failed the image");
+        run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
+        assert!(k2.rollout_paused(), "the halt goes down every branch");
+
+        // The retry. The child lowers its flag within a second of taking
+        // the counter, as its own port's task comes round.
+        let mut taken_ms = None;
+        for t in (6_000..12_000).step_by(100) {
+            assert!(!pass(&mut rollout, &mut child, 1), "halted again at {t}");
+            run(&mut child, &mut k2, &ports, (t, t + 99), |_| false);
+            if k2.rollout_retry() == 1 && t >= *taken_ms.get_or_insert(t) + 1_000 {
+                k2.set_condition(Condition::UpdateFailed, false);
+            }
+        }
+        assert!(taken_ms.is_some() && !k2.rollout_paused());
+
+        // Another failure halts it again.
+        k2.set_condition(Condition::UpdateFailed, true);
+        run(&mut child, &mut k2, &ports, (12_000, 14_000), |_| false);
+        assert!(pass(&mut rollout, &mut child, 1));
     }
 
     #[test]
