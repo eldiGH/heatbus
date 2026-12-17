@@ -1345,6 +1345,7 @@ dependencies = [
  "heatbus-node",
  "heatbus-protocol",
  "heatbus-registers",
+ "heatbus-sensors",
  "heatbus-store",
  "static_cell",
 ]

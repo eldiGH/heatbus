@@ -40,6 +40,21 @@ RS-485 side:
 
 Connect the Debug Probe's **D** port to the Pico's 3-pin DEBUG connector. Power the Pico from its own USB.
 
+### The sensors
+
+The room unit's sensors (§7.5) on I²C0 at 100 kHz, every breakout in parallel on the same four wires; each brings its own pull-ups. Any subset works: at start-up the firmware looks for each four times, a second apart, and a measurement of one not found reads "not available".
+
+| Pico 2 (physical pin) | Signal | Each breakout |
+|---|---|---|
+| GP4 (6) | I²C0 SDA | SDA |
+| GP5 (7) | I²C0 SCL | SCL |
+| 3V3 OUT (36) | 3.3 V | VIN or 3V3 (the SCD41's M5Stack unit too, through its own regulator) |
+| GND (38) | ground | GND |
+
+The sensors and their addresses are those of `firmware/ui-bench/README.md` (SHT45 0x44, BMP390 0x77 or 0x76, APDS-9960 0x39, SGP41 0x59, SCD41 0x62); the loop that runs them is shared with the interface bench (`heatbus_rp::sensors`).
+
+On the bench (17.12.2026, release 0.55, the unit on K2's port at the end of the 30 m cable): all five found within a second of start, `sensor_flags` 0x1f1f, 24.6 °C, 47 %RH and 99,106 Pa; VOC and NOx from Sensirion's gas index after its first minute. K1 two hops up read the same, and zone 0 regulated on the room's temperature instead of the fallback duty.
+
 ## Flash and watch the log
 
 ```sh

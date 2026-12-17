@@ -60,7 +60,7 @@ heatbus/
 │                            #   ui_console.py (keys to the interface bench, its log to defmt-print)
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 └── firmware/
-    ├── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1; its settings in flash)
+    ├── room-unit/           # heatbus-room-unit — RP2350 room unit (step 1: Modbus RTU slave on UART1; its settings in flash; its sensors on I²C0)
     ├── coordinator/         # heatbus-coordinator — RP2350 coordinator (step 3: polls port 1 from a PIO UART and port 2 from UART0,
     │                        #   each its own task, serves its parent from port 3, a PIO UART; its configuration in flash, set by the
     │                        #   parent; on a Pico 2 W, the root's Wi-Fi, DHCP, NTP and MQTT, over TLS where set)
@@ -69,7 +69,7 @@ heatbus/
     ├── rp/                  # heatbus-rp — what every firmware needs from the RP2350: the executors they run (one a core),
     │                        #   under which a core sleeps when its tasks wait, a lock both cores share, how much of core 0's stack was used, the die's temperature, the NVM area of its flash, the reboot,
     │                        #   the status LED, firmware updates through the boot ROM (A/B partitions, the trial), a room unit's link to
-    │                        #   its coordinator (a UART, an RS-485 direction pin where there is one)
+    │                        #   its coordinator (a UART, an RS-485 direction pin where there is one), its sensors on an I²C bus
     ├── amoled-board/        # heatbus-amoled-board — board support for Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: which board,
     │                        #   the round AMOLED (CO5300, quad-SPI from PIO), touch, and USB as the link (defmt log, picotool reset)
     ├── display-bench/       # heatbus-display-bench — step 2 bench: brings the panel and touch up, measures frame times (B8)

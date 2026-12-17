@@ -143,7 +143,7 @@ static TURNS: knob::Turns = knob::Turns::new();
 /// Keys, from the console task.
 static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
 /// What the sensors measure, from the sensor task.
-static MEASURED: sensors::Updates = sensors::Updates::new();
+static MEASURED: heatbus_rp::sensors::Updates = heatbus_rp::sensors::Updates::new();
 /// The frames the screens are drawn into (106 KiB each), kept off the
 /// stack: the picture, and the one a transition leaves behind.
 static PICTURES: ConstStaticCell<[Frame; 2]> = ConstStaticCell::new([Frame::new(), Frame::new()]);
@@ -362,7 +362,7 @@ struct Bench {
     /// after `heatbus_node::room_unit::LINK_LOST_S`.
     coordinator: bool,
     /// What the sensors wired to the board measure.
-    sensed: sensors::Update,
+    sensed: heatbus_rp::sensors::Update,
 }
 
 impl Bench {
@@ -376,7 +376,7 @@ impl Bench {
             room: ROOM_START,
             co2: CO2_START,
             coordinator: stand_in,
-            sensed: sensors::Update::default(),
+            sensed: heatbus_rp::sensors::Update::default(),
         };
         bench.measure();
         bench
@@ -419,7 +419,7 @@ impl Bench {
     }
 
     /// The sensors measured something new.
-    fn sensed(&mut self, update: sensors::Update) {
+    fn sensed(&mut self, update: heatbus_rp::sensors::Update) {
         self.sensed = update;
         self.measure();
     }

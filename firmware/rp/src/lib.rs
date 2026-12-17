@@ -5,7 +5,7 @@
 //! parent asks for ([`reset`]), the status LED's blink code ([`led`]),
 //! a lock for what both cores share ([`sync`]), how much of core 0's
 //! stack was ever used ([`stack`]), and a room unit's link to its
-//! coordinator ([`rs485`]).
+//! coordinator ([`rs485`]) and its sensors ([`sensors`]).
 
 #![no_std]
 
@@ -14,6 +14,7 @@ pub mod executor;
 pub mod led;
 pub mod reset;
 pub mod rs485;
+pub mod sensors;
 pub mod stack;
 pub mod store;
 pub mod sync;

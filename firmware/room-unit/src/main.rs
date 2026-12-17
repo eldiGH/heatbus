@@ -2,8 +2,9 @@
 //! can read over RS-485.
 //!
 //! The register semantics live in `heatbus-node` (`RoomUnit`), the framing
-//! in `heatbus-protocol`; this is the I/O shell around them. No sensors yet:
-//! measurements read "not available" except the MCU temperature.
+//! in `heatbus-protocol`; this is the I/O shell around them. The sensors
+//! (§7.5) on I²C0 are run by `heatbus_rp::sensors`: any subset of them, a
+//! measurement of a sensor not wired reading "not available".
 //!
 //! The settings marked NVM in §5.6 survive a power cut in region 0 of the
 //! NVM area (`heatbus_rp::store`, `heatbus_node::room_unit::nvm`, §12.8). A
@@ -13,10 +14,12 @@
 //!
 //! Bench wiring (Pico 2 + Waveshare 4777). These are the bench defaults; the
 //! room unit's board will decide the real pins. UART0 (GP0/GP1) stays free
-//! for a debug console, and GP4/GP5 for the sensors' I²C.
+//! for a debug console.
 //!
 //! | GPIO | Function  | Transceiver |
 //! |------|-----------|-------------|
+//! | GP4  | I²C0 SDA  | the sensors' SDA (their breakouts' pull-ups) |
+//! | GP5  | I²C0 SCL  | the sensors' SCL |
 //! | GP8  | UART1 TX  | DI          |
 //! | GP9  | UART1 RX  | RO          |
 //! | GP10 | direction | RSE (DE and /RE; high = transmit) |
@@ -40,14 +43,17 @@
 
 use defmt::{Display2Format, debug, info, warn};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
+use embassy_rp::Peri;
 use embassy_rp::adc::{self, Adc, Channel};
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::peripherals::UART1;
+use embassy_rp::i2c::{self, I2c};
+use embassy_rp::peripherals::{I2C0, PIN_4, PIN_5, PIN_8, PIN_9, PIN_10, UART1};
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_node::baud::{self, Speed};
@@ -61,6 +67,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{Board, Command};
 use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
 use heatbus_rp::die;
+use heatbus_rp::sensors::{self, Bus, Updates};
 use heatbus_rp::store::{Region, Store};
 use heatbus_rp::update::{Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
@@ -88,6 +95,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     UART1_IRQ => BufferedInterruptHandler<UART1>;
     ADC_IRQ_FIFO => adc::InterruptHandler;
+    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
 /// The GPIO of UART1 RX, for its pad pull-up.
@@ -134,6 +142,14 @@ type Nvm = heatbus_rp::store::Nvm<'static, FLASH_SIZE>;
 /// A press of the bench knob, for the main loop.
 static KNOB: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// The UART's transmit buffer, one frame long.
+/// What the sensors measure, from their task.
+static SENSED: Updates = Updates::new();
+/// The sensors' bus.
+static SENSOR_BUS: StaticCell<Bus<I2C0>> = StaticCell::new();
+/// The sensors' bus speed: 100 kHz, as breadboard wires to five breakouts
+/// add capacitance; every sensor takes 400 kHz.
+const SENSOR_BUS_HZ: u32 = 100_000;
+
 static TX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 /// The UART's receive buffer, one frame long.
 static RX_BUF: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
@@ -166,18 +182,12 @@ async fn main_task(spawner: Spawner) {
     heatbus_rp::update::report_last_trial(&mut update, CONFIG.fw_version);
     let mut answered = false;
 
-    // Receive mode before the UART is enabled: until RSE is driven low, the
-    // transceiver's RO may float and the UART would read a stray byte.
-    let rse = Output::new(p.PIN_10, Level::Low);
-    let mut cfg = uart::Config::default();
-    cfg.baudrate = baud::SLOW;
-    let uart =
-        BufferedUart::new(p.UART1, p.PIN_8, p.PIN_9, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
-    let mut port = Port::new(uart, Some(rse), RX_GPIO, baud::SLOW).await;
+    let mut port = link(p.UART1, p.PIN_8, p.PIN_9, p.PIN_10).await;
     let mut speed = Speed::new();
 
     spawner.spawn(heatbus_rp::led::run(Output::new(p.PIN_25, Level::Low)).expect("the LED task is spawned once"));
     spawner.spawn(bench_knob(Input::new(p.PIN_15, Pull::Up)).expect("the knob task is spawned once"));
+    start_sensors(spawner, p.I2C0, p.PIN_5, p.PIN_4);
     let mut adc = Adc::new(p.ADC, Irqs, adc::Config::default());
     let mut temp_sensor = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
 
@@ -190,11 +200,13 @@ async fn main_task(spawner: Spawner) {
     let mut buf = [0u8; 64];
     let mut next_tick = Instant::now();
     let mut last_rx = Instant::now();
+    // What the sensors and the die last measured.
+    let (mut sensed, mut temp_mcu) = (sensors::Update::default(), None);
 
     loop {
         let deadline = wake_at(&rx, next_tick, last_rx, &save, &speed);
-        match select3(port.read(&mut buf), Timer::at(deadline), KNOB.wait()).await {
-            Either3::First(Ok(n)) => {
+        match select4(port.read(&mut buf), Timer::at(deadline), KNOB.wait(), SENSED.wait()).await {
+            Either4::First(Ok(n)) => {
                 last_rx = Instant::now();
                 for &byte in &buf[..n] {
                     let Some(frame) = rx.push(byte) else { continue };
@@ -208,15 +220,19 @@ async fn main_task(spawner: Spawner) {
                     after_reply(&mut unit, &mut update, slot, &mut port, &mut speed).await;
                 }
             }
-            Either3::First(Err(e)) => {
+            Either4::First(Err(e)) => {
                 // Framing, break, parity or overrun: line noise, a wrong baud
                 // rate, or swapped A/B. Drop the frame in progress.
                 warn!("UART error: {}", e);
                 unit.bus_error();
                 rx.clear();
             }
-            Either3::Third(()) => knob_pressed(&mut unit),
-            Either3::Second(()) => {
+            Either4::Third(()) => knob_pressed(&mut unit),
+            Either4::Fourth(update) => {
+                sensed = update;
+                measure(&mut unit, &sensed, temp_mcu);
+            }
+            Either4::Second(()) => {
                 let now = Instant::now();
                 if rx.in_frame() && now >= last_rx + RESYNC {
                     // Silence closes a frame of unknown length or drops a truncated one.
@@ -246,9 +262,9 @@ async fn main_task(spawner: Spawner) {
                     update.set_trial(trial.is_on());
                     unit.advance(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
                     heatbus_rp::led::set(Fault::Link, unit.link_lost());
-                    let temp_mcu =
+                    temp_mcu =
                         adc.read(&mut temp_sensor).await.ok().and_then(|raw| die::temperature(&[raw])).map(|t| t.0);
-                    unit.update_readings(Readings { temp_mcu, ..Readings::default() });
+                    measure(&mut unit, &sensed, temp_mcu);
                 }
             }
         }
@@ -257,6 +273,58 @@ async fn main_task(spawner: Spawner) {
             save.changed(Instant::now().as_millis());
         }
     }
+}
+
+/// The link to the coordinator: UART1 (`tx`, `rx`) and the transceiver's
+/// direction pin (`rse`), at 9600 baud.
+async fn link(
+    uart: Peri<'static, UART1>,
+    tx: Peri<'static, PIN_8>,
+    rx: Peri<'static, PIN_9>,
+    rse: Peri<'static, PIN_10>,
+) -> Port {
+    // Receive mode before the UART is enabled: until RSE is driven low, the
+    // transceiver's RO may float and the UART would read a stray byte.
+    let rse = Output::new(rse, Level::Low);
+    let mut cfg = uart::Config::default();
+    cfg.baudrate = baud::SLOW;
+    let uart = BufferedUart::new(uart, tx, rx, Irqs, TX_BUF.init([0; MAX_ADU]), RX_BUF.init([0; MAX_ADU]), cfg);
+    Port::new(uart, Some(rse), RX_GPIO, baud::SLOW).await
+}
+
+/// Starts the sensors on I²C0 (`scl`, `sda`).
+fn start_sensors(spawner: Spawner, i2c: Peri<'static, I2C0>, scl: Peri<'static, PIN_5>, sda: Peri<'static, PIN_4>) {
+    let mut config = i2c::Config::default();
+    config.frequency = SENSOR_BUS_HZ;
+    config.sda_pullup = true;
+    config.scl_pullup = true;
+    let bus = SENSOR_BUS.init(Mutex::new(I2c::new_async(i2c, scl, sda, Irqs, config)));
+    spawner.spawn(sensor_task(bus).expect("the sensor task is spawned once"));
+}
+
+/// The sensors on `bus`.
+#[embassy_executor::task]
+async fn sensor_task(bus: &'static Bus<I2C0>) -> ! {
+    sensors::run(bus, &SENSED).await
+}
+
+/// Hand the unit what the sensors last measured, the die's temperature
+/// (0.01 °C), which sensors there are and whether one is failing.
+fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>) {
+    let m = sensed.measurements;
+    unit.update_readings(Readings {
+        temp_air: m.temp_air,
+        humidity: m.humidity,
+        pressure: m.pressure,
+        co2: m.co2,
+        voc_index: m.voc_index,
+        nox_index: m.nox_index,
+        illuminance: m.illuminance,
+        temp_mcu,
+        ..Readings::default()
+    });
+    unit.set_sensor_flags(sensed.flags);
+    unit.set_condition(Condition::SensorFault, sensed.fault);
 }
 
 /// When the main loop has something to do without input: the next tick,
