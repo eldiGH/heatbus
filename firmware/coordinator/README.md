@@ -17,7 +17,7 @@ What the firmware does now:
 - answers its parent on a second PIO UART (PIO1), where the parent reads the coordinator's registers, the room unit's through the window, and sets the configuration (see The slave side);
 - regulates the zones whose units are on its ports, passes the house, the zones and setpoint commands down to child coordinators, and takes releases over the bus and passes them on (the sections below);
 - on a Pico 2 W made the root: joins the Wi-Fi, sets its clock by NTP, and publishes to an MQTT broker for Home Assistant (see The root's network and MQTT);
-- a watchdog, fed only while the port task runs.
+- a watchdog, fed only while the port tasks run and, on a Pico 2 W, the network's core does.
 
 What it does not do yet: no outputs (the 74HC595 chain, B3), no admin page.
 

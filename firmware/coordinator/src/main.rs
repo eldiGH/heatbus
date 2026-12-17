@@ -104,6 +104,7 @@ use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
+use heatbus_node::network::starts::Starts;
 use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
@@ -344,6 +345,13 @@ const STATS: Duration = Duration::from_secs(60);
 /// longest wait is one poll cycle.
 const ALIVE_WITHIN: Duration = Duration::from_secs(3);
 const WATCHDOG: Duration = Duration::from_secs(5);
+/// Reset if core 1's executor has not come round for this long: its longest
+/// work without an `await` is a TLS handshake's arithmetic, about 1.7 s, and
+/// a handful may queue up.
+const NETWORK_ALIVE_WITHIN: Duration = Duration::from_secs(30);
+/// The watchdog's scratch register that keeps [`Starts`]'s word across its
+/// reset: not 4 to 7, which the boot ROM reads at a start.
+const STARTS_SCRATCH: usize = 0;
 /// How often a master port's task comes round at the least, whatever its
 /// port polls: well inside [`ALIVE_WITHIN`].
 const IDLE: Duration = Duration::from_secs(1);
@@ -353,6 +361,9 @@ const NOTHING_DUE: Duration = Duration::from_millis(1);
 /// When each master port's task last came round its loop: ms since boot,
 /// wrapping (no 64-bit atomics on the Cortex-M33).
 static PORT_ALIVE_MS: [AtomicU32; MASTERS] = [const { AtomicU32::new(0) }; MASTERS];
+
+/// When core 1's executor last came round, as [`PORT_ALIVE_MS`].
+static NETWORK_ALIVE_MS: AtomicU32 = AtomicU32::new(0);
 
 /// What the port task and the upstream task share: the coordinator's
 /// registers, the port's poller, whose mirror they show, the save the
@@ -425,9 +436,30 @@ static NO_WIFI: AtomicBool = AtomicBool::new(false);
 /// core 0, so their interrupts are taken there; their wakers reach core 1
 /// through `heatbus_rp::executor`.
 fn start_network(core1: Peri<'static, CORE1>, shared: &'static SharedCell, chip: wifi::Chip) {
+    NETWORK_ALIVE_MS.store(low_ms(Instant::now()), Ordering::Relaxed);
     spawn_core1(core1, CORE1_STACK.take(), move || {
-        heatbus_rp::executor::run_core1(|spawner| spawner.spawn(network(spawner, shared, chip).expect("spawned once")))
+        heatbus_rp::executor::run_core1(|spawner| {
+            spawner.spawn(network_alive().expect("spawned once"));
+            spawner.spawn(network(spawner, shared, chip).expect("spawned once"));
+        });
     });
+}
+
+/// Core 1's heartbeat: while this comes round, so does every task there
+/// that waits for nothing.
+#[embassy_executor::task]
+async fn network_alive() -> ! {
+    loop {
+        NETWORK_ALIVE_MS.store(low_ms(Instant::now()), Ordering::Relaxed);
+        Timer::after_secs(1).await;
+    }
+}
+
+/// Whether the task that keeps `alive_ms` came round within `within`. The
+/// mark is read before the clock: the other core may move it meanwhile.
+fn came_round(alive_ms: &AtomicU32, within: Duration) -> bool {
+    let last = alive_ms.load(Ordering::Relaxed);
+    u64::from(low_ms(Instant::now()).wrapping_sub(last)) <= within.as_millis()
 }
 
 /// Core 1's first task: the Wi-Fi chip's driver and the network's tasks,
@@ -482,10 +514,13 @@ async fn main_task(spawner: Spawner) {
     );
 
     let mut watchdog = Watchdog::new(p.WATCHDOG);
+    let by_watchdog = watchdog.reset_reason().is_some();
     watchdog.pause_on_debug(true);
     watchdog.start(WATCHDOG);
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
+    // The boot ROM starts a new image through the watchdog too.
+    let starts = Starts::new(watchdog.get_scratch(STARTS_SCRATCH), by_watchdog && !boot.trial);
     let slot = Slot::find(&boot);
 
     // Receive mode before the PIOs start, so neither transceiver drives its
@@ -518,14 +553,21 @@ async fn main_task(spawner: Spawner) {
     watchdog.feed(WATCHDOG);
     let chip = wifi::present(p.PIN_23.reborrow(), p.PIN_24.reborrow(), p.PIN_25.reborrow(), p.PIN_29.reborrow());
     let chip = chip.await;
-    if chip {
+    let mut network = if chip {
         // The TLS client's random numbers.
         let rng = Trng::new(p.TRNG, Irqs, trng::Config::default());
         let dma = dma::Channel::new(p.DMA_CH0, Irqs);
         let (pwr, dio, cs, clk) = (p.PIN_23, p.PIN_24, p.PIN_25, p.PIN_29);
-        start_network(p.CORE1, shared, wifi::Chip { common, sm: sm2, irq: irq0, dma, pwr, dio, cs, clk, rng });
+        Some((p.CORE1, wifi::Chip { common, sm: sm2, irq: irq0, dma, pwr, dio, cs, clk, rng }))
     } else {
         spawn_gp25_led(spawner);
+        None
+    };
+    if network.is_some() && starts.at_ms() > 0 {
+        warn!(
+            "the watchdog reset the board twice soon after the network's start; {=u64} s without it",
+            starts.at_ms() / 1000
+        );
     }
     watchdog.feed(WATCHDOG);
 
@@ -536,36 +578,25 @@ async fn main_task(spawner: Spawner) {
     let mut trial = Trial::new(&boot, FW_VERSION);
     let mut zone_state_version = None;
     loop {
+        let now_ms = Instant::now().as_millis();
+        if chip {
+            watchdog.set_scratch(STARTS_SCRATCH, starts.word(now_ms));
+        }
+        if let Some((core1, chip)) = network.take_if(|_| now_ms >= starts.at_ms()) {
+            start_network(core1, shared, chip);
+        }
         Timer::after_secs(1).await;
         let now = Instant::now();
-        shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.coordinator.advance(now.as_millis(), &mut s.ports[..]);
-            // What it took from the wall and from below, and what came over
-            // MQTT: a root has no parent whose requests would save it.
-            s.configured(now);
-            // The outputs are only the zone state until the actuators'
-            // chain is fitted (B3): log what they would do.
-            let regulator = s.coordinator.regulator();
-            if zone_state_version.replace(regulator.version()) != Some(regulator.version()) {
-                for k in MASTER_PORTS.iter().filter_map(|&port| s.coordinator.config().zone_on(port)) {
-                    info!("zone {=usize}: {}", k, regulator.zone(k));
-                }
-            }
-            // A root told to join a network, on a board that cannot.
-            if !chip || NO_WIFI.load(Ordering::Relaxed) {
-                let wifi =
-                    if s.coordinator.config().network.wifi().is_some() { WifiState::NoChip } else { WifiState::Off };
-                s.coordinator.set_network_status(network::Status { wifi, ..network::Status::OFF });
-            }
-            // The same conditions as `port_link` and `port_incompatible`.
-            heatbus_rp::led::set(Fault::Link, s.ports.iter().any(poll::Port::is_unreachable));
-            heatbus_rp::led::set(Fault::Incompatible, s.ports.iter().any(poll::Port::is_incompatible));
-        });
-        let alive = PORT_ALIVE_MS.iter().all(|alive_ms| {
-            let since = low_ms(now).wrapping_sub(alive_ms.load(Ordering::Relaxed));
-            u64::from(since) <= ALIVE_WITHIN.as_millis()
-        });
+        // What the network's status says while its tasks do not run.
+        let wifi = if !chip || NO_WIFI.load(Ordering::Relaxed) {
+            Some(WifiState::NoChip)
+        } else {
+            network.is_some().then_some(WifiState::Failed)
+        };
+        shared.lock(|s| s.borrow_mut().tick(now, wifi, &mut zone_state_version));
+        let alive = PORT_ALIVE_MS.iter().all(|alive_ms| came_round(alive_ms, ALIVE_WITHIN));
+        // Core 1 runs once the network was started, root or not.
+        let network_alive = !chip || network.is_some() || came_round(&NETWORK_ALIVE_MS, NETWORK_ALIVE_WITHIN);
         // A new image works once its master port runs and its parent has
         // been answered; it confirms itself while the upstream line is
         // quiet, as the boot ROM stalls the chip as an erase does.
@@ -575,6 +606,9 @@ async fn main_task(spawner: Spawner) {
         shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
         if !alive {
             warn!("a port task stopped; the watchdog will reset");
+        } else if !network_alive {
+            // No save here: a flash write would wait for core 1 for good.
+            warn!("the network's core stopped; the watchdog will reset");
         } else if trial_ok {
             watchdog.feed(WATCHDOG);
         }
@@ -855,6 +889,34 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
 }
 
 impl Shared {
+    /// Once a second, whatever the ports do: regulate, take up what changed
+    /// and show the faults. `wifi` is the state to show of a network the root
+    /// is told to join, where no task reports it: the board has no chip, or
+    /// the network waits after a reset ([`Starts`]). `logged` is the version
+    /// of the zones' state last logged.
+    fn tick(&mut self, now: Instant, wifi: Option<WifiState>, logged: &mut Option<u16>) {
+        self.coordinator.advance(now.as_millis(), &mut self.ports[..]);
+        // What it took from the wall and from below, and what came over
+        // MQTT: a root has no parent whose requests would save it.
+        self.configured(now);
+        // The outputs are only the zone state until the actuators'
+        // chain is fitted (B3): log what they would do.
+        let regulator = self.coordinator.regulator();
+        if logged.replace(regulator.version()) != Some(regulator.version()) {
+            for k in MASTER_PORTS.iter().filter_map(|&port| self.coordinator.config().zone_on(port)) {
+                info!("zone {=usize}: {}", k, regulator.zone(k));
+            }
+        }
+        if let Some(wifi) = wifi {
+            let told = self.coordinator.config().network.wifi().is_some();
+            let wifi = if told { wifi } else { WifiState::Off };
+            self.coordinator.set_network_status(network::Status { wifi, ..network::Status::OFF });
+        }
+        // The same conditions as `port_link` and `port_incompatible`.
+        heatbus_rp::led::set(Fault::Link, self.ports.iter().any(poll::Port::is_unreachable));
+        heatbus_rp::led::set(Fault::Incompatible, self.ports.iter().any(poll::Port::is_incompatible));
+    }
+
     /// Keep what changed in the configuration on the units, and ask for a
     /// save: after a request from the parent, and each second after
     /// `Coordinator::advance`.
