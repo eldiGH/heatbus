@@ -328,6 +328,9 @@ pub struct Interaction {
     screen: Screen,
     /// When the screen times out. Meaningless while it is off.
     deadline_ms: u64,
+    /// The setpoint when ADJUST opened. Still shown at its timeout, it was
+    /// not chosen: a bump of the ring, whatever the setpoint is by then.
+    opened_at: DeciCelsius,
 }
 
 impl Default for Interaction {
@@ -339,7 +342,7 @@ impl Default for Interaction {
 impl Interaction {
     /// Dark, as after boot.
     pub const fn new() -> Self {
-        Interaction { screen: Screen::Off, deadline_ms: 0 }
+        Interaction { screen: Screen::Off, deadline_ms: 0, opened_at: DeciCelsius(0) }
     }
 
     /// What the screen shows now.
@@ -378,7 +381,7 @@ impl Interaction {
             match self.screen {
                 Screen::Off | Screen::Display { .. } => self.screen = Screen::Off,
                 Screen::Adjust { candidate, .. } => {
-                    if candidate != unit.setpoint().effective() {
+                    if candidate != self.opened_at && candidate != unit.setpoint().effective() {
                         confirm(unit, candidate);
                     }
                     self.show(HOME, deadline);
@@ -417,7 +420,8 @@ impl Interaction {
         let next = match (self.screen, input) {
             (_, Input::Rotate(0)) => return,
             (Screen::Off | Screen::Display { .. }, Input::Rotate(detents)) => {
-                adjust(unit.setpoint().effective(), detents - detents.signum(), policy)
+                self.opened_at = unit.setpoint().effective();
+                adjust(self.opened_at, detents - detents.signum(), policy)
             }
             (Screen::Off, _) => HOME,
             (_, Input::LongPress) => {
@@ -712,6 +716,30 @@ mod tests {
         assert_eq!(ui.screen(), Screen::Off);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 200);
         assert!(!u.take_persist_request());
+    }
+
+    #[test]
+    fn a_bump_applies_nothing_where_the_setpoint_changes_before_its_timeout() {
+        // A hold of 23.0 ends a second after the bump.
+        let mut u = held_unit(false);
+        let mut ui = Interaction::new();
+        ui.input(Input::Rotate(1), 0, &mut u);
+        assert_eq!(ui.screen(), adjusting(230));
+        u.cancel_hold();
+        ui.tick(EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), reg(&mut u, ru::SETPOINT_EFFECTIVE)), (HOME, 200), "23.0 is not set again");
+
+        // The schedule's base changes.
+        ui.input(Input::Rotate(1), 10_000, &mut u);
+        write(&mut u, ru::SETPOINT_BASELINE.addr, &[180]).unwrap();
+        ui.tick(10_000 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 180);
+
+        // A value the ring was turned to still applies.
+        ui.input(Input::Rotate(2), 20_000, &mut u);
+        write(&mut u, ru::SETPOINT_BASELINE.addr, &[200]).unwrap();
+        ui.tick(20_000 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 185);
     }
 
     #[test]
