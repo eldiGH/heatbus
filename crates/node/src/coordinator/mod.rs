@@ -2954,6 +2954,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_parent_that_restarts_during_a_childs_safe_mode_still_sends_its_change_down() {
+        // As for a new release, which the parent boots first. A parent with
+        // no setpoint of its own takes the child's, as ever.
+        for (set, after) in [(Some(180), 180), (None, 230)] {
+            let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
+            run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
+            let mut config = Config::DEFAULT;
+            config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
+            if let Some(value) = set {
+                config.zones[0].set_manual(DeciCelsius(value));
+            }
+            let mut k1 = Coordinator::new(&BOARD, config);
+            let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
+            run_safe(&mut k1, &mut k1_ports, 40_000, 70_000);
+            let mut back = Coordinator::new(&BOARD, *k2.config());
+            run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (70_000, 100_000, 70_000));
+            let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint.0;
+            assert_eq!((manual(&k1), manual(&back)), (after, after));
+        }
+    }
+
+    #[test]
     fn a_setpoint_on_its_way_as_the_child_crashes_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         // The job is made, and the child is gone before it takes it.

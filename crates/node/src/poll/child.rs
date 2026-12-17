@@ -234,6 +234,10 @@ pub struct ZoneSync {
     /// restarts or runs in safe mode: where the parent's is another by then,
     /// it was changed there, and goes down.
     pub seen: Option<u16>,
+    /// The child was in safe mode since: its own setpoint cannot have
+    /// changed meanwhile, so where nothing was `seen`, as the parent itself
+    /// restarted, one set at the parent goes down.
+    pub was_safe: bool,
     /// The child's `schedule_version` when it took the grid with this
     /// checksum.
     pub grid: Option<(u16, u32)>,
@@ -257,6 +261,7 @@ impl ZoneSync {
     pub const NONE: ZoneSync = ZoneSync {
         manual: None,
         seen: None,
+        was_safe: false,
         grid: None,
         grid_sent: None,
         digest: None,
@@ -1140,6 +1145,7 @@ impl ChildPoller {
         self.hot_error_flags = word(HOT_ERRORS);
         if self.in_safe_mode() != safe_before {
             self.afresh();
+            self.sync.iter_mut().for_each(|sync| sync.was_safe = true);
             self.refresh = true;
         }
         if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
@@ -1167,7 +1173,7 @@ impl ChildPoller {
         (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
         for sync in &mut self.sync {
             // A coordinator replaced is one that restarted.
-            *sync = ZoneSync { seen: sync.seen, ..ZoneSync::NONE };
+            *sync = ZoneSync { seen: sync.seen, was_safe: sync.was_safe, ..ZoneSync::NONE };
         }
         self.clock_synced_ms = None;
     }

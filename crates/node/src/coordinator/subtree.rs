@@ -18,7 +18,9 @@
 //!   the parent's goes down, which restores a replaced coordinator.
 //! - After the child restarted, or left safe mode, the same, unless the
 //!   parent changed it since both were last seen to agree: then the
-//!   parent's goes down.
+//!   parent's goes down. So does one set at a parent that itself restarted
+//!   during the child's safe mode, as it does for a new release, and no
+//!   longer knows what they agreed on.
 //!
 //! Where its room unit is (`zone_unit`) goes down by its path: the child the
 //! path leads through gets it without that first hop, and every other child
@@ -158,7 +160,11 @@ fn compare(
     let mut taken = false;
     let mut send_manual = false;
     match sync.manual {
-        None if mine != theirs_manual && sync.seen.is_some_and(|seen| seen != mine) => send_manual = true,
+        None if mine != theirs_manual
+            && sync.seen.map_or_else(|| sync.was_safe && zone.manual_set(), |seen| seen != mine) =>
+        {
+            send_manual = true;
+        }
         None if set_there => taken = true,
         None if zone.manual_set() && mine != theirs_manual => send_manual = true,
         None => sync.manual = Some(theirs_manual),
@@ -180,7 +186,7 @@ fn compare(
         }
     }
     if taken || mine == theirs_manual {
-        sync.seen = Some(theirs_manual);
+        (sync.seen, sync.was_safe) = (Some(theirs_manual), false);
     }
 
     let at = usize::from(co::ZONE_UNIT.addr - PAGE_FIRST);
