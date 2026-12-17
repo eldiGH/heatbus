@@ -17,10 +17,11 @@
 
 use defmt::{info, warn};
 use embassy_rp::gpio::{Input, Output};
-use embassy_rp::i2c::Error;
+use embassy_rp::i2c::{Async, Error, I2c};
+use embassy_rp::peripherals::I2C1;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 
 use crate::i2c::Bus;
 
@@ -36,6 +37,10 @@ const CST9217_DOWN: u8 = 0x06;
 const CST9217_SPAN: u16 = 466;
 /// While a finger is down, read this often.
 const POLL: Duration = Duration::from_millis(20);
+/// The longest a report's read may take, where it takes well under 1 ms. A
+/// controller that holds the clock low would otherwise keep the bus, which
+/// the sensors share, for good.
+const READ: Duration = Duration::from_millis(50);
 /// The reset pulse and the controller's start-up time (Waveshare's values).
 const RESET_PULSE: Duration = Duration::from_millis(20);
 const START_UP: Duration = Duration::from_millis(210);
@@ -129,17 +134,17 @@ pub async fn detect(bus: &Bus, reset: &mut Output<'_>) -> Option<Controller> {
 }
 
 /// Reads the first touch point, if a finger is down.
-async fn read(bus: &Bus, controller: Controller) -> Result<Report, Error> {
+async fn read(i2c: &mut I2c<'_, I2C1, Async>, controller: Controller) -> Result<Report, Error> {
     match controller {
-        Controller::Ft6146 | Controller::Cst820b => read_ft(bus, controller.address()).await,
-        Controller::Cst9217 => read_cst9217(bus).await,
+        Controller::Ft6146 | Controller::Cst820b => read_ft(i2c, controller.address()).await,
+        Controller::Cst9217 => read_cst9217(i2c).await,
     }
 }
 
 /// The FT6146's and CST820B's report.
-async fn read_ft(bus: &Bus, address: u8) -> Result<Report, Error> {
+async fn read_ft(i2c: &mut I2c<'_, I2C1, Async>, address: u8) -> Result<Report, Error> {
     let mut buf = [0u8; 5];
-    bus.lock().await.write_read_async(address, [REG_TOUCHES], &mut buf).await?;
+    i2c.write_read_async(address, [REG_TOUCHES], &mut buf).await?;
     let [status, xh, xl, yh, yl] = buf;
     // The low nibble counts the fingers down.
     let fingers = status & 0x0f;
@@ -152,10 +157,9 @@ async fn read_ft(bus: &Bus, address: u8) -> Result<Report, Error> {
 }
 
 /// The CST9217's report, marked read once taken.
-async fn read_cst9217(bus: &Bus) -> Result<Report, Error> {
+async fn read_cst9217(i2c: &mut I2c<'_, I2C1, Async>) -> Result<Report, Error> {
     let address = Controller::Cst9217.address();
     let mut buf = [0u8; CST9217_REPORT_BYTES];
-    let mut i2c = bus.lock().await;
     i2c.write_read_async(address, CST9217_REPORT, &mut buf).await?;
     let [state, xh, yh, low, _, count, ack] = buf;
     if ack != CST9217_ACK {
@@ -189,24 +193,33 @@ pub async fn task(
         } else {
             int.wait_for_falling_edge().await;
         }
-        match read(bus, controller).await {
-            Ok(Report::Nothing) => {}
-            Ok(Report::Down(point)) => {
+        // The bus is let go before the report is passed on, which may wait.
+        let report = {
+            let mut i2c = bus.lock().await;
+            with_timeout(READ, read(&mut i2c, controller)).await
+        };
+        match report {
+            Ok(Ok(Report::Nothing)) => {}
+            Ok(Ok(Report::Down(point))) => {
                 if !down {
                     info!("touch down at {}", point);
                 }
                 down = true;
                 out.send(Some(point)).await;
             }
-            Ok(Report::Up) => {
+            Ok(Ok(Report::Up)) => {
                 if down {
                     info!("touch up");
                     out.send(None).await;
                 }
                 down = false;
             }
-            Err(e) => {
-                warn!("touch read failed: {}", e);
+            failed => {
+                if let Ok(Err(e)) = failed {
+                    warn!("touch read failed: {}", e);
+                } else {
+                    warn!("touch read not done in {}", READ);
+                }
                 if down {
                     out.send(None).await;
                 }
