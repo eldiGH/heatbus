@@ -111,7 +111,8 @@ pub enum SendError {
     TooLarge(u32),
     /// The device runs an image on trial, and takes no transfer meanwhile.
     OnTrial,
-    /// The device refused a request.
+    /// The device refused a request, or answered [`RETRIES`] times in a
+    /// row with replies to none.
     Refused(MasterError),
     /// No usable reply, [`RETRIES`] times in a row.
     Unreachable(Failure),
@@ -347,7 +348,7 @@ impl<'a> Sender<'a> {
         self.due_ms = now_ms;
         let adu = match outcome {
             Ok(adu) => adu,
-            Err(failure) => return self.lost(now_ms, failure),
+            Err(failure) => return self.lost(now_ms, SendError::Unreachable(failure)),
         };
         let checked = match self.step {
             Step::Identify | Step::Version => master::read_response(adu, self.unit, 1).map(|w| self.version(&w)),
@@ -379,12 +380,15 @@ impl<'a> Sender<'a> {
         };
         match checked {
             Ok(()) => self.lost = 0,
-            Err(e) => self.refused(now_ms, e),
+            Err(e @ MasterError::Exception(_)) => self.refused(now_ms, e),
+            // Another request's reply, come late, or noise that passed for
+            // one: the one to this request is lost.
+            Err(e) => self.lost(now_ms, SendError::Refused(e)),
         }
     }
 
-    /// No usable reply.
-    const fn lost(&mut self, now_ms: u64, failure: Failure) {
+    /// No usable reply; `why` is the outcome where it goes on.
+    const fn lost(&mut self, now_ms: u64, why: SendError) {
         match self.step {
             // A rebooting device does not answer for a while.
             Step::Version | Step::Trial => self.confirm_later(now_ms),
@@ -399,17 +403,17 @@ impl<'a> Sender<'a> {
             _ => {
                 self.lost += 1;
                 if self.lost >= RETRIES {
-                    self.step = Step::Done(Outcome::Failed(SendError::Unreachable(failure)));
+                    self.step = Step::Done(Outcome::Failed(why));
                 }
             }
         }
     }
 
-    /// A reply that refuses, or does not answer, the request.
+    /// The device refused the request with an exception, `e`.
     const fn refused(&mut self, now_ms: u64, e: MasterError) {
         match self.step {
             // Sent ahead of the device's state: read it, and go on from there.
-            Step::Chunk | Step::Apply if e.exception().is_some() => self.restart(Step::Status),
+            Step::Chunk | Step::Apply => self.restart(Step::Status),
             Step::Version | Step::Trial => self.confirm_later(now_ms),
             // A device from before the switch: the image goes at 9600.
             Step::Fast => self.step = Step::Status,
@@ -557,6 +561,9 @@ mod tests {
         lose: fn(u32) -> bool,
         /// Requests the device never sees, by their number.
         drop: fn(u32) -> bool,
+        /// Whether another device's reply arrives in place of the one to
+        /// this request.
+        stray: fn(u32) -> bool,
         requests: u32,
         chunks: u32,
         /// Requests left before the device on trial confirms itself.
@@ -583,6 +590,7 @@ mod tests {
                 boot,
                 lose: |_| false,
                 drop: |_| false,
+                stray: |_| false,
                 requests: 0,
                 chunks: 0,
                 trial_left: None,
@@ -650,6 +658,10 @@ mod tests {
                 self.after_request();
                 if (self.lose)(self.requests) {
                     sender.reply(now, Err(Failure::Timeout));
+                } else if (self.stray)(self.requests) {
+                    let mut stray = [0; MAX_ADU];
+                    let n = master::write_single(9, 0x0123, 0, &mut stray);
+                    sender.reply(now, Ok(adu(&stray[..n])));
                 } else {
                     sender.reply(now, Ok(adu(&reply)));
                 }
@@ -805,6 +817,25 @@ mod tests {
         bench.drop = |n| n % 7 == 0;
         assert_eq!(bench.run(&mut sender(&img)), Outcome::Confirmed);
         assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_reply_to_another_request_is_a_lost_one_not_a_refusal() {
+        let img = image(5_000);
+        let strays: [fn(u32) -> bool; 3] = [|n| n % 4 == 0, |n| n % 5 == 1, |n| n % 6 == 2];
+        for stray in strays {
+            for new in [Bench::new, Bench::fast] {
+                let mut bench = new(Boot::Confirms(2));
+                bench.stray = stray;
+                assert_eq!(bench.run(&mut sender(&img)), Outcome::Confirmed);
+                assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+            }
+        }
+        // One that never answers right is given up, saying so.
+        let mut bench = Bench::new(Boot::Confirms(2));
+        bench.stray = |_| true;
+        let Outcome::Failed(SendError::Refused(e)) = bench.run(&mut sender(&img)) else { panic!("refused") };
+        assert_eq!((e, bench.requests), (MasterError::WrongUnit(9), u32::from(RETRIES)));
     }
 
     #[test]
