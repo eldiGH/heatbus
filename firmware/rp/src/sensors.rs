@@ -12,12 +12,18 @@ use embassy_rp::i2c::{Async, I2c, Instance};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_registers::{na, room_unit as ru};
 use heatbus_sensors::{Event, MAX_READ, Measurements, Op, Sensors};
 
 /// How often the log shows the measurements.
 const LOG_EVERY: Duration = Duration::from_secs(10);
+/// A transaction that takes longer failed: the longest, the BMP390's
+/// calibration, takes about 2.5 ms at 100 kHz. embassy-rp's driver waits
+/// for good where a chip holds the bus low; one dropped part-way is cleared
+/// as the next begins (its `setup` disables the controller, which empties
+/// its FIFOs).
+const TRANSACTION: Duration = Duration::from_millis(50);
 
 /// What the sensors last measured, with their `sensor_flags` and whether
 /// one of them is failing.
@@ -56,13 +62,16 @@ pub async fn run<T: Instance>(bus: &Bus<T>, out: &Updates) -> ! {
         let read = &mut buf[..t.read_len()];
         let outcome = {
             let mut i2c = bus.lock().await;
-            match t.op {
-                Op::Write => i2c.write_async(t.address, t.bytes().iter().copied()).await,
-                Op::WriteRead(_) => i2c.write_read_async(t.address, t.bytes().iter().copied(), read).await,
-                Op::Read(_) => i2c.read_async(t.address, read).await,
-            }
+            let transaction = async {
+                match t.op {
+                    Op::Write => i2c.write_async(t.address, t.bytes().iter().copied()).await,
+                    Op::WriteRead(_) => i2c.write_read_async(t.address, t.bytes().iter().copied(), read).await,
+                    Op::Read(_) => i2c.read_async(t.address, read).await,
+                }
+            };
+            with_timeout(TRANSACTION, transaction).await
         };
-        let reply = outcome.is_ok().then_some(&*read);
+        let reply = matches!(outcome, Ok(Ok(()))).then_some(&*read);
         match sensors.done(Instant::now().as_millis(), reply) {
             Some(e @ Event::Failed(..)) => warn!("{}", Display2Format(&e)),
             Some(e) => info!("{}", Display2Format(&e)),
