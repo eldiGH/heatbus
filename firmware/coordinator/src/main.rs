@@ -871,6 +871,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     update: s.update,
                     partition: &mut Other::new(&mut s.nvm, s.slot),
                     may_stall: port::idle(),
+                    put_off: speed.baud() > baud::FAST,
                 };
                 let served = serve(UNIT, frame, &mut bank, &mut out);
                 if !was_ready && s.update.state() == UpdateState::Ready {
@@ -1090,10 +1091,13 @@ fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, 
     coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
     let paused = coordinator.rollout_paused();
     let running = target.and_then(|(.., running)| running);
-    if target.is_some() || sender.is_some() {
+    let view = if target.is_some() || sender.is_some() {
         let sending = sender.map(|u| Sending { sent: u.offset(), size: u.size(), held: u.held() });
-        coordinator.set_rollout(rollout.view(now.as_millis(), hop(port), running, paused, sending));
-    }
+        rollout.view(now.as_millis(), hop(port), running, paused, sending)
+    } else {
+        rollout::View::NONE
+    };
+    coordinator.set_rollout(port, view);
     let offer = target
         .filter(|_| rollout.offer(now.as_millis(), hop(port), running, paused))
         .map(|(target, image, version, _)| (target, image, version));

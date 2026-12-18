@@ -149,8 +149,16 @@ enum RolloutAction {
 /// child coordinator at 115200 baud.
 const ROLLOUT_WAIT: Duration = Duration::from_mins(20);
 
+/// How long `rollout wait` takes `none` for "not started": a coordinator
+/// just restarted finds the devices on its ports within seconds, and only
+/// then carries a rollout for them.
+const ROLLOUT_NONE_GRACE: Duration = Duration::from_mins(1);
+
 /// Show the rollout as it changes, until it is done; an error where it
-/// halted, is paused, or took longer than [`ROLLOUT_WAIT`].
+/// halted, is paused, or took longer than [`ROLLOUT_WAIT`]. The page is
+/// done only once every port's device was seen running the release (a
+/// device whose version is not known yet reads `settling`), and `none`
+/// ends the wait only after [`ROLLOUT_NONE_GRACE`].
 fn wait_for_rollout(net: &mut Network) -> Result<()> {
     let started = Instant::now();
     let mut shown = String::new();
@@ -162,7 +170,11 @@ fn wait_for_rollout(net: &mut Network) -> Result<()> {
             shown = line;
         }
         match RolloutState::from_raw(page[0]) {
-            Some(RolloutState::Done | RolloutState::None) => return Ok(()),
+            Some(RolloutState::Done) => return Ok(()),
+            Some(RolloutState::None) if started.elapsed() > ROLLOUT_NONE_GRACE => {
+                println!("no device on its ports takes the release");
+                return Ok(());
+            }
             Some(RolloutState::Halted) => bail!("the rollout halted"),
             Some(RolloutState::Paused) => bail!("the rollout is paused"),
             _ if started.elapsed() > ROLLOUT_WAIT => {

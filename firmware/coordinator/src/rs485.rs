@@ -48,10 +48,6 @@ use crate::rx_dma::{RxBuffer, RxDma};
 /// long after its last byte, a small part of the silence that follows it.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Characters the transmitting state machine's FIFO holds, joined with the
-/// receiving half it does not use.
-const TX_FIFO: usize = 8;
-
 /// The DMA channels a line needs above 9600 baud, and where its received
 /// bytes land.
 pub struct Dma<'d, RX: dma::ChannelInstance> {
@@ -250,11 +246,16 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         self.rx_dma.stop();
         self.de.set_high();
         let start = Instant::now();
-        if no_yield && frame.len() <= TX_FIFO {
-            // A reply to a write, 8 bytes: the FIFO, empty between frames,
-            // takes it whole.
+        if no_yield {
+            // The whole frame without giving way: awaiting the DMA's end
+            // would leave the turnaround to whenever the executor next polls
+            // this task, and another task on core 0 may hold it past the
+            // 500 µs silence. At most 256 bytes, 2.6 ms at 1 Mbaud: less
+            // than the 8 characters a PIO line's joined FIFO holds at 9600 (its
+            // only speed without DMA), and the UART's port is driven by its
+            // interrupt.
             for &byte in frame {
-                self.tx.tx().try_push(u32::from(byte));
+                while !self.tx.tx().try_push(u32::from(byte)) {}
             }
         } else if fast {
             // A byte written to the FIFO's register lands in its low 8

@@ -235,6 +235,9 @@ impl Rollout {
                     RolloutState::Sending
                 }
             }
+            // Not known yet: the device is not read yet, restarts, or its
+            // link failed. Done only once it is seen to run the version.
+            None if !aim.failed && !paused => RolloutState::Settling,
             _ if paused => RolloutState::Paused,
             _ => RolloutState::Done,
         }
@@ -472,6 +475,8 @@ mod tests {
         assert_eq!(state(&r, 0, Some(0x0101), true), RolloutState::Paused);
         assert!(!r.offer(0, 1, Some(0x0101), true), "paused: nothing starts");
         assert_eq!(state(&r, 0, Some(0x0102), false), RolloutState::Done, "the device runs it");
+        assert_eq!(state(&r, 0, None, false), RolloutState::Settling, "not known yet: not done");
+        assert_eq!(state(&r, 0, None, true), RolloutState::Paused);
 
         let unit = Path::from_hops(&[1]).unwrap();
         r.started(unit);

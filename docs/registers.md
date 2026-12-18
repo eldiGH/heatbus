@@ -433,10 +433,10 @@ Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | `none` | It carries no image for the devices below it. |
+| 0 | `none` | It carries no image for the devices on its ports, or has not found them yet. |
 | 1 | `done` | Every device it could update runs the image's version, or was offered it and failed it. |
 | 3 | `holding` | `rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026). |
-| 4 | `settling` | It waits a minute after the last offer, until its mirror shows what the device now runs. |
+| 4 | `settling` | It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down). |
 | 5 | `sending` | It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`). |
 | 6 | `paused` | `rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end. |
 | 7 | `halted` | A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert). |

@@ -34,7 +34,10 @@
 //! image's 302 sectors on the bench's two coordinators, and nearly every
 //! long read of the devices below them failed while the image came. The
 //! last chunk writes what is left, likewise only while the ports are idle,
-//! so `ready` means the whole image is in flash. A chunk's reply thus says
+//! so `ready` means the whole image is in flash. Only a sender that asked
+//! for 1 Mbaud is answered busy ([`WithUpdate::put_off`]): one from before
+//! that answer counts it against its restarts and gives up, so for it, at
+//! 115200 and below, the sector is written regardless as before. A chunk's reply thus says
 //! it was taken, not that it is in flash: the transfer lives in RAM anyway,
 //! and a restart begins it again.
 //!
@@ -271,16 +274,18 @@ impl Receiver {
     /// Write `values` from `start`, an address in the `update` block: all
     /// of them or, on error, none. A chunk is programmed into `partition`.
     /// `may_stall` says whether the device's own ports are idle, so that a
-    /// gathered sector may be written now.
+    /// gathered sector may be written now, and `put_off` whether a chunk
+    /// that cannot wait for that may be answered busy
+    /// ([`WithUpdate::put_off`]).
     pub fn write(
         &mut self,
         start: u16,
         values: &[u16],
         partition: &mut impl Partition,
-        may_stall: bool,
+        (may_stall, put_off): (bool, bool),
     ) -> Result<(), Exception> {
         if start == up::UPDATE_OFFSET.addr {
-            return self.chunk(values, partition, may_stall);
+            return self.chunk(values, partition, may_stall, put_off);
         }
         let mut announced = self.announced;
         let mut control = None;
@@ -337,7 +342,13 @@ impl Receiver {
     }
 
     /// A chunk: its offset, then its data.
-    fn chunk(&mut self, values: &[u16], partition: &mut impl Partition, may_stall: bool) -> Result<(), Exception> {
+    fn chunk(
+        &mut self,
+        values: &[u16],
+        partition: &mut impl Partition,
+        may_stall: bool,
+        put_off: bool,
+    ) -> Result<(), Exception> {
         let [high, low, data @ ..] = values else {
             return Err(Exception::IllegalDataAddress);
         };
@@ -364,8 +375,8 @@ impl Receiver {
         }
         let bytes = &bytes[..2 * data.len()];
         // Taking it would write a sector, and the stall would cost a port
-        // its reply: not now.
-        if !may_stall && (end - self.written > 2 * SECTOR || end == self.transfer.size) {
+        // its reply: not now, where the sender takes that answer.
+        if put_off && !may_stall && (end - self.written > 2 * SECTOR || end == self.transfer.size) {
             self.put_off += 1;
             return Err(Exception::ServerDeviceBusy);
         }
@@ -387,10 +398,11 @@ impl Receiver {
         Ok(())
     }
 
-    /// Take `bytes`, the received ones up to `end`, which fit in the
-    /// buffers unless the ports are idle: while `may_stall`, write one full
-    /// sector gathered; put the bytes in their buffers; and write all that
-    /// is left at the image's end.
+    /// Take `bytes`, the received ones up to `end`: while `may_stall`,
+    /// write one full sector gathered; write the oldest regardless where
+    /// they would not fit beside the two gathered (only for a sender not
+    /// answered busy); put them in their buffers; and write all that is
+    /// left at the image's end.
     fn take(
         &mut self,
         end: u32,
@@ -402,6 +414,9 @@ impl Receiver {
         // before the chunk goes in, or after, where it fills one.
         let wrote = may_stall && self.received - self.written >= SECTOR;
         if wrote {
+            self.write_sector(partition)?;
+        }
+        if end - self.written > 2 * SECTOR {
             self.write_sector(partition)?;
         }
         for (at, &b) in (self.received..).zip(bytes) {
@@ -453,6 +468,12 @@ pub struct WithUpdate<'a, B, P> {
     /// so that writing the flash may stall the device now (always, on a
     /// device with no ports of its own).
     pub may_stall: bool,
+    /// Whether a chunk that would write a sector while the ports are busy
+    /// may be answered busy (exception 06) and sent again: only while the
+    /// line runs above 115200 baud, a speed only a sender that takes that
+    /// answer asks for (§5.5). An older sender counts a busy answer
+    /// against its restarts, so below it the sector is written regardless.
+    pub put_off: bool,
 }
 
 impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
@@ -472,7 +493,7 @@ impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         if up::BLOCK.contains(start) {
-            self.update.write(start, values, self.partition, self.may_stall)
+            self.update.write(start, values, self.partition, (self.may_stall, self.put_off))
         } else {
             self.device.write(start, values)
         }
@@ -571,6 +592,8 @@ pub(crate) mod tests {
         pub(crate) partition: Ram,
         /// Whether its ports are idle, as `WithUpdate::may_stall`.
         pub(crate) may_stall: bool,
+        /// As `WithUpdate::put_off`.
+        pub(crate) put_off: bool,
     }
 
     impl Device {
@@ -580,6 +603,7 @@ pub(crate) mod tests {
                 update: Receiver::new(),
                 partition: Ram::new(capacity),
                 may_stall: true,
+                put_off: true,
             }
         }
 
@@ -590,6 +614,7 @@ pub(crate) mod tests {
                 update: &mut self.update,
                 partition: &mut self.partition,
                 may_stall: self.may_stall,
+                put_off: self.put_off,
             };
             let mut out = [0; MAX_ADU];
             let served = serve(1, adu(frame), &mut bank, &mut out);
@@ -745,6 +770,21 @@ pub(crate) mod tests {
         assert_eq!(d.partition.erased, [0, 4096, 8192, 12288, 16384, 20480]);
         assert_eq!(&d.partition.bytes[..img.len()], &img[..]);
         assert_eq!(d.update.put_off(), 4);
+    }
+
+    #[test]
+    fn a_sender_slower_than_1_mbaud_is_never_answered_busy() {
+        let mut d = Device::new(64 * 1024);
+        let img = image(5 * 4096 + 1000);
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        // Ports busy throughout, a sender from before the busy answer.
+        (d.may_stall, d.put_off) = (false, false);
+        for at in (0..img.len()).step_by(240) {
+            d.chunk(u32::try_from(at).unwrap(), &img[at..(at + 240).min(img.len())]).unwrap();
+            assert!(d.update.received() - d.update.written <= 2 * SECTOR, "at most two sectors gathered");
+        }
+        assert_eq!((state(&mut d), d.update.put_off()), (UpdateState::Ready, 0));
+        assert_eq!(&d.partition.bytes[..img.len()], &img[..]);
     }
 
     #[test]

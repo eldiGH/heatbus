@@ -159,7 +159,10 @@ pub struct Coordinator {
     errors: Errors,
     /// Ports to read out of turn, bit `i` for port `i + 1`.
     refresh: u16,
-    /// Where the rollout of its release stands, as the firmware last told.
+    /// Where the rollout of its release stands on each port, as the
+    /// firmware last told, index `i` for port `i + 1`.
+    rollouts: [rollout::View; MAX_PORTS],
+    /// The least finished of `rollouts`: what the rollout page shows.
     rollout: rollout::View,
     /// `rollout_pause`.
     rollout_paused: bool,
@@ -305,6 +308,7 @@ impl Coordinator {
             inventory_version: 0,
             refresh: 0,
             errors: Errors::NONE,
+            rollouts: [rollout::View::NONE; MAX_PORTS],
             rollout: rollout::View::NONE,
             rollout_paused: false,
             rollout_retry: 0,
@@ -638,10 +642,21 @@ impl Coordinator {
         self.errors.set(Condition::PortIncompatible, ports.iter().any(Port::is_incompatible));
     }
 
-    /// Where the rollout of the release it carries stands, for its rollout
-    /// page (§5.7 0x0800, [`rollout::Rollout::view`]).
-    pub const fn set_rollout(&mut self, view: rollout::View) {
-        self.rollout = view;
+    /// Where the rollout of the release it carries stands on `port`
+    /// ([`rollout::Rollout::view`]; [`rollout::View::NONE`] where the port
+    /// has no device the release is for). The rollout page (§5.7 0x0800)
+    /// shows the least finished port: each port's task tells its own, so
+    /// a page of the last one told would read `done` while another port
+    /// still sends. A port past [`MAX_PORT`] is ignored.
+    pub fn set_rollout(&mut self, port: usize, view: rollout::View) {
+        let Some(slot) = port.checked_sub(1).and_then(|i| self.rollouts.get_mut(i)) else { return };
+        *slot = view;
+        // The states' values rise from none and done to halted: the
+        // highest is the furthest from done. The first port of it wins.
+        self.rollout = self
+            .rollouts
+            .iter()
+            .fold(rollout::View::NONE, |shown, view| if view.state.raw() > shown.state.raw() { *view } else { shown });
     }
 
     /// Whether the parent paused the rollout (`rollout_pause`, §12.7), or
@@ -2463,14 +2478,17 @@ pub(crate) mod tests {
         assert_eq!(read(&mut bank, co::ROLLOUT_STATE.addr, 8).unwrap(), [0, 0, 0, 0, 0, 0, na::U16, 0], "none carried");
         assert_eq!(read(&mut bank, co::ROLLOUT_GO.addr, 1).unwrap(), [0], "no go");
         let device = Path::from_hops(&[1]).unwrap();
-        c.set_rollout(View {
-            state: RolloutState::Sending,
-            version: 0x0102,
-            outcome: RolloutOutcome::Confirmed,
-            device,
-            progress_pct: Some(40),
-            error: UpdateError::TrialPort,
-        });
+        c.set_rollout(
+            1,
+            View {
+                state: RolloutState::Sending,
+                version: 0x0102,
+                outcome: RolloutOutcome::Confirmed,
+                device,
+                progress_pct: Some(40),
+                error: UpdateError::TrialPort,
+            },
+        );
         let mut bank = c.bank(&[], 0);
         let page = read(&mut bank, co::ROLLOUT_STATE.addr, 7).unwrap();
         assert_eq!(page, [RolloutState::Sending.raw(), 0x0102, 0, RolloutOutcome::Confirmed.raw(), 0, 1, 40]);
@@ -2483,6 +2501,30 @@ pub(crate) mod tests {
         assert!(c.rollout_paused());
         assert_eq!((c.rollout_retry(), c.rollout_go()), (7, 0x0102));
         assert!(c.take_changes().is_empty(), "not configuration: not stored");
+    }
+
+    #[test]
+    fn the_rollout_page_shows_the_least_finished_port() {
+        use crate::update::rollout::View;
+        use heatbus_registers::enums::RolloutState;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let view =
+            |state, port| View { state, version: 0x0102, device: Path::from_hops(&[port]).unwrap(), ..View::NONE };
+        let state = |c: &mut Coordinator| read(&mut c.bank(&[], 0), co::ROLLOUT_STATE.addr, 1).unwrap()[0];
+        c.set_rollout(2, view(RolloutState::Sending, 2));
+        // Port 1's task tells its own after port 2's, as each port runs.
+        c.set_rollout(1, view(RolloutState::Done, 1));
+        assert_eq!(state(&mut c), RolloutState::Sending.raw(), "port 2 still sends");
+        assert_eq!(c.rollout().device, Path::from_hops(&[2]).unwrap());
+        c.set_rollout(2, view(RolloutState::Done, 2));
+        assert_eq!(state(&mut c), RolloutState::Done.raw(), "both done");
+        c.set_rollout(1, View::NONE);
+        assert_eq!(state(&mut c), RolloutState::Done.raw(), "a port without a device for it does not count");
+        c.set_rollout(1, view(RolloutState::Halted, 1));
+        c.set_rollout(2, view(RolloutState::Paused, 2));
+        assert_eq!(state(&mut c), RolloutState::Halted.raw());
+        c.set_rollout(99, view(RolloutState::Sending, 1));
+        assert_eq!(state(&mut c), RolloutState::Halted.raw(), "no such port");
     }
 
     #[test]

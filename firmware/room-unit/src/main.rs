@@ -441,6 +441,7 @@ fn handle(
                     update,
                     partition,
                     may_stall: true,
+                    put_off: false,
                 },
                 out,
             );
