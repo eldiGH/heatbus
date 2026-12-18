@@ -904,7 +904,7 @@ pub mod enums {
         Done = 1,
         /// `rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026).
         Holding = 3,
-        /// It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down).
+        /// It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down), up to two minutes, after which a device still unknown counts as done.
         Settling = 4,
         /// It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`).
         Sending = 5,
@@ -924,7 +924,7 @@ pub mod enums {
                 crate::EnumValue { name: "none", value: 0, doc: "It carries no image for the devices on its ports, or has not found them yet." },
                 crate::EnumValue { name: "done", value: 1, doc: "Every device it could update runs the image's version, or was offered it and failed it." },
                 crate::EnumValue { name: "holding", value: 3, doc: "`rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026)." },
-                crate::EnumValue { name: "settling", value: 4, doc: "It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down)." },
+                crate::EnumValue { name: "settling", value: 4, doc: "It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down), up to two minutes, after which a device still unknown counts as done." },
                 crate::EnumValue { name: "sending", value: 5, doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
                 crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
                 crate::EnumValue { name: "halted", value: 7, doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },

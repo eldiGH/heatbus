@@ -12,7 +12,8 @@
 //! A chunk the device answers with exception 06, busy, is one it has no
 //! room for until its own ports are idle and it can write a sector
 //! ([`super`]): it is offered again [`BUSY_MS`] later, as often as
-//! [`BUSY_RETRIES`] in a row.
+//! [`BUSY_RETRIES`] in a row, and then the transfer ends
+//! [`SendError::Busy`], cut off, not failed: the image may be good.
 //!
 //! Before the transfer it asks the device for a faster line (§5.5,
 //! [`crate::baud`]): the fastest its caller's line runs, 1 Mbaud at most,
@@ -132,6 +133,9 @@ pub enum SendError {
     Refused(MasterError),
     /// No usable reply, [`RETRIES`] times in a row.
     Unreachable(Failure),
+    /// The device answered a chunk busy [`BUSY_RETRIES`] times in a row:
+    /// its own ports never came free.
+    Busy,
     /// The device failed the transfer [`RESTARTS`] times; the last time,
     /// for this reason.
     Failed(UpdateError),
@@ -148,6 +152,7 @@ impl fmt::Display for SendError {
             SendError::OnTrial => f.write_str("the device runs an image on trial"),
             SendError::Refused(e) => write!(f, "the device refused: {e}"),
             SendError::Unreachable(e) => write!(f, "{RETRIES} requests in a row failed, the last: {e}"),
+            SendError::Busy => write!(f, "the device answered a chunk busy {BUSY_RETRIES} times in a row"),
             SendError::Failed(e) => write!(f, "the device failed the transfer {RESTARTS} times: {}", e.name()),
             SendError::Unconfirmed => {
                 write!(f, "the device neither confirmed the image nor returned to the old one in {CONFIRM_MS} ms")
@@ -445,7 +450,7 @@ impl<'a> Sender<'a> {
                 self.busy += 1;
                 self.due_ms = now_ms + BUSY_MS;
                 if self.busy > BUSY_RETRIES {
-                    self.step = Step::Done(Outcome::Failed(SendError::Refused(e)));
+                    self.step = Step::Done(Outcome::Failed(SendError::Busy));
                 }
             }
             // Sent ahead of the device's state: read it, and go on from there.
@@ -913,8 +918,7 @@ mod tests {
         let mut bench = Bench::fastest(Boot::Confirms(3));
         bench.ports_busy = |_| true;
         let mut s = sender(&img);
-        let busy = MasterError::Exception(BUSY);
-        assert_eq!(bench.run(&mut s), Outcome::Failed(SendError::Refused(busy)));
+        assert_eq!(bench.run(&mut s), Outcome::Failed(SendError::Busy));
         assert_eq!(bench.device.update.received(), 2 * 4080, "two sectors gathered, none written");
     }
 

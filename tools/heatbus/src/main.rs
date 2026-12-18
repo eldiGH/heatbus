@@ -14,6 +14,7 @@ use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
 use heatbus_node::config::{Actuators, House, Zone};
 use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
+use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{RolloutState, SetpointCommand};
 use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
 use heatbus_serial::Port;
@@ -163,14 +164,22 @@ fn wait_for_rollout(net: &mut Network) -> Result<()> {
     let started = Instant::now();
     let mut shown = String::new();
     loop {
-        let page = net.own()?.rollout;
+        let own = net.own()?;
+        let page = own.rollout;
         let line = show::rollout(&page);
         if line != shown {
             println!("{line}");
             shown = line;
         }
         match RolloutState::from_raw(page[0]) {
-            Some(RolloutState::Done) => return Ok(()),
+            Some(RolloutState::Done) => {
+                // Done counts a device unknown for two minutes as gone
+                // (`rollout::UNKNOWN_MS`): say that one did not take it.
+                if own.errors[0] & error_flags::PORT_LINK != 0 {
+                    println!("a device on its ports does not answer and did not take it: see `heatbus status`");
+                }
+                return Ok(());
+            }
             Some(RolloutState::None) if started.elapsed() > ROLLOUT_NONE_GRACE => {
                 println!("no device on its ports takes the release");
                 return Ok(());

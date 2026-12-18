@@ -56,6 +56,14 @@ pub const SETTLE_MS: u64 = 60 * 1000;
 /// ran a trial of its own) waits before it is offered the image again.
 pub const RETRY_MS: u64 = 10 * 60 * 1000;
 
+/// How long a device's version may stay unknown before the rollout stops
+/// waiting for it ([`RolloutState::Settling`]) and counts it done: longer
+/// than a restart takes, a trial's included, so a device that took the
+/// image is waited for, and one that is gone does not hold the rollout up
+/// for good. It cannot be offered the image anyway, and its link's failure
+/// shows in `error_flags` (`port_link`).
+pub const UNKNOWN_MS: u64 = 2 * 60 * 1000;
+
 /// The ports a coordinator can have: a hop is 4 bits, and 0 ends a path.
 const PORTS: usize = 16;
 
@@ -71,12 +79,15 @@ struct Aim {
     /// ended, and the mirror is to show what the device now runs, or the
     /// transfer was cut off.
     not_before_ms: u64,
+    /// Since when the device's version is not known, in ms since the
+    /// coordinator's boot ([`UNKNOWN_MS`]).
+    unknown_since_ms: Option<u64>,
 }
 
 impl Aim {
     /// An image not offered yet.
     const fn new(version: u16) -> Aim {
-        Aim { version, failed: false, not_before_ms: 0 }
+        Aim { version, failed: false, not_before_ms: 0, unknown_since_ms: None }
     }
 }
 
@@ -154,15 +165,21 @@ impl Rollout {
         }
     }
 
-    /// Aim at the image of `fw_version` `version` on `port`: where it is
-    /// another, as when the coordinator came to hold a newer image than it
-    /// runs, whether the port's device failed the old one, and when, is
-    /// forgotten. A halt stays.
-    pub const fn aim(&mut self, port: u8, version: u16) {
+    /// Aim at the image of `fw_version` `version` on `port`, whose device
+    /// runs `running` (`None` while it is not known), at `now_ms`: where
+    /// it is another image, as when the coordinator came to hold a newer
+    /// one than it runs, whether the port's device failed the old one, and
+    /// when, is forgotten. A halt stays. On every pass.
+    pub const fn aim(&mut self, now_ms: u64, port: u8, version: u16, running: Option<u16>) {
         let aim = &mut self.aims[index(port)];
         if version != aim.version {
             *aim = Aim::new(version);
         }
+        aim.unknown_since_ms = match (running, aim.unknown_since_ms) {
+            (Some(_), _) => None,
+            (None, Some(since)) => Some(since),
+            (None, None) => Some(now_ms),
+        };
     }
 
     /// The `fw_version` of the image for `port`'s device.
@@ -235,9 +252,9 @@ impl Rollout {
                     RolloutState::Sending
                 }
             }
-            // Not known yet: the device is not read yet, restarts, or its
-            // link failed. Done only once it is seen to run the version.
-            None if !aim.failed && !paused => RolloutState::Settling,
+            // Not known: the device is not read yet, restarts, or its link
+            // failed. Waited for, up to `UNKNOWN_MS`.
+            None if !aim.failed && !paused && !unknown_too_long(aim, now_ms) => RolloutState::Settling,
             _ if paused => RolloutState::Paused,
             _ => RolloutState::Done,
         }
@@ -254,7 +271,8 @@ impl Rollout {
     /// own offer, so another may have started since.
     pub const fn ended(&mut self, now_ms: u64, device: Path, outcome: Outcome) {
         self.device = device;
-        let cut_off = matches!(outcome, Outcome::Failed(SendError::Unreachable(_) | SendError::OnTrial));
+        let cut_off =
+            matches!(outcome, Outcome::Failed(SendError::Unreachable(_) | SendError::OnTrial | SendError::Busy));
         let failed = !cut_off && !matches!(outcome, Outcome::Confirmed | Outcome::Current);
         self.halted |= failed;
         if let Some(port) = device.first() {
@@ -300,6 +318,15 @@ impl Rollout {
     /// Whether the device on `port` failed the image.
     pub const fn failed(&self, port: u8) -> bool {
         self.aims[index(port)].failed
+    }
+}
+
+/// Whether the device `aim` is for has not been known for [`UNKNOWN_MS`]
+/// at `now_ms`.
+const fn unknown_too_long(aim: &Aim, now_ms: u64) -> bool {
+    match aim.unknown_since_ms {
+        Some(since) => now_ms.saturating_sub(since) >= UNKNOWN_MS,
+        None => false,
     }
 }
 
@@ -358,12 +385,12 @@ mod tests {
         r.started(port(1));
         r.ended(1_000, port(1), Outcome::Failed(SendError::Unreachable(crate::poll::Failure::Timeout)));
         assert!(!r.offer(2_000, 1, Some(0x0101), false), "waits to try again");
-        r.aim(1, 0x0103);
+        r.aim(0, 1, 0x0103, None);
         assert_eq!(r.version(1), 0x0103);
         assert!(r.offer(2_000, 1, Some(0x0101), false), "a new image: at once");
         r.started(port(1));
         r.ended(3_000, port(1), Outcome::RolledBack(UpdateError::TrialReset));
-        r.aim(1, 0x0104);
+        r.aim(0, 1, 0x0104, None);
         assert!(r.halted() && !r.failed(1), "the halt waits for a retry");
     }
 
@@ -373,8 +400,8 @@ mod tests {
         // runs 0x0102, whose room unit's image is for the unit on port 2.
         let mut r = Rollout::new(0x0102);
         let pass = |r: &mut Rollout| {
-            r.aim(1, 0x0103);
-            r.aim(2, 0x0102);
+            r.aim(0, 1, 0x0103, None);
+            r.aim(0, 2, 0x0102, None);
         };
         pass(&mut r);
         assert!(r.offer(0, 1, Some(0x0102), false) && !r.offer(0, 2, Some(0x0102), false));
@@ -424,7 +451,8 @@ mod tests {
     #[test]
     fn a_transfer_cut_off_is_tried_again_later_without_a_halt() {
         let failure = crate::poll::Failure::Timeout;
-        for outcome in [Outcome::Failed(SendError::Unreachable(failure)), Outcome::Failed(SendError::OnTrial)] {
+        let cut_off = [SendError::Unreachable(failure), SendError::OnTrial, SendError::Busy];
+        for outcome in cut_off.map(Outcome::Failed) {
             let mut r = Rollout::new(0x0102);
             r.started(port(1));
             r.ended(0, port(1), outcome);
@@ -477,6 +505,18 @@ mod tests {
         assert_eq!(state(&r, 0, Some(0x0102), false), RolloutState::Done, "the device runs it");
         assert_eq!(state(&r, 0, None, false), RolloutState::Settling, "not known yet: not done");
         assert_eq!(state(&r, 0, None, true), RolloutState::Paused);
+        // Unknown for longer than a restart takes: gone, not waited for.
+        r.aim(10_000, 1, 0x0102, None);
+        r.aim(20_000, 1, 0x0102, None);
+        assert_eq!(state(&r, 10_000 + UNKNOWN_MS - 1, None, false), RolloutState::Settling, "a restart");
+        assert_eq!(state(&r, 10_000 + UNKNOWN_MS, None, false), RolloutState::Done, "gone");
+        r.aim(10_000 + UNKNOWN_MS, 1, 0x0102, Some(0x0101));
+        r.aim(10_000 + UNKNOWN_MS + 1, 1, 0x0102, None);
+        assert_eq!(
+            state(&r, 10_000 + UNKNOWN_MS + 1, None, false),
+            RolloutState::Settling,
+            "seen again: counted afresh"
+        );
 
         let unit = Path::from_hops(&[1]).unwrap();
         r.started(unit);
