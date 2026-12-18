@@ -1900,7 +1900,7 @@ const fn compatible(protocol_version: u16, device_type: u16) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::coordinator::Coordinator;
     use crate::coordinator::tests::{BOARD, adu, bus, mapped};
@@ -1941,7 +1941,7 @@ mod tests {
     }
 
     /// A child with one room unit, read whole by 2.5 s.
-    fn online() -> (ChildPoller, Coordinator, Vec<Port>) {
+    pub(crate) fn online() -> (ChildPoller, Coordinator, Vec<Port>) {
         let mut b = bench();
         b.run_until(1_500);
         let ports = vec![Port::RoomUnit(b.poller)];

@@ -1,7 +1,8 @@
 //! Firmware updates over the bus (§12.7): the device's side, which takes an
 //! image into the partition it does not run from while it goes on working;
 //! the parent's, [`sender`], which sends one; [`rollout`], when a parent
-//! offers the image it carries; and [`image`], the boot ROM's view of one.
+//! offers the image it carries; [`downstream`], how a coordinator's ports
+//! take part in it; and [`image`], the boot ROM's view of one.
 //!
 //! The registers are the `update` block of the spec (0x0F00–0x0FFF), the
 //! same on every device type and never moved. A parent:
@@ -49,6 +50,7 @@
 //! - at boot, [`Receiver::set_trial`] while the running image is on trial,
 //!   and clear it once the image has confirmed itself.
 
+pub mod downstream;
 pub mod image;
 pub mod rollout;
 pub mod sender;
@@ -230,6 +232,15 @@ impl Receiver {
     /// The image being received, or received.
     pub const fn transfer(&self) -> &Announced {
         &self.transfer
+    }
+
+    /// The image it holds whole and checked, not booted: what a coordinator
+    /// passes on to a child before its own (`downstream::Downstream::hold`).
+    pub const fn ready(&self) -> Option<Announced> {
+        match self.state() {
+            UpdateState::Ready => Some(self.transfer),
+            _ => None,
+        }
     }
 
     /// At start-up, where the board returned from an image on trial to this

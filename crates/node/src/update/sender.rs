@@ -588,7 +588,7 @@ impl<'a> Sender<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::baud::{FAST, FASTEST, Speed};
     use crate::update::Receiver;
@@ -769,7 +769,7 @@ mod tests {
 
     /// An image of `len` bytes, its `IMAGE_DEF` first, flagged already, so
     /// that what is sent is the image itself.
-    fn image(len: usize) -> Vec<u8> {
+    pub(crate) fn image(len: usize) -> Vec<u8> {
         let mut image: Vec<u8> = (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect();
         let block: [u32; 5] = [0xFFFF_DED3, 0x9021_0142, 0x0000_01FF, 0, 0xAB12_3579];
         for (i, w) in block.iter().enumerate() {

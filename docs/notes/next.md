@@ -6,12 +6,11 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after releases went to 1 Mbaud: 2 minutes 12 s for the bench's chain in place of 6.5 (`updates.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after the rollout's logic moved into `heatbus-node` (`updates.md`).
 
-1. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart, and gives it the safe mode.
+1. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart, and gives it the safe mode. The board cannot carry the whole unit on the bench: one GPIO is free, so it gets the ring or the sensors, not both (see "The room unit"); it is proven in halves until the unit's own board.
 2. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
-3. **The rollout's logic moved out of the coordinator's firmware** ("The code"): it can halt a whole house's updates and has no host tests.
-4. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+3. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
@@ -27,7 +26,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The room unit
 
-- **One firmware for the real unit.** Today there are two halves. `heatbus-room-unit` has the settings in flash, updates over the bus, the RS-485 direction pin and real sensors, and no screen. `heatbus-ui-bench` has the screen, touch and ring, and answers its coordinator, but stores nothing and takes no updates. The product is both in one, on the 1.75" board first.
+- **One firmware for the real unit.** Today there are two halves. `heatbus-room-unit` has the settings in flash, updates over the bus, the RS-485 direction pin and real sensors, and no screen. `heatbus-ui-bench` has the screen, touch and ring, and answers its coordinator, but stores nothing and takes no updates. The product is both in one, on the 1.75" board first. That board has five GPIOs on its header (25–29) and none of its own I²C there: the link takes 25 and 26, the ring 27 and 29, and only 28 is free (18.12.2026). With the ring's B off GPIO29, GPIO28 and 29 are I2C0's SDA and SCL, so the sensors can go there for a session, the ring then unused; first check that the IMU (INT1 on 28, INT2 on 29) and the AXP2101 (IRQ on 29) can leave those lines undriven (open-drain or off), as the firmware already switches their interrupts off. The link, the ring and I²C together need six GPIOs, an RS-485 direction pin a seventh (or a transceiver that turns itself around): the whole unit waits for its own board (§7). Its updates also need the board flashed once over USB with the partition table.
 - **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit is flashed over USB. Missing: an image a board in the release, and the AMOLED board booting from a partition table.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.
@@ -113,7 +112,6 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The code
 
-- **The rollout's logic out of the coordinator's `main.rs`** (`watch_rollout`, `still_to_send`, `Images`, `send`) into `heatbus-node`, with host tests; then one release over the bench.
 - **One room-unit link** in `heatbus-rp`, where `room-unit/src/main.rs` and `ui-bench/src/link.rs` each carry one. Comes with the one room-unit firmware.
 - **Lossy-line tests for more:** 20 to 48 devices below a child, and replies lost at random. Nearly every bug the review found in the pollers was "two replies lost".
 - **`coordinator/mod.rs` split** into the bank, the advance and the inventory, and the child poller's tests moved out of it.

@@ -36,7 +36,7 @@
 //!
 //! It carries the room unit's image of its release (`build.rs`,
 //! [`ROOM_UNIT_IMAGE`]), and sends it to its unit when the unit runs another
-//! version (`heatbus_node::update::rollout`); to a child coordinator it
+//! version (`heatbus_node::update::downstream`); to a child coordinator it
 //! sends the image it holds from its parent, not booted yet, where it holds
 //! one, else its own image, as its flash holds it, the room unit's inside
 //! (`heatbus_rp::update::{held_image, running_image}`): between the
@@ -115,17 +115,15 @@ use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::safe_mode::Guarded;
+use heatbus_node::update::downstream::{self, Downstream, Held, Transfer};
 use heatbus_node::update::image::Image;
-use heatbus_node::update::rollout::{self, Rollout, Sending};
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::trial::PUT_OFF_MS;
-use heatbus_node::update::{Announced, Receiver, WithUpdate};
-use heatbus_protocol::path::Path;
+use heatbus_node::update::{Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
-use heatbus_registers::enums::{self, Command, PortMode, UpdateState, WifiState};
-use heatbus_registers::room_unit as ru;
+use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
 use heatbus_rp::kept;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::sync::CoreMutex;
@@ -226,98 +224,30 @@ fn master(port: usize) -> Option<usize> {
 /// `fw_version` is the release's, [`FW_VERSION`].
 static ROOM_UNIT_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/room-unit.bin"));
 
-/// What a release is passed down to: the device a port polls.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
-enum Target {
-    RoomUnit,
-    Coordinator,
-}
-
-/// The images the coordinator passes down, its own hashed once at start-up.
-struct Images {
-    /// The room unit's of this release, where the build carries one.
-    room_unit: Option<Image<'static>>,
-    /// Its own, for a child coordinator.
-    coordinator: Option<Image<'static>>,
-    /// The image it holds from its parent, ready and not booted, and its
-    /// `fw_version`: for a child coordinator before its own.
-    held: Option<(Image<'static>, u16)>,
-    /// The transfer `held` was made from, to see it change.
-    held_from: Option<Announced>,
-}
-
-impl Images {
-    /// Hash both: about 75 ms.
-    fn new() -> Images {
-        let image = |bytes: &'static [u8], what: &str| {
-            if bytes.is_empty() {
-                return None;
-            }
-            match Image::new(bytes) {
-                Ok(image) => {
-                    info!("update: carrying {=str} of {=u16:#06x}, {=usize} bytes", what, FW_VERSION, image.len());
-                    Some(image)
-                }
-                Err(e) => {
-                    warn!("update: {=str}: {}", what, e);
-                    None
-                }
-            }
-        };
-        Images {
-            room_unit: image(ROOM_UNIT_IMAGE, "the room unit's image"),
-            coordinator: image(heatbus_rp::update::running_image(), "its own image"),
-            held: None,
-            held_from: None,
+/// The images the coordinator passes down, hashed once at start-up (about
+/// 75 ms): the room unit's of this release, where the build carries one,
+/// and its own, for a child coordinator.
+fn downstream() -> Downstream<'static> {
+    let image = |bytes: &'static [u8], what: &str| {
+        if bytes.is_empty() {
+            return None;
         }
-    }
-
-    /// Take the image `update` holds in `slot`, ready, if it does; drop it
-    /// once it does not (a new transfer began, or failed).
-    fn hold(&mut self, update: &Receiver, slot: Slot) {
-        let ready = (update.state() == UpdateState::Ready).then(|| *update.transfer());
-        if ready == self.held_from {
-            return;
-        }
-        self.held_from = ready;
-        self.held = ready.and_then(|transfer| match heatbus_rp::update::held_image(slot, &transfer) {
+        match Image::new(bytes) {
             Ok(image) => {
-                info!("update: holding image {=u16:#06x}, {=usize} bytes, to pass on", transfer.version, image.len());
-                Some((image, transfer.version))
+                info!("update: carrying {=str} of {=u16:#06x}, {=usize} bytes", what, FW_VERSION, image.len());
+                Some(image)
             }
             Err(e) => {
-                warn!("update: the image held: {}", e);
+                warn!("update: {=str}: {}", what, e);
                 None
             }
-        });
-        if self.held.is_none() && ready.is_none() {
-            info!("update: no image held");
         }
-    }
-
-    /// What the device `port` polls is, the image for it and its
-    /// `fw_version`, and the version the device runs, where it is known.
-    /// The room unit's image is for a Pico 2 (`Board::Pico2`): a unit of
-    /// another board is offered nothing.
-    fn for_port(&self, port: &poll::Port) -> Option<(Target, Image<'static>, u16, Option<u16>)> {
-        let fw = usize::from(ru::FW_VERSION.addr);
-        match port {
-            poll::Port::RoomUnit(unit) => {
-                // Only a unit of the board the image was built for (§12.7).
-                let board = unit.mirror().map(|m| m[usize::from(ru::BOARD.addr)]);
-                if board.is_some_and(|board| board != enums::Board::Pico2.raw()) {
-                    return None;
-                }
-                Some((Target::RoomUnit, self.room_unit?, FW_VERSION, unit.mirror().map(|m| m[fw])))
-            }
-            poll::Port::Coordinator(child) => {
-                let running = child.own().filter(|_| !child.is_stale()).map(|own| own[fw]);
-                let (image, version) = self.held.or_else(|| self.coordinator.map(|image| (image, FW_VERSION)))?;
-                Some((Target::Coordinator, image, version, running))
-            }
-            poll::Port::Listening(_) | poll::Port::Off => None,
-        }
-    }
+    };
+    Downstream::new(
+        FW_VERSION,
+        image(ROOM_UNIT_IMAGE, "the room unit's image"),
+        image(heatbus_rp::update::running_image(), "its own image"),
+    )
 }
 
 /// After writing the RTC, read it back this soon.
@@ -390,10 +320,8 @@ struct Shared {
     /// What each master port polls, as its mode says (§4.2), by port
     /// number − 1.
     ports: &'static mut [poll::Port; MASTERS],
-    /// The images the master ports pass down.
-    images: Images,
-    /// The rollout of them, which every master port's offer takes part in.
-    rollout: Rollout,
+    /// The images the master ports pass down, and their rollout.
+    downstream: Downstream<'static>,
     save: Debounce,
     unsaved: Changes,
     nvm: Nvm,
@@ -679,8 +607,7 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static S
     SHARED.init(Mutex::new(RefCell::new(Shared {
         coordinator,
         ports,
-        images: Images::new(),
-        rollout: Rollout::new(FW_VERSION),
+        downstream: downstream(),
         save: Debounce::new(SAVE_AFTER.as_millis()),
         unsaved: Changes::NONE,
         nvm,
@@ -1060,86 +987,39 @@ impl Shared {
     }
 }
 
-/// Master port `port`'s next transaction and the next save, when due;
-/// what to send the port's device now, if anything (the image and its
-/// version); and whether a device holding an image may boot it (§12.7: on
-/// the go). Shows where the rollout stands on the coordinator's rollout
-/// page.
-fn watch_rollout(s: &mut Shared, port: usize, sender: Option<&Sender<'static>>, now: Instant) -> Watched {
-    let Shared { coordinator, ports, images, rollout, update, slot, save, .. } = s;
+/// Master port `port`'s next transaction and the next save, when due, and
+/// what the rollout asks of the port (`heatbus_node::update::downstream`),
+/// which it shows on the coordinator's rollout page.
+fn watch(s: &mut Shared, port: usize, transfer: Option<&Transfer<'static>>, now: Instant) -> Watched {
+    let Shared { coordinator, ports, downstream, update, slot, save, .. } = s;
     let polled = &mut ports[port - 1];
-    // The line is the update's while one is sent.
-    polled.look(sender.is_none());
+    match downstream.hold(update.ready(), |transfer| heatbus_rp::update::held_image(*slot, transfer)) {
+        Some(Held::Image { version, len }) => {
+            info!("update: holding image {=u16:#06x}, {=usize} bytes, to pass on", version, len);
+        }
+        Some(Held::Unreadable(e)) => warn!("update: the image held: {}", e),
+        Some(Held::Nothing) => info!("update: no image held"),
+        None => {}
+    }
+    let confirmed = update.state() != UpdateState::Trial;
+    let sending = transfer.map(Transfer::sending);
+    let rollout = downstream.watch(coordinator, polled, hop(port), confirmed, sending, now.as_millis());
     let due = match polled {
         poll::Port::RoomUnit(_) | poll::Port::Coordinator(_) => Some(polled.due_ms()),
         poll::Port::Listening(prober) => coordinator.may_probe(port, now.as_millis()).then(|| prober.due_ms()),
         poll::Port::Off => None,
     };
-    images.hold(update, *slot);
-    let target = images.for_port(polled);
-    if let Some((_, _, version, running)) = target {
-        rollout.aim(now.as_millis(), hop(port), version, running);
-    }
-    // The go: the parent's, else this coordinator's own release once it
-    // has confirmed it, so the root's confirmation reaches the whole tree.
-    let confirmed = update.state() != UpdateState::Trial;
-    let go = rollout::go(coordinator.rollout_go(), FW_VERSION, confirmed);
-    rollout.retry(coordinator.rollout_retry());
-    if let poll::Port::Coordinator(child) = polled {
-        rollout.keep_below(child, coordinator.rollout_paused(), coordinator.rollout_retry(), go);
-    }
-    coordinator.set_condition(Condition::UpdateFailed, rollout.halted());
-    let paused = coordinator.rollout_paused();
-    let running = target.and_then(|(.., running)| running);
-    let view = if target.is_some() || sender.is_some() {
-        let sending = sender.map(|u| Sending { sent: u.offset(), size: u.size(), held: u.held() });
-        rollout.view(now.as_millis(), hop(port), running, paused, sending)
-    } else {
-        rollout::View::NONE
-    };
-    coordinator.set_rollout(port, view);
-    let offer = target
-        .filter(|_| rollout.offer(now.as_millis(), hop(port), running, paused))
-        .map(|(target, image, version, _)| (target, image, version));
-    Watched { due, save_due: save.due(), offer, may_apply: rollout.may_apply(hop(port), go, paused), go }
+    Watched { due, save_due: save.due(), rollout }
 }
 
-/// What [`watch_rollout`] found.
+/// What [`watch`] found.
 struct Watched {
     /// When the port's next transaction is due, if it polls anything.
     due: Option<u64>,
     /// When the next save is due.
     save_due: Option<u64>,
-    /// What to send the port's device now: whom, the image, its version.
-    offer: Option<(Target, Image<'static>, u16)>,
-    /// Whether a device holding the image may boot it.
-    may_apply: bool,
-    /// The go in effect.
-    go: u16,
-}
-
-/// Whether the update under way on port `port`, to the `target` with the
-/// image of `version`, is still to be sent: the port still polls a device of that
-/// kind, and the image is still the one to send, unless the device boots
-/// it already. A newer image may have arrived, or the one held be gone (a
-/// new transfer from the parent writes over it). Logs why not.
-fn still_to_send(shared: &SharedCell, port: usize, target: Target, update: &Sender<'_>, version: u16) -> bool {
-    let still = shared.lock(|s| {
-        let s = s.borrow();
-        s.images.for_port(&s.ports[port - 1]).map(|(t, _, v, _)| (t, v))
-    });
-    let booting = matches!(update.step(), Step::Rebooting | Step::Version | Step::Trial);
-    match still {
-        Some((t, v)) if t == target && (v == version || booting) => true,
-        Some((t, _)) if t == target => {
-            info!("update: the image of {=u16:#06x} is no longer the one to send; dropped", version);
-            false
-        }
-        _ => {
-            info!("update: the port no longer polls the {}; dropped", target);
-            false
-        }
-    }
+    /// What the rollout asks of the port.
+    rollout: downstream::Watched<'static>,
 }
 
 /// What a master port's poller asked for.
@@ -1174,14 +1054,14 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
     let mut full_reads = FullReadLog::new();
     let mut next_stats = Instant::now() + STATS;
     let mut req = [0u8; MAX_ADU];
-    // The update under way: whom, how, and the image's version.
-    let mut sender: Option<(Target, Sender<'static>, u16)> = None;
+    // The update under way.
+    let mut transfer: Option<Transfer<'static>> = None;
     loop {
         let now = Instant::now();
         PORT_ALIVE_MS[m].store(low_ms(now), Ordering::Relaxed);
         // The line runs at the speed an update asks for, and at 9600 otherwise
         // (§5.5): the poller's requests between chunks go at the same speed.
-        port.set_baud(sender.as_ref().map_or(baud::SLOW, |(_, update, _)| update.baud()));
+        port.set_baud(transfer.as_ref().map_or(baud::SLOW, |t| t.sender().baud()));
         if now >= next_stats {
             next_stats += STATS;
             shared.lock(|s| log_stats(number, &s.borrow().ports[number - 1], port.framing_errors(), now));
@@ -1194,46 +1074,50 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
                 s.borrow_mut().save_due(now);
             });
         }
-        let Watched { due, save_due, offer, may_apply, go } = shared.lock(|s| {
-            let sending = sender.as_ref().map(|(_, update, _)| update);
-            watch_rollout(&mut s.borrow_mut(), number, sending, now)
-        });
-        if sender.is_none()
-            && let Some((target, image, version)) = offer
+        let Watched { due, save_due, rollout } =
+            shared.lock(|s| watch(&mut s.borrow_mut(), number, transfer.as_ref(), now));
+        if transfer.is_none()
+            && let Some(offer) = rollout.offer
         {
-            info!("update: sending the {} on port {=usize} the image of {=u16:#06x}", target, number, version);
-            sender = Some((target, Sender::new(UNIT, image, version, port.top_baud()), version));
-            shared.lock(|s| s.borrow_mut().rollout.started(device(number)));
+            info!(
+                "update: sending the {} on port {=usize} the image of {=u16:#06x}",
+                offer.target, number, offer.version
+            );
+            transfer = Some(Transfer::new(offer, UNIT, port.top_baud()));
+            shared.lock(|s| s.borrow_mut().downstream.started(hop(number)));
         }
         if due.is_none_or(|due| due > now.as_millis()) {
             // Between the poller's transactions, the update's, while the
             // port still polls a device of the kind it was meant for, and
             // the image is still the one to send. The device boots the
             // image only on the go (§12.7).
-            if let Some((target, update, _)) = sender.as_mut() {
-                let was = update.held();
-                update.set_hold(now.as_millis(), !may_apply);
-                if was && !update.held() {
-                    info!("update: the go for {=u16:#06x}: the {} boots the image", go, target);
-                }
-            }
-            if let Some((target, update, version)) = sender.as_mut()
-                && update.due_ms() <= now.as_millis()
+            if let Some(t) = transfer.as_mut()
+                && t.hold(now.as_millis(), rollout.may_apply)
             {
-                if !still_to_send(shared, number, *target, update, *version) {
-                    sender = None;
+                info!("update: the go for {=u16:#06x}: the {} boots the image", rollout.go, t.target());
+            }
+            if let Some(t) = transfer.as_mut()
+                && t.sender().due_ms() <= now.as_millis()
+            {
+                let still = shared.lock(|s| {
+                    let s = s.borrow();
+                    s.downstream.still(&s.ports[number - 1], t)
+                });
+                if let Err(dropped) = still {
+                    info!("update: {}; dropped", Display2Format(&dropped));
+                    transfer = None;
                     continue;
                 }
-                send(&mut port, update, &mut req).await;
-                if let Some(outcome) = update.outcome() {
-                    info!("update: the {}: {}", target, outcome);
-                    shared.lock(|s| s.borrow_mut().rollout.ended(Instant::now().as_millis(), device(number), outcome));
-                    sender = None;
+                send(&mut port, t.sender_mut(), &mut req).await;
+                if let Some(outcome) = t.outcome() {
+                    info!("update: the {}: {}", t.target(), outcome);
+                    shared.lock(|s| s.borrow_mut().downstream.ended(Instant::now().as_millis(), hop(number), outcome));
+                    transfer = None;
                 }
                 continue;
             }
             let save_at = save_due.map(|at| Instant::from_millis(at).max(now + SAVE_RETRY));
-            let update_at = sender.as_ref().map_or(Instant::MAX, |(_, u, _)| Instant::from_millis(u.due_ms()));
+            let update_at = transfer.as_ref().map_or(Instant::MAX, |t| Instant::from_millis(t.sender().due_ms()));
             // The task comes round its loop at least every [`IDLE`], for the
             // watchdog, even where its port polls nothing or only probes,
             // every 10 s (bench, 17.12.2026: 0.53 and 0.54 reset in their
@@ -1282,11 +1166,6 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
             }
         });
     }
-}
-
-/// The device on port `port`, as a path.
-fn device(port: usize) -> Path {
-    Path::from_hops(&[hop(port)]).expect("one hop is a path")
 }
 
 /// Master port `port`'s poller's next request at `now_ms`, in `req`; the
