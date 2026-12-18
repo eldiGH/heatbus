@@ -1,7 +1,7 @@
 //! The bench console: keys typed into the log's serial port stand in for
 //! the ring and the glass, so the interface can be driven from the PC, by a
-//! person or a script, without a hand at the board. More keys move the
-//! simulated readings of the sensors not wired, set
+//! person or a script, without a hand at the board. More keys turn on
+//! and move simulated readings for the sensors not wired, set
 //! the zone's policy as Home Assistant would (where DURATION starts, and
 //! whether ∞ is offered where it starts at a hold), set the clock, the date
 //! and the glass's appearance as the coordinator would (`ui_console.py`
@@ -17,6 +17,7 @@
 //! | `t`          | a tap on the button at the bottom (ADJUST's clock, TIMER's ZAKOŃCZ) |
 //! | `l`          | a long press |
 //! | `>`, `<`     | a swipe to the next page, the page before |
+//! | `s`          | simulated readings for the sensors not wired, or none |
 //! | `]`, `[`     | the room 0.1 °C warmer, cooler |
 //! | `}`, `{`     | CO₂ 100 ppm higher, lower |
 //! | `h`          | the zone's default, a 2 h hold or for good: writes `override_duration` |
@@ -47,6 +48,8 @@ use heatbus_registers::na;
 pub enum Key {
     /// The ring or the glass.
     Input(Input),
+    /// The sensors not wired read simulated values, or not available.
+    Simulate,
     /// The simulated room temperature moves by this many 0.01 °C.
     Room(i16),
     /// The simulated CO₂ moves by this many ppm.
@@ -82,6 +85,7 @@ impl Key {
             b'l' => Some(Key::Input(Input::LongPress)),
             b'>' => Some(Key::Input(Input::Swipe(Swipe::Next))),
             b'<' => Some(Key::Input(Input::Swipe(Swipe::Previous))),
+            b's' => Some(Key::Simulate),
             b']' => Some(Key::Room(10)),
             b'[' => Some(Key::Room(-10)),
             b'}' => Some(Key::Co2(100)),

@@ -43,7 +43,8 @@ pub enum Wired {
     Board(&'static BoardBus),
     /// I²C0 on the 1.75" board's header.
     Header(&'static Bus<I2C0>),
-    /// Nowhere: every reading is simulated.
+    /// Nowhere: every reading is not available, or simulated where the
+    /// unit has no coordinator or the console asks for it.
     None,
 }
 
@@ -58,13 +59,16 @@ fn config() -> i2c::Config {
 }
 
 /// Whether an SHT4x answers on I²C0 at the header: the sensors are wired
-/// there, not the ring. The pins are borrowed for the probe only.
+/// there, not the ring. The bus is cleared first, so a sensor the reset
+/// caught in a read does not pass for the ring (review, 18.12.2026). The
+/// pins are borrowed for the probe only.
 pub async fn on_header(
     i2c0: Peri<'_, I2C0>,
-    scl: Peri<'_, PIN_29>,
-    sda: Peri<'_, PIN_28>,
+    mut scl: Peri<'_, PIN_29>,
+    mut sda: Peri<'_, PIN_28>,
     irq: impl Binding<I2C0_IRQ, InterruptHandler<I2C0>>,
 ) -> bool {
+    heatbus_rp::i2c::clear("header", scl.reborrow(), sda.reborrow());
     let mut bus = I2c::new_async(i2c0, scl, sda, irq, config());
     let found = matches!(with_timeout(PROBE, bus.write_async(sht4x::ADDRESS, [SHT4X_SERIAL])).await, Ok(Ok(())));
     info!("header: {=str}", if found { "the sensors on I2C0 (GPIO28 SDA, GPIO29 SCL)" } else { "the ring" });
@@ -88,7 +92,7 @@ pub fn start(spawner: Spawner, wired: Wired, out: &'static Updates) {
     match wired {
         Wired::Board(bus) => spawner.spawn(board(bus, out).expect("the sensor task is spawned once")),
         Wired::Header(bus) => spawner.spawn(on_i2c0(bus, out).expect("the sensor task is spawned once")),
-        Wired::None => info!("sensors: none wired; every reading is simulated"),
+        Wired::None => info!("sensors: none wired"),
     }
 }
 

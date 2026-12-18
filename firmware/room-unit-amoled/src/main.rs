@@ -16,10 +16,12 @@
 //! log's serial port stand in for both (`console`). The 1.75" board's
 //! header has one GPIO to spare beside the link, so it carries the ring or
 //! the sensors, not both: the sensors where one answers there at start,
-//! else the ring (`sensors`). The readings of any sensor not wired are
-//! simulated, as if the full variant were fitted, and the room temperature
-//! and CO₂ then move from the console; the chip's own temperature is
-//! measured too (`die`). The console also writes the policy, the clock and
+//! else the ring (`sensors`). A sensor not wired reads not available on
+//! a unit with a link, so its coordinator sees it missing; without a link,
+//! or after the console's `s`, it is simulated, as if the full variant were
+//! fitted, and the room temperature and CO₂ then move from the console. The
+//! chip's own temperature is measured too (`die`). Every I²C bus is cleared
+//! before its first use (`heatbus_rp::i2c`). The console also writes the policy, the clock and
 //! the glass's appearance through the model, as the coordinator would. On
 //! the 1.43" board, which has no link, a stand-in for the coordinator tells
 //! the model each second that it was polled, until the console silences it.
@@ -186,7 +188,9 @@ async fn main_task(spawner: Spawner) {
         warn!("restarted after a panic: the lines before this run's banner are the panicked run's");
     }
 
-    let bus = i2c::bus(p.I2C1, p.PIN_7, p.PIN_6, Irqs);
+    let (mut scl1, mut sda1) = (p.PIN_7, p.PIN_6);
+    heatbus_rp::i2c::clear("I2C1", scl1.reborrow(), sda1.reborrow());
+    let bus = i2c::bus(p.I2C1, scl1, sda1, Irqs);
     // A bus held low tells nothing: taken for the product's board, so the
     // link, and with it safe mode's way out, never waits on I2C1 (review,
     // 18.12.2026). Every step on I2C1 after this gives up on its own.
@@ -276,7 +280,7 @@ async fn main_task(spawner: Spawner) {
     let display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &state.view());
     info!(
         "ready: turn the ring, tap to press, hold 2 s, swipe across for pages; \
-         or type + - p t l > < [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
+         or type + - p t l > < s [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
     );
     run(state, display, link).await;
 }
@@ -384,6 +388,38 @@ struct Pins {
     sensors: sensors::Wired,
 }
 
+/// Where a sensor's reading comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The sensor, wired and found.
+    Wired,
+    /// Made up, while simulating.
+    Simulated,
+    /// Nowhere: not available.
+    None,
+}
+
+impl Source {
+    /// The source of a sensor that is `wired` or not, while simulating or
+    /// not.
+    const fn of(wired: bool, simulate: bool) -> Source {
+        match (wired, simulate) {
+            (true, _) => Source::Wired,
+            (false, true) => Source::Simulated,
+            (false, false) => Source::None,
+        }
+    }
+
+    /// The reading from this source: `measured` or `simulated`.
+    fn pick<T>(self, measured: Option<T>, simulated: T) -> Option<T> {
+        match self {
+            Source::Wired => measured,
+            Source::Simulated => Some(simulated),
+            Source::None => None,
+        }
+    }
+}
+
 /// The room unit's model, its interaction, and the stand-ins for the
 /// sensors not wired and, without a link, the coordinator.
 struct State {
@@ -397,13 +433,20 @@ struct State {
     /// The stand-in coordinator polls once a second; off, the link is lost
     /// after `heatbus_node::room_unit::LINK_LOST_S`.
     coordinator: bool,
+    /// The sensors not wired read simulated values; off, not available. On
+    /// only without a link, or by the console's `s`: a coordinator must
+    /// never regulate on a made-up reading that claims to be healthy, as
+    /// it would where a probe at start missed the sensors (review,
+    /// 18.12.2026).
+    simulate: bool,
     /// What the sensors wired to the board measure.
     sensed: heatbus_rp::sensors::Update,
 }
 
 impl State {
     /// The interface on `unit`; `stand_in` where no coordinator is wired,
-    /// so a stand-in polls the model.
+    /// so a stand-in polls the model and the sensors not wired are
+    /// simulated.
     fn new(unit: RoomUnit, stand_in: bool) -> State {
         let mut state = State {
             unit,
@@ -412,6 +455,7 @@ impl State {
             room: ROOM_START,
             co2: CO2_START,
             coordinator: stand_in,
+            simulate: stand_in,
             sensed: heatbus_rp::sensors::Update::default(),
         };
         state.measure();
@@ -419,35 +463,40 @@ impl State {
     }
 
     /// Hands the readings to the model: a wired sensor's as it measures
-    /// them, failing or not; a missing sensor's simulated, the ones the
-    /// console does not move typical of a living room; and the die's.
+    /// them, failing or not; a missing sensor's not available, or, while
+    /// simulating, made up, the ones the console does not move typical of a
+    /// living room; and the die's.
     fn measure(&mut self) {
         let m = self.sensed.measurements;
-        let (sht, bmp, scd, sgp) = (
-            self.wired(Sensor::Sht4x),
-            self.wired(Sensor::Bmp390),
-            self.wired(Sensor::Scd4x),
-            self.wired(Sensor::Sgp41),
-        );
-        self.unit.update_readings(Readings {
-            temp_air: if sht { m.temp_air } else { Some(self.room) },
-            humidity: if sht { m.humidity } else { Some(4_520) },
-            pressure: if bmp { m.pressure } else { Some(101_320) },
-            co2: if scd { m.co2 } else { Some(self.co2) },
-            voc_index: if sgp { m.voc_index } else { Some(102) },
-            nox_index: if sgp { m.nox_index } else { Some(1) },
+        let readings = Readings {
+            temp_air: self.source(Sensor::Sht4x).pick(m.temp_air, self.room),
+            humidity: self.source(Sensor::Sht4x).pick(m.humidity, 4_520),
+            pressure: self.source(Sensor::Bmp390).pick(m.pressure, 101_320),
+            co2: self.source(Sensor::Scd4x).pick(m.co2, self.co2),
+            voc_index: self.source(Sensor::Sgp41).pick(m.voc_index, 102),
+            nox_index: self.source(Sensor::Sgp41).pick(m.nox_index, 1),
             illuminance: m.illuminance,
             temp_mcu: die::latest(),
             ..Readings::default()
-        });
-        // Each sensor's flags: the wired one's own, or the simulated.
+        };
+        self.unit.update_readings(readings);
+        // Each sensor's flags: the wired one's own, the simulated, or none.
         let flags = Sensor::ALL.into_iter().fold(0, |flags, s| {
             let (present, healthy) = s.flags();
-            let from = if self.wired(s) { self.sensed.flags } else { SENSORS };
+            let from = match self.source(s) {
+                Source::Wired => self.sensed.flags,
+                Source::Simulated => SENSORS,
+                Source::None => 0,
+            };
             flags | (from & (present | healthy))
         });
         self.unit.set_sensor_flags(flags);
         self.unit.set_condition(Condition::SensorFault, self.sensed.fault);
+    }
+
+    /// Where `sensor`'s reading comes from.
+    const fn source(&self, sensor: Sensor) -> Source {
+        Source::of(self.wired(sensor), self.simulate)
     }
 
     /// Whether `sensor` is wired to the board and answered at start-up.
@@ -493,6 +542,14 @@ impl State {
         info!("key: {}", key);
         match key {
             Key::Input(input) => self.ui.input(input, now.as_millis(), &mut self.unit),
+            Key::Simulate => {
+                self.simulate = !self.simulate;
+                info!(
+                    "the sensors not wired read {=str}",
+                    if self.simulate { "simulated values" } else { "not available" }
+                );
+                self.measure();
+            }
             Key::Room(delta) => {
                 self.room = self.room.saturating_add(delta);
                 if self.wired(Sensor::Sht4x) {

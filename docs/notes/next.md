@@ -27,7 +27,6 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 ### The room unit
 
 - **A transfer to the AMOLED unit while a finger moves on the glass** (needs hands, once a coordinator sends that unit an image): the review of `one-room-unit` found long requests dropped while touch won the loop; fixed by reading, not yet seen on the bench.
-- **The AMOLED unit's simulated readings** go with the unit's own board: a sensor not wired then reads "not available", as on the Pico 2 unit. Until then the bench's zone 1 runs on them.
 - **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit takes updates and boots from the partition table (18.12.2026, put on over USB), but is still flashed over USB. Missing: an image a board in the release, which the coordinator offers by `board`; the AMOLED image is about 210 KB.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.

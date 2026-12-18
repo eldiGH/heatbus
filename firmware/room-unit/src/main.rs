@@ -177,8 +177,15 @@ async fn port(
     Port::new(uart, Some(rse), RX_GPIO, baud::SLOW).await
 }
 
-/// Starts the sensors on I²C0 (`scl`, `sda`).
-fn start_sensors(spawner: Spawner, i2c: Peri<'static, I2C0>, scl: Peri<'static, PIN_5>, sda: Peri<'static, PIN_4>) {
+/// Starts the sensors on I²C0 (`scl`, `sda`), the bus cleared first: a
+/// sensor the reset caught in a read holds it (`heatbus_rp::i2c`).
+fn start_sensors(
+    spawner: Spawner,
+    i2c: Peri<'static, I2C0>,
+    mut scl: Peri<'static, PIN_5>,
+    mut sda: Peri<'static, PIN_4>,
+) {
+    heatbus_rp::i2c::clear("I2C0", scl.reborrow(), sda.reborrow());
     let mut config = i2c::Config::default();
     config.frequency = SENSOR_BUS_HZ;
     config.sda_pullup = true;

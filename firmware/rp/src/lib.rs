@@ -8,12 +8,14 @@
 //! stack was ever used ([`stack`]), firmware updates ([`update`]), and a
 //! room unit's line to its coordinator ([`rs485`]), its side of the bus,
 //! settings, updates and safe mode included ([`room_unit`]), and its
-//! sensors ([`sensors`]).
+//! sensors ([`sensors`]) on an I²C bus cleared of a stuck slave first
+//! ([`i2c`]).
 
 #![no_std]
 
 pub mod die;
 pub mod executor;
+pub mod i2c;
 pub mod kept;
 pub mod led;
 pub mod reset;

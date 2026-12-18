@@ -93,7 +93,7 @@ heatbus/
     ├── cyw43-firmware/      # the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's licence)
     ├── partition-table.json # the A/B partition table every board boots from to take updates (§12.7)
     ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use, RAM kept across a reset,
-    │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's sensors and its side of the bus
+    │                        #   the NVM area, the LED, updates through the boot ROM, the I²C bus clear, a room unit's sensors and its side of the bus
     │                        #   (`room_unit`: link, settings, updates, safe mode, watchdog), which both room-unit firmwares run
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log
     ├── display-bench/       # heatbus-display-bench: step 2 bench, panel, touch, frame times (B8)
