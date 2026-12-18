@@ -38,6 +38,8 @@ On the bench (18.12.2026, releases 0.80 to 0.83, 1.24 MB, PC → K1 → K2 → t
 
 On the bench (releases 0.84 to 0.87): the PC to K1 in 36 s, 6.7 ms a chunk in the middle; K1's and K2's logs of 0.87 without a warning, 88 and 27 chunks put off; every device on the release 2 min 12 s after the PC began.
 
+With the review's fixes (18.12.2026, release 0.88): `modbus-cli update` returned 83 s after it began, and `heatbus rollout wait` 48 s later, as K2 confirmed, the room unit then on 0.88 too; no error counted on any device. Back to 0.78 (`main` before this branch) and up again: K1 on 0.78, a sender from before the busy answer, sent K2 on 0.88 its image at 115200 in about 2.5 minutes without a halt; 0.88 again from there took 6.5 minutes, both old receivers refusing 1 Mbaud.
+
 **Two trials that failed, 17.12.2026 (releases 0.53 and 0.54, K1):** both returned to 0.52 by themselves, as they should, and both showed no reason, because the reason lay at an address that moved between the releases (fixed since, below). The log over the probe, with the release written into both partitions, showed the cause in 20 s (`firmware/coordinator/README.md`). The working 0.54 and 0.55 went in through the probes too, so a release with two master ports first travelled over the bus with 0.56.
 
 ## RAM kept across a reset
