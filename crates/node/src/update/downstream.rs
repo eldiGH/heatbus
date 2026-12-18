@@ -299,17 +299,24 @@ impl<'a> Downstream<'a> {
 
     /// Whether `transfer` on the port that polls `polled` is still to be
     /// sent: the port still polls a device of its kind (a room unit of the
-    /// same board), and its image is
+    /// same board, or, where the device boots the image already, one whose
+    /// board is not read yet), and its image is
     /// still the one to send, unless the device boots it already. A newer
     /// image may have arrived, or the one held be gone (a new transfer from
     /// the parent writes over it).
     pub fn still(&self, polled: &poll::Port, transfer: &Transfer<'_>) -> Result<(), Dropped> {
         let booting = matches!(transfer.sender.step(), Step::Rebooting | Step::Version | Step::Trial);
-        let target = self.for_port(polled).and_then(|t| Some((t.image?.0, t.version)));
-        match target {
-            Some((target, version)) if target == transfer.target && (version == transfer.version || booting) => Ok(()),
+        let gone = Err(Dropped::Gone(transfer.target));
+        let Some(t) = self.for_port(polled) else { return gone };
+        match t.image {
+            Some((target, _)) if target == transfer.target && (t.version == transfer.version || booting) => Ok(()),
             Some((target, _)) if target == transfer.target => Err(Dropped::Superseded(transfer.version)),
-            _ => Err(Dropped::Gone(transfer.target)),
+            // A room unit whose board is not known, its mirror lost: one
+            // that boots the image is waited for, so its outcome reaches
+            // the rollout; one still being sent is not sent an image that
+            // may not be its board's.
+            None if booting && matches!(transfer.target, Target::RoomUnit(_)) => Ok(()),
+            _ => gone,
         }
     }
 
@@ -397,7 +404,7 @@ mod tests {
     use crate::room_unit::{self, Persistent, RoomUnit};
     use crate::update::rollout::UNKNOWN_MS;
     use crate::update::sender::SendError;
-    use crate::update::sender::tests::image;
+    use crate::update::sender::tests::{booting, image};
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::MAX_ADU;
     use heatbus_registers::bits::error_flags;
@@ -487,6 +494,23 @@ mod tests {
         assert_eq!(d.still(&unit(), &t), Err(Dropped::Gone(Target::RoomUnit(Board::Amoled175))), "a Pico 2 unit now");
         let unread = poll::Port::RoomUnit(poll::RoomUnitPoller::new(1));
         assert_eq!(d.still(&unread, &t), Err(Dropped::Gone(Target::RoomUnit(Board::Amoled175))), "its board not known");
+    }
+
+    #[test]
+    fn a_transfer_to_a_unit_that_boots_the_image_goes_on_while_its_board_is_not_known() {
+        let amoled = image(7_000);
+        let mut d = Downstream::new(RELEASE, None).carry(Board::Amoled175, Image::new(&amoled).unwrap());
+        let mut k = Coordinator::new(&BOARD, mapped());
+        let offer = d.watch(&mut k, &mut unit_of(Board::Amoled175), 1, true, None, 2_000).offer.unwrap();
+        let mut t = Transfer::new(offer, 1, crate::baud::FASTEST);
+        booting(t.sender_mut());
+        let unread = poll::Port::RoomUnit(poll::RoomUnitPoller::new(1));
+        assert_eq!(d.still(&unread, &t), Ok(()), "its mirror lost while it boots: the outcome is still to be heard");
+        assert_eq!(d.still(&unit_of(Board::Amoled175), &t), Ok(()));
+        let gone = Err(Dropped::Gone(Target::RoomUnit(Board::Amoled175)));
+        assert_eq!(d.still(&unit(), &t), gone, "a unit of another board read");
+        assert_eq!(d.still(&child(), &t), gone, "a coordinator now");
+        assert_eq!(d.still(&poll::Port::Off, &t), gone);
     }
 
     #[test]

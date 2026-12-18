@@ -767,6 +767,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Put `sender` where its device boots the image: all of it sent and
+    /// applied, the device restarting.
+    pub(crate) const fn booting(sender: &mut Sender<'_>) {
+        sender.step = Step::Rebooting;
+    }
+
     /// An image of `len` bytes, its `IMAGE_DEF` first, flagged already, so
     /// that what is sent is the image itself.
     pub(crate) fn image(len: usize) -> Vec<u8> {
