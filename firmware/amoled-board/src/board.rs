@@ -25,7 +25,7 @@
 //! [`quiet`] before the ring is read. Neither waits on a bus held low.
 
 use defmt::{info, warn};
-use embassy_rp::i2c::Error;
+use embassy_rp::i2c::{AbortReason, Error};
 
 use embassy_time::{Duration, with_timeout};
 
@@ -63,8 +63,9 @@ pub enum Board {
 }
 
 /// The board, by whether an AXP2101 answers on I²C1; `None` where the bus
-/// does not finish the transaction at all: a chip holding SDA or SCL low,
-/// which embassy-rp's driver would wait for for good.
+/// tells nothing: a transaction that does not finish (a chip holding SCL
+/// low, which embassy-rp's driver would wait for for good) or fails other
+/// than by no acknowledge (arbitration lost on SDA held low).
 pub async fn detect(bus: &Bus) -> Option<Board> {
     let mut id = [0u8; 1];
     let answer = {
@@ -84,7 +85,12 @@ pub async fn detect(bus: &Bus) -> Option<Board> {
             );
             Board::Amoled143
         }
-        Err(_) => Board::Amoled143,
+        // Only a plain "no one there" is the 1.43" board's answer.
+        Err(Error::Abort(AbortReason::NoAcknowledge)) => Board::Amoled143,
+        Err(e) => {
+            warn!("I2C1 fails ({}): a chip holds it, or it is broken", e);
+            return None;
+        }
     })
 }
 
