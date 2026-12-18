@@ -34,9 +34,9 @@
 //! and its parent answered; otherwise the watchdog returns the board to the
 //! old image after [`heatbus_rp::update::TRIAL`].
 //!
-//! It carries the room unit's image of its release (`build.rs`,
-//! [`ROOM_UNIT_IMAGE`]), and sends it to its unit when the unit runs another
-//! version (`heatbus_node::update::downstream`); to a child coordinator it
+//! It carries the room unit's images of its release, one for each board
+//! (`build.rs`, [`ROOM_UNIT_IMAGES`]), and sends a unit the one for its
+//! `board` when the unit runs another version (`heatbus_node::update::downstream`); to a child coordinator it
 //! sends the image it holds from its parent, not booted yet, where it holds
 //! one, else its own image, as its flash holds it, the room unit's inside
 //! (`heatbus_rp::update::{held_image, running_image}`): between the
@@ -123,7 +123,7 @@ use heatbus_node::update::{Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
-use heatbus_registers::enums::{Command, PortMode, UpdateState, WifiState};
+use heatbus_registers::enums::{self, Command, PortMode, UpdateState, WifiState};
 use heatbus_rp::kept;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::sync::CoreMutex;
@@ -219,14 +219,26 @@ fn hop(port: usize) -> u8 {
 fn master(port: usize) -> Option<usize> {
     MASTER_PORTS.iter().position(|&p| p == port)
 }
-/// The room unit's image of this release, which the coordinator passes
-/// down (§12.7): empty unless the build was given one (`build.rs`). Its
-/// `fw_version` is the release's, [`FW_VERSION`].
-static ROOM_UNIT_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/room-unit.bin"));
+/// The room unit's images of this release, by the board each was built
+/// for, which the coordinator passes down (§12.7): each empty unless the
+/// build was given it (`build.rs`). Their `fw_version` is the release's,
+/// [`FW_VERSION`].
+static ROOM_UNIT_IMAGES: [(enums::Board, &str, &[u8]); 2] = [
+    (
+        enums::Board::Pico2,
+        "the Pico 2 room unit's image",
+        include_bytes!(concat!(env!("OUT_DIR"), "/room-unit-pico2.bin")),
+    ),
+    (
+        enums::Board::Amoled175,
+        "the AMOLED room unit's image",
+        include_bytes!(concat!(env!("OUT_DIR"), "/room-unit-amoled-175.bin")),
+    ),
+];
 
 /// The images the coordinator passes down, hashed once at start-up (about
-/// 75 ms): the room unit's of this release, where the build carries one,
-/// and its own, for a child coordinator.
+/// 90 ms): the room unit's of this release for each board the build carries
+/// one for, and its own, for a child coordinator.
 fn downstream() -> Downstream<'static> {
     let image = |bytes: &'static [u8], what: &str| {
         if bytes.is_empty() {
@@ -243,11 +255,13 @@ fn downstream() -> Downstream<'static> {
             }
         }
     };
-    Downstream::new(
-        FW_VERSION,
-        image(ROOM_UNIT_IMAGE, "the room unit's image"),
-        image(heatbus_rp::update::running_image(), "its own image"),
-    )
+    let mut downstream = Downstream::new(FW_VERSION, image(heatbus_rp::update::running_image(), "its own image"));
+    for &(board, what, bytes) in &ROOM_UNIT_IMAGES {
+        if let Some(unit) = image(bytes, what) {
+            downstream = downstream.carry(board, unit);
+        }
+    }
+    downstream
 }
 
 /// After writing the RTC, read it back this soon.

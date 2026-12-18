@@ -386,14 +386,16 @@ probe-rs attach $P --no-catch-reset $T/heatbus-coordinator   # the log: "running
 
 The same for the room unit, with its image and its probe.
 
-**A release** is the coordinator's image with the room unit's of the same version inside it (`build.rs`). Bump the version in `firmware/Cargo.toml` first: every release bumps `fw_version`.
+**A release** is the coordinator's image with the room units' of the same version inside it, one for each board (`build.rs`): the Pico 2 unit's and the AMOLED unit's. A coordinator sends a unit the one for its `board`, and a unit of a board left out gets nothing. Bump the version in `firmware/Cargo.toml` first: every release bumps `fw_version`.
 
 ```sh
 cd firmware
 T=target/thumbv8m.main-none-eabihf/release
-cargo build --release -p heatbus-room-unit
+cargo build --release -p heatbus-room-unit -p heatbus-room-unit-amoled
 rust-objcopy -O binary $T/heatbus-room-unit /tmp/room-unit.bin
-HEATBUS_ROOM_UNIT_BIN=/tmp/room-unit.bin cargo build --release -p heatbus-coordinator
+rust-objcopy -O binary $T/heatbus-room-unit-amoled /tmp/amoled.bin
+HEATBUS_ROOM_UNIT_BIN=/tmp/room-unit.bin HEATBUS_ROOM_UNIT_AMOLED_BIN=/tmp/amoled.bin \
+    cargo build --release -p heatbus-coordinator
 rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
 ```
 

@@ -6,11 +6,11 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after the one room-unit firmware (`room-unit.md`, "The firmwares").
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after updates for both kinds of room unit (`updates.md`, "one image a board").
 
-1. **Updates for more than one kind of room unit** ("The room unit"). Medium: the AMOLED unit now takes an update and boots from the partition table, but no coordinator carries its image, so it is still flashed over USB. With it, every device on the bench takes a release over the bus.
-2. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
-3. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+1. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
+2. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+3. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds and three objcopies, with two images to keep straight.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
@@ -26,8 +26,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The room unit
 
-- **A transfer to the AMOLED unit while a finger moves on the glass** (needs hands, once a coordinator sends that unit an image): the review of `one-room-unit` found long requests dropped while touch won the loop; fixed by reading, not yet seen on the bench.
-- **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit takes updates and boots from the partition table (18.12.2026, put on over USB), but is still flashed over USB. Missing: an image a board in the release, which the coordinator offers by `board`; the AMOLED image is about 210 KB.
+- **A transfer to the AMOLED unit while a finger moves on the glass** (needs hands; a coordinator sends that unit its image since 18.12.2026, release 0.96): the review of `one-room-unit` found long requests dropped while touch won the loop; fixed by reading, not yet seen on the bench.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.
 
@@ -52,7 +51,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
 - **Touch and the sensors on one I²C bus for an hour,** on the unit's own board if they share one there: on the 1.43" board they share I²C1, on the 1.75" board's header the sensors have I²C0 to themselves.
 - **Protocol 1.1 released.** Claude goes through the provisional registers (`docs/registers.md` lists them) and the open proposals in the notes once more, and drops the marks; the owner does not review them one by one (17.12.2026). After it the `update` block never moves.
-- **A release made by one command** (`tools/release`): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
+- **A release made by one command** (`tools/release`): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, both room units' images included, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
 - **Bench checks still open:** the DS3231 through a power cut, and its drift; a power cut during a flash save; a flash that fails; the touch at the glass's edge; a subtree of many devices.
 - **A card for the cabinet** (review, 17.12.2026): that pulling the plug heats the house as before, which loop is which zone, where the design is, what the LED's blinks mean. The cheapest failsafe there is.
 
@@ -74,7 +73,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 - **A release takes 2 minutes 12 s on the bench** (18.12.2026). The owner, the same day: the trials and the go stay as they are in a house, on the bench too, since a bench release that differs from a real one tests something else; releases go over the bus, not through the probes, and whoever sends one works on meanwhile instead of waiting (`heatbus rollout wait`); every device takes every release, as one version for the whole house is worth more than the erase cycles (one a sector every second release, of about 100,000). Of the time, 36 s is the PC's transfer and the rest two trials in a row, the root's and then everyone else's. What could still go, Claude's guess at the gain first:
   - the room unit's image sent before its coordinator boots the release, so the unit boots at the go with its coordinator and confirms about 15 s sooner; the root's "done" does not move. It lies inside the coordinator's image as a static the linker places, where a coordinator that only holds the image cannot find it. A trailer at the release file's end (a magic word, the unit image's offset and length) would say where; that is a format every later release must keep, and the unit would get its image from a coordinator that has never run it. To weigh with `tools/release`, which would write it (owner, 18.12.2026: not now);
-  - a smaller image: the build is 695 KB of code, 394 KB of read-only data (the Wi-Fi chip's firmware 231 KB, the room unit's image 98 KB) and 47 KB of initialised data, nearly all of it the pollers' static, mostly zeros; one TLS library in place of two is the only large part. The crypto crates at `opt-level = "s"` were measured on 16.12.2026: 16 KB larger and six times slower (`firmware/CLAUDE.md`);
+  - a smaller image: the build is 695 KB of code, 394 KB of read-only data (the Wi-Fi chip's firmware 231 KB, the room unit's image 98 KB; since 18.12.2026 also the AMOLED unit's, 215 KB, a release of 1.45 MB) and 47 KB of initialised data, nearly all of it the pollers' static, mostly zeros; one TLS library in place of two is the only large part. The crypto crates at `opt-level = "s"` were measured on 16.12.2026: 16 KB larger and six times slower (`firmware/CLAUDE.md`);
   - compression (gzip 734 KB, zstd 665 KB, xz 602 KB of 1.22 MB): 20 s at 1 Mbaud, for a decompressor in the update path and a change to the `update` block. Not worth it now.
 - **1 Mbaud on the 30 m cable and through transceivers on both ends** is not tried: the bench's fast hops are the PC's adapter through one 4777 and a plain UART link between K1 and K2. A line that fails falls back to 115200 by itself.
 - **The logic analyser cannot show a 1 Mbaud line** (its captures stopped early at 2 MHz): a fault there is found from counters and logs.

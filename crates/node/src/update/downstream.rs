@@ -4,9 +4,9 @@
 //! under way on a port ([`Transfer`]). The rules of the rollout are
 //! [`super::rollout`]'s; this is how a coordinator's ports take part in it.
 //!
-//! A coordinator carries two images: the room unit's of its release, for a
-//! unit of the board that image is for, and its own, for a child
-//! coordinator. Where it holds a newer image from its parent, ready and not
+//! A coordinator carries the room unit's image of its release for each
+//! board it has one for, offered to a unit of that board only (`board`), and
+//! its own, for a child coordinator. Where it holds a newer image from its parent, ready and not
 //! booted, a child is sent that one first, so a release reaches every level
 //! while the root tries it.
 //!
@@ -28,7 +28,7 @@
 use core::fmt;
 
 use heatbus_protocol::path::Path;
-use heatbus_registers::enums;
+use heatbus_registers::enums::Board;
 use heatbus_registers::room_unit as ru;
 
 use super::Announced;
@@ -43,28 +43,29 @@ use crate::poll;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Target {
-    /// A room unit, which gets the room unit's image of the release.
-    RoomUnit,
+    /// A room unit of this board, which gets the room unit's image of the
+    /// release built for it.
+    RoomUnit(Board),
     /// A child coordinator, which gets the coordinator's image.
     Coordinator,
 }
 
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Target::RoomUnit => "room unit",
-            Target::Coordinator => "coordinator",
-        })
+        match self {
+            Target::RoomUnit(board) => write!(f, "room unit ({})", board.name()),
+            Target::Coordinator => f.write_str("coordinator"),
+        }
     }
 }
 
 /// The image for a port's device ([`Downstream::for_port`]).
 #[derive(Clone, Copy, Debug)]
 pub struct ForPort<'a> {
-    /// What the device is.
-    pub target: Target,
-    /// The image for it.
-    pub image: Image<'a>,
+    /// What the device is, and the image for it: `None` for a room unit
+    /// not read yet, whose board is not known; it is waited for, and
+    /// offered nothing until it is read.
+    pub image: Option<(Target, Image<'a>)>,
     /// The image's `fw_version`.
     pub version: u16,
     /// The `fw_version` the device runs, where it is known.
@@ -133,14 +134,29 @@ impl fmt::Display for Dropped {
     }
 }
 
+/// How many boards a room unit's firmware can be built for: one image each
+/// at most.
+const BOARDS: usize = Board::DEF.values.len();
+
+// The images are kept by `board`'s value: the boards are numbered from 0,
+// with no gap.
+const _: () = {
+    let mut i = 0;
+    while i < BOARDS {
+        assert!(Board::DEF.values[i].value as usize == i, "the boards are numbered 0, 1, 2…");
+        i += 1;
+    }
+};
+
 /// The images a coordinator passes down, and their rollout to the devices
 /// on its ports.
 #[derive(Clone, Copy, Debug)]
 pub struct Downstream<'a> {
     /// The coordinator's release: its own `fw_version`.
     version: u16,
-    /// The room unit's image of this release, where the build carries one.
-    room_unit: Option<Image<'a>>,
+    /// The room unit's images of this release, by `board`, where the build
+    /// carries one.
+    room_units: [Option<Image<'a>>; BOARDS],
     /// Its own, for a child coordinator.
     own: Option<Image<'a>>,
     /// The image it holds from its parent, ready and not booted, and its
@@ -153,10 +169,30 @@ pub struct Downstream<'a> {
 }
 
 impl<'a> Downstream<'a> {
-    /// A coordinator of release `version` that carries the room unit's image
-    /// `room_unit` and its own, `own`, where it has them.
-    pub const fn new(version: u16, room_unit: Option<Image<'a>>, own: Option<Image<'a>>) -> Downstream<'a> {
-        Downstream { version, room_unit, own, held: None, held_from: None, rollout: Rollout::new(version) }
+    /// A coordinator of release `version` that carries its own image,
+    /// `own`, where it has it, and no room unit's yet ([`Downstream::carry`]).
+    pub const fn new(version: u16, own: Option<Image<'a>>) -> Downstream<'a> {
+        Downstream {
+            version,
+            room_units: [None; BOARDS],
+            own,
+            held: None,
+            held_from: None,
+            rollout: Rollout::new(version),
+        }
+    }
+
+    /// Carry `image`, the room unit's image of this release built for
+    /// `board`, in place of any carried for it before.
+    #[must_use]
+    pub const fn carry(mut self, board: Board, image: Image<'a>) -> Downstream<'a> {
+        self.room_units[board.raw() as usize] = Some(image);
+        self
+    }
+
+    /// The room unit's image carried for `board`, where there is one.
+    fn room_unit(&self, board: Board) -> Option<Image<'a>> {
+        self.room_units.get(usize::from(board.raw())).copied().flatten()
     }
 
     /// Take the image the coordinator holds from its parent, `ready`
@@ -188,26 +224,30 @@ impl<'a> Downstream<'a> {
     }
 
     /// What the device `polled` is, the image for it and its version, and
-    /// the version the device runs, where it is known. The room unit's
-    /// image is for a Pico 2 (`Board::Pico2`): a unit of another board is
-    /// offered nothing, and a unit not read yet the image (§12.7). A child
-    /// coordinator gets the image held for it, else the coordinator's own;
-    /// its version is not known while it is stale.
+    /// the version the device runs, where it is known (§12.7). A room unit
+    /// gets the room unit's image built for its `board`: a unit of a board
+    /// the build carries no image for is offered nothing, no failure, and a
+    /// unit not read yet, whose board is not known, is waited for where the
+    /// build carries any. A child coordinator gets the image held for it,
+    /// else the coordinator's own; its version is not known while it is
+    /// stale.
     pub fn for_port(&self, polled: &poll::Port) -> Option<ForPort<'a>> {
         let fw = usize::from(ru::FW_VERSION.addr);
         match polled {
             poll::Port::RoomUnit(unit) => {
-                let board = unit.mirror().map(|m| m[usize::from(ru::BOARD.addr)]);
-                if board.is_some_and(|board| board != enums::Board::Pico2.raw()) {
-                    return None;
-                }
-                let running = unit.mirror().map(|m| m[fw]);
-                Some(ForPort { target: Target::RoomUnit, image: self.room_unit?, version: self.version, running })
+                let Some(mirror) = unit.mirror() else {
+                    let any = self.room_units.iter().any(Option::is_some);
+                    return any.then_some(ForPort { image: None, version: self.version, running: None });
+                };
+                let board = Board::from_raw(mirror[usize::from(ru::BOARD.addr)])?;
+                let image = self.room_unit(board)?;
+                let running = Some(mirror[fw]);
+                Some(ForPort { image: Some((Target::RoomUnit(board), image)), version: self.version, running })
             }
             poll::Port::Coordinator(child) => {
                 let running = child.own().filter(|_| !child.is_stale()).map(|own| own[fw]);
                 let (image, version) = self.held.or_else(|| self.own.map(|image| (image, self.version)))?;
-                Some(ForPort { target: Target::Coordinator, image, version, running })
+                Some(ForPort { image: Some((Target::Coordinator, image)), version, running })
             }
             poll::Port::Listening(_) | poll::Port::Off => None,
         }
@@ -253,20 +293,22 @@ impl<'a> Downstream<'a> {
         coordinator.set_rollout(usize::from(port), view);
         let offer = target
             .filter(|_| sending.is_none() && self.rollout.offer(now_ms, port, running, paused))
-            .map(|t| Offer { target: t.target, image: t.image, version: t.version });
+            .and_then(|t| t.image.map(|(target, image)| Offer { target, image, version: t.version }));
         Watched { offer, may_apply: self.rollout.may_apply(port, go, paused), go }
     }
 
     /// Whether `transfer` on the port that polls `polled` is still to be
-    /// sent: the port still polls a device of its kind, and its image is
+    /// sent: the port still polls a device of its kind (a room unit of the
+    /// same board), and its image is
     /// still the one to send, unless the device boots it already. A newer
     /// image may have arrived, or the one held be gone (a new transfer from
     /// the parent writes over it).
     pub fn still(&self, polled: &poll::Port, transfer: &Transfer<'_>) -> Result<(), Dropped> {
         let booting = matches!(transfer.sender.step(), Step::Rebooting | Step::Version | Step::Trial);
-        match self.for_port(polled) {
-            Some(t) if t.target == transfer.target && (t.version == transfer.version || booting) => Ok(()),
-            Some(t) if t.target == transfer.target => Err(Dropped::Superseded(transfer.version)),
+        let target = self.for_port(polled).and_then(|t| Some((t.image?.0, t.version)));
+        match target {
+            Some((target, version)) if target == transfer.target && (version == transfer.version || booting) => Ok(()),
+            Some((target, _)) if target == transfer.target => Err(Dropped::Superseded(transfer.version)),
             _ => Err(Dropped::Gone(transfer.target)),
         }
     }
@@ -398,30 +440,62 @@ mod tests {
         master::write_multiple_response(adu(&reply), 1, addr, u16::try_from(values.len()).unwrap()).unwrap();
     }
 
+    /// The target and the image's length `t` names.
+    fn named(t: &ForPort<'_>) -> Option<(Target, usize)> {
+        t.image.map(|(target, image)| (target, image.len()))
+    }
+
     #[test]
-    fn a_unit_of_another_board_is_offered_nothing_and_one_not_read_yet_the_image() {
-        let (room, own) = (image(4_000), image(5_000));
-        let d = Downstream::new(RELEASE, Some(Image::new(&room).unwrap()), Some(Image::new(&own).unwrap()));
+    fn a_unit_gets_the_image_for_its_board_and_one_not_read_yet_is_waited_for() {
+        let (pico, amoled, own) = (image(4_000), image(7_000), image(5_000));
+        let d = Downstream::new(RELEASE, Some(Image::new(&own).unwrap()))
+            .carry(Board::Pico2, Image::new(&pico).unwrap())
+            .carry(Board::Amoled175, Image::new(&amoled).unwrap());
         let t = d.for_port(&unit()).unwrap();
-        assert_eq!((t.target, t.version, t.running, t.image.len()), (Target::RoomUnit, RELEASE, Some(0x0001), 4_000));
-        assert!(d.for_port(&unit_of(Board::Amoled175)).is_none(), "another board's");
+        assert_eq!(
+            (named(&t), t.version, t.running),
+            (Some((Target::RoomUnit(Board::Pico2), 4_000)), RELEASE, Some(0x0001))
+        );
+        let t = d.for_port(&unit_of(Board::Amoled175)).unwrap();
+        assert_eq!(named(&t), Some((Target::RoomUnit(Board::Amoled175), 7_000)), "the AMOLED unit's own");
         let unread = d.for_port(&poll::Port::RoomUnit(poll::RoomUnitPoller::new(1))).unwrap();
-        assert_eq!((unread.target, unread.running), (Target::RoomUnit, None), "its board not known yet");
+        assert_eq!((named(&unread), unread.running), (None, None), "its board not known yet: waited for");
         assert!(d.for_port(&poll::Port::Off).is_none());
-        let carries_none = Downstream::new(RELEASE, None, Some(Image::new(&own).unwrap()));
-        assert!(carries_none.for_port(&unit()).is_none(), "a build without the room unit's image");
+
+        let pico_only = Downstream::new(RELEASE, None).carry(Board::Pico2, Image::new(&pico).unwrap());
+        assert!(pico_only.for_port(&unit_of(Board::Amoled175)).is_none(), "a board it carries no image for");
+        assert!(pico_only.for_port(&unit()).is_some());
+        let carries_none = Downstream::new(RELEASE, Some(Image::new(&own).unwrap()));
+        assert!(carries_none.for_port(&unit()).is_none(), "a build without a room unit's image");
+        let unread = poll::Port::RoomUnit(poll::RoomUnitPoller::new(1));
+        assert!(carries_none.for_port(&unread).is_none(), "nothing to wait for");
+        assert_eq!(Target::RoomUnit(Board::Amoled175).to_string(), "room unit (amoled_175)");
+    }
+
+    #[test]
+    fn a_transfer_to_a_unit_is_dropped_once_the_port_polls_a_unit_of_another_board() {
+        let (pico, amoled) = (image(4_000), image(7_000));
+        let mut d = Downstream::new(RELEASE, None)
+            .carry(Board::Pico2, Image::new(&pico).unwrap())
+            .carry(Board::Amoled175, Image::new(&amoled).unwrap());
+        let mut k = Coordinator::new(&BOARD, mapped());
+        let mut port = unit_of(Board::Amoled175);
+        let offer = d.watch(&mut k, &mut port, 1, true, None, 2_000).offer.unwrap();
+        assert_eq!((offer.target, offer.image.len()), (Target::RoomUnit(Board::Amoled175), 7_000));
+        let t = Transfer::new(offer, 1, crate::baud::FASTEST);
+        assert_eq!(d.still(&port, &t), Ok(()));
+        assert_eq!(d.still(&unit(), &t), Err(Dropped::Gone(Target::RoomUnit(Board::Amoled175))), "a Pico 2 unit now");
+        let unread = poll::Port::RoomUnit(poll::RoomUnitPoller::new(1));
+        assert_eq!(d.still(&unread, &t), Err(Dropped::Gone(Target::RoomUnit(Board::Amoled175))), "its board not known");
     }
 
     #[test]
     fn a_child_gets_the_image_held_for_it_before_the_coordinators_own() {
         let (own, newer) = (image(5_000), image(6_000));
-        let mut d = Downstream::new(RELEASE, None, Some(Image::new(&own).unwrap()));
+        let mut d = Downstream::new(RELEASE, Some(Image::new(&own).unwrap()));
         let child = child();
         let t = d.for_port(&child).unwrap();
-        assert_eq!(
-            (t.target, t.version, t.running, t.image.len()),
-            (Target::Coordinator, RELEASE, Some(RELEASE), 5_000)
-        );
+        assert_eq!((named(&t), t.version, t.running), (Some((Target::Coordinator, 5_000)), RELEASE, Some(RELEASE)));
 
         assert_eq!(d.hold(None, |_| Err::<Image<'_>, ()>(())), None, "nothing held, nothing changed");
         let held = d.hold(Some(announced(NEWER)), |_| Ok::<_, ()>(Image::new(&newer).unwrap()));
@@ -429,7 +503,7 @@ mod tests {
         let loaded = d.hold(Some(announced(NEWER)), |_| -> Result<Image<'_>, ()> { panic!("read again") });
         assert_eq!(loaded, None, "the same transfer: not read again");
         let t = d.for_port(&child).unwrap();
-        assert_eq!((t.version, t.image.len()), (NEWER, 6_000), "the held image first");
+        assert_eq!((t.version, named(&t)), (NEWER, Some((Target::Coordinator, 6_000))), "the held image first");
 
         assert_eq!(d.hold(Some(announced(0x0104)), |_| Err("unreadable")), Some(Held::Unreadable("unreadable")));
         assert_eq!(d.for_port(&child).unwrap().version, RELEASE, "its own again");
@@ -441,12 +515,12 @@ mod tests {
     #[test]
     fn an_image_is_offered_while_nothing_is_under_way_and_the_page_shows_it() {
         let room = image(4_000);
-        let mut d = Downstream::new(RELEASE, Some(Image::new(&room).unwrap()), None);
+        let mut d = Downstream::new(RELEASE, None).carry(Board::Pico2, Image::new(&room).unwrap());
         let mut k = Coordinator::new(&BOARD, mapped());
         let mut port = unit();
         let w = d.watch(&mut k, &mut port, 1, true, None, 2_000);
         let offer = w.offer.unwrap();
-        assert_eq!((offer.target, offer.version), (Target::RoomUnit, RELEASE));
+        assert_eq!((offer.target, offer.version), (Target::RoomUnit(Board::Pico2), RELEASE));
         assert_eq!(k.rollout().state, RolloutState::Sending, "would send now");
 
         let sending = Sending { sent: 1_000, size: 4_000, held: false };
@@ -472,7 +546,7 @@ mod tests {
     #[test]
     fn a_held_image_boots_on_the_go_the_roots_once_it_confirmed_its_release() {
         let room = image(4_000);
-        let mut d = Downstream::new(RELEASE, Some(Image::new(&room).unwrap()), None);
+        let mut d = Downstream::new(RELEASE, None).carry(Board::Pico2, Image::new(&room).unwrap());
         let mut k = Coordinator::new(&BOARD, mapped());
         let mut port = unit();
         let w = d.watch(&mut k, &mut port, 1, false, None, 2_000);
@@ -493,7 +567,7 @@ mod tests {
     #[test]
     fn a_device_that_failed_the_image_halts_the_rollout_and_raises_update_failed() {
         let room = image(4_000);
-        let mut d = Downstream::new(RELEASE, Some(Image::new(&room).unwrap()), None);
+        let mut d = Downstream::new(RELEASE, None).carry(Board::Pico2, Image::new(&room).unwrap());
         let mut k = Coordinator::new(&BOARD, mapped());
         let mut port = unit();
         d.watch(&mut k, &mut port, 1, true, None, 2_000);
@@ -517,7 +591,8 @@ mod tests {
     #[test]
     fn a_transfer_is_dropped_once_its_image_is_not_the_one_to_send_or_the_port_polls_another_device() {
         let (room, own, newer) = (image(4_000), image(5_000), image(6_000));
-        let mut d = Downstream::new(RELEASE, Some(Image::new(&room).unwrap()), Some(Image::new(&own).unwrap()));
+        let mut d =
+            Downstream::new(RELEASE, Some(Image::new(&own).unwrap())).carry(Board::Pico2, Image::new(&room).unwrap());
         let mut k = Coordinator::new(&BOARD, mapped());
         let mut port = child();
         let offer = Offer { target: Target::Coordinator, image: Image::new(&own).unwrap(), version: 0x0101 };
@@ -527,7 +602,8 @@ mod tests {
         let offer = d.watch(&mut k, &mut port, 1, true, None, 2_500).offer;
         assert!(offer.is_none(), "the child runs the release");
         let t = d.for_port(&port).unwrap();
-        let offer = Offer { target: t.target, image: t.image, version: t.version };
+        let (target, image) = t.image.unwrap();
+        let offer = Offer { target, image, version: t.version };
         let mut t = Transfer::new(offer, 1, crate::baud::FASTEST);
         assert_eq!(d.still(&port, &t), Ok(()));
         assert!(!t.hold(2_500, false), "not held yet: no go to give");
