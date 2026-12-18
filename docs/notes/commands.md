@@ -4,6 +4,8 @@ The everyday build and test commands are in `CLAUDE.md`. `PATH` is node-sim's pt
 
 **One program on the adapter at a time.** Two collide without an error: on 17.12.2026 a script left polling slowed an update from 115200 to 9600 baud, 14 minutes instead of 2. Check with `pgrep -a heatbus` first. An update started again goes on from where it stood.
 
+**A release from a script:** `modbus-cli update` returns once the device at the port has confirmed the image; `heatbus rollout wait` then follows the rollout until the devices on that coordinator's ports run it, and fails where it halted. Devices further down follow within about a minute: `heatbus status` lists each one's version.
+
 ```bash
 cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (prints the /dev/pts path) or on --device
 cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files
@@ -20,7 +22,7 @@ cargo run -p heatbus-modbus-cli -- -d PATH write zone=0; … write zone_unit=1  
 cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
 cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
 cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin --fw-version 0.2   # a firmware image to the device at PATH (§12.7); building a release: firmware/coordinator/README.md
-cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] | map UNIT ZONE | channels [COORD] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
+cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] | map UNIT ZONE | channels [COORD] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE | rollout [wait]   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
 probe-rs download --chip RP235x --probe 2e8a:000c:SERIAL --binary-format bin --base-address 0x10002000 RELEASE.bin   # a release into partition A through the probe; again at 0x101C1000 for B, then `probe-rs reset`. Write the same release to every board, or the rollout replaces it
 cd firmware && picotool load -x target/thumbv8m.main-none-eabihf/release/heatbus-display-bench -t elf -f   # AMOLED board, over USB

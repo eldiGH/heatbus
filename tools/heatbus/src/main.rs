@@ -14,7 +14,7 @@ use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
 use heatbus_node::config::{Actuators, House, Zone};
 use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
-use heatbus_registers::enums::SetpointCommand;
+use heatbus_registers::enums::{RolloutState, SetpointCommand};
 use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
 use heatbus_serial::Port;
 
@@ -119,8 +119,10 @@ enum Command {
         #[arg(long)]
         renew_certificate: bool,
     },
-    /// Updates of the devices below: show, `pause`, `resume`, or `retry`
-    /// after a device failed the image and halted the rollout.
+    /// Updates of the devices below: show, `pause`, `resume`, `retry`
+    /// after a device failed the image and halted the rollout, or `wait`
+    /// until the devices on this coordinator's ports run its release
+    /// (devices further down follow by themselves: `heatbus status`).
     Rollout { action: Option<RolloutAction> },
     /// The coordinator's clock against the PC's; --set sets it first.
     Clock {
@@ -140,6 +142,35 @@ enum RolloutAction {
     Pause,
     Resume,
     Retry,
+    Wait,
+}
+
+/// How long `rollout wait` waits: several times a release's way to a
+/// child coordinator at 115200 baud.
+const ROLLOUT_WAIT: Duration = Duration::from_mins(20);
+
+/// Show the rollout as it changes, until it is done; an error where it
+/// halted, is paused, or took longer than [`ROLLOUT_WAIT`].
+fn wait_for_rollout(net: &mut Network) -> Result<()> {
+    let started = Instant::now();
+    let mut shown = String::new();
+    loop {
+        let page = net.own()?.rollout;
+        let line = show::rollout(&page);
+        if line != shown {
+            println!("{line}");
+            shown = line;
+        }
+        match RolloutState::from_raw(page[0]) {
+            Some(RolloutState::Done | RolloutState::None) => return Ok(()),
+            Some(RolloutState::Halted) => bail!("the rollout halted"),
+            Some(RolloutState::Paused) => bail!("the rollout is paused"),
+            _ if started.elapsed() > ROLLOUT_WAIT => {
+                bail!("the rollout is not done after {} minutes", ROLLOUT_WAIT.as_secs() / 60)
+            }
+            _ => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -219,6 +250,7 @@ fn main() -> Result<()> {
         Command::Rollout { action } => {
             match action {
                 Some(RolloutAction::Retry) => net.retry_rollout()?,
+                Some(RolloutAction::Wait) => return wait_for_rollout(&mut net),
                 Some(action) => net.pause_rollout(matches!(action, RolloutAction::Pause))?,
                 None => {}
             }
@@ -657,7 +689,8 @@ const EXAMPLES: &str = "Examples:
   heatbus zone salon                     one zone in full
   heatbus zone --help                    a zone's settings, with their values
   heatbus hold salon 23 2h               23 °C for two hours
-  heatbus rollout                        where an update stands";
+  heatbus rollout                        where an update stands
+  heatbus rollout wait                   follow it until the devices on its ports run the release";
 
 /// Write what `changes` (KEY=VALUE each) say of zone `k`, whose actuators
 /// are `held`: all of it read before any of it is written.
