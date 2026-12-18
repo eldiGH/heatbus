@@ -70,7 +70,7 @@ heatbus/
 │   ├── node/                # heatbus-node: the device models, shared by firmware and tools: room unit (registers, interaction),
 │   │                        #   coordinator (registers, pollers, regulation, schedules, configuration, clock, uplink), MQTT, NTP,
 │   │                        #   HTTP, updates, the LED; its crate doc lists the modules
-│   ├── sensors/             # heatbus-sensors: sans-I/O drivers (SHT4x, SCD4x, SGP41, BMP390, APDS-9960), the gas index, the hub
+│   ├── sensors/             # heatbus-sensors: sans-I/O drivers (SHT4x, SCD4x, SGP41, BMP390, APDS-9960), the gas index, the hub, the bus clear
 │   ├── store/               # heatbus-store: settings in NOR flash across power cuts: checksummed records, tagged entries
 │   ├── tls/                 # heatbus-tls: the MQTT broker's certificate checked; behind `server`, the admin page's TLS 1.3 server
 │   └── display/             # heatbus-display: the room unit's screens as scenes, shapes, font, motion, transitions, the words

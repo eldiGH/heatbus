@@ -50,7 +50,7 @@ crates/
                       its register bank as its parent sees it (selector, window, configuration), the regulation of its zones and their schedules, its configuration and its clock (DS3231);
                       what each board stores; the root's MQTT side; the status LED's blink code; firmware updates over the bus
   sensors/            the room unit's sensors as sans-I/O drivers: SHT45, SCD41, SGP41 with Sensirion's gas index,
-                      BMP390, APDS-9960, found at start-up and run on one bus
+                      BMP390, APDS-9960, found at start-up and run on one bus; the bus clear that frees a stuck slave
   store/              settings in NOR flash across power cuts: checksummed records in two sectors, the newest whole one counts,
                       holding tagged entries that survive firmware updates and rollbacks
   tls/                TLS for the root's MQTT broker: its certificate checked against trusted roots (rustls-webpki,

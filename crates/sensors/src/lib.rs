@@ -14,6 +14,8 @@
 //! | [`bmp390`] | BMP390 | barometric pressure |
 //! | [`apds9960`] | APDS-9960 | ambient light (§7.2) |
 //!
+//! [`bus_clear`] frees a bus that a slave holds after its master's reset.
+//!
 //! [`Sensors`] runs them all on one bus. Each sensor is looked for at
 //! start-up, and once a minute after that; one that never answers is left
 //! out, which is how the reduced variant of the board (no SCD41, no SGP41,
@@ -42,6 +44,7 @@ use heatbus_registers::bits::sensor_flags;
 
 pub mod apds9960;
 pub mod bmp390;
+pub mod bus_clear;
 pub mod gas_index;
 pub mod scd4x;
 pub mod sgp41;
