@@ -5,8 +5,10 @@
 //! parent asks for ([`reset`]), the status LED's blink code ([`led`]),
 //! RAM kept across a reset, and the crashes counted there ([`kept`]),
 //! a lock for what both cores share ([`sync`]), how much of core 0's
-//! stack was ever used ([`stack`]), and a room unit's link to its
-//! coordinator ([`rs485`]) and its sensors ([`sensors`]).
+//! stack was ever used ([`stack`]), firmware updates ([`update`]), and a
+//! room unit's line to its coordinator ([`rs485`]), its side of the bus,
+//! settings, updates and safe mode included ([`room_unit`]), and its
+//! sensors ([`sensors`]).
 
 #![no_std]
 
@@ -15,6 +17,7 @@ pub mod executor;
 pub mod kept;
 pub mod led;
 pub mod reset;
+pub mod room_unit;
 pub mod rs485;
 pub mod sensors;
 pub mod stack;

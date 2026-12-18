@@ -1326,6 +1326,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "heatbus-room-unit-amoled"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "defmt 1.2.0",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-rp",
+ "embassy-sync",
+ "embassy-time",
+ "heatbus-amoled-board",
+ "heatbus-control",
+ "heatbus-display",
+ "heatbus-node",
+ "heatbus-protocol",
+ "heatbus-registers",
+ "heatbus-rp",
+ "heatbus-sensors",
+ "static_cell",
+]
+
+[[package]]
 name = "heatbus-rp"
 version = "0.1.0"
 dependencies = [
@@ -1379,29 +1402,6 @@ dependencies = [
  "rustls-pki-types",
  "rustls-webpki",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "heatbus-ui-bench"
-version = "0.1.0"
-dependencies = [
- "cortex-m",
- "cortex-m-rt",
- "defmt 1.2.0",
- "embassy-executor",
- "embassy-futures",
- "embassy-rp",
- "embassy-sync",
- "embassy-time",
- "heatbus-amoled-board",
- "heatbus-control",
- "heatbus-display",
- "heatbus-node",
- "heatbus-protocol",
- "heatbus-registers",
- "heatbus-rp",
- "heatbus-sensors",
- "static_cell",
 ]
 
 [[package]]

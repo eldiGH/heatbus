@@ -35,5 +35,6 @@ cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-co
 probe-rs download --chip RP235x --probe 2e8a:000c:SERIAL --binary-format bin --base-address 0x10002000 RELEASE.bin   # a release into partition A through the probe; again at 0x101C1000 for B, then `probe-rs reset`. Write the same release to every board, or the rollout replaces it
 cd firmware && picotool load -x target/thumbv8m.main-none-eabihf/release/heatbus-display-bench -t elf -f   # AMOLED board, over USB
 cd firmware && defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-display-bench serial --path /dev/serial/by-id/usb-heatbus_heatbus_display_bench_*-if00
-cd firmware && python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_bench_*-if00 | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-ui-bench stdin   # interface bench: type keys, read the log
+cd firmware && picotool load -p 0 -v -x target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled -t elf -f   # the AMOLED room unit, into partition A (put on the partition table once: its README)
+cd firmware && python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_room_unit_*-if00 | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled stdin   # the AMOLED room unit: type keys, read the log
 ```

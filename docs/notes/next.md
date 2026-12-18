@@ -6,9 +6,9 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after the rollout's logic moved into `heatbus-node` (`updates.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after the one room-unit firmware (`room-unit.md`, "The firmwares").
 
-1. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart, and gives it the safe mode. The board cannot carry the whole unit on the bench: one GPIO is free, so it gets the ring or the sensors, not both (see "The room unit"); it is proven in halves until the unit's own board.
+1. **Updates for more than one kind of room unit** ("The room unit"). Medium: the AMOLED unit now takes an update and boots from the partition table, but no coordinator carries its image, so it is still flashed over USB. With it, every device on the bench takes a release over the bus.
 2. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
 3. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
 
@@ -26,8 +26,9 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The room unit
 
-- **One firmware for the real unit.** Today there are two halves. `heatbus-room-unit` has the settings in flash, updates over the bus, the RS-485 direction pin and real sensors, and no screen. `heatbus-ui-bench` has the screen, touch and ring, and answers its coordinator, but stores nothing and takes no updates. The product is both in one, on the 1.75" board first. That board has five GPIOs on its header (25–29) and none of its own I²C there: the link takes 25 and 26, the ring 27 and 29, and only 28 is free (18.12.2026). With the ring's B off GPIO29, GPIO28 and 29 are I2C0's SDA and SCL, so the sensors can go there for a session, the ring then unused; first check that the IMU (INT1 on 28, INT2 on 29) and the AXP2101 (IRQ on 29) can leave those lines undriven (open-drain or off), as the firmware already switches their interrupts off. The link, the ring and I²C together need six GPIOs, an RS-485 direction pin a seventh (or a transceiver that turns itself around): the whole unit waits for its own board (§7). Its updates also need the board flashed once over USB with the partition table.
-- **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit is flashed over USB. Missing: an image a board in the release, and the AMOLED board booting from a partition table.
+- **The sensors on the AMOLED unit's header, tried** (needs hands): the firmware runs them on I²C0, GPIO28 and 29, where an SHT4x answers at start, and the ring then is off (`firmware/room-unit-amoled/README.md`, check 37). Move the ring's B off GPIO29 and wire the sensors to header pins 2, 3, 7, 8. The whole unit, the ring, the sensors and an RS-485 direction pin together, waits for its own board (§7).
+- **The AMOLED unit's simulated readings** go with the unit's own board: a sensor not wired then reads "not available", as on the Pico 2 unit. Until then the bench's zone 1 runs on them.
+- **Updates for more than one kind of room unit.** A coordinator carries only the Pico 2 unit's image and offers it only to that board (`board`, 0x0024; a proposal). The AMOLED unit takes updates and boots from the partition table (18.12.2026, put on over USB), but is still flashed over USB. Missing: an image a board in the release, which the coordinator offers by `board`; the AMOLED image is about 210 KB.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.
 
@@ -45,13 +46,12 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Before anything is installed
 
-- **The safe mode on the AMOLED unit,** with the one room-unit firmware: `heatbus-ui-bench` counts no crashes, and has neither stored settings nor updates to fall back to. No display and no sensors there either (`updates.md`, "Safe mode").
 - **Safe mode's retry after an hour** has run on the host only, not on the bench.
 - **A parent that restarts before a manual setpoint went down loses it** (bench, 17.12.2026): K1, changed 0.2 s before `cmd = reboot`, came back with 18.0 °C and took K2's 19.5 ten seconds later, as a parent just started takes its child's. A change normally goes down within a second, so this needs an unlucky moment, or a child out of reach. Keeping in flash what both last agreed on would end it.
 - **What crashed a device, kept for the next start** (an idea, 17.12.2026): the kept RAM (`heatbus_rp::kept`) has room for a panic's file and line, which a register could show, so a crash in a wall is not only counted.
 - **A wrong sensor noticed** (review, 17.12.2026; a proposal). A temperature that is plausible but wrong keeps a room hot or cold all winter, with no error. The unit has two more thermometers (SCD41, BMP390): raise an error where they disagree by about 3 K for an hour, or where the reading has not moved by one step in a day, and treat the zone as lost (§10.4).
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
-- **Touch and the sensors on one I²C bus for an hour,** once the sensors are on an AMOLED unit: the touch driver and the sensor task share it there.
+- **Touch and the sensors on one I²C bus for an hour,** on the unit's own board if they share one there: on the 1.43" board they share I²C1, on the 1.75" board's header the sensors have I²C0 to themselves.
 - **Protocol 1.1 released.** Claude goes through the provisional registers (`docs/registers.md` lists them) and the open proposals in the notes once more, and drops the marks; the owner does not review them one by one (17.12.2026). After it the `update` block never moves.
 - **A release made by one command** (`tools/release`): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
 - **Bench checks still open:** the DS3231 through a power cut, and its drift; a power cut during a flash save; a flash that fails; the touch at the glass's edge; a subtree of many devices.
@@ -112,7 +112,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The code
 
-- **One room-unit link** in `heatbus-rp`, where `room-unit/src/main.rs` and `ui-bench/src/link.rs` each carry one. Comes with the one room-unit firmware.
+- **A room unit's reply wakes core 0 hundreds of times** (18.12.2026, the AMOLED unit: about 390 times a second with its link polled, 15 without): most likely `heatbus_rp::rs485::Port::transmit`, which waits for the UART to drain by polling every eighth of a character, up to 32 characters. Not looked into; any change there is measured on the analyser, as the direction pin's timing depends on it.
 - **Lossy-line tests for more:** 20 to 48 devices below a child, and replies lost at random. Nearly every bug the review found in the pollers was "two replies lost".
 - **`coordinator/mod.rs` split** into the bank, the advance and the inventory, and the child poller's tests moved out of it.
 - **About 125 `pub` items of `heatbus-node`** that nothing outside uses made `pub(crate)`, so that the compiler finds dead code. Already known to be used by tests alone, or by nothing: `condensation::floor`, `condensation::guard_active`, `failsafe::zone_duty`, `time::last_sunday`, `Errors::is_set`, `DeciCelsius::to_centi`, `timing::t15_us`, `pdu::MAX_PDU`, `Regulator::word`, `Config::port_of`.
@@ -123,4 +123,4 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 ## To design with the owner
 
 - **Auto and Manual, designed as a whole** (owner, 2026-12-15: "we will have to come up with some design for the automatic/manual modes, but probably later"): how a zone's mode is chosen and shown (at the wall, in HA, the admin panel), what ∞ means in each (§8.3's pause of the schedule; owner: pausing a schedule is just Manual, so ∞ may not be needed at all, or Manual is the UX for it, to weigh then), and what a `set` equal to the base does. Schedules live on the coordinators and run without HA; their main editor is the admin panel, HA reads them (whether it writes them is open). HA is a convenience layer: it sets the current setpoint, for a hold or for good, perhaps entering Manual with it (owner, 2026-12-15).
-- **What the room unit shows without its coordinator** (owner, 2026-12-17: to discuss): the glass's appearance (language, time and date formats) kept in flash, so a unit that restarts while its link is down does not fall back to the defaults and show the wrong language; and an RTC on the room unit, so it keeps the time through a restart without its coordinator (aesthetic more than functional). Today the plain room unit stores its NVM registers, the appearance included, while the AMOLED bench stores nothing; neither has a clock of its own, so after a restart the clock waits for the coordinator's `local_time`.
+- **What the room unit shows without its coordinator** (owner, 2026-12-17: to discuss): the glass's appearance (language, time and date formats) kept in flash, so a unit that restarts while its link is down does not fall back to the defaults and show the wrong language (done 18.12.2026: the AMOLED unit stores its NVM registers, the appearance among them, as the Pico 2 unit did); and an RTC on the room unit, so it keeps the time through a restart without its coordinator (aesthetic more than functional). Neither unit has a clock of its own, so after a restart the clock waits for the coordinator's `local_time`.

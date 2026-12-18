@@ -1,7 +1,13 @@
-/* RP2350 memory map for the Waveshare RP2350-Touch-AMOLED-1.43
- * (16 MiB of QSPI flash, a W25Q128). */
+/* RP2350 memory map for Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75
+ * (16 MiB of QSPI flash, a W25Q128). The flash's last 512 KiB are the NVM
+ * area (heatbus_rp::store::AREA, §12.8), never the image. */
 MEMORY {
-    FLASH : ORIGIN = 0x10000000, LENGTH = 16384K
+    /* One image partition (§12.7), as on the Pico 2: the partition table
+     * (firmware/partition-table.json) is the same on every board, and
+     * leaves the flash past its two partitions unpartitioned. An image
+     * loaded at the flash's start runs as well; with the partition table it
+     * runs from A or B, which the boot ROM maps here. */
+    FLASH : ORIGIN = 0x10000000, LENGTH = 1788K
     /* SRAM0-7, striped. */
     RAM : ORIGIN = 0x20000000, LENGTH = 512K
     /* SRAM8-9, directly mapped. */

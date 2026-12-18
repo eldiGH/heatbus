@@ -9,7 +9,7 @@ What the firmware does:
 - draws a test pattern: eight colour bars, a white cross through the centre, a white ring at the panel's edge;
 - then leaves an amber dot wherever the panel is touched, and logs where each touch starts and ends.
 
-What it does not do: no sensors, no RS-485, no encoder, no 4-bit frame. The room unit's screens run on this board in `firmware/ui-bench`.
+What it does not do: no sensors, no RS-485, no encoder, no 4-bit frame. The room unit's screens run on this board in `firmware/room-unit-amoled`.
 
 ## The board has no SWD
 
@@ -78,4 +78,4 @@ First run, 2026-12-10:
 - **Check 3.** The colour bars, the white cross and the ring at the edge show.
 - **Check 4.** A touch leaves a dot under the finger.
 
-Still to look at: the coordinates the controller reports near the edge (check 4), postponed. The interface bench (`firmware/ui-bench`) relies on them: a drag round the edge turns the ring.
+Still to look at: the coordinates the controller reports near the edge (check 4), postponed. The interface bench (`firmware/room-unit-amoled`) relies on them: a drag round the edge turns the ring.

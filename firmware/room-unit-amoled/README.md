@@ -1,6 +1,13 @@
-# heatbus-ui-bench — bench step 2, the room unit's interface
+# heatbus-room-unit-amoled — the room unit on the round AMOLED
 
-The room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43, the board of `firmware/display-bench`, or its RP2350-Touch-AMOLED-1.75, the panel size §7.1 chose. The firmware finds which at start (the 1.75" board's AXP2101 answers on I²C1) and takes that board's pins (`heatbus_amoled_board::board`). It runs the code the room unit will run:
+The room unit's firmware on Waveshare's RP2350-Touch-AMOLED-1.75, the panel size §7.1 chose, until the unit has a board of its own (§7); it runs on the RP2350-Touch-AMOLED-1.43, the board of `firmware/display-bench`, as well. The firmware finds which at start (the 1.75" board's AXP2101 answers on I²C1) and takes that board's pins (`heatbus_amoled_board::board`). Until 18.12.2026 it was `heatbus-ui-bench`, the interface's bench, and stored nothing; it is now the room unit with its screen, and runs every room unit's side of the bus as the Pico 2 room unit (`firmware/room-unit`) does, from one copy (`heatbus_rp::room_unit`):
+
+- the link to its coordinator on the 1.75" board (below);
+- the settings marked NVM in §5.6 in the flash's NVM area, saved 2 s after a change, the glass's included, so a restart without the coordinator keeps the language and the appearance (`heatbus_rp::store`);
+- firmware updates over the bus into the partition it does not run from, on trial and confirmed after a healthy minute (§12.7): the board must boot from the partition table (below);
+- the watchdog, the crashes counted, and safe mode: after 5 crashes within 20 minutes of running it starts with only its link and its USB log, on the spec's defaults (`heatbus_node::safe_mode`);
+
+and the room unit's interface:
 
 - the room unit's register model (`heatbus_node::room_unit`);
 - the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
@@ -27,9 +34,8 @@ What stands in for what the board lacks:
 | Missing | Stand-in |
 |---|---|
 | The sensors not wired | Each sensor wired to the board's I²C measures (see the wiring below). The others are simulated as the full variant's (§7.5): the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa. The console moves the room and CO₂ while their sensors are not wired. |
-| NVM | None: what the model would store is logged, and a restart starts from the spec's defaults. |
-| The bus | None. The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
-| The coordinator | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
+| The bus, on the 1.43" board | None (the 1.75" board has the link). The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
+| The coordinator, on the 1.43" board | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
 The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
@@ -37,7 +43,9 @@ With the spec's defaults, a tap in ADJUST keeps the change for good (during a ho
 
 ## The 1.75" board
 
-Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic). Three of them share lines with the board's chips, so the inputs go there and nothing drives a line a chip can pull low; the firmware switches the AXP2101's and the RTC's interrupts off at start (`board::quiet`).
+Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic). Three of them share lines with the board's chips, so the inputs go there and nothing drives a line a chip can pull low; the firmware switches the AXP2101's and the RTC's interrupts off at start, and makes sure the IMU's interrupt pins are high-impedance, as they are from reset (`board::quiet`).
+
+The link takes two of the five GPIOs, so the header carries **the ring or the sensors**, not both: GPIO28 and GPIO29 are I²C0's SDA and SCL. At start the firmware writes an SHT4x's harmless "serial number" command there (`src/sensors.rs`): where one answers, the sensors run on I²C0 and the ring is off; else the ring takes GPIO27 and 29. Moving the wires is all it takes, no other build. The whole unit, with an RS-485 direction pin too, waits for its own board (§7).
 
 | Header pin | Signal | Bench use |
 |---|---|---|
@@ -46,17 +54,17 @@ Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic)
 | 3 | 3V3 | — |
 | 4 | GPIO26 (TXD1) | the link to the coordinator: to its RX (K1's GP17, port 2) |
 | 5 | GPIO25 (RXD1) | the link to the coordinator: from its TX (K1's GP16) |
-| 6 | GPIO27, the RTC's interrupt | the ring, A |
-| 7 | GPIO28, the IMU's INT1 | — |
-| 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the ring, B |
+| 6 | GPIO27, the RTC's interrupt | the ring, A (with the sensors: nothing) |
+| 7 | GPIO28, the IMU's INT1 | the sensors' SDA (with the ring: nothing) |
+| 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the ring, B; or the sensors' SCL |
 
-The board's I²C is not on the header, so the sensors are not wired to it; their readings are simulated. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
+The board's own I²C is not on the header; with the ring wired, the sensors' readings are simulated. The sensors on the header (3V3 and GND from pins 3 and 2) run at 100 kHz, as on the Pico 2 room unit, with the board's pull-up on GPIO29, the chip's own, and the breakouts'. Not yet tried on the bench: it needs the ring's B off GPIO29. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
 
-**The link** (`src/link.rs`): on this board the firmware is a Modbus RTU slave on UART1, 9600 8N1, unit 1, wired as plain UART to the coordinator beside it, with no transceivers and their grounds joined. The model answers as the plain room unit's does. It takes `cmd` reboot and the line's speed, and stores nothing: after a restart the coordinator writes again what it keeps on the unit (the appearance, the policy, the clock). With a link there is no stand-in coordinator, so the glass warns once the real one has been silent for 10 s. The unit reports `board` = `amoled_175`, so the coordinator never offers it the Pico 2 room unit's image; it is flashed over USB. The coordinator finds it on its port 2 by itself while it has heard a parent within 5 minutes (§4.9; for K1 the PC on its upstream port counts), or set the mode from the PC: `heatbus-modbus-cli -d PATH write port_2_mode=room_unit`.
+**The link** (`heatbus_rp::room_unit`): on this board the firmware is a Modbus RTU slave on UART1, 9600 8N1, unit 1, wired as plain UART to the coordinator beside it, with no transceivers and their grounds joined: the Pico 2 room unit's own code, which answers from the model and the `update` block, takes `cmd` reboot and the line's speed, and saves the settings between the coordinator's cycles. With a link there is no stand-in coordinator, so the glass warns once the real one has been silent for 10 s. The unit reports `board` = `amoled_175`, so the coordinator never offers it the Pico 2 room unit's image: it takes updates, but no coordinator carries an image for it yet (`docs/notes/next.md`), so it is flashed over USB. The coordinator finds it on its port 2 by itself while it has heard a parent within 5 minutes (§4.9; for K1 the PC on its upstream port counts), or set the mode from the PC: `heatbus-modbus-cli -d PATH write port_2_mode=room_unit`.
 
 ## Sensors: wiring
 
-The room unit's sensors (§7.5) go on the board's I²C1, the bus the touch controller, the IMU and the RTC are on. At start-up the firmware looks for each sensor, four times a second apart, and logs which it found. A sensor that is not wired keeps its simulated readings, so any subset works, one sensor at a time too.
+On the 1.75" board the sensors go on the header (above). On the 1.43" board they go on the board's I²C1, the bus the touch controller, the IMU and the RTC are on, as below. At start-up the firmware looks for each sensor, four times a second apart, and logs which it found. A sensor that is not wired keeps its simulated readings, so any subset works, one sensor at a time too.
 
 | Sensor | Breakout | Address | Supply | Measures |
 |---|---|---|---|---|
@@ -114,14 +122,34 @@ A 10 kΩ resistor from each of A and B to 3V3 makes the contacts' edges cleaner 
 
 ## Flash, watch the log, drive it
 
-Flashing and the log work as for the display bench (see its README: picotool over USB, `-f` after the file name). The console needs a program that both writes keys and reads the log, because `defmt-print` opens the port exclusively; `tools/bench/ui_console.py` copies the log to `defmt-print` on stdin and sends what you type:
+Flashing and the log work as for the display bench (see its README: picotool over USB, `-f` after the file name), with the image going into partition A of the partition table. **Put the board on the partition table** once (on the bench's 1.75" board, 18.12.2026); the settings in the NVM area, past the partitions, stay. No button is needed while a heatbus firmware runs, as `-f` reboots it into the boot ROM; the table's write destroys the image at the flash's start, so the board then waits in the boot ROM for the rest:
 
 ```sh
 cd firmware
-cargo build --release -p heatbus-ui-bench
-picotool load -v -x target/thumbv8m.main-none-eabihf/release/heatbus-ui-bench -t elf -f
-python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_ui_bench_*-if00 \
-    | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-ui-bench stdin
+S=/tmp/heatbus; mkdir -p $S; T=target/thumbv8m.main-none-eabihf/release
+cargo build --release -p heatbus-room-unit-amoled
+picotool partition create partition-table.json $S/pt.bin
+head -c 4096 /dev/zero | tr '\0' '\377' > $S/ff4k.bin     # the table's slot 1, kept erased
+rust-objcopy -O binary $T/heatbus-room-unit-amoled $S/amoled.bin
+picotool load --ignore-partitions $S/pt.bin -t bin -o 0x10000000 -f
+picotool load --ignore-partitions $S/ff4k.bin -t bin -o 0x10001000
+picotool load --ignore-partitions $S/amoled.bin -t bin -o 0x10002000 -v   # partition A
+picotool reboot     # the log: "running from partition 0; images go to partition 1"
+```
+
+From then on, a new build goes into partition A:
+
+```sh
+picotool load -p 0 -v -x target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled -t elf -f
+```
+
+`picotool info -f` reboots the board to read it. Each reboot by picotool goes through the boot ROM and the watchdog, which the firmware forgets as a crash where its own USB interface takes the request; a reboot from the boot ROM's own USB mode counts one, and the next start's count then begins again at 1, so reflashing never leads to safe mode.
+
+The console needs a program that both writes keys and reads the log, because `defmt-print` opens the port exclusively; `tools/bench/ui_console.py` copies the log to `defmt-print` on stdin and sends what you type:
+
+```sh
+python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_room_unit_*-if00 \
+    | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled stdin
 ```
 
 | Key | Meaning |
@@ -169,7 +197,7 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 | 2 | Tap, or `p` | The panel fades in on DISPLAY's home page: the PC's time small at the top; the room, 21,0°, large in white; the setpoint, 20,0°, in amber below; an amber dot on the ring at the setpoint, the ring running clockwise over the top from 5 °C at the lower left to 30 °C at the lower right; five dots at the bottom, the first bright. After 10 s it fades out. |
 | 3 | Swipe right to left across the middle, or `>` | The pages in turn: WILGOTNOŚĆ 45%, CO₂ 840 ppm, POWIETRZE 102 with NOx 1, CIŚNIENIE 1013 hPa, then home again; the ring is each reading's gauge, a brighter band where it is comfortable, a white dot at the value. Left to right, or `<`, goes back. `}` moves the CO₂ dot along. |
 | 4 | On any page, turn the ring, or `+` and `-` | The first detent opens ADJUST at the setpoint as it is, 20,0°, in large amber figures, the ring filled to it, the hold button at the bottom: an amber clock. Each detent after it moves 0,5 °C. MAKS or MIN at 30,0 and 5,0. |
-| 5 | Tap above the button, or `p` | The value becomes the setpoint for good (logged as "would store"), back to home. |
+| 5 | Tap above the button, or `p` | The value becomes the setpoint for good, back to home; 2 s later the log says "settings saved". |
 | 6 | `+` three times, then wait 3 s; then `+` once and wait | Back to home with 21,0° applied, as a tap would have (for good, or held after `h`, or the running hold's value until its end). The first detent alone only showed the setpoint: waiting then changes nothing. |
 | 7 | Adjust, then tap the clock, or `t`, and turn | DURATION: the value small at the top, 2h large, steps of 30 min from 30 min to 12h. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "◷ DO 05:47" and, dimmer, "POTEM 20,0°". A tap starts the hold, and home shows the same two lines under the setpoint, reading on from it ("18,0°, until 05:47, then 20,0°"); without a clock (`--no-clock`), the time left, "◷ 8h", and "POTEM 20,0°". Untouched for 4 s, it holds for the length shown. No "would store": a hold is not kept over a restart. |
 | 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to KONIEC; a tap applies it, KONIEC ends the hold; so does waiting 4 s after turning. ZAKOŃCZ at the bottom, or `t`, ends the hold however it was turned (but ∞ never by the wait where the default is a hold). Untouched, or a tap before turning, changes nothing. |
@@ -194,13 +222,19 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 | 27 | Breathe on the SHT45; then on the SCD41 | The room's temperature and humidity rise within seconds, on home and WILGOTNOŚĆ; the CO₂ rises at its next measurement, and a long breath can take it over 1500 ppm, in red. `[`, `]`, `{` and `}` say in the log that the sensor measures and change nothing on the glass. |
 | 28 | Cover the APDS-9960; then shine a torch on it | The log's light falls to a few lux, then rises. |
 | 29 | Pull one sensor's SDA wire while it runs; put it back | "failed" in the log, and its page shows "--": a failing sensor's values are hidden. Back, "works again" and its values return. Another sensor carries on meanwhile. |
-| 30 | Wait for the screen to go dark; turn the ring one click either way; wait | ADJUST fades in at the setpoint as it is; nothing changes. Left alone, back to home after 4 s and dark 10 s later, nothing stored. |
+| 30 | Wait for the screen to go dark; turn the ring one click either way; wait | ADJUST fades in at the setpoint as it is; nothing changes. Left alone, back to home after 4 s and dark 10 s later, nothing saved. |
 | 31 | In the dark, turn one click, then three clockwise, and tap | ADJUST at the setpoint, then 1,5 °C warmer, a step a click; the tap applies it. A tap in the dark wakes to home instead. |
 | 32 | Turn quickly, a full turn each way | 20 steps a turn, none lost or doubled; clockwise is warmer. |
 | 33 | From home, turn the ring one click, then two more; then back two; during a hold, the same | The first click: ADJUST at the setpoint, nothing more. Off it: 20,0° in grey under the figure, struck through, and a grey dot just inside the ring at 20,0; back at it, both gone. During a hold, the hold's value. |
 | 34 | Leave the board alone, dark, for 10 minutes | A die line every 10 s, core 0 waking about 150 times in each; the sensors' summary every 10 s as well. The die runs about 7 K above the air the SHT45 measures beside it. |
 
+| 35 | Change the setpoint or the language (`g`); restart the board (`picotool reboot -f`, or unplug it) | "settings: record N" at start, and the glass as it was left, before the coordinator writes anything. |
+| 36 | Five crashes within 20 minutes (a build that panics a few seconds after start) | Each start counts one more ("resets counted"); after the fifth the panel stays dark, the unit answers its coordinator, which shows SAFE MODE (`heatbus status`). `picotool load -f` still reaches it. |
+| 37 | Wire the sensors on the header (pins 3, 2, 7, 8), the ring's B off pin 8; start | "header: the sensors on I2C0", the sensors found as on the 1.43" board, no ring. |
+
 ## Results
+
+**The room unit, 18.12.2026** (the bench's 1.75" board, linked to K2's port 2; release 0.91 on every device): put on the partition table over USB with no button, as above. It ran from partition 0, with partition 1 for images; its first start found no settings and saved the coordinator's writes as record 1 2 s later, and a reflash kept them (35, through picotool). A build panicking 5 s after each start was counted 1 to 5 and then came up in safe mode, answering K2, which showed `[1,2]` in SAFE MODE (36); `picotool load -f` put the normal build back from safe mode, and the count started again at 1. The ring's B still on GPIO29, the header was found to carry the ring; 37 needs the wires moved. Updates over the bus not tried: no coordinator carries this board's image yet. Core 0 woke about 330–390 times a second with the link polled, against 15 at rest without it: most likely the reply's wait for the UART to drain, which polls every eighth of a character (`heatbus_rp::rs485::Port::transmit`), not looked into.
 
 First run, 2026-12-10, from the console only (nobody at the board, so touch and the look are not checked yet):
 

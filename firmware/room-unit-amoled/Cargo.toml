@@ -1,6 +1,6 @@
 [package]
-name = "heatbus-ui-bench"
-description = "heatbus bench step 2: the room unit's interface (§9.5) on the round AMOLED of Waveshare's RP2350-Touch-AMOLED-1.43"
+name = "heatbus-room-unit-amoled"
+description = "heatbus room unit firmware on Waveshare's RP2350-Touch-AMOLED-1.75 (and -1.43): the interface (§9.5), the link, settings in flash, updates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -30,6 +30,6 @@ static_cell.workspace = true
 workspace = true
 
 [[bin]]
-name = "heatbus-ui-bench"
+name = "heatbus-room-unit-amoled"
 test = false
 bench = false

@@ -16,7 +16,10 @@
 //! (0x34) is on it, the 1.43" board has none, so its answer tells them
 //! apart. Its interrupt line and the RTC's are inputs of the bench's ring:
 //! [`quiet`] switches both chips' interrupts off, so neither pulls a contact
-//! low. The IMU's stay off as long as nothing enables them.
+//! low. It also leaves the IMU's two interrupt pins high-impedance (the
+//! QMI8658's reset default, made sure of), so that GPIO 28 and 29 can carry
+//! I²C0 instead of the ring: the AXP2101's IRQ on 29 is open drain, and
+//! released once its interrupts are off.
 //!
 //! Contract: [`detect`] once the bus exists, then on the 1.75" board
 //! [`quiet`] before the ring is read.
@@ -39,6 +42,11 @@ const AXP2101_INTSTS: u8 = 0x48;
 const PCF85063: u8 = 0x51;
 const PCF85063_CONTROL_2: u8 = 0x01;
 const PCF85063_QUIET: u8 = 0x07;
+/// The QMI8658 IMU's addresses (its SA0 chooses), its `CTRL1` register, and
+/// there the bits that drive INT2 and INT1 (0: high-impedance).
+const QMI8658: [u8; 2] = [0x6b, 0x6a];
+const QMI8658_CTRL1: u8 = 0x02;
+const QMI8658_INT_EN: u8 = 0b0001_1000;
 
 /// The board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
@@ -67,7 +75,8 @@ pub async fn detect(bus: &Bus) -> Board {
 }
 
 /// Switches the 1.75" board's AXP2101 and RTC interrupts off and clears
-/// those pending, so that neither pulls GPIO 27 or 29 low.
+/// those pending, so that neither pulls GPIO 27 or 29 low, and leaves the
+/// IMU's interrupt pins on 28 and 29 undriven.
 pub async fn quiet(bus: &Bus) {
     let mut i2c = bus.lock().await;
     // One register a write: the AXP2101 may not step through registers.
@@ -79,6 +88,20 @@ pub async fn quiet(bus: &Bus) {
     report("the AXP2101's interrupts", pmu);
     let rtc = i2c.write_async(PCF85063, [PCF85063_CONTROL_2, PCF85063_QUIET]).await;
     report("the RTC's interrupts", rtc);
+    for address in QMI8658 {
+        let mut ctrl1 = [0u8; 1];
+        if i2c.write_read_async(address, [QMI8658_CTRL1], &mut ctrl1).await.is_err() {
+            continue;
+        }
+        let imu = if ctrl1[0] & QMI8658_INT_EN == 0 {
+            Ok(())
+        } else {
+            i2c.write_async(address, [QMI8658_CTRL1, ctrl1[0] & !QMI8658_INT_EN]).await
+        };
+        report("the IMU's interrupt pins", imu);
+        return;
+    }
+    warn!("no IMU answers: its interrupt pins are as it left them");
 }
 
 fn report(what: &str, result: Result<(), Error>) {

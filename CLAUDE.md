@@ -87,16 +87,17 @@ heatbus/
 ├── docs/notes/              # design notes by topic (the table above)
 ├── home-assistant/          # the thermostat card for Home Assistant: one JavaScript file, no dependencies, and its tests
 └── firmware/
-    ├── room-unit/           # heatbus-room-unit: RP2350 room unit, a Modbus slave on UART1, its settings in flash, sensors on I²C0
+    ├── room-unit/           # heatbus-room-unit: the bench's Pico 2 room unit, no screen: RS-485 on UART1, sensors on I²C0, a bench knob
     ├── coordinator/         # heatbus-coordinator: RP2350 coordinator: ports 1 (PIO UART) and 2 (UART0) master, port 3 (PIO UART)
     │                        #   to its parent; on a Pico 2 W, the root's network on core 1
     ├── cyw43-firmware/      # the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's licence)
-    ├── partition-table.json # the A/B partition table both boards boot from to take updates (§12.7)
+    ├── partition-table.json # the A/B partition table every board boots from to take updates (§12.7)
     ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use, RAM kept across a reset,
-    │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's link and sensors
+    │                        #   the NVM area, the LED, updates through the boot ROM, a room unit's sensors and its side of the bus
+    │                        #   (`room_unit`: link, settings, updates, safe mode, watchdog), which both room-unit firmwares run
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log
     ├── display-bench/       # heatbus-display-bench: step 2 bench, panel, touch, frame times (B8)
-    └── ui-bench/            # heatbus-ui-bench: step 2 bench, the room unit's interface with sensors and ring
+    └── room-unit-amoled/    # heatbus-room-unit-amoled: the room unit on the AMOLED board: screens, touch, ring or sensors, the link
 ```
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.
@@ -156,7 +157,7 @@ python3 tools/bench/test_b1_timing.py        # the timing script against synthet
 - `cargo check` is not enough for firmware: `heapless` and `const` assertions fail only at codegen. Run `cargo build` before calling a firmware change done.
 - Bench step 1 (wiring, mbpoll commands, what to check on the logic analyser): `firmware/room-unit/README.md`.
 - Bench step 3 (second probe, wiring both boards, the tests, the two-sided analyser capture): `firmware/coordinator/README.md`. `tools/bench/b1_timing.py` measures both steps' captures.
-- Bench step 2, the display (flashing over USB, the log, the checks): `firmware/display-bench/README.md`. The interface on it (the console, the checks, frame times): `firmware/ui-bench/README.md`.
+- Bench step 2, the display (flashing over USB, the log, the checks): `firmware/display-bench/README.md`. The room unit on it (the partition table over USB, the console, the checks, frame times): `firmware/room-unit-amoled/README.md`.
 
 ## Code quality
 

@@ -114,7 +114,7 @@ fn keep(crashes: &Crashes) {
 }
 
 /// Forget the crashes: what follows is no crash, though the boot ROM goes
-/// through the watchdog for it.
-pub(crate) fn forget_crashes() {
+/// through the watchdog for it (an update's reboot, picotool's).
+pub fn forget_crashes() {
     CRASHES.write([0; safe_mode::WORDS]);
 }

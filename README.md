@@ -24,7 +24,7 @@ Early: on the bench, nothing installed yet.
   All of these have host tests.
 - **Step 1, done on the bench:** room unit firmware that answers Modbus RTU on a Raspberry Pi Pico 2, within the RTU timing limits on a logic analyser. See [`firmware/room-unit/README.md`](firmware/room-unit/README.md).
 - **Step 3, done on the bench:** coordinator firmware that polls a room unit over RS-485 from a PIO UART, once a second. Overnight, 24,720 polls needed one retry, caused by attaching the debugger. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
-- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, and on the 1.75" board, with its sensors and its ring (an EC11) wired to it: [`firmware/ui-bench/README.md`](firmware/ui-bench/README.md).
+- **Step 2, started:** the room unit's round AMOLED with touch, on Waveshare's RP2350 board. The panel shows colours and a test pattern, and touch works. See [`firmware/display-bench/README.md`](firmware/display-bench/README.md). The room unit's interface runs on the same board, and on the 1.75" board, with its sensors and its ring (an EC11) wired to it: [`firmware/room-unit-amoled/README.md`](firmware/room-unit-amoled/README.md).
 - **B2, length done:** the same two boards on 30 m of unshielded cable. 352,021 polls in 97.8 h, none failed. The cable was coiled, so the 230 V part of the test is still to do. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Firmware updates over the bus, on the bench:** both boards take a new image over Modbus while they keep working, boot it on trial through the RP2350's boot ROM, and return to the old one unless it confirms itself. A coordinator passes its release on to its room unit. Older releases install too, so the house can be rolled back. See [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 - **Next:**
@@ -72,17 +72,18 @@ tools/
   screens/            draws the room unit's screens to PNG files, to review them without a board
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
-  room-unit/          RP2350 room unit firmware
+  room-unit/          the bench's Pico 2 room unit firmware: no screen, RS-485, sensors
   coordinator/        RP2350 coordinator firmware (so far: polls a room unit or a child coordinator as its port's mode says,
                       serves its parent, keeps its configuration, passes its release on to its unit; on a Pico 2 W,
                       the root's Wi-Fi, NTP and MQTT)
   cyw43-firmware/     the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's Permissive Binary License)
-  partition-table.json  the A/B partitions both boards boot from to take updates over the bus
+  partition-table.json  the A/B partitions every board boots from to take updates over the bus
   rp/                 what every firmware needs from the RP2350: executors under which each core sleeps, a lock both share, the die's temperature,
-                      the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM
+                      the NVM area of its flash, the reboot, the status LED, firmware updates through the boot ROM,
+                      and a room unit's side of the bus (link, settings, updates, safe mode), which both room-unit firmwares run
   amoled-board/       board support for Waveshare's RP2350 boards with the round AMOLED (1.43", 1.75"): panel, touch, USB log
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
-  ui-bench/           the room unit's interface on that board (bench step 2)
+  room-unit-amoled/   the room unit on that board: screens, touch, ring, link, settings, updates
 home-assistant/       a dashboard card for Home Assistant: a zone's temperature now, its normal one, and the hold running
 ```
 
@@ -178,7 +179,7 @@ With two probes attached, choose one with `PROBE_RS_PROBE=VID:PID:serial` (see `
 
 To take updates over the bus, a board boots from the partition table in `firmware/partition-table.json`; `cargo run` writes over it. Putting a board on it, building a release, and sending it: [`firmware/coordinator/README.md`](firmware/coordinator/README.md).
 
-The AMOLED board has no SWD: `heatbus-display-bench` and `heatbus-ui-bench` are flashed with picotool and log over USB. Their READMEs have the commands.
+The AMOLED board has no SWD: `heatbus-display-bench` and `heatbus-room-unit-amoled` are flashed with picotool and log over USB. Their READMEs have the commands.
 
 `tools/bench/b1_timing.py` checks Modbus RTU timing in a sigrok VCD capture, on the slave side, the master side, or both. `python3 tools/bench/test_b1_timing.py` tests it against synthetic captures.
 

@@ -78,8 +78,10 @@ fn serial_number() -> &'static str {
 
 /// Builds the device: the serial port, then the reset interface.
 /// `product` names the firmware; the serial port's name in
-/// `/dev/serial/by-id` carries it.
-pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogPort, Console) {
+/// `/dev/serial/by-id` carries it. `before_reboot` runs as picotool's
+/// reboot is taken: the boot ROM reboots through the watchdog, which a
+/// firmware that counts its crashes must not take for one.
+pub fn new(driver: Driver<'static, USB>, product: &'static str, before_reboot: fn()) -> (Device, LogPort, Console) {
     static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
     static BOS_DESCRIPTOR: StaticCell<[u8; 64]> = StaticCell::new();
     static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
@@ -108,7 +110,7 @@ pub fn new(driver: Driver<'static, USB>, product: &'static str) -> (Device, LogP
     let number = interface.interface_number();
     interface.alt_setting(RESET_INTERFACE_CLASS, RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL, None);
     drop(function);
-    builder.handler(RESET.init(ResetInterface { number }));
+    builder.handler(RESET.init(ResetInterface { number, before_reboot }));
 
     (builder.build(), LogPort { sender, control }, console)
 }
@@ -164,6 +166,8 @@ pub async fn log_task(port: LogPort) -> ! {
 /// picotool's reset interface.
 struct ResetInterface {
     number: InterfaceNumber,
+    /// Runs before the boot ROM reboots.
+    before_reboot: fn(),
 }
 
 impl Handler for ResetInterface {
@@ -182,6 +186,7 @@ impl Handler for ResetInterface {
             RESET_REQUEST_FLASH => REBOOT_TYPE_NORMAL,
             _ => return Some(OutResponse::Rejected),
         };
+        (self.before_reboot)();
         let error = rom_data::reboot(flags | NO_RETURN_ON_SUCCESS, REBOOT_DELAY_MS, u32::from(req.value & 0x3), 0);
         warn!("the boot ROM refused to reboot: {=i32}", error);
         Some(OutResponse::Rejected)

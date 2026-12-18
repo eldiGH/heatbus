@@ -1,4 +1,4 @@
-"""The interface bench's console (firmware/ui-bench): sends keys to the
+"""The AMOLED room unit's console (firmware/room-unit-amoled): sends keys to the
 board's USB serial port and copies the board's defmt log to stdout, for
 `defmt-print -e ELF stdin` to decode. One program does both because
 defmt-print opens a serial port exclusively.
@@ -12,7 +12,7 @@ seconds after the start, and the run ends after --seconds:
 
   python3 tools/bench/ui_console.py PORT --seconds 12 1:p 2:++ 4:p | ...
 
-The keys are listed in firmware/ui-bench/src/console.rs:
+The keys are listed in firmware/room-unit-amoled/src/console.rs:
 + - p t l > < [ ] { } h k g d f y a w c @YYYYMMDDHHMMSS.
 
 The script sets the board's clock as a coordinator would: it sends the PC's
@@ -54,7 +54,7 @@ def next_hour(now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("port", help="the board's serial port, e.g. /dev/serial/by-id/usb-heatbus_heatbus_ui_bench_*-if00")
+    parser.add_argument("port", help="the board's serial port, e.g. /dev/serial/by-id/usb-heatbus_heatbus_room_unit_*-if00")
     parser.add_argument("steps", nargs="*", type=parse_step, help="SECONDS:KEYS to send, instead of the keyboard")
     parser.add_argument("--seconds", type=float, help="end the run after this long")
     parser.add_argument("--no-clock", action="store_true", help="do not send the PC's time")

@@ -8,7 +8,10 @@ What the firmware does now:
 - clamping, holds, versions, `change_counter`, the hot block, and the exceptions;
 - the `reboot` command;
 - the settings marked NVM in §5.6 kept in the flash's last 8 KiB across resets and power cuts (see Settings in flash);
-- a watchdog.
+- a watchdog, the crashes counted, and safe mode;
+- firmware updates over the bus (see Firmware updates).
+
+All but the sensors and the bench knob is every room unit's, one copy in `heatbus_rp::room_unit`, which the AMOLED unit (`firmware/room-unit-amoled`) runs too (18.12.2026). Release 0.91, the first on it, went to this unit over the bus with the rest of the bench's chain and confirmed itself; a setpoint set from the PC was saved, and came back from a probe reset (record 71).
 
 What it does not do yet:
 
@@ -51,7 +54,7 @@ The room unit's sensors (§7.5) on I²C0 at 100 kHz, every breakout in parallel 
 | 3V3 OUT (36) | 3.3 V | VIN or 3V3 (the SCD41's M5Stack unit too, through its own regulator) |
 | GND (38) | ground | GND |
 
-The sensors and their addresses are those of `firmware/ui-bench/README.md` (SHT45 0x44, BMP390 0x77 or 0x76, APDS-9960 0x39, SGP41 0x59, SCD41 0x62); the loop that runs them is shared with the interface bench (`heatbus_rp::sensors`).
+The sensors and their addresses are those of `firmware/room-unit-amoled/README.md` (SHT45 0x44, BMP390 0x77 or 0x76, APDS-9960 0x39, SGP41 0x59, SCD41 0x62); the loop that runs them is shared with the interface bench (`heatbus_rp::sensors`).
 
 On the bench (17.12.2026, release 0.55, the unit on K2's port at the end of the 30 m cable): all five found within a second of start, `sensor_flags` 0x1f1f, 24.6 °C, 47 %RH and 99,106 Pa; the VOC and NOx indices, n/a at first, read 101 and 1 later the same day, CO₂ 3630 ppm at the start and 599 ppm by the afternoon. K1 two hops up read the same, and zone 0 regulated on the room's temperature instead of the fallback duty.
 

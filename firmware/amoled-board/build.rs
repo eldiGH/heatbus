@@ -1,5 +1,5 @@
-//! Puts the board's `memory.x` (16 MB of flash) on the linker search path of
-//! every firmware built on it.
+//! Puts the board's `memory.x` (one image partition of its 16 MB of flash)
+//! on the linker search path of every firmware built on it.
 
 use std::env;
 use std::fs;

@@ -77,7 +77,7 @@ The upstream port, for the slave side, on the next three pins and a third 4777:
 
 Its bus: 4777 #3 **A** to the USB adapter's **A**, **B** to **B**, **GND** to **GND**. Unwired, the port only waits: RX has a pull-up, and nothing is heard.
 
-Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** is a second master line on the chip's UART0, without a transceiver: on the bench K1's port 2 was first wired as plain UART to the AMOLED room unit beside it (`firmware/ui-bench/README.md`). Unwired, it is a listening port with a pull-up on RX, and a probe finds nothing.
+Since release 0.53 (17.12.2026) the upstream port is **port 3**, and **port 2** is a second master line on the chip's UART0, without a transceiver: on the bench K1's port 2 was first wired as plain UART to the AMOLED room unit beside it (`firmware/room-unit-amoled/README.md`). Unwired, it is a listening port with a pull-up on RX, and a probe finds nothing.
 
 | Pico (physical pin) | Signal | The unit beside it |
 |---|---|---|

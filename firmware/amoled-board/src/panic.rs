@@ -3,6 +3,11 @@
 //! RAM that start-up does not clear, and reboots. The next start puts the
 //! saved log back in front of its own, and the host reads both.
 //!
+//! Where the firmware runs the watchdog, the reboot is the watchdog's, at
+//! once: the reset then counts as a crash (`heatbus_rp::kept`, safe mode),
+//! and an image on trial returns to the old one, as a panic does on a board
+//! with a probe. Otherwise it goes through the boot ROM.
+//!
 //! Contract: [`restore`] runs first thing in `main`, before anything logs.
 //! The saved bytes are defmt frames of this same image, so the host decodes
 //! them with the same ELF.
@@ -77,6 +82,14 @@ fn panic(info: &PanicInfo) -> ! {
     saved.len = len;
     saved.check = !MAGIC ^ saved.len;
     saved.magic = MAGIC;
+    let watchdog = embassy_rp::pac::WATCHDOG;
+    if watchdog.ctrl().read().enable() {
+        // Its timeout, from now: 1 ms.
+        watchdog.load().write_value(embassy_rp::pac::watchdog::regs::Load(1_000));
+        loop {
+            cortex_m::asm::nop();
+        }
+    }
     embassy_rp::rom_data::reboot(REBOOT_TYPE_NORMAL | NO_RETURN_ON_SUCCESS, 1, 0, 0);
     cortex_m::peripheral::SCB::sys_reset()
 }
