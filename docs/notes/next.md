@@ -26,7 +26,6 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The room unit
 
-- **A transfer to the AMOLED unit while a finger moves on the glass** (needs hands; a coordinator sends that unit its image since 18.12.2026, release 0.96): the review of `one-room-unit` found long requests dropped while touch won the loop; fixed by reading, not yet seen on the bench.
 - **The unit's board (§7):** the bare panel, RS-485, 24 V to 3.3 V, the ring's input, sensors away from the warm parts. Before it: the buck converter through the SCD41's peaks with the display lit (B7), the panel at 5 % brightness and touch through a real front (B8).
 - **The case and the ring (§7.3):** the ring prototype (B11), the temperature error from the unit's own heat in the case (B9), the particle sensor's noise (B10), which decides whether it is fitted at all; it has no driver and no registers.
 
@@ -98,6 +97,8 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 - **Custom date and time templates** (owner, 2026-12-10: keep the presets for now): a template such as "%a %d %b" in place of `date_format`'s presets. It needs a string register type in the spec and its generator, a length limit, and validation on write.
 - **ADJUST's way in and out** (owner, 2026-12-14): ADJUST fades in and out like other screens (200 ms). That is fine, but something smoother would be nicer. One idea to start from: home's setpoint grows into ADJUST's figure on the first detent, and the applied value shrinks back into its place on home, instead of a cross-fade. The scenes already animate figures and fades (`heatbus_display`), so the motion would be a new transition between two scenes.
+- **An update shown on the glass** (owner, 18.12.2026): while the unit receives an image, the glass says so, with its progress where it can (`update_received` of the image's size), and that it will restart.
+- **The restart into a new image, smoother** (owner, 18.12.2026, after release 0.97): the unit goes dark at once, and as it starts the temperature seems drawn already while the board still sets up, lagging. An out animation before the reboot; after it, a simple graphic or loader until the link, sensors and settings are ready, then the home screen's own entrance, the first frame drawn only once the unit can be touched. Check first what the glass shows during start-up, and how long.
 - **CO₂ from 20000 ppm is drawn over the ring** (found by reading, not confirmed).
 
 ### The tools
