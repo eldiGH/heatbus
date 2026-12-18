@@ -23,7 +23,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
 use embassy_time::{Duration, Timer, with_timeout};
 
-use crate::i2c::Bus;
+use crate::i2c::{Bus, TRANSACTION};
 
 /// Register of the touch count; the first point's coordinates follow.
 const REG_TOUCHES: u8 = 0x02;
@@ -119,8 +119,13 @@ pub async fn detect(bus: &Bus, reset: &mut Output<'_>) -> Option<Controller> {
     let mut found = None;
     // Addresses 0x00–0x07 and 0x78–0x7f are reserved.
     for address in 0x08..=0x77u8 {
-        if i2c.read_async(address, &mut [0u8; 1]).await.is_err() {
-            continue;
+        match with_timeout(TRANSACTION, i2c.read_async(address, &mut [0u8; 1])).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => continue,
+            Err(_) => {
+                warn!("I2C1 does not finish a transaction: no touch");
+                return None;
+            }
         }
         if let Some(controller) = Controller::ALL.into_iter().find(|c| c.address() == address) {
             info!("I2C1 0x{=u8:02x}: touch, {}", address, controller);

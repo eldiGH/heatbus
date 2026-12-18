@@ -231,10 +231,13 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 | 35 | Change the setpoint or the language (`g`); restart the board (`picotool reboot -f`, or unplug it) | "settings: record N" at start, and the glass as it was left, before the coordinator writes anything. |
 | 36 | Five crashes within 20 minutes (a build that panics a few seconds after start) | Each start counts one more ("resets counted"); after the fifth the panel stays dark, the unit answers its coordinator, which shows SAFE MODE (`heatbus status`). `picotool load -f` still reaches it. |
 | 37 | Wire the sensors on the header (pins 3, 2, 7, 8), the ring's B off pin 8; start | "header: the sensors on I2C0", the sensors found as on the 1.43" board, no ring. |
+| 38 | Hold I²C1's SDA low (J8's SDA to GND) and start | "I2C1 does not finish a transaction" in the log, no touch, and the unit answers its coordinator: the link does not wait on the bus. |
 
 ## Results
 
 **The room unit, 18.12.2026** (the bench's 1.75" board, linked to K2's port 2; release 0.91 on every device): put on the partition table over USB with no button, as above. It ran from partition 0, with partition 1 for images; its first start found no settings and saved the coordinator's writes as record 1 2 s later, and a reflash kept them (35, through picotool). A build panicking 5 s after each start was counted 1 to 5 and then came up in safe mode, answering K2, which showed `[1,2]` in SAFE MODE (36); `picotool load -f` put the normal build back from safe mode, and the count started again at 1. The ring's B still on GPIO29, the header was found to carry the ring; 37 needs the wires moved. Updates over the bus not tried: no coordinator carries this board's image yet. Core 0 woke about 330–390 times a second with the link polled, against 15 at rest without it: most likely the reply's wait for the UART to drain, which polls every eighth of a character (`heatbus_rp::rs485::Port::transmit`), not looked into.
+
+From the review, the same day (release 0.92 on every device, 2 min 10 s): the bus comes first in the main loop, and the link takes the bytes a pass left waiting before it judges the line silent, so a long request arriving in chunks is not dropped while a finger moves on the glass (found by reading; a bench check needs a transfer to this unit, which no coordinator sends yet, and a finger). Every step on I²C1 at start gives up after 50 ms a transaction, and a board that does not answer is taken for the 1.75" board, so a chip holding the bus low can no longer keep the unit, in safe mode too, from its link (not tried: it needs SDA held low by hand, check 38).
 
 First run, 2026-12-10, from the console only (nobody at the board, so touch and the look are not checked yet):
 

@@ -187,7 +187,10 @@ async fn main_task(spawner: Spawner) {
     }
 
     let bus = i2c::bus(p.I2C1, p.PIN_7, p.PIN_6, Irqs);
-    let board = board::detect(bus).await;
+    // A bus held low tells nothing: taken for the product's board, so the
+    // link, and with it safe mode's way out, never waits on I2C1 (review,
+    // 18.12.2026). Every step on I2C1 after this gives up on its own.
+    let board = board::detect(bus).await.unwrap_or(Board::Amoled175);
     info!("board: {}", board);
     // Only the 1.75" board has the pins for a link.
     let linked = board == Board::Amoled175;
@@ -303,13 +306,14 @@ async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>
             .into_iter()
             .flatten()
             .fold(link.due(), Instant::min);
+        // The bus first, so a request's bytes win over a stream of touches.
         let hand = select(TOUCHES.receive(), TURNS.receive());
-        let event = select4(select(hand, link.read(&mut buf)), KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
+        let event = select4(select(link.read(&mut buf), hand), KEYS.receive(), MEASURED.wait(), Timer::at(wake)).await;
         let now = Instant::now();
         match event {
-            Either4::First(Either::First(Either::First(reading))) => state.touch(now, reading),
-            Either4::First(Either::First(Either::Second(turn))) => state.turn(now, turn),
-            Either4::First(Either::Second(read)) => link.received(read.map(|n| &buf[..n]), &mut state.unit).await,
+            Either4::First(Either::First(read)) => link.received(read.map(|n| &buf[..n]), &mut state.unit).await,
+            Either4::First(Either::Second(Either::First(reading))) => state.touch(now, reading),
+            Either4::First(Either::Second(Either::Second(turn))) => state.turn(now, turn),
             Either4::Second(key) => state.key(now, key),
             Either4::Third(update) => state.sensed(update),
             Either4::Fourth(()) => {}

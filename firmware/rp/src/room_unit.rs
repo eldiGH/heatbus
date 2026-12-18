@@ -31,11 +31,15 @@
 //! anything slow, so the watchdog covers start-up; [`Link::connect`] once
 //! the port exists (a board without one never calls it). The main loop then
 //! wakes by [`Link::due`] or on bytes from [`Link::read`], hands those to
-//! [`Link::received`], calls [`Link::idle`] on every pass, and
+//! [`Link::received`], calls [`Link::idle`] on every pass (it takes the
+//! bytes a pass left waiting itself), and
 //! [`Link::track`] after anything that may have changed a setting: the bus,
 //! the ring, the glass.
 
+use core::task::Poll;
+
 use defmt::{debug, info, warn};
+use embassy_futures::poll_once;
 use embassy_rp::Peri;
 use embassy_rp::peripherals::{FLASH, WATCHDOG as WATCHDOG_PERI};
 use embassy_rp::uart;
@@ -238,6 +242,16 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     /// the model's clock on, run the trial, feed the watchdog. Returns
     /// whether the second's tick ran, for the firmware's own.
     pub async fn idle(&mut self, unit: &mut RoomUnit) -> bool {
+        // Bytes waiting in the port first: a pass of the main loop that
+        // something else won leaves them there, and the silence and the
+        // quiet below are the line's, not the loop's (review, 18.12.2026: a
+        // long request arriving in chunks was dropped while a finger moved
+        // on the glass, and a save could fall inside a request).
+        let mut buf = [0u8; 32];
+        while let Some(port) = self.port.as_mut() {
+            let Poll::Ready(read) = poll_once(port.read(&mut buf)) else { break };
+            self.received(read.map(|n| &buf[..n]), unit).await;
+        }
         let now = Instant::now();
         if self.rx.in_frame() && now >= self.last_rx + RESYNC {
             // Silence closes a frame of unknown length or drops a truncated one.

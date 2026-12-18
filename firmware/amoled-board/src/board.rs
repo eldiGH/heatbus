@@ -22,12 +22,14 @@
 //! released once its interrupts are off.
 //!
 //! Contract: [`detect`] once the bus exists, then on the 1.75" board
-//! [`quiet`] before the ring is read.
+//! [`quiet`] before the ring is read. Neither waits on a bus held low.
 
 use defmt::{info, warn};
 use embassy_rp::i2c::Error;
 
-use crate::i2c::Bus;
+use embassy_time::{Duration, with_timeout};
+
+use crate::i2c::{Bus, TRANSACTION};
 
 /// The AXP2101's address, and its chip id register and value.
 const AXP2101: u8 = 0x34;
@@ -48,6 +50,9 @@ const QMI8658: [u8; 2] = [0x6b, 0x6a];
 const QMI8658_CTRL1: u8 = 0x02;
 const QMI8658_INT_EN: u8 = 0b0001_1000;
 
+/// How long [`quiet`] may take: its dozen transactions take about 3 ms.
+const QUIET: Duration = Duration::from_millis(500);
+
 /// The board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 pub enum Board {
@@ -57,11 +62,20 @@ pub enum Board {
     Amoled175,
 }
 
-/// The board, by whether an AXP2101 answers on I²C1.
-pub async fn detect(bus: &Bus) -> Board {
+/// The board, by whether an AXP2101 answers on I²C1; `None` where the bus
+/// does not finish the transaction at all: a chip holding SDA or SCL low,
+/// which embassy-rp's driver would wait for for good.
+pub async fn detect(bus: &Bus) -> Option<Board> {
     let mut id = [0u8; 1];
-    let answer = bus.lock().await.write_read_async(AXP2101, [AXP2101_ID_REG], &mut id).await;
-    match answer {
+    let answer = {
+        let mut i2c = bus.lock().await;
+        with_timeout(TRANSACTION, i2c.write_read_async(AXP2101, [AXP2101_ID_REG], &mut id)).await
+    };
+    let Ok(answer) = answer else {
+        warn!("I2C1 does not finish a transaction: a chip holds it low");
+        return None;
+    };
+    Some(match answer {
         Ok(()) if id[0] == AXP2101_ID => Board::Amoled175,
         Ok(()) => {
             warn!(
@@ -71,13 +85,21 @@ pub async fn detect(bus: &Bus) -> Board {
             Board::Amoled143
         }
         Err(_) => Board::Amoled143,
-    }
+    })
 }
 
 /// Switches the 1.75" board's AXP2101 and RTC interrupts off and clears
 /// those pending, so that neither pulls GPIO 27 or 29 low, and leaves the
-/// IMU's interrupt pins on 28 and 29 undriven.
+/// IMU's interrupt pins on 28 and 29 undriven. Gives up after [`QUIET`],
+/// on a bus held low.
 pub async fn quiet(bus: &Bus) {
+    if with_timeout(QUIET, quiet_now(bus)).await.is_err() {
+        warn!("I2C1 does not finish a transaction: its chips' interrupts are as they were");
+    }
+}
+
+/// [`quiet`], without a limit.
+async fn quiet_now(bus: &Bus) {
     let mut i2c = bus.lock().await;
     // One register a write: the AXP2101 may not step through registers.
     let mut pmu = Ok(());

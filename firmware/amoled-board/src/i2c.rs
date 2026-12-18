@@ -12,7 +12,13 @@ use embassy_rp::interrupt::typelevel::{Binding, I2C1_IRQ};
 use embassy_rp::peripherals::{I2C1, PIN_6, PIN_7};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_time::Duration;
 use static_cell::StaticCell;
+
+/// A transaction that takes longer failed: the bus is held low, which
+/// embassy-rp's driver would wait for for good. The longest at start, a
+/// register read, takes well under 1 ms at 400 kHz.
+pub const TRANSACTION: Duration = Duration::from_millis(50);
 
 /// The shared bus.
 pub type Bus = Mutex<CriticalSectionRawMutex, I2c<'static, I2C1, Async>>;
