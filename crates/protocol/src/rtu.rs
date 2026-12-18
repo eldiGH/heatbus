@@ -229,9 +229,25 @@ pub mod timing {
         (bits * 1_000_000).div_ceil(baud)
     }
 
-    /// t3.5, the inter-frame silence; fixed at 1750 µs above 19200 baud.
+    /// The inter-frame silence above 115200 baud, in µs, where heatbus
+    /// leaves the Modbus rule (§5.5; proposal, 18.12.2026). Modbus fixes
+    /// 1750 µs from 19200 baud up, so that a receiver can end a frame by a
+    /// timer; heatbus ends frames by their length, and the silence only has
+    /// to cover both ends turning their line around. At 1 Mbaud a firmware
+    /// chunk takes 2.5 ms on the line, and two silences of 1750 µs each
+    /// were more than half of a transfer.
+    pub const FAST_T35_US: u32 = 500;
+
+    /// t3.5, the inter-frame silence: fixed at 1750 µs above 19200 baud,
+    /// and at [`FAST_T35_US`] above 115200.
     pub const fn t35_us(baud: u32, bits: u32) -> u32 {
-        if baud > 19_200 { 1_750 } else { (7 * bits * 1_000_000).div_ceil(2 * baud) }
+        if baud > 115_200 {
+            FAST_T35_US
+        } else if baud > 19_200 {
+            1_750
+        } else {
+            (7 * bits * 1_000_000).div_ceil(2 * baud)
+        }
     }
 
     /// t1.5, the longest gap allowed inside a frame; fixed at 750 µs above 19200 baud.
@@ -355,5 +371,6 @@ mod tests {
         assert_eq!(t35_us(9600, BITS_8N1), 3646);
         assert_eq!(t15_us(9600, BITS_8N1), 1563);
         assert_eq!(t35_us(115_200, BITS_8N1), 1750);
+        assert_eq!(t35_us(1_000_000, BITS_8N1), FAST_T35_US, "heatbus's own, above 115200");
     }
 }

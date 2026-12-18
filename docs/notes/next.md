@@ -6,7 +6,7 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after releases went to 1 Mbaud: 2.5 minutes for the bench's chain in place of 6.5 (`updates.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after releases went to 1 Mbaud: 2 minutes 12 s for the bench's chain in place of 6.5 (`updates.md`).
 
 1. **One room-unit firmware for the 1.75" board** ("The room unit"). Large: the product is the two halves in one. It also settles the settings the AMOLED unit loses at a restart, and gives it the safe mode.
 2. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
@@ -74,9 +74,8 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Updates
 
-- **A release takes 2.5 minutes on the bench** (18.12.2026; owner: the trials and the go stay, they are what catches the bugs). Of it, 50 s is the PC's transfer and the rest two trials in a row, the root's and then everyone else's. What could still go, Claude's guess at the gain first:
-  - the silences of t3.5 at 1 Mbaud, 1.75 ms twice a chunk where a frame takes 2.5 ms: a shorter silence above 115200 baud would take the transfer from 50 s to about 35 (frames end by their length, so the silence only resynchronises);
-  - the room unit's image sent before its coordinator boots the release (it lies inside the coordinator's image, where a held one cannot be found today), so the unit boots at the go with its coordinator: about 15 s;
+- **A release takes 2 minutes 12 s on the bench** (18.12.2026). The owner, the same day: the trials and the go stay as they are in a house, on the bench too, since a bench release that differs from a real one tests something else; releases go over the bus, not through the probes, and whoever sends one works on meanwhile instead of waiting (`heatbus rollout wait`); every device takes every release, as one version for the whole house is worth more than the erase cycles (one a sector every second release, of about 100,000). Of the time, 36 s is the PC's transfer and the rest two trials in a row, the root's and then everyone else's. What could still go, Claude's guess at the gain first:
+  - the room unit's image sent before its coordinator boots the release, so the unit boots at the go with its coordinator and confirms about 15 s sooner; the root's "done" does not move. It lies inside the coordinator's image as a static the linker places, where a coordinator that only holds the image cannot find it. A trailer at the release file's end (a magic word, the unit image's offset and length) would say where; that is a format every later release must keep, and the unit would get its image from a coordinator that has never run it. To weigh with `tools/release`, which would write it (owner, 18.12.2026: not now);
   - a smaller image: the build is 695 KB of code, 394 KB of read-only data (the Wi-Fi chip's firmware 231 KB, the room unit's image 98 KB) and 47 KB of initialised data, nearly all of it the pollers' static, mostly zeros; one TLS library in place of two is the only large part. The crypto crates at `opt-level = "s"` were measured on 16.12.2026: 16 KB larger and six times slower (`firmware/CLAUDE.md`);
   - compression (gzip 734 KB, zstd 665 KB, xz 602 KB of 1.22 MB): 20 s at 1 Mbaud, for a decompressor in the update path and a change to the `update` block. Not worth it now.
 - **1 Mbaud on the 30 m cable and through transceivers on both ends** is not tried: the bench's fast hops are the PC's adapter through one 4777 and a plain UART link between K1 and K2. A line that fails falls back to 115200 by itself.

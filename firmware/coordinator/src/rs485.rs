@@ -39,7 +39,7 @@ use embassy_rp::pio::{
 use embassy_time::{Duration, Instant, Timer};
 use fixed::FixedU32;
 use fixed::types::extra::U8;
-use heatbus_node::baud::SLOW;
+use heatbus_node::baud::{FAST, SLOW};
 
 use crate::rx_dma::{RxBuffer, RxDma};
 
@@ -47,6 +47,10 @@ use crate::rx_dma::{RxBuffer, RxDma};
 /// characters at 1 Mbaud, two at 115200. A frame is thus seen up to that
 /// long after its last byte, a small part of the silence that follows it.
 const LOOK: Duration = Duration::from_micros(200);
+
+/// Characters the transmitting state machine's FIFO holds, joined with the
+/// receiving half it does not use.
+const TX_FIFO: usize = 8;
 
 /// The DMA channels a line needs above 9600 baud, and where its received
 /// bytes land.
@@ -238,11 +242,21 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
             return;
         }
         let fast = self.rx_dma.running();
+        // Above 115200 baud the other end may send 500 µs after this
+        // frame's last bit (`timing::FAST_T35_US`): from the last bytes on,
+        // the line is turned around without giving way to another task.
+        let no_yield = self.baud > FAST;
         self.rx.set_enable(false);
         self.rx_dma.stop();
         self.de.set_high();
         let start = Instant::now();
-        if fast {
+        if no_yield && frame.len() <= TX_FIFO {
+            // A reply to a write, 8 bytes: the FIFO, empty between frames,
+            // takes it whole.
+            for &byte in frame {
+                self.tx.tx().try_push(u32::from(byte));
+            }
+        } else if fast {
             // A byte written to the FIFO's register lands in its low 8
             // bits, which the machine shifts out.
             self.tx.tx().dma_push(&mut self.tx_dma, frame, false).await;
@@ -261,15 +275,27 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         // The stall flag is sticky, and already set by the idle stall before
         // the frame (or by a stall mid-frame, had the FIFO run dry). Clear it
         // once the machine holds the last byte: the next stall ends the frame.
-        Timer::at(start + self.bits(10 * (frame.len() as u64 - 1) + 1)).await;
-        while !self.tx.tx().empty() {
-            Timer::after(self.bit / 4).await;
+        if no_yield {
+            // At most the FIFO's 8 characters and the one in the machine:
+            // 90 µs at 1 Mbaud, in a loop. Every `Timer` gives way at least
+            // once, and after a flash write the tasks that then run took
+            // longer than the silence (bench, 18.12.2026: 15 of the PC's
+            // requests in one transfer arrived before the receiver was on).
+            while !self.tx.tx().empty() {}
+            self.tx.tx().stalled();
+            while !self.tx.tx().stalled() {}
+            embassy_time::block_for(self.bit);
+        } else {
+            Timer::at(start + self.bits(10 * (frame.len() as u64 - 1) + 1)).await;
+            while !self.tx.tx().empty() {
+                Timer::after(self.bit / 4).await;
+            }
+            self.tx.tx().stalled();
+            while !self.tx.tx().stalled() {
+                Timer::after(self.bit / 4).await;
+            }
+            Timer::after(self.bit).await;
         }
-        self.tx.tx().stalled();
-        while !self.tx.tx().stalled() {
-            Timer::after(self.bit / 4).await;
-        }
-        Timer::after(self.bit).await;
         self.de.set_low();
 
         self.rx.restart();

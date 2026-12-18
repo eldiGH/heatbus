@@ -1330,6 +1330,10 @@ async fn send(port: &mut Port, update: &mut Sender<'static>, req: &mut [u8; MAX_
         return;
     };
     let outcome = port.transact(&req[..n]).await;
+    if let Err(failure) = &outcome {
+        // A device that reboots is silent for a while; anything else is the line's.
+        debug!("update: {} at {=u32} bytes: {}", before.0, before.1, failure);
+    }
     update.reply(Instant::now().as_millis(), outcome);
     match update.step() {
         Step::Chunk if update.offset() != before.1 && update.offset() % (16 * 240) == 0 => {
