@@ -8,6 +8,13 @@
 //! last bit has left, and the receiver is stopped while the transceiver
 //! transmits, then restarted clean.
 //!
+//! **Above 9600 baud (§5.5) both directions go through DMA:** a frame is
+//! sent by one channel and received bytes are gathered by another
+//! ([`crate::rx_dma`]), since a task that hands over each byte keeps up with
+//! neither at 1 Mbaud. [`Rs485::receive`] then looks for new bytes every
+//! [`LOOK`]. At 9600, every link's speed outside a firmware transfer, the
+//! bytes go one by one as before.
+//!
 //! **Two lines must not use the same state machine numbers, even on
 //! different PIOs.** embassy-rp 0.10.0 keeps the wakers of its FIFO futures
 //! in one static for all its PIOs (a `static` in a trait's default method is
@@ -23,6 +30,7 @@
 use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
 use embassy_rp::clocks::clk_sys_freq;
+use embassy_rp::dma;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::pac;
 use embassy_rp::pio::{
@@ -31,6 +39,25 @@ use embassy_rp::pio::{
 use embassy_time::{Duration, Instant, Timer};
 use fixed::FixedU32;
 use fixed::types::extra::U8;
+use heatbus_node::baud::SLOW;
+
+use crate::rx_dma::{RxBuffer, RxDma};
+
+/// How often a line above 9600 baud looks for received bytes: 20
+/// characters at 1 Mbaud, two at 115200. A frame is thus seen up to that
+/// long after its last byte, a small part of the silence that follows it.
+const LOOK: Duration = Duration::from_micros(200);
+
+/// The DMA channels a line needs above 9600 baud, and where its received
+/// bytes land.
+pub struct Dma<'d, RX: dma::ChannelInstance> {
+    /// Sends a frame; embassy-rp's, its interrupt bound.
+    pub tx: dma::Channel<'d>,
+    /// Receives; needs no interrupt.
+    pub rx: Peri<'d, RX>,
+    /// The line's own.
+    pub buffer: &'static RxBuffer,
+}
 
 /// An RS-485 line driven by two state machines of one PIO block.
 pub struct Rs485<'d, PIO: Instance, const TX: usize, const RX: usize> {
@@ -39,6 +66,10 @@ pub struct Rs485<'d, PIO: Instance, const TX: usize, const RX: usize> {
     rx_start: u8,
     irq: IrqFlags<'d, PIO>,
     de: Output<'d>,
+    /// Sends a frame above 9600 baud.
+    tx_dma: dma::Channel<'d>,
+    /// Receives above 9600 baud; running only then.
+    rx_dma: RxDma<'d>,
     baud: u32,
     /// One bit time, rounded up.
     bit: Duration,
@@ -53,9 +84,10 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     /// for receiving, on any PIO (see the module docs).
     pub const RX_SM: usize = RX;
 
-    /// Set up the line at `baud`, 8N1. `rx_gpio` is the GPIO number of
-    /// `rx_pin`, for its pull-up. `de` must already be low (receive), so the
-    /// transceiver does not drive the bus while the PIO starts.
+    /// Set up the line at 9600 baud, every link's speed (§5.1), 8N1.
+    /// `rx_gpio` is the GPIO number of `rx_pin`, for its pull-up. `de` must
+    /// already be low (receive), so the transceiver does not drive the bus
+    /// while the PIO starts. `dma` is what it uses above 9600 baud.
     #[expect(clippy::too_many_arguments, reason = "the resources of one line: two state machines, their pins, DE")]
     pub fn new(
         common: &mut Common<'d, PIO>,
@@ -66,8 +98,9 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         rx_pin: Peri<'d, impl PioPin>,
         rx_gpio: usize,
         de: Output<'d>,
-        baud: u32,
+        dma: Dma<'d, impl dma::ChannelInstance>,
     ) -> Self {
+        let baud = SLOW;
         let divider = Self::divider(baud);
 
         let tx_program = pio::pio_asm!(
@@ -140,10 +173,22 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
             w.set_pue(true);
             w.set_pde(false);
         });
+        let rx_dma = RxDma::new(dma.rx, rx.rx_treq(), dma.buffer);
         rx.set_enable(true);
 
         let bit = Self::bit(baud);
-        let line = Rs485 { tx, rx, rx_start: rx_program.origin, irq, de, baud, bit, framing_errors: 0 };
+        let line = Rs485 {
+            tx,
+            rx,
+            rx_start: rx_program.origin,
+            irq,
+            de,
+            tx_dma: dma.tx,
+            rx_dma,
+            baud,
+            bit,
+            framing_errors: 0,
+        };
         line.irq.clear(Self::FRAMING_FLAG);
         line
     }
@@ -165,7 +210,8 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         self.baud
     }
 
-    /// Run the line at `baud` from now on (§5.5). Call it between frames,
+    /// Run the line at `baud` from now on (§5.5), what was received and not
+    /// yet taken at a speed above 9600 dropped. Call it between frames,
     /// with nothing being sent: a character on its way is lost.
     pub fn set_baud(&mut self, baud: u32) {
         let divider = Self::divider(baud);
@@ -173,6 +219,10 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         self.rx.set_clock_divider(divider);
         self.tx.clkdiv_restart();
         self.rx.clkdiv_restart();
+        self.rx_dma.stop();
+        if baud > SLOW {
+            self.rx_dma.start();
+        }
         self.baud = baud;
         self.bit = Self::bit(baud);
         self.discard_input();
@@ -187,11 +237,19 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         if frame.is_empty() {
             return;
         }
+        let fast = self.rx_dma.running();
         self.rx.set_enable(false);
+        self.rx_dma.stop();
         self.de.set_high();
         let start = Instant::now();
-        for &byte in frame {
-            self.tx.tx().wait_push(u32::from(byte)).await;
+        if fast {
+            // A byte written to the FIFO's register lands in its low 8
+            // bits, which the machine shifts out.
+            self.tx.tx().dma_push(&mut self.tx_dma, frame, false).await;
+        } else {
+            for &byte in frame {
+                self.tx.tx().wait_push(u32::from(byte)).await;
+            }
         }
         // Each byte takes 10 bit times from its `pull`: one high (the lead in
         // front of the first start bit, or the previous byte's stop bit), the
@@ -224,12 +282,25 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
             self.rx.exec_instr(jmp.encode());
         }
         self.irq.clear(Self::FRAMING_FLAG);
+        if fast {
+            self.rx_dma.start();
+        }
         self.rx.set_enable(true);
     }
 
     /// The next received byte, or `None` once `deadline` passes.
     pub async fn receive(&mut self, deadline: Instant) -> Option<u8> {
         self.count_framing_error();
+        while self.rx_dma.running() {
+            if let Some(byte) = self.rx_dma.take() {
+                return Some(byte);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            Timer::at(deadline.min(now + LOOK)).await;
+        }
         match select(self.rx.rx().wait_pull(), Timer::at(deadline)).await {
             // The byte arrives in the top 8 bits and `in null 24` shifts it down.
             Either::First(word) => Some(word.to_le_bytes()[0]),
@@ -240,6 +311,9 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     /// Drop received bytes. Returns how many there were.
     pub fn discard_input(&mut self) -> usize {
         self.count_framing_error();
+        if self.rx_dma.running() {
+            return self.rx_dma.discard();
+        }
         let mut n = 0;
         while self.rx.rx().try_pull().is_some() {
             n += 1;

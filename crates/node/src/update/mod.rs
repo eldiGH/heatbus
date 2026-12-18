@@ -26,11 +26,17 @@
 //! lost replies from a child during one transfer). So the chunks are
 //! gathered in RAM, two sectors of them ([`SECTOR`]), and a sector goes to
 //! flash in the first request whose [`WithUpdate::may_stall`] says the
-//! device's own ports are idle; only where both sectors are full first is
-//! one written regardless ([`Receiver::forced`]). The last chunk writes
-//! what is left, so `ready` means the whole image is in flash. A chunk's
-//! reply thus says it was taken, not that it is in flash: the transfer
-//! lives in RAM anyway, and a restart begins it again.
+//! device's own ports are idle. A chunk that finds both sectors full and a
+//! port busy is not taken: it gets exception 06, busy, and the sender
+//! offers it again a moment later ([`Receiver::put_off`]). Until
+//! 18.12.2026 a sector was then written regardless; at 1 Mbaud, where two
+//! sectors fill in a quarter of a second, that was 129 and 176 of an
+//! image's 302 sectors on the bench's two coordinators, and nearly every
+//! long read of the devices below them failed while the image came. The
+//! last chunk writes what is left, likewise only while the ports are idle,
+//! so `ready` means the whole image is in flash. A chunk's reply thus says
+//! it was taken, not that it is in flash: the transfer lives in RAM anyway,
+//! and a restart begins it again.
 //!
 //! The platform's contract:
 //! - serve the device's requests through [`WithUpdate`], which routes the
@@ -164,8 +170,9 @@ pub struct Receiver {
     /// The received bytes not written yet, `[written, received)`: sector
     /// `n` of the partition in buffer `n % 2`.
     sectors: Sectors,
-    /// Sectors written while the ports were busy, both buffers full.
-    forced: u32,
+    /// Chunks answered busy, the ports waiting for a reply and no room
+    /// left for the chunk, or its end to write.
+    put_off: u32,
     hasher: Sha256,
     trial: bool,
     apply: bool,
@@ -188,7 +195,7 @@ impl Receiver {
             received: 0,
             written: 0,
             sectors: Sectors([[0; SECTOR as usize]; 2]),
-            forced: 0,
+            put_off: 0,
             hasher: Sha256::new(),
             trial: false,
             apply: false,
@@ -210,10 +217,11 @@ impl Receiver {
         self.received
     }
 
-    /// Sectors of this transfer written while the device's ports were busy,
-    /// as both buffers were full: each may have cost a port's reply.
-    pub const fn forced(&self) -> u32 {
-        self.forced
+    /// Chunks of this transfer answered busy (exception 06) because the
+    /// device's ports were waiting for a reply and a sector had to be
+    /// written first: each cost the sender one more request.
+    pub const fn put_off(&self) -> u32 {
+        self.put_off
     }
 
     /// The image being received, or received.
@@ -324,7 +332,7 @@ impl Receiver {
         self.error = UpdateError::None;
         self.received = 0;
         self.written = 0;
-        self.forced = 0;
+        self.put_off = 0;
         self.hasher = Sha256::new();
     }
 
@@ -355,6 +363,12 @@ impl Receiver {
             pair.copy_from_slice(&word.to_be_bytes());
         }
         let bytes = &bytes[..2 * data.len()];
+        // Taking it would write a sector, and the stall would cost a port
+        // its reply: not now.
+        if !may_stall && (end - self.written > 2 * SECTOR || end == self.transfer.size) {
+            self.put_off += 1;
+            return Err(Exception::ServerDeviceBusy);
+        }
         if self.take(end, bytes, partition, may_stall).is_err() {
             self.state = UpdateState::Failed;
             self.error = UpdateError::Flash;
@@ -373,10 +387,10 @@ impl Receiver {
         Ok(())
     }
 
-    /// Take `bytes`, the received ones up to `end`: while `may_stall`,
-    /// write one full sector gathered; write the oldest regardless where
-    /// they would not fit beside the two gathered; put them in their
-    /// buffers; and write all that is left at the image's end.
+    /// Take `bytes`, the received ones up to `end`, which fit in the
+    /// buffers unless the ports are idle: while `may_stall`, write one full
+    /// sector gathered; put the bytes in their buffers; and write all that
+    /// is left at the image's end.
     fn take(
         &mut self,
         end: u32,
@@ -388,10 +402,6 @@ impl Receiver {
         // before the chunk goes in, or after, where it fills one.
         let wrote = may_stall && self.received - self.written >= SECTOR;
         if wrote {
-            self.write_sector(partition)?;
-        }
-        if end - self.written > 2 * SECTOR {
-            self.forced += 1;
             self.write_sector(partition)?;
         }
         for (at, &b) in (self.received..).zip(bytes) {
@@ -522,8 +532,9 @@ pub(crate) mod tests {
     /// `protocol_version`, `device_type`, `fw_version`. Writes are refused.
     pub(crate) struct Header {
         pub(crate) fw_version: u16,
-        /// Whether it takes `cmd` = `baud_115200` and `baud_9600` (§5.5).
-        pub(crate) takes_baud: bool,
+        /// The fastest speed `cmd` may ask of it (§5.5): at 9600, it takes
+        /// none of the speed commands, as a device from before them.
+        pub(crate) top_baud: u32,
         /// A command it took, until the bench acts on it.
         pub(crate) command: Option<heatbus_registers::enums::Command>,
     }
@@ -540,8 +551,11 @@ pub(crate) mod tests {
         fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
             use heatbus_registers::enums::Command;
             match (start, values) {
-                (start, &[raw]) if start == heatbus_registers::room_unit::CMD.addr && self.takes_baud => {
-                    let cmd = Command::from_raw(raw).filter(|c| matches!(c, Command::Baud115200 | Command::Baud9600));
+                (start, &[raw])
+                    if start == heatbus_registers::room_unit::CMD.addr && self.top_baud > crate::baud::SLOW =>
+                {
+                    let cmd = Command::from_raw(raw)
+                        .filter(|&c| crate::baud::asked(c).is_some_and(|baud| baud <= self.top_baud));
                     self.command = Some(cmd.ok_or(Exception::IllegalDataValue)?);
                     Ok(())
                 }
@@ -562,7 +576,7 @@ pub(crate) mod tests {
     impl Device {
         pub(crate) fn new(capacity: usize) -> Device {
             Device {
-                header: Header { fw_version: 0x0001, takes_baud: false, command: None },
+                header: Header { fw_version: 0x0001, top_baud: crate::baud::SLOW, command: None },
                 update: Receiver::new(),
                 partition: Ram::new(capacity),
                 may_stall: true,
@@ -694,34 +708,43 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sector_goes_to_flash_only_while_the_ports_are_idle_unless_both_buffers_are_full() {
+    fn a_sector_goes_to_flash_only_while_the_ports_are_idle_and_a_chunk_with_no_room_is_put_off() {
         let mut d = Device::new(64 * 1024);
         let img = image(5 * 4096 + 1000);
         d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        let chunk =
+            |d: &mut Device, at: usize| d.chunk(u32::try_from(at).unwrap(), &img[at..(at + 240).min(img.len())]);
         let send = |d: &mut Device, from: usize, to: usize| {
             for at in (from..to).step_by(240) {
-                d.chunk(u32::try_from(at).unwrap(), &img[at..(at + 240).min(img.len())]).unwrap();
+                chunk(d, at).unwrap();
             }
         };
         // Ports busy: two sectors gathered, nothing written.
         d.may_stall = false;
         send(&mut d, 0, 2 * 4080);
         assert!(d.partition.erased.is_empty());
-        // A third sector does not fit beside them: the first goes, forced.
-        send(&mut d, 2 * 4080, 3 * 4080);
-        assert_eq!((d.partition.erased.as_slice(), d.update.forced()), (&[0][..], 1));
+        // A chunk more does not fit beside them: busy, as often as asked,
+        // and nothing of it is taken.
+        for _ in 0..3 {
+            assert_eq!(chunk(&mut d, 2 * 4080), exception(Exception::ServerDeviceBusy));
+        }
+        assert_eq!((d.update.received(), d.update.put_off()), (2 * 4080, 3));
+        assert!(d.partition.erased.is_empty());
         // Ports idle: one full sector a request, as the chunks come.
         d.may_stall = true;
-        send(&mut d, 3 * 4080, 3 * 4080 + 480);
-        assert_eq!(d.partition.erased, [0, 4096, 8192]);
-        send(&mut d, 3 * 4080 + 480, 85 * 240);
-        // The last chunk writes the rest, busy or not; the flash holds the image.
+        send(&mut d, 2 * 4080, 2 * 4080 + 480);
+        assert_eq!(d.partition.erased, [0, 4096]);
+        send(&mut d, 2 * 4080 + 480, 89 * 240);
+        // The last chunk writes the rest, so it waits for idle ports too.
         d.may_stall = false;
-        send(&mut d, 85 * 240, img.len());
+        assert_eq!(chunk(&mut d, 89 * 240), exception(Exception::ServerDeviceBusy));
+        assert_eq!(state(&mut d), UpdateState::Receiving);
+        d.may_stall = true;
+        send(&mut d, 89 * 240, img.len());
         assert_eq!(state(&mut d), UpdateState::Ready);
         assert_eq!(d.partition.erased, [0, 4096, 8192, 12288, 16384, 20480]);
         assert_eq!(&d.partition.bytes[..img.len()], &img[..]);
-        assert_eq!(d.update.forced(), 1);
+        assert_eq!(d.update.put_off(), 4);
     }
 
     #[test]

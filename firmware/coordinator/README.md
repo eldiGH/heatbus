@@ -438,6 +438,10 @@ Releases 0.65 to 0.69 over the bus, K1 → K2 → the room unit, three of them b
 
 Releases 0.56, 0.57 and 0.58, 1.22 MB each, from the PC to K1 at 115200 baud in 4 minutes, the trial included; every device below it ran the release 2.5 minutes after K1 confirmed. While K1 sent the image on at 115200 baud, about every second read of K2's own block (255 bytes) came back cut short and was read again at once, with success; at 9600 baud none did. Bytes are probably lost while the once-a-second work holds core 0 for longer than the PIO's receive FIFO lasts at that speed (8 bytes, 0.7 ms); not measured.
 
+### Results, 2026-12-18: 1 Mbaud
+
+Releases 0.79 to 0.83, 1.24 MB each. 0.79 went from the PC to K1 at 115200 baud, as K1's 0.78 refused `baud_1000000`, and from K1 to K2 at 115200 through the new DMA line. From 0.80 on, 1 Mbaud on both hops: the PC to K1 in 48–50 s, no reply lost, and every device on the release 2 min 27–29 s after the PC began (`docs/notes/updates.md` has the breakdown). With the logs of K1 and K2 read through their probes during 0.81 and 0.83: 91 and 172 failed reads of the devices below while the image came, and none once a chunk with no room is answered busy. To see it again: `probe-rs attach --chip RP235x --probe … ELF > k1.txt &` for both boards before `modbus-cli update`, then count `WARN` and read the `image in flash, N chunks put off` line.
+
 **By hand, the same day (releases 0.59 and 0.60; K1 → K2 → the sensor unit and, from noon, the AMOLED unit on K2's port 2):**
 
 - **K2's cable** pulled for 15 s, then some 8 times for 1 to 10 s while holds and limits changed: stale within about 6 s, back each time, K1 never restarted, and the unit two levels down ended with the last hold and limit.

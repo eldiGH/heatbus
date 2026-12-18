@@ -69,6 +69,34 @@ impl Port {
         Ok(())
     }
 
+    /// The latency timer of an FTDI adapter, in ms: how long it holds a short
+    /// reply back before handing it to the PC, 16 as the driver leaves it.
+    /// `None` for any other port. At 16, a master's transactions fall into
+    /// step with the timer, two periods each (bench, 18.12.2026: 29–31 ms for
+    /// a read that takes 21 at 1), and a firmware transfer at 1 Mbaud takes
+    /// one period a chunk instead of a few ms.
+    pub fn latency_ms(&self) -> Option<u32> {
+        std::fs::read_to_string(self.latency_file()?).ok()?.trim().parse().ok()
+    }
+
+    /// Where the kernel shows the adapter's latency timer, for a port that
+    /// has one.
+    fn latency_file(&self) -> Option<PathBuf> {
+        let device = std::fs::canonicalize(&self.name).ok()?;
+        let file = PathBuf::from("/sys/class/tty").join(device.file_name()?).join("device/latency_timer");
+        file.exists().then_some(file)
+    }
+
+    /// Set an FTDI adapter's latency timer to 1 ms, where this user may
+    /// write it (root, or a udev rule that sets it: `docs/notes/commands.md`).
+    /// Returns what it is afterwards; `None` for any other port.
+    pub fn shorten_latency(&mut self) -> Option<u32> {
+        let file = self.latency_file()?;
+        // Refused for an ordinary user: what it is then is the answer.
+        let _ = std::fs::write(file, "1");
+        self.latency_ms()
+    }
+
     /// The path clients open: the pty's slave, or the device itself.
     pub fn name(&self) -> &std::path::Path {
         &self.name
@@ -126,6 +154,7 @@ fn rate(baud: u32) -> Result<BaudRate> {
         38_400 => BaudRate::B38400,
         57_600 => BaudRate::B57600,
         115_200 => BaudRate::B115200,
+        1_000_000 => BaudRate::B1000000,
         _ => bail!("unsupported baud rate {baud}"),
     })
 }

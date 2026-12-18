@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
+use heatbus_node::baud;
 use heatbus_node::config::ZONES;
 use heatbus_node::coordinator;
 use heatbus_node::name::{NAME_BYTES, NAME_REGISTERS, Name};
@@ -87,6 +88,12 @@ impl Master {
     /// nothing where it writes a value.
     pub const fn set_retries(&mut self, retries: u8) {
         self.retries = retries;
+    }
+
+    /// Shorten the adapter's latency timer where it has one and this user
+    /// may (`Port::shorten_latency`); what it is afterwards, in ms.
+    pub fn shorten_latency(&mut self) -> Option<u32> {
+        self.port.shorten_latency()
     }
 
     /// Run the line at `baud` (§5.5), where it runs at another.
@@ -479,8 +486,8 @@ pub fn fw_version(text: &str) -> Result<u16> {
 }
 
 /// Send `image`, whose `fw_version` is `version`, to the device at the port,
-/// have it boot the image on trial, and wait for the verdict, at 115200
-/// baud where the device takes it (§5.5). `progress` is told of every step
+/// have it boot the image on trial, and wait for the verdict, at 1 Mbaud
+/// or 115200 baud where the device takes it (§5.5). `progress` is told of every step
 /// and every chunk.
 pub fn update(
     master: &mut Master,
@@ -488,7 +495,7 @@ pub fn update(
     version: u16,
     mut progress: impl FnMut(&Sender<'_>),
 ) -> Result<Outcome> {
-    let mut sender = Sender::new(master.unit(), image, version);
+    let mut sender = Sender::new(master.unit(), image, version, baud::FASTEST);
     let started = Instant::now();
     let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut out = [0u8; MAX_ADU];

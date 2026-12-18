@@ -198,6 +198,12 @@ fn main() -> Result<()> {
             let bytes = std::fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
             let image = firmware_image(&bytes)?;
             println!("{} bytes, SHA-256 {}", image.len(), hex(&image.sha256()));
+            if let Some(ms) = master.shorten_latency().filter(|&ms| ms > 1) {
+                eprintln!(
+                    "the adapter's latency timer is {ms} ms: the transfer will take a third longer at 115200 baud, \
+                     and several times longer at 1 Mbaud (docs/notes/commands.md, \"The adapter's latency timer\")"
+                );
+            }
             let outcome = update(&mut master, image, version, |s| match s.step() {
                 Step::Chunk => {
                     if s.offset() % (16 * 240) == 0 {

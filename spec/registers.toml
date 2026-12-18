@@ -65,6 +65,7 @@ values = [
   { name = "co2_recalibrate", value = 3, doc = "Force CO₂ recalibration." },
   { name = "baud_115200", value = 4, doc = "Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5)." },
   { name = "baud_9600", value = 5, doc = "Restore 9600 baud." },
+  { name = "baud_1000000", value = 6, doc = "Switch to 1 Mbaud once the reply is out, on a line that can run it; back to 9600 after 10 s without a request (§5.5)." },
 ]
 
 [[enum]]

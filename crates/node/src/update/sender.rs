@@ -9,14 +9,21 @@
 //! effect). A transfer that the device lost (a restart) or failed is begun
 //! again, up to [`RESTARTS`] times. A transfer of the same image found
 //! under way, by its size, version and SHA-256, goes on where it stands.
+//! A chunk the device answers with exception 06, busy, is one it has no
+//! room for until its own ports are idle and it can write a sector
+//! ([`super`]): it is offered again [`BUSY_MS`] later, as often as
+//! [`BUSY_RETRIES`] in a row.
 //!
-//! Before the transfer it asks the device for 115200 baud (§5.5,
-//! [`crate::baud`]), and [`Sender::baud`] says what the line should run at;
-//! a device that refuses (one from before the switch) or whose reply is
-//! lost gets the image at 9600, the second after the device's own fallback.
-//! At 115200, [`FAST_RETRIES`] lost replies in a row drop the line back to
-//! 9600 for the rest of the transfer. The reboot after `apply` brings the
-//! device back to 9600 by itself.
+//! Before the transfer it asks the device for a faster line (§5.5,
+//! [`crate::baud`]): the fastest its caller's line runs, 1 Mbaud at most,
+//! then 115200 baud where the device refuses that (its line cannot, or its
+//! release is from before 1 Mbaud). [`Sender::baud`] says what the line
+//! should run at. A device that refuses both (one from before the switch)
+//! or whose reply is lost gets the image at 9600, the second after the
+//! device's own fallback. Above 9600, [`FAST_RETRIES`] lost replies in a row
+//! take the line one speed down for the rest of the transfer, once the
+//! device has fallen back: from 1 Mbaud to 115200, from there to 9600. The
+//! reboot after `apply` brings the device back to 9600 by itself.
 //!
 //! The caller may hold `apply` back ([`Sender::set_hold`]): the image is
 //! sent, and once it arrived intact the device is put back to 9600 baud and
@@ -35,6 +42,7 @@
 
 use core::fmt;
 
+use heatbus_protocol::Exception;
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::rtu::{Adu, MAX_ADU};
 use heatbus_registers::enums::{Command, UpdateControl, UpdateError, UpdateState};
@@ -42,16 +50,24 @@ use heatbus_registers::{room_unit as ru, update as up};
 
 use super::image::Image;
 use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK};
-use crate::baud::{FALLBACK_MS, FAST, SLOW, SWITCH_MS};
+use crate::baud::{self, FALLBACK_MS, SLOW, SWITCH_MS};
 use crate::poll::Failure;
 
 /// Requests whose replies may be lost in a row before the sender gives up.
 pub const RETRIES: u8 = 5;
-/// Replies lost in a row at 115200 baud before the line drops back to 9600.
+/// Replies lost in a row above 9600 baud before the line goes one speed down.
 pub const FAST_RETRIES: u8 = 3;
 /// How long to wait before talking at 9600 to a device that may still be
-/// at 115200: its fallback, and a second's margin.
+/// above it: its fallback, and a second's margin.
 pub const SLOW_AGAIN_MS: u64 = FALLBACK_MS + 1_000;
+/// How long to leave a device that answered a chunk busy: a tenth of its
+/// ports' longest transaction, so the chunk follows soon after its end.
+pub const BUSY_MS: u64 = 20;
+/// Busy answers in a row before the sender gives up: 10 s of them, far
+/// longer than any transaction of a port.
+pub const BUSY_RETRIES: u16 = 500;
+/// Exception 06, a device's answer to a chunk it has no room for yet.
+const BUSY: u8 = Exception::ServerDeviceBusy.code();
 /// Transfers begun again, at most, after the device lost or failed one.
 pub const RESTARTS: u8 = 3;
 /// How long to leave a device that was told to apply before reading it:
@@ -148,7 +164,7 @@ impl core::error::Error for SendError {}
 pub enum Step {
     /// Reading the device's `fw_version`.
     Identify,
-    /// Asking the device for 115200 baud.
+    /// Asking the device for a faster line.
     Fast,
     /// Reading the transfer's state.
     Status,
@@ -185,6 +201,8 @@ pub struct Sender<'a> {
     offset: u32,
     /// Replies lost in a row.
     lost: u8,
+    /// Busy answers to the chunk at the offset, in a row.
+    busy: u16,
     restarts: u8,
     /// The `fw_version` the device ran before.
     previous: u16,
@@ -194,16 +212,18 @@ pub struct Sender<'a> {
     applied_ms: u64,
     /// When to ask for the next request.
     due_ms: u64,
-    /// Whether the line runs at 115200 baud.
-    fast: bool,
+    /// The speed the line runs at.
+    baud: u32,
+    /// The speed to ask the device for: [`SLOW`] once none is left to try.
+    ask: u32,
     /// Whether `apply` waits.
     hold: bool,
 }
 
 impl<'a> Sender<'a> {
     /// Send `image`, whose `fw_version` is `version`, to the device at
-    /// `unit`.
-    pub fn new(unit: u8, image: Image<'a>, version: u16) -> Sender<'a> {
+    /// `unit`, on a line that runs `top` baud at most.
+    pub fn new(unit: u8, image: Image<'a>, version: u16, top: u32) -> Sender<'a> {
         let size = u32::try_from(image.len()).unwrap_or(u32::MAX);
         Sender {
             unit,
@@ -212,12 +232,14 @@ impl<'a> Sender<'a> {
             step: Step::Identify,
             offset: 0,
             lost: 0,
+            busy: 0,
             restarts: 0,
             previous: 0,
             running: 0,
             applied_ms: 0,
             due_ms: 0,
-            fast: false,
+            baud: SLOW,
+            ask: baud::asked(baud::command(top)).unwrap_or(SLOW),
             hold: false,
         }
     }
@@ -240,7 +262,7 @@ impl<'a> Sender<'a> {
     /// Where to go once the device holds the whole image: `apply`, or hold
     /// it, at 9600 baud.
     const fn ready(&self) -> Step {
-        match (self.hold, self.fast) {
+        match (self.hold, self.baud > SLOW) {
             (false, _) => Step::Apply,
             (true, true) => Step::Slow,
             (true, false) => Step::Held,
@@ -249,16 +271,15 @@ impl<'a> Sender<'a> {
 
     /// Hold the image on the device, the line back at 9600 baud.
     const fn hold_image(&mut self) {
-        self.fast = false;
+        self.baud = SLOW;
         self.lost = 0;
         self.step = Step::Held;
     }
 
-    /// The speed the line should run at for the next request: 115200 baud
-    /// once the device took the switch, until `apply`, a fallback, or the
-    /// end.
+    /// The speed the line should run at for the next request: the one the
+    /// device switched to, until `apply`, a fallback, or the end.
     pub const fn baud(&self) -> u32 {
-        if self.fast && !matches!(self.step, Step::Done(_)) { FAST } else { SLOW }
+        if matches!(self.step, Step::Done(_)) { SLOW } else { self.baud }
     }
 
     /// Where it stands.
@@ -304,7 +325,7 @@ impl<'a> Sender<'a> {
         let unit = self.unit;
         Some(match self.step {
             Step::Identify | Step::Version => master::read_holding(unit, ru::FW_VERSION.addr, 1, out),
-            Step::Fast => master::write_single(unit, ru::CMD.addr, Command::Baud115200.raw(), out),
+            Step::Fast => master::write_single(unit, ru::CMD.addr, baud::command(self.ask).raw(), out),
             Step::Slow => master::write_single(unit, ru::CMD.addr, Command::Baud9600.raw(), out),
             Step::Status => master::read_holding(unit, up::BASE, STATUS_LEN, out),
             Step::Check | Step::Trial => master::read_holding(unit, up::UPDATE_STATE.addr, 2, out),
@@ -352,13 +373,12 @@ impl<'a> Sender<'a> {
         };
         let checked = match self.step {
             Step::Identify | Step::Version => master::read_response(adu, self.unit, 1).map(|w| self.version(&w)),
-            Step::Fast => {
-                master::write_single_response(adu, self.unit, ru::CMD.addr, Command::Baud115200.raw()).map(|()| {
-                    self.fast = true;
+            Step::Fast => master::write_single_response(adu, self.unit, ru::CMD.addr, baud::command(self.ask).raw())
+                .map(|()| {
+                    self.baud = self.ask;
                     self.step = Step::Status;
                     self.due_ms = now_ms + SWITCH_MS;
-                })
-            }
+                }),
             Step::Slow => master::write_single_response(adu, self.unit, ru::CMD.addr, Command::Baud9600.raw())
                 .map(|()| self.hold_image()),
             Step::Status => master::read_response(adu, self.unit, STATUS_LEN).map(|w| self.status(&w)),
@@ -397,9 +417,17 @@ impl<'a> Sender<'a> {
             // The device goes back to 9600 by itself, without requests.
             Step::Slow => self.hold_image(),
             // The device may have switched: talk to it at 9600 once it is
-            // back there for sure.
-            Step::Fast => self.slow_again(now_ms, Step::Status),
-            _ if self.fast && self.lost + 1 >= FAST_RETRIES => self.slow_again(now_ms, self.step),
+            // back there for sure, and for the rest of the transfer.
+            Step::Fast => {
+                self.ask = SLOW;
+                self.slow_again(now_ms, Step::Status);
+            }
+            // The line fails at this speed: the next one down, asked for
+            // once the device is back at 9600, and from where it stands.
+            _ if self.baud > SLOW && self.lost + 1 >= FAST_RETRIES => {
+                self.ask = baud::below(self.baud);
+                self.slow_again(now_ms, if self.ask > SLOW { Step::Fast } else { self.step });
+            }
             _ => {
                 self.lost += 1;
                 if self.lost >= RETRIES {
@@ -412,20 +440,33 @@ impl<'a> Sender<'a> {
     /// The device refused the request with an exception, `e`.
     const fn refused(&mut self, now_ms: u64, e: MasterError) {
         match self.step {
+            // No room for it while the device's ports are busy: again soon.
+            Step::Chunk if matches!(e, MasterError::Exception(BUSY)) => {
+                self.busy += 1;
+                self.due_ms = now_ms + BUSY_MS;
+                if self.busy > BUSY_RETRIES {
+                    self.step = Step::Done(Outcome::Failed(SendError::Refused(e)));
+                }
+            }
             // Sent ahead of the device's state: read it, and go on from there.
             Step::Chunk | Step::Apply => self.restart(Step::Status),
             Step::Version | Step::Trial => self.confirm_later(now_ms),
-            // A device from before the switch: the image goes at 9600.
-            Step::Fast => self.step = Step::Status,
+            // A device whose line cannot run that speed, or from before
+            // it: the next one down, and at 9600 where none is left.
+            Step::Fast => {
+                self.ask = baud::below(self.ask);
+                if self.ask == SLOW {
+                    self.step = Step::Status;
+                }
+            }
             Step::Slow => self.hold_image(),
             _ => self.step = Step::Done(Outcome::Failed(SendError::Refused(e))),
         }
     }
 
-    /// Back to 9600 baud for the rest of the transfer, at `step`, once the
-    /// device is back there too.
+    /// Back to 9600 baud, at `step`, once the device is back there too.
     const fn slow_again(&mut self, now_ms: u64, step: Step) {
-        self.fast = false;
+        self.baud = SLOW;
         self.lost = 0;
         self.step = step;
         self.due_ms = now_ms + SLOW_AGAIN_MS;
@@ -446,7 +487,13 @@ impl<'a> Sender<'a> {
         let version = words.get(0).unwrap_or(0);
         if self.step == Step::Identify {
             self.previous = version;
-            self.step = if version == self.announced.version { Step::Done(Outcome::Current) } else { Step::Fast };
+            self.step = if version == self.announced.version {
+                Step::Done(Outcome::Current)
+            } else if self.ask > SLOW {
+                Step::Fast
+            } else {
+                Step::Status
+            };
         } else {
             self.running = version;
             self.step = Step::Trial;
@@ -480,6 +527,7 @@ impl<'a> Sender<'a> {
 
     /// A chunk was accepted.
     fn sent(&mut self) {
+        self.busy = 0;
         let len = u32::try_from(self.data().len()).unwrap_or(0);
         self.offset = (self.offset + len).min(self.announced.size);
         if self.offset == self.announced.size {
@@ -517,7 +565,7 @@ impl<'a> Sender<'a> {
     /// `apply` was accepted, or its reply lost.
     const fn applied(&mut self, now_ms: u64) {
         // The device restarts at 9600.
-        self.fast = false;
+        self.baud = SLOW;
         self.applied_ms = now_ms;
         self.step = Step::Rebooting;
         self.due_ms = now_ms + REBOOT_MS;
@@ -537,7 +585,7 @@ impl<'a> Sender<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baud::Speed;
+    use crate::baud::{FAST, FASTEST, Speed};
     use crate::update::Receiver;
     use crate::update::tests::{Device, adu};
 
@@ -570,10 +618,13 @@ mod tests {
         trial_left: Option<u32>,
         /// The device's line speed; a request at another is lost.
         speed: Speed,
-        /// Whether a request at 115200 gets through, by the chunks sent.
-        fast_works: fn(u32) -> bool,
+        /// Whether a request above 9600 gets through, by its speed and
+        /// the chunks sent.
+        fast_works: fn(u32, u32) -> bool,
         /// Chunks sent at 115200.
         fast_chunks: u32,
+        /// Chunks sent at 1 Mbaud.
+        fastest_chunks: u32,
         /// `apply` is held until then, on the sender's clock.
         hold_until: u64,
         /// What the device was found doing while the image was held: its
@@ -581,6 +632,8 @@ mod tests {
         while_held: Option<(UpdateState, u32)>,
         /// Whether the device restarts while it holds the image.
         restart_while_held: bool,
+        /// Whether the device's own ports are busy, by the request's number.
+        ports_busy: fn(u32) -> bool,
     }
 
     impl Bench {
@@ -595,18 +648,28 @@ mod tests {
                 chunks: 0,
                 trial_left: None,
                 speed: Speed::new(),
-                fast_works: |_| true,
+                fast_works: |_, _| true,
                 fast_chunks: 0,
+                fastest_chunks: 0,
                 hold_until: 0,
                 while_held: None,
                 restart_while_held: false,
+                ports_busy: |_| false,
             }
         }
 
-        /// A device that takes the switch to 115200 baud.
+        /// A device that takes the switch to 115200 baud and no further:
+        /// its line cannot run more, or its release is older.
         fn fast(boot: Boot) -> Bench {
             let mut bench = Bench::new(boot);
-            bench.device.header.takes_baud = true;
+            bench.device.header.top_baud = FAST;
+            bench
+        }
+
+        /// A device that takes the switch to 1 Mbaud.
+        fn fastest(boot: Boot) -> Bench {
+            let mut bench = Bench::new(boot);
+            bench.device.header.top_baud = FASTEST;
             bench
         }
 
@@ -641,15 +704,18 @@ mod tests {
                 self.speed.tick(now);
                 if out[1] == 0x10 && u16::from_be_bytes([out[2], out[3]]) == up::UPDATE_OFFSET.addr {
                     self.chunks += 1;
-                    if baud == FAST {
-                        self.fast_chunks += 1;
+                    match baud {
+                        FAST => self.fast_chunks += 1,
+                        FASTEST => self.fastest_chunks += 1,
+                        _ => {}
                     }
                 }
                 let mismatch = baud != self.speed.baud();
-                if (self.drop)(self.requests) || mismatch || (baud == FAST && !(self.fast_works)(self.chunks)) {
+                if (self.drop)(self.requests) || mismatch || (baud > SLOW && !(self.fast_works)(baud, self.chunks)) {
                     sender.reply(now, Err(Failure::Timeout));
                     continue;
                 }
+                self.device.may_stall = !(self.ports_busy)(self.requests);
                 let reply = self.device.serve(&out[..n]);
                 self.speed.heard(now);
                 if let Some(cmd) = self.device.header.command.take() {
@@ -708,7 +774,55 @@ mod tests {
     }
 
     fn sender(image: &[u8]) -> Sender<'_> {
-        Sender::new(1, Image::new(image).unwrap(), NEW)
+        Sender::new(1, Image::new(image).unwrap(), NEW, FASTEST)
+    }
+
+    #[test]
+    fn a_device_that_takes_1_mbaud_gets_the_image_at_it_and_restarts_at_9600() {
+        let img = image(5_000);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!((bench.fastest_chunks, bench.fast_chunks), (bench.chunks, 0), "every chunk at 1 Mbaud");
+        assert_eq!((s.baud(), bench.speed.baud()), (SLOW, SLOW));
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_line_that_runs_115200_at_most_is_asked_for_no_more() {
+        let img = image(5_000);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        let mut s = Sender::new(1, Image::new(&img).unwrap(), NEW, FAST);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!((bench.fastest_chunks, bench.fast_chunks), (0, bench.chunks));
+        // And one that runs 9600 alone asks for nothing.
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        let mut s = Sender::new(1, Image::new(&img).unwrap(), NEW, SLOW);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!((bench.fastest_chunks, bench.fast_chunks), (0, 0));
+        assert_eq!(bench.chunks, 21);
+    }
+
+    #[test]
+    fn a_line_that_fails_at_1_mbaud_goes_on_at_115200_and_one_that_fails_there_at_9600() {
+        let img = image(5_000);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.fast_works = |baud, chunks| baud == FAST || chunks < 5;
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fastest_chunks, 4 + u32::from(FAST_RETRIES), "four through, then the losses at 1 Mbaud");
+        assert_eq!(bench.chunks, bench.fastest_chunks + bench.fast_chunks, "the rest at 115200, none at 9600");
+        assert_eq!(bench.chunks, 21 + u32::from(FAST_RETRIES), "and from where it stood");
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.fast_works = |baud, chunks| chunks < if baud == FASTEST { 5 } else { 10 };
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.fastest_chunks, 4 + u32::from(FAST_RETRIES));
+        assert_eq!(bench.fast_chunks, 2 + u32::from(FAST_RETRIES), "two more through at 115200, then its losses");
+        assert_eq!(bench.chunks, 21 + 2 * u32::from(FAST_RETRIES), "the rest at 9600");
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
     }
 
     #[test]
@@ -774,12 +888,34 @@ mod tests {
     fn a_fast_line_that_fails_drops_back_to_9600_and_finishes_there() {
         let img = image(5_000);
         let mut bench = Bench::fast(Boot::Confirms(3));
-        bench.fast_works = |chunks| chunks < 5;
+        bench.fast_works = |_, chunks| chunks < 5;
         let mut s = sender(&img);
         assert_eq!(bench.run(&mut s), Outcome::Confirmed);
         assert_eq!(bench.fast_chunks, 4 + u32::from(FAST_RETRIES), "four through, then the losses at 115200");
         assert!(bench.chunks > bench.fast_chunks);
         assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+    }
+
+    #[test]
+    fn a_device_whose_ports_are_busy_puts_chunks_off_and_gets_them_again() {
+        let img = image(40_000);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        // Busy most of the time: three requests in four.
+        bench.ports_busy = |n| n % 4 != 0;
+        let mut s = sender(&img);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert!(bench.device.partition.erased.len() >= 10, "the image's sectors");
+        assert_eq!(&bench.device.partition.bytes[..40_000], &img[..]);
+        assert!(bench.chunks > 167, "167 chunks, and those put off again: {}", bench.chunks);
+        assert_eq!(bench.fastest_chunks, bench.chunks, "busy is no failure of the line");
+
+        // Ports that never come free end it, saying so.
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.ports_busy = |_| true;
+        let mut s = sender(&img);
+        let busy = MasterError::Exception(BUSY);
+        assert_eq!(bench.run(&mut s), Outcome::Failed(SendError::Refused(busy)));
+        assert_eq!(bench.device.update.received(), 2 * 4080, "two sectors gathered, none written");
     }
 
     #[test]

@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_rp::peripherals::PIO0;
 use embassy_time::{Duration, Instant, Timer};
+use heatbus_node::baud;
 use heatbus_node::poll::{Failure, REPLY_TIMEOUT_MS};
 use heatbus_protocol::rtu::{Adu, Direction, Receiver, timing};
 
@@ -27,6 +28,15 @@ impl Line {
         match self {
             Line::Pio(line) => line.baud(),
             Line::Uart(line) => line.baud(),
+        }
+    }
+
+    /// The fastest the line runs (§5.5): a PIO line takes its bytes by
+    /// DMA; a UART's FIFO, emptied by its interrupt, keeps up with 115200.
+    const fn top_baud(&self) -> u32 {
+        match self {
+            Line::Pio(_) => baud::FASTEST,
+            Line::Uart(_) => baud::FAST,
         }
     }
 
@@ -111,6 +121,12 @@ impl Drop for Busy {
     }
 }
 
+/// The shortest silence that ends a reply cut short. At 1 Mbaud ten
+/// characters are 100 µs, less than a sender may pause inside a frame and
+/// than the line takes to look for new bytes; the wait costs only where a
+/// reply is cut short.
+const MIN_GAP: Duration = Duration::from_millis(1);
+
 /// A master port: the line, and the reply being assembled.
 pub struct Port {
     line: Line,
@@ -134,11 +150,17 @@ impl Port {
     /// The silence before a request and the gap of `gap_chars` that ends a
     /// reply, at `baud`. The silence is t3.5 from the end of the last stop bit: a
     /// received byte is handed over in the middle of its stop bit, and the
-    /// wake-up adds a little, so one character more keeps the margin.
+    /// wake-up adds a little, so one character more keeps the margin. The
+    /// gap is never under [`MIN_GAP`].
     fn timing(baud: u32, gap_chars: u64) -> (Duration, Duration) {
         let char_us = u64::from(timing::char_us(baud, timing::BITS_8N1));
         let t35_us = u64::from(timing::t35_us(baud, timing::BITS_8N1));
-        (Duration::from_micros(t35_us + char_us), Duration::from_micros(char_us * gap_chars))
+        (Duration::from_micros(t35_us + char_us), Duration::from_micros(char_us * gap_chars).max(MIN_GAP))
+    }
+
+    /// The fastest the port's line runs (§5.5).
+    pub const fn top_baud(&self) -> u32 {
+        self.line.top_baud()
     }
 
     /// Run the line at `baud` (§5.5), where it runs at another.

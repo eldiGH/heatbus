@@ -4,6 +4,14 @@ The everyday build and test commands are in `CLAUDE.md`. `PATH` is node-sim's pt
 
 **One program on the adapter at a time.** Two collide without an error: on 17.12.2026 a script left polling slowed an update from 115200 to 9600 baud, 14 minutes instead of 2. Check with `pgrep -a heatbus` first. An update started again goes on from where it stood.
 
+**The adapter's latency timer.** An FTDI adapter hands a short reply to the PC only when its latency timer runs out, 16 ms as Linux leaves it; every command is slower for it, and a firmware transfer at 1 Mbaud several times slower (`docs/notes/updates.md`). `modbus-cli update` sets it to 1 ms where it may write it, and warns where it may not. To have it at 1 ms for every FTDI adapter from the moment it is plugged in, once, as root:
+
+```bash
+echo 'ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTR{latency_timer}="1"' | sudo tee /etc/udev/rules.d/99-ftdi-latency.rules
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb-serial   # or plug the adapter in again
+cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer                                # 1
+```
+
 **A release from a script:** `modbus-cli update` returns once the device at the port has confirmed the image; `heatbus rollout wait` then follows the rollout until the devices on that coordinator's ports run it, and fails where it halted. Devices further down follow within about a minute: `heatbus status` lists each one's version.
 
 ```bash

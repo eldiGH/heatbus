@@ -135,6 +135,8 @@ pub mod enums {
         Baud115200 = 4,
         /// Restore 9600 baud.
         Baud9600 = 5,
+        /// Switch to 1 Mbaud once the reply is out, on a line that can run it; back to 9600 after 10 s without a request (§5.5).
+        Baud1000000 = 6,
     }
 
     impl Command {
@@ -149,6 +151,7 @@ pub mod enums {
                 crate::EnumValue { name: "co2_recalibrate", value: 3, doc: "Force CO₂ recalibration." },
                 crate::EnumValue { name: "baud_115200", value: 4, doc: "Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5)." },
                 crate::EnumValue { name: "baud_9600", value: 5, doc: "Restore 9600 baud." },
+                crate::EnumValue { name: "baud_1000000", value: 6, doc: "Switch to 1 Mbaud once the reply is out, on a line that can run it; back to 9600 after 10 s without a request (§5.5)." },
             ],
         };
 
@@ -160,6 +163,7 @@ pub mod enums {
                 3 => Some(Self::Co2Recalibrate),
                 4 => Some(Self::Baud115200),
                 5 => Some(Self::Baud9600),
+                6 => Some(Self::Baud1000000),
                 _ => None,
             }
         }
@@ -177,6 +181,7 @@ pub mod enums {
                 Self::Co2Recalibrate => "co2_recalibrate",
                 Self::Baud115200 => "baud_115200",
                 Self::Baud9600 => "baud_9600",
+                Self::Baud1000000 => "baud_1000000",
             }
         }
     }

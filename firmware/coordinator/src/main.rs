@@ -78,6 +78,7 @@ mod port;
 mod random;
 mod rs485;
 mod rtc;
+mod rx_dma;
 mod uart;
 mod upstream;
 mod wifi;
@@ -92,7 +93,7 @@ use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
 use embassy_rp::multicore::{Stack, spawn_core1};
-use embassy_rp::peripherals::{CORE1, DMA_CH0, I2C0, PIO0, PIO1, TRNG, UART0};
+use embassy_rp::peripherals::{CORE1, DMA_CH0, DMA_CH1, DMA_CH3, I2C0, PIO0, PIO1, TRNG, UART0};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::trng::{self, Trng};
 use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart};
@@ -135,7 +136,8 @@ use static_cell::{ConstStaticCell, StaticCell};
 use {defmt_rtt as _, panic_probe as _};
 
 use port::{Line, Port};
-use rs485::Rs485;
+use rs485::{Dma, Rs485};
+use rx_dma::RxBuffer;
 use uart::UartLine;
 use upstream::Upstream;
 
@@ -157,7 +159,7 @@ pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
     PIO1_IRQ_0 => InterruptHandler<PIO1>;
-    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH3>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
     TRNG_IRQ => trng::InterruptHandler<TRNG>;
     UART0_IRQ => BufferedInterruptHandler<UART0>;
@@ -181,7 +183,7 @@ const UNIT: u8 = DEFAULT_UNIT_ID;
 /// This firmware's version, `major << 8 | minor`, from the crate's.
 const FW_VERSION: u16 = heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
 /// What `cmd` can ask of this coordinator.
-const COMMANDS: &[Command] = &[Command::Reboot, Command::Baud115200, Command::Baud9600];
+const COMMANDS: &[Command] = &[Command::Reboot, Command::Baud115200, Command::Baud9600, Command::Baud1000000];
 /// The bench board: port 1 is a master line on PIO0, port 2 one on UART0,
 /// port 3 the line to the parent on PIO1 (§4.2). Each line's task decides
 /// what it can do. Until 17.12.2026 the line to the parent was port 2;
@@ -416,6 +418,11 @@ type SharedCell = Mutex<CoreMutex, RefCell<Shared>>;
 static SHARED: StaticCell<SharedCell> = StaticCell::new();
 
 /// Port 2's UART buffers, a frame each way.
+/// Where port 1's line gathers what it receives above 9600 baud, by DMA
+/// (§5.5; `rx_dma`).
+static PORT_1_RX: RxBuffer = RxBuffer::new();
+/// The upstream line's.
+static UPSTREAM_RX: RxBuffer = RxBuffer::new();
 static PORT_2_TX: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 static PORT_2_RX: StaticCell<[u8; MAX_ADU]> = StaticCell::new();
 
@@ -556,13 +563,13 @@ async fn main_task(spawner: Spawner) {
 
     // Receive mode before the PIOs start, so neither transceiver drives its
     // bus by accident.
-    let de = Output::new(p.PIN_10, Level::Low);
+    let (de, up_de) = (Output::new(p.PIN_10, Level::Low), Output::new(p.PIN_13, Level::Low));
     let Pio { mut common, irq_flags, irq0, sm0, sm1, sm2, .. } = Pio::new(p.PIO0, Irqs);
-    let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, baud::SLOW);
-    let up_de = Output::new(p.PIN_13, Level::Low);
+    let line_dma = Dma { tx: dma::Channel::new(p.DMA_CH1, Irqs), rx: p.DMA_CH2, buffer: &PORT_1_RX };
+    let line = Rs485::new(&mut common, irq_flags, sm0, sm1, p.PIN_8, p.PIN_9, PORT_RX_GPIO, de, line_dma);
     let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
-    let up_line =
-        Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, baud::SLOW);
+    let up_dma = Dma { tx: dma::Channel::new(p.DMA_CH3, Irqs), rx: p.DMA_CH4, buffer: &UPSTREAM_RX };
+    let up_line = Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, up_dma);
     let mut i2c_config = i2c::Config::default();
     i2c_config.frequency = 100_000;
     let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
@@ -868,8 +875,8 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 let served = serve(UNIT, frame, &mut bank, &mut out);
                 if !was_ready && s.update.state() == UpdateState::Ready {
                     info!(
-                        "update: image in flash, {=u32} sectors written while a port waited for a reply",
-                        s.update.forced()
+                        "update: image in flash, {=u32} chunks put off while a port waited for a reply",
+                        s.update.put_off()
                     );
                 }
                 if !served.ignored {
@@ -912,7 +919,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                 shared.lock(|s| s.borrow_mut().save_waiting());
                 heatbus_rp::reset::reboot().await;
             }
-            Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
+            Some(cmd @ (Command::Baud115200 | Command::Baud9600 | Command::Baud1000000)) => {
                 if let Some(baud) = speed.command(cmd, Instant::now().as_millis()) {
                     info!("up: {=u32} baud", baud);
                     upstream.set_baud(baud);
@@ -1191,7 +1198,7 @@ async fn master_port(number: usize, mut port: Port, shared: &'static SharedCell)
             && let Some((target, image, version)) = offer
         {
             info!("update: sending the {} on port {=usize} the image of {=u16:#06x}", target, number, version);
-            sender = Some((target, Sender::new(UNIT, image, version), version));
+            sender = Some((target, Sender::new(UNIT, image, version, port.top_baud()), version));
             shared.lock(|s| s.borrow_mut().rollout.started(device(number)));
         }
         if due.is_none_or(|due| due > now.as_millis()) {
