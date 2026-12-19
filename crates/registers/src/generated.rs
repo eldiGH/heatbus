@@ -474,6 +474,8 @@ pub mod enums {
         Closed = 0,
         /// Open.
         Open = 1,
+        /// Open, though its zone would close it: held open for the minimum open pipe length (§10.6).
+        KeptOpen = 2,
     }
 
     impl Valve {
@@ -485,6 +487,7 @@ pub mod enums {
             values: &[
                 crate::EnumValue { name: "closed", value: 0, doc: "Closed." },
                 crate::EnumValue { name: "open", value: 1, doc: "Open." },
+                crate::EnumValue { name: "kept_open", value: 2, doc: "Open, though its zone would close it: held open for the minimum open pipe length (§10.6)." },
             ],
         };
 
@@ -493,6 +496,7 @@ pub mod enums {
             match raw {
                 0 => Some(Self::Closed),
                 1 => Some(Self::Open),
+                2 => Some(Self::KeptOpen),
                 _ => None,
             }
         }
@@ -507,6 +511,7 @@ pub mod enums {
             match self {
                 Self::Closed => "closed",
                 Self::Open => "open",
+                Self::KeptOpen => "kept_open",
             }
         }
     }
@@ -5446,7 +5451,7 @@ pub mod coordinator {
 
     /// `0x00c4` `channel_valve`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed.
+    /// Whether the selected channel's loop is to be open: its zone's (`zone_flags` `open`), as this coordinator regulates it, a child below it shows it in its zone state, or the parent gives it (0x04F8–0x04FD), in that order; open where none of them knows the zone, as the failsafe would leave it (proposals, 19.12.2026). `kept_open` where the minimum open pipe length (`min_open_length`) holds it open. Closed for a channel in no zone, which stays unfed.
     pub const CHANNEL_VALVE: crate::Reg = crate::Reg {
         name: "channel_valve",
         addr: 0x00c4,
@@ -5462,7 +5467,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed.",
+        doc: "Whether the selected channel's loop is to be open: its zone's (`zone_flags` `open`), as this coordinator regulates it, a child below it shows it in its zone state, or the parent gives it (0x04F8–0x04FD), in that order; open where none of them knows the zone, as the failsafe would leave it (proposals, 19.12.2026). `kept_open` where the minimum open pipe length (`min_open_length`) holds it open. Closed for a channel in no zone, which stays unfed.",
     };
 
     /// `0x00c5` `channel_feed`: u16, R, since protocol 1.1, provisional.
@@ -5484,6 +5489,27 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time.",
+    };
+
+    /// `0x00d0` `min_open_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone whose `zone_loop_length` is unknown counts as 0 and is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the "not available" value resets it.
+    pub const MIN_OPEN_LENGTH: crate::Reg = crate::Reg {
+        name: "min_open_length",
+        addr: 0x00d0,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: Some(0),
+        range: Some((0, 10000)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone whose `zone_loop_length` is unknown counts as 0 and is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
@@ -5883,6 +5909,153 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot.",
+    };
+
+    /// `0x04f8` `above_zones_0`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Zones 0–15 whose state the parent gives, bit k − 0 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.
+    pub const ABOVE_ZONES_0: crate::Reg = crate::Reg {
+        name: "above_zones_0",
+        addr: 0x04f8,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Zones 0–15 whose state the parent gives, bit k − 0 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
+    };
+
+    /// `0x04f9` `above_zones_1`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Zones 16–31 whose state the parent gives, bit k − 16 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.
+    pub const ABOVE_ZONES_1: crate::Reg = crate::Reg {
+        name: "above_zones_1",
+        addr: 0x04f9,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Zones 16–31 whose state the parent gives, bit k − 16 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
+    };
+
+    /// `0x04fa` `above_zones_2`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Zones 32–47 whose state the parent gives, bit k − 32 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.
+    pub const ABOVE_ZONES_2: crate::Reg = crate::Reg {
+        name: "above_zones_2",
+        addr: 0x04fa,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Zones 32–47 whose state the parent gives, bit k − 32 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
+    };
+
+    /// `0x04fb` `above_open_0`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Of `above_zones_0`, those whose loops are to be open, bit k − 0 for zone k; a bit outside them gets 03. See `above_zones_0`.
+    pub const ABOVE_OPEN_0: crate::Reg = crate::Reg {
+        name: "above_open_0",
+        addr: 0x04fb,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Of `above_zones_0`, those whose loops are to be open, bit k − 0 for zone k; a bit outside them gets 03. See `above_zones_0`.",
+    };
+
+    /// `0x04fc` `above_open_1`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Of `above_zones_1`, those whose loops are to be open, bit k − 16 for zone k; a bit outside them gets 03. See `above_zones_0`.
+    pub const ABOVE_OPEN_1: crate::Reg = crate::Reg {
+        name: "above_open_1",
+        addr: 0x04fc,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Of `above_zones_1`, those whose loops are to be open, bit k − 16 for zone k; a bit outside them gets 03. See `above_zones_0`.",
+    };
+
+    /// `0x04fd` `above_open_2`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Of `above_zones_2`, those whose loops are to be open, bit k − 32 for zone k; a bit outside them gets 03. See `above_zones_0`.
+    pub const ABOVE_OPEN_2: crate::Reg = crate::Reg {
+        name: "above_open_2",
+        addr: 0x04fd,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Of `above_zones_2`, those whose loops are to be open, bit k − 32 for zone k; a bit outside them gets 03. See `above_zones_0`.",
+    };
+
+    /// `0x04fe` `above_age`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds since the parent last gave the zones' state (0x04F8–0x04FD), saturating at 65534; "not available" before it first did, and once what it gave is past its 60 s.
+    pub const ABOVE_AGE: crate::Reg = crate::Reg {
+        name: "above_age",
+        addr: 0x04fe,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Seconds since the parent last gave the zones' state (0x04F8–0x04FD), saturating at 65534; \"not available\" before it first did, and once what it gave is past its 60 s.",
     };
 
     /// `0x0500` `selector`: u32, R/W.
@@ -6697,6 +6870,7 @@ pub mod coordinator {
         CHANNEL_ACTUATOR,
         CHANNEL_VALVE,
         CHANNEL_FEED,
+        MIN_OPEN_LENGTH,
         ZONE,
         SETPOINT_MIN,
         SETPOINT_MAX,
@@ -6716,6 +6890,13 @@ pub mod coordinator {
         ZONE_LOOP_LENGTH,
         ZONE_ACTUATORS_SET,
         ZONE_STATE_VERSION,
+        ABOVE_ZONES_0,
+        ABOVE_ZONES_1,
+        ABOVE_ZONES_2,
+        ABOVE_OPEN_0,
+        ABOVE_OPEN_1,
+        ABOVE_OPEN_2,
+        ABOVE_AGE,
         SELECTOR,
         SELECTOR_STATUS,
         DATA_AGE,
@@ -6753,12 +6934,12 @@ pub mod coordinator {
         HTTPS_RENEW,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
@@ -6769,12 +6950,12 @@ pub mod coordinator {
         doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
-    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.
+    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror. Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.
     pub const RANGE_ZONE_STATE: crate::RangeDef = crate::RangeDef {
         name: "zone_state",
         first: 0x0400,
         last: 0x04ff,
-        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror.",
+        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror. Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
     /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).

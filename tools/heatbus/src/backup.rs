@@ -2,7 +2,8 @@
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit, actuators and week, the
-//! coordinator's ports' modes, and the root's network without the Wi-Fi's
+//! coordinator's ports' modes and its minimum open pipe length, and the
+//! root's network without the Wi-Fi's
 //! and the MQTT broker's passwords, which a restore leaves as they are (a
 //! file is no place for them).
 //!
@@ -48,6 +49,10 @@ pub struct Backup {
     /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
+    /// The coordinator's minimum open pipe length (§10.6), where it holds
+    /// any open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_open: Option<String>,
     /// The root's network, where anything of it was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkBackup>,
@@ -223,6 +228,8 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
+    let min_open = net.min_open_length()?;
+    backup.min_open = (min_open != 0).then(|| setting::MIN_OPEN.show(min_open));
     let network = net.network()?;
     let root = (network.set & network_set::ROOT != 0).then_some(network.root);
     let mqtt_port = network.mqtt_port_set().then_some(network.mqtt_port);
@@ -354,6 +361,7 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     let zones = checked_zones(&backup.zones)?;
     let there: Vec<u16> = net.ports()?.iter().map(|port| port.number).collect();
     let ports = checked_ports(&backup.ports, &there)?;
+    let min_open = backup.min_open.as_deref().map(|m| setting::MIN_OPEN.parse(m)).transpose().context("min_open")?;
     let network = backup.network.clone().unwrap_or_default();
     let ca = network.checked().context("[network]")?;
 
@@ -362,6 +370,10 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     for page in net.all_zones(|_| {}).context(STOPPED)? {
         restore_zone(net, &page, zones.get(&page.number)).context(STOPPED)?;
         progress(usize::from(page.number));
+    }
+    let wanted = min_open.unwrap_or(setting::NA_U16);
+    if min_open.unwrap_or(0) != net.min_open_length().context(STOPPED)? {
+        net.set_min_open_length(wanted).context(STOPPED)?;
     }
     for (number, mode) in ports {
         net.set_port_mode(number, mode).context(STOPPED)?;
@@ -471,6 +483,7 @@ mod tests {
         let mut backup = Backup::default();
         backup.house.insert("language".into(), "english".into());
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
+        backup.min_open = Some("30.0 m".into());
         backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ..NetworkBackup::default() });
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
@@ -493,6 +506,7 @@ mod tests {
         assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
         assert!(text.contains("loop = \"42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
         assert!(text.contains("[network]\nroot = true\nwifi = \"home\"\n"), "{text}");
+        assert!(text.contains("min_open = \"30.0 m\""), "{text}");
         let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
         assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());

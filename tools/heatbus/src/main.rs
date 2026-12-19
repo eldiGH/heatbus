@@ -80,7 +80,14 @@ enum Command {
     /// What each actuator channel drives: the coordinator at the port's,
     /// or those of the coordinator at COORDINATOR below (2, or 2,1), from
     /// the zones' actuators. `zone NAME board=… channels=…` sets them.
-    Channels { coordinator: Option<Path> },
+    Channels {
+        coordinator: Option<Path>,
+        /// Set the minimum open pipe length on the coordinator at the
+        /// port's manifold (§10.6): metres of loop kept open, the longest
+        /// zones first; 0 for none, `default` to reset.
+        #[arg(long, value_name = "METRES")]
+        min_open: Option<String>,
+    },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
     Ports { coordinator: Option<Path> },
@@ -260,7 +267,9 @@ fn main() -> Result<()> {
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
-        Command::Channels { coordinator } => channels(&mut net, coordinator.unwrap_or(Path::HERE)),
+        Command::Channels { coordinator, min_open } => {
+            channels(&mut net, coordinator.unwrap_or(Path::HERE), min_open.as_deref())
+        }
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Network { changes, password, no_password, mqtt_password, no_mqtt_password, renew_certificate } => {
@@ -792,9 +801,21 @@ impl ActuatorChanges {
     }
 }
 
-/// What each actuator channel of the coordinator at `coordinator` drives.
-fn channels(net: &mut Network, coordinator: Path) -> Result<()> {
+/// What each actuator channel of the coordinator at `coordinator` drives,
+/// with the minimum open pipe length set to `min_open` first.
+fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Result<()> {
+    if let Some(text) = min_open {
+        if !coordinator.is_here() {
+            bail!("--min-open sets the coordinator at the port's; connect to the one below to set its own");
+        }
+        net.set_min_open_length(setting::MIN_OPEN.parse(text)?)?;
+    }
     if coordinator.is_here() {
+        let min_open = net.min_open_length()?;
+        println!(
+            "minimum open pipe length: {}",
+            if min_open == 0 { "none".to_owned() } else { setting::MIN_OPEN.show(min_open) }
+        );
         let views = net.channels()?;
         if views.is_empty() {
             println!("this board has no actuator channels");

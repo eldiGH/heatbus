@@ -149,6 +149,7 @@ fn configure(net: &mut Network) {
     net.set_unit(0, Path::from_hops(&[1]).unwrap()).unwrap();
     net.set_actuators(0, Actuators { board: Path::HERE, channels: 0b101, other: 0b100 }).unwrap();
     net.set_loop_length(0, Some(425)).unwrap();
+    net.set_min_open_length(300).unwrap();
     net.set_grid(0, &week::parse("mon-fri 06:30-08:00 21.0").unwrap()).unwrap();
     net.set_zone(47, changes(&setting::ZONE, &[("guard", "off")])).unwrap();
     net.set_network_text(network::SSID, network::SSID_BYTES, "home", "the Wi-Fi's name").unwrap();
@@ -177,6 +178,7 @@ fn a_restore_makes_another_coordinator_the_same_though_the_line_loses_replies() 
     let (from, to) = (from.config(), to.config());
     assert_eq!(from.house, to.house);
     assert_eq!(from.network, to.network);
+    assert_eq!((from.manifold.min_open_dm, to.manifold.min_open_dm), (300, 300));
     for (k, (from, to)) in from.zones.iter().zip(&to.zones).enumerate() {
         assert_eq!(from, to, "zone {k}");
     }

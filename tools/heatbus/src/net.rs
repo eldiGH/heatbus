@@ -316,6 +316,17 @@ impl Network {
             .collect()
     }
 
+    /// The board's minimum open pipe length, in 0.1 m.
+    pub fn min_open_length(&mut self) -> Result<u16> {
+        Ok(read(&mut self.master, co::MIN_OPEN_LENGTH.addr, 1)?[0])
+    }
+
+    /// Set the board's minimum open pipe length, `word` as
+    /// `min_open_length` takes it ("not available" resets it).
+    pub fn set_min_open_length(&mut self, word: u16) -> Result<()> {
+        write_words(&mut self.master, co::MIN_OPEN_LENGTH.addr, &[word]).context("the minimum open pipe length")
+    }
+
     /// Write where zone `k`'s actuators are, as one setting.
     pub fn set_actuators(&mut self, k: u16, actuators: Actuators) -> Result<()> {
         let m = &mut self.master;

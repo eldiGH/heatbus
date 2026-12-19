@@ -1,5 +1,5 @@
 //! The configuration's registers on a coordinator's bank (§5.7, §12.8):
-//! the house's, the ports' modes, the selected zone's (its unit included)
+//! the house's, the ports' modes, the manifold's, the selected zone's (its unit included)
 //! and the selected actuator channel's; each port's zone is a view of the
 //! zones' units. A read gives the value in effect
 //! ([`word`]); a write request's values are staged ([`Staged`]) and
@@ -18,7 +18,7 @@ use heatbus_registers::enums::PortMode;
 use heatbus_registers::{Reg, coordinator as co, na};
 
 use super::{Board, Changes};
-use crate::config::{ACTUATORS, Actuators, Config, House, PORTS, Ports, UNIT, ZONES, Zone};
+use crate::config::{ACTUATORS, Actuators, Config, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone};
 use crate::request;
 use crate::stored::Set;
 
@@ -35,6 +35,9 @@ pub(super) fn word(config: &Config, k: usize, ch: usize, addr: u16) -> Option<u1
     }
     if let Some(i) = setting(&Ports::SETTINGS, addr) {
         return Some(config.ports.words()[i]);
+    }
+    if let Some(i) = setting(&Manifold::SETTINGS, addr) {
+        return Some(config.manifold.words()[i]);
     }
     if let Some(port) = addr.checked_sub(co::PORT_1_ZONE.addr).map(usize::from).filter(|&i| i < PORTS) {
         let zone = config.zone_on(port + 1).and_then(|k| u16::try_from(k).ok());
@@ -108,6 +111,7 @@ struct ActuatorsWrite {
 pub(super) struct Staged {
     house: ([u16; House::SETTINGS.len()], Set),
     ports: ([u16; PORTS], Set),
+    manifold: ([u16; Manifold::SETTINGS.len()], Set),
     /// The selected zone's unit, once the request writes it.
     unit: Option<UnitWrite>,
     /// The selected zone's settings, staged once the request first writes
@@ -130,6 +134,7 @@ impl Staged {
         Staged {
             house: (config.house.words(), config.house.set),
             ports: (config.ports.words(), config.ports.set),
+            manifold: (config.manifold.words(), config.manifold.set),
             unit: None,
             zone: None,
             actuators: None,
@@ -164,6 +169,8 @@ impl Staged {
                 return Err(Exception::IllegalDataValue);
             }
             (self.ports.0[i], self.ports.1) = (word, self.ports.1.with(i));
+        } else if let Some(i) = setting(&Manifold::SETTINGS, reg.addr) {
+            stage(&mut self.manifold, i, reg, word, Manifold::DEFAULT.words());
         } else if [co::ZONE_BOARD.addr, co::ZONE_CHANNELS.addr, co::ZONE_CHANNELS_OTHER.addr].contains(&reg.addr) {
             let w = self.actuators.get_or_insert_default();
             match reg.addr {
@@ -197,8 +204,9 @@ impl Staged {
         let invalid = Exception::IllegalDataValue;
         let house = House::from_words(self.house.0, self.house.1).ok_or(invalid)?;
         let ports = Ports::from_words(self.ports.0, self.ports.1).ok_or(invalid)?;
+        let manifold = Manifold::from_words(self.manifold.0, self.manifold.1).ok_or(invalid)?;
         if self.zone.is_none() && self.unit.is_none() && self.actuators.is_none() && self.loop_length.is_none() {
-            return Ok(Checked { house, ports, zone: None, moved: 0, k: self.k, ch: self.ch });
+            return Ok(Checked { house, ports, manifold, zone: None, moved: 0, k: self.k, ch: self.ch });
         }
         let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
         let mut zone = match self.zone {
@@ -239,7 +247,7 @@ impl Staged {
             Some(LengthWrite::Reset) => zone.set_loop_length(None),
             None => {}
         }
-        Ok(Checked { house, ports, zone: Some(zone), moved, k: self.k, ch: self.ch })
+        Ok(Checked { house, ports, manifold, zone: Some(zone), moved, k: self.k, ch: self.ch })
     }
 }
 
@@ -262,6 +270,7 @@ fn actuators(held: &Actuators, w: ActuatorsWrite, board: &Board) -> Option<Actua
 pub(super) struct Checked {
     house: House,
     ports: Ports,
+    manifold: Manifold,
     zone: Option<Zone>,
     /// The other zones whose unit moved to the selected one, bit j for
     /// zone j.
@@ -278,9 +287,10 @@ impl Checked {
     pub(super) fn keep(self, config: &mut Config) -> (Changes, usize, usize) {
         let mut changes = Changes::NONE;
         changes.house = self.house != config.house;
-        changes.own = self.ports != config.ports;
+        changes.own = self.ports != config.ports || self.manifold != config.manifold;
         config.house = self.house;
         config.ports = self.ports;
+        config.manifold = self.manifold;
         if let Some(new) = self.zone
             && let Some(held) = config.zones.get_mut(self.k)
             && *held != new

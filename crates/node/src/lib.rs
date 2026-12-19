@@ -30,7 +30,9 @@
 //!   can still be updated.
 //! - [`regulate`]: the coordinator's regulation of its zones (§10.3,
 //!   §10.4) and the zone state its parent reads; [`outputs`]: what its
-//!   actuator channels do with it (§6.2).
+//!   actuator channels do with it (§6.2), with the minimum open pipe length
+//!   (§10.6); [`valves`]: a zone's state carried to the board with its
+//!   actuators, wherever it is regulated.
 //! - [`baseline`]: each zone's base from its schedule or manual setpoint
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
@@ -61,6 +63,7 @@ pub mod stored;
 pub mod text;
 pub mod update;
 pub mod uplink;
+pub mod valves;
 
 /// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
 /// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.

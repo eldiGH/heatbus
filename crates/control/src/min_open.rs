@@ -1,26 +1,27 @@
 //! Minimum open pipe length (§10.6): a coordinator keeps at least `L_min`
-//! metres of loop open on its manifold. When regulation would close more,
+//! of loop open on its manifold. When regulation would close more,
 //! zones are held open in a fixed priority order (the least harmful first).
 
 /// Most zones one call handles (the forced mask is a `u32`).
 pub const MAX_ZONES: usize = 32;
 
 /// Force zones open, in `priority` order, until the open pipe length reaches
-/// `l_min_m`. `open[i]` and `lengths_m[i]` describe zone `i`. Returns a mask
+/// `l_min`. `open[i]` and `lengths[i]` describe zone `i`, in any one unit of
+/// length, `l_min` in the same (a coordinator's are 0.1 m). Returns a mask
 /// of the zones that were forced open (bit i = zone i). If every zone is
 /// open and the length is still short, nothing more can be done.
 ///
 /// The slices come from configuration, so they need not agree: a zone
 /// without a length, or past [`MAX_ZONES`], is never forced, and a priority
 /// naming a zone that does not exist is skipped.
-pub fn enforce(open: &mut [bool], lengths_m: &[u16], priority: &[usize], l_min_m: u32) -> u32 {
-    let mut total: u32 = open.iter().zip(lengths_m).filter(|(o, _)| **o).map(|(_, l)| u32::from(*l)).sum();
+pub fn enforce(open: &mut [bool], lengths: &[u16], priority: &[usize], l_min: u32) -> u32 {
+    let mut total: u32 = open.iter().zip(lengths).filter(|(o, _)| **o).map(|(_, l)| u32::from(*l)).sum();
     let mut forced = 0u32;
     for &zone in priority.iter().filter(|&&zone| zone < MAX_ZONES) {
-        if total >= l_min_m {
+        if total >= l_min {
             break;
         }
-        if let (Some(o), Some(&length)) = (open.get_mut(zone), lengths_m.get(zone))
+        if let (Some(o), Some(&length)) = (open.get_mut(zone), lengths.get(zone))
             && !*o
         {
             *o = true;

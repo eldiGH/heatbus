@@ -143,6 +143,14 @@ pub const LOOP: Setting = Setting {
     about: "the length of its loops together",
 };
 
+/// A board's minimum open pipe length (§10.6), set with `channels`.
+pub const MIN_OPEN: Setting = Setting {
+    key: "min-open",
+    reg: &co::MIN_OPEN_LENGTH,
+    shape: Shape::Metres,
+    about: "the loops' length kept open on the board's manifold; 0 for none",
+};
+
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
@@ -437,6 +445,14 @@ mod tests {
         let word = s.parse(text).unwrap();
         assert_eq!(s.show(word), shown, "{key}={text}");
         assert_eq!(s.parse(shown).unwrap(), word, "{key}: what is shown reads back");
+    }
+
+    #[test]
+    fn the_minimum_open_length_reads_in_metres() {
+        assert_eq!(MIN_OPEN.parse("30,5 m").unwrap(), 305);
+        assert_eq!(MIN_OPEN.parse("0").unwrap(), 0);
+        assert_eq!(MIN_OPEN.parse("default").unwrap(), NA_U16);
+        assert_eq!(MIN_OPEN.show(305), "30.5 m");
     }
 
     #[test]

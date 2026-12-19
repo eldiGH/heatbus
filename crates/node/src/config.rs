@@ -63,6 +63,8 @@ pub const PORTS: usize = 15;
 pub struct Config {
     /// What its ports do.
     pub ports: Ports,
+    /// Its manifold's own settings.
+    pub manifold: Manifold,
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -80,6 +82,7 @@ impl Config {
     )]
     pub const DEFAULT: Config = Config {
         ports: Ports::DEFAULT,
+        manifold: Manifold::DEFAULT,
         house: House::DEFAULT,
         zones: [Zone::DEFAULT; ZONES],
         network: Network::DEFAULT,
@@ -196,6 +199,38 @@ impl Ports {
     }
 }
 
+/// What a coordinator's manifold asks of its channels (§10.6): the board's
+/// own, as its ports are, never replicated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Manifold {
+    /// The minimum open pipe length, in 0.1 m (`min_open_length`); 0 for
+    /// none.
+    pub min_open_dm: u16,
+    /// Which of [`Manifold::SETTINGS`] were set. Only those are stored.
+    pub set: Set,
+}
+
+impl Manifold {
+    /// None held open, nothing set.
+    pub const DEFAULT: Manifold = Manifold { min_open_dm: 0, set: Set::NONE };
+
+    /// The coordinator's registers that show it.
+    pub const SETTINGS: [&Reg; 1] = [&co::MIN_OPEN_LENGTH];
+
+    /// Its words, as [`Manifold::SETTINGS`] show them.
+    pub const fn words(&self) -> [u16; 1] {
+        [self.min_open_dm]
+    }
+
+    /// Of its words, if each is in its register's range.
+    pub fn from_words(words: [u16; 1], set: Set) -> Option<Manifold> {
+        let [min_open_dm] = words;
+        let (_, max) = co::MIN_OPEN_LENGTH.range?;
+        (i32::from(min_open_dm) <= max).then_some(Manifold { min_open_dm, set })
+    }
+}
+
 /// The most actuator channels a coordinator has (§6.2), each chosen by
 /// `channel`.
 pub const CHANNELS: usize = match co::CHANNEL.range {
@@ -275,37 +310,48 @@ const fn split(bits: u32) -> [u16; 2] {
     [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
 }
 
-/// What the coordinator's own region holds (§12.8 region 0): its ports,
-/// never replicated. What its actuator channels drive is the zones'.
+/// What the coordinator's own region holds (§12.8 region 0): its ports and
+/// its manifold's settings, never replicated. What its actuator channels
+/// drive is the zones'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Own {
     /// What its ports do.
     pub ports: Ports,
+    /// What its manifold asks of its channels.
+    pub manifold: Manifold,
 }
 
 impl Own {
     /// Nothing set.
-    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT };
+    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, manifold: Manifold::DEFAULT };
 }
 
 impl Settings for Own {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
-        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)
+        stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)?;
+        stored::put_registers(w, OWN, &Manifold::SETTINGS, &self.manifold.words(), self.manifold.set)
     }
 
     fn from_payload(payload: &[u8]) -> Own {
         let Some(entries) = read(payload).entries() else { return Own::DEFAULT };
         let mut words = Ports::DEFAULT.words();
         let set = stored::registers(entries, OWN, &Ports::SETTINGS, &mut words);
-        // Two uplinks stored can only come from a fault: listen on every
-        // port.
-        Own { ports: Ports::from_words(words, set).unwrap_or(Ports::DEFAULT) }
+        let mut manifold = Manifold::DEFAULT.words();
+        let manifold_set = stored::registers(entries, OWN, &Manifold::SETTINGS, &mut manifold);
+        Own {
+            // Two uplinks stored can only come from a fault: listen on every
+            // port.
+            ports: Ports::from_words(words, set).unwrap_or(Ports::DEFAULT),
+            manifold: Manifold::from_words(manifold, manifold_set).unwrap_or(Manifold::DEFAULT),
+        }
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
         // The retired channel settings are taken, so a save drops them.
-        stored::takes(OWN, &Ports::SETTINGS, tag, value) || stored::RETIRED_CHANNELS.contains(&tag)
+        stored::takes(OWN, &Ports::SETTINGS, tag, value)
+            || stored::takes(OWN, &Manifold::SETTINGS, tag, value)
+            || stored::RETIRED_CHANNELS.contains(&tag)
     }
 }
 
@@ -862,7 +908,7 @@ mod tests {
         words[0] = PortMode::RoomUnit.raw();
         words[1] = PortMode::UplinkSlave.raw();
         let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
-        let own = Own { ports };
+        let own = Own { ports, manifold: Manifold::DEFAULT };
         let back = Own::from_payload(&payload(|w| own.encode(w))).ports;
         assert_eq!(back, ports);
         assert_eq!((back.mode(1), back.mode(16)), (PortMode::RoomUnit, PortMode::Unconfigured), "past the last port");
@@ -875,11 +921,26 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_open_length_is_stored_beside_the_ports_where_set() {
+        let manifold = Manifold::from_words([350], Set::NONE.with(0)).unwrap();
+        let own = Own { ports: Ports::DEFAULT, manifold };
+        assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
+        assert!(Own::takes(co::MIN_OPEN_LENGTH.addr, &[0x01, 0x5E]));
+        assert!(!Own::takes(co::MIN_OPEN_LENGTH.addr, &[0x27, 0x11]), "outside its range");
+        let unset = Own { ports: Ports::DEFAULT, manifold: Manifold { min_open_dm: 350, set: Set::NONE } };
+        assert_eq!(Own::from_payload(&payload(|w| unset.encode(w))), Own::DEFAULT, "only what is set is stored");
+        assert_eq!(Manifold::from_words([10_001], Set::NONE), None);
+    }
+
+    #[test]
     fn the_retired_channel_settings_are_taken_so_a_save_drops_them() {
         assert!(Own::takes(stored::RETIRED_CHANNELS.start, &[0, 2]));
         assert!(Own::takes(stored::RETIRED_CHANNELS.end - 1, &[0, 2]));
         assert!(!Own::takes(stored::RETIRED_CHANNELS.end, &[0, 2]), "past them, a tag of a newer firmware's");
-        let own = Own { ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap() };
+        let own = Own {
+            ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap(),
+            manifold: Manifold::DEFAULT,
+        };
         assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
     }
 

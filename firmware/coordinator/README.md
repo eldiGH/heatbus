@@ -21,7 +21,7 @@ What the firmware does now:
 
 - drives its actuator channels' 74HC595 chain from the zones' state (see The actuator chain).
 
-What it does not do yet: no failsafe relay or type readback (B5), no minimum open pipe length, no admin page.
+What it does not do yet: no failsafe relay or type readback (B5), no actuators' travel times, no admin page.
 
 ## What you need
 

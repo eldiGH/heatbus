@@ -1,13 +1,17 @@
-//! What a coordinator's actuator channels do (§6.2, §10.4 level 5): each
-//! channel's valve, open or closed, from its zone, and whether its
+//! What a coordinator's actuator channels do (§6.2, §10.4 level 5, §10.6):
+//! each channel's valve, open or closed, from its zone, and whether its
 //! actuators are fed, from the valve and the actuators' type.
 //!
-//! - **A channel's valve** is its zone's, where this coordinator regulates
-//!   the zone ([`ZoneState::is_open`]). Where the zone is regulated
-//!   elsewhere or nowhere, it is open, as the failsafe would leave it (a
-//!   proposal, 19.12.2026: a zone's state does not travel to another
-//!   board's channels yet). A channel in no zone is closed and stays
+//! - **A channel's valve** is its zone's, as the caller knows it
+//!   ([`Valves`]): regulated here, below a child, or given by the parent.
+//!   Where nobody knows the zone, it is open, as the failsafe would leave
+//!   it (a proposal, 19.12.2026). A channel in no zone is closed and stays
 //!   unfed, whatever its type.
+//! - **The minimum open pipe length** (§10.6, `min_open_length`): while
+//!   the open loops of the board's zones come to less, closed zones are
+//!   held open ([`Valve::KeptOpen`]), the longest first, a tie to the lower
+//!   zone (proposals, 19.12.2026), by [`min_open::enforce`]. A zone whose
+//!   length is unknown counts as 0 and is never held open.
 //! - **Feeding** is [`actuator::energise`]: an NO actuator is fed to
 //!   close, an NC one to open.
 //! - **Switching on is staggered** ([`SwitchOnLimiter`], one channel every
@@ -21,21 +25,27 @@
 
 use heatbus_control::actuator::{self, ActuatorType};
 use heatbus_control::failsafe::SwitchOnLimiter;
+use heatbus_control::min_open;
 use heatbus_registers::enums::{self, Feed, Valve};
 
-use crate::config::{CHANNELS, Config};
-use crate::regulate::{Regulator, ZoneState};
+use crate::config::{CHANNELS, Config, ZONES};
 
 /// The shortest time between two channels switched on (§10.4 level 5:
 /// "one zone every ~30 s").
 pub const SWITCH_ON_INTERVAL_S: u32 = 30;
 
+/// What each zone's loops are to do, as the coordinator knows it: open or
+/// closed, `None` where nobody it hears from regulates the zone.
+pub type Valves = [Option<Valve>; ZONES];
+
+const _: () = assert!(CHANNELS <= min_open::MAX_ZONES, "a board has a zone a channel at most");
+
 /// What each of a board's channels does now.
 #[derive(Clone, Copy, Debug)]
 pub struct Outputs {
     limiter: SwitchOnLimiter,
-    /// Each channel's valve, open or not.
-    open: [bool; CHANNELS],
+    /// Each channel's valve.
+    valves: [Valve; CHANNELS],
     /// Whether each channel is to be fed.
     wanted: [bool; CHANNELS],
     /// Whether each channel is fed.
@@ -53,20 +63,26 @@ impl Outputs {
     pub const fn new() -> Outputs {
         Outputs {
             limiter: SwitchOnLimiter::new(SWITCH_ON_INTERVAL_S),
-            open: [false; CHANNELS],
+            valves: [Valve::Closed; CHANNELS],
             wanted: [false; CHANNELS],
             fed: [false; CHANNELS],
         }
     }
 
     /// One second's step at `now_s`, for a board of `channels` channels
-    /// (at most [`CHANNELS`]), from the zones in `config` and their state
-    /// in `regulator`.
-    pub fn step(&mut self, now_s: u32, channels: usize, config: &Config, regulator: &Regulator) {
+    /// (at most [`CHANNELS`]), from the zones in `config` and what their
+    /// loops are to do, `zones`.
+    pub fn step(&mut self, now_s: u32, channels: usize, config: &Config, zones: &Valves) {
+        let held = kept_open(channels, config, zones);
         for ch in 0..CHANNELS {
             let zone = if ch < channels { config.channel_zone(ch) } else { None };
-            let open = zone.is_some_and(|k| regulator.zone(k).filter(|z| z.flags != 0).is_none_or(ZoneState::is_open));
-            self.open[ch] = open;
+            self.valves[ch] = match zone {
+                None => Valve::Closed,
+                Some(k) if held & 1 << k != 0 => Valve::KeptOpen,
+                Some(k) if zones.get(k).copied().flatten() == Some(Valve::Closed) => Valve::Closed,
+                Some(_) => Valve::Open,
+            };
+            let open = self.valves[ch] != Valve::Closed;
             self.wanted[ch] = zone.is_some() && actuator::energise(open, actuator_type(config.channel_type(ch)));
         }
         self.limiter.apply(now_s, &self.wanted, &mut self.fed);
@@ -79,7 +95,7 @@ impl Outputs {
 
     /// Channel `ch`'s valve (`channel_valve`).
     pub fn valve(&self, ch: usize) -> Valve {
-        if self.open.get(ch).copied().unwrap_or(false) { Valve::Open } else { Valve::Closed }
+        self.valves.get(ch).copied().unwrap_or(Valve::Closed)
     }
 
     /// Whether channel `ch` is fed (`channel_feed`).
@@ -92,6 +108,37 @@ impl Outputs {
     }
 }
 
+/// The zones on the board's first `channels` channels that the minimum
+/// open pipe length holds open (§10.6), bit k for zone k.
+fn kept_open(channels: usize, config: &Config, zones: &Valves) -> u64 {
+    // The board's zones, each once, in channel order: at most a zone a
+    // channel.
+    let mut board = [0usize; CHANNELS];
+    let mut n = 0;
+    for k in (0..channels.min(CHANNELS)).filter_map(|ch| config.channel_zone(ch)) {
+        if !board[..n].contains(&k) {
+            board[n] = k;
+            n += 1;
+        }
+    }
+    let mut open = [false; CHANNELS];
+    let mut lengths = [0u16; CHANNELS];
+    for (i, &k) in board[..n].iter().enumerate() {
+        open[i] = zones.get(k).copied().flatten() != Some(Valve::Closed);
+        lengths[i] = config.zones.get(k).and_then(|z| z.loop_length_dm).unwrap_or(0);
+    }
+    // The longest first, a tie to the lower zone; none of unknown length.
+    let mut priority = [0usize; CHANNELS];
+    let mut m = 0;
+    for i in (0..n).filter(|&i| lengths[i] > 0) {
+        priority[m] = i;
+        m += 1;
+    }
+    priority[..m].sort_unstable_by_key(|&i| (core::cmp::Reverse(lengths[i]), board[i]));
+    let forced = min_open::enforce(&mut open[..n], &lengths[..n], &priority[..m], config.manifold.min_open_dm.into());
+    board[..n].iter().enumerate().filter(|(i, _)| forced & 1 << i != 0).fold(0, |held, (_, &k)| held | 1 << k)
+}
+
 /// The control crate's actuator type of the register's.
 const fn actuator_type(ty: enums::ActuatorType) -> ActuatorType {
     match ty {
@@ -102,17 +149,13 @@ const fn actuator_type(ty: enums::ActuatorType) -> ActuatorType {
 
 #[cfg(test)]
 mod tests {
-    use heatbus_control::{CentiCelsius, DeciCelsius};
     use heatbus_protocol::path::Path;
-    use heatbus_registers::enums::SetpointSource;
 
     use super::*;
-    use crate::config::{Actuators, ZONES};
-    use crate::regulate::Reading;
+    use crate::config::Actuators;
 
     /// Zone 0 on channel 0, zone 1 on channels 1 and 2, the last of the
-    /// other type; zone 2 on channel 3, regulated nowhere here; channel 4
-    /// in no zone.
+    /// other type; zone 2 on channel 3; channel 4 in no zone.
     fn config() -> Config {
         let mut c = Config::DEFAULT;
         c.zones[0].actuators = Actuators { board: Path::HERE, channels: 0b1, other: 0 };
@@ -121,77 +164,122 @@ mod tests {
         c
     }
 
-    fn reading(temp: i16, setpoint: i16) -> Reading {
-        Reading {
-            temperature: Some(CentiCelsius(temp)),
-            setpoint: Some(DeciCelsius(setpoint)),
-            floor: None,
-            source: SetpointSource::Manual,
-            base_flags: 0,
-        }
-    }
-
-    /// Zone 0 warm (closed), zone 1 cold (open), after boot.
-    fn regulator() -> Regulator {
-        let mut r = Regulator::new();
-        let mut readings = [None; ZONES];
-        readings[0] = Some(reading(2200, 200));
-        readings[1] = Some(reading(1800, 200));
-        r.step(0, true, &readings);
-        r
+    /// Zone 0 closed, zone 1 open, zone 2 known nowhere.
+    fn zones() -> Valves {
+        let mut z = [None; ZONES];
+        (z[0], z[1]) = (Some(Valve::Closed), Some(Valve::Open));
+        z
     }
 
     #[test]
     fn each_channel_follows_its_zone_through_its_actuators_type() {
-        let (c, r) = (config(), regulator());
+        let (c, z) = (config(), zones());
         let mut o = Outputs::new();
-        o.step(0, 8, &c, &r);
+        o.step(0, 8, &c, &z);
         let valves: [Valve; 5] = core::array::from_fn(|ch| o.valve(ch));
         assert_eq!(
             valves,
             [Valve::Closed, Valve::Open, Valve::Open, Valve::Open, Valve::Closed],
-            "zone 0 closed, zone 1 open, zone 2 regulated nowhere here: open; channel 4 in no zone"
+            "zone 0 closed, zone 1 open, zone 2 known nowhere: open; channel 4 in no zone"
         );
         // NO closes fed: channel 0. NC opens fed: channel 2. Channel 1, NO
         // and open, and channel 3, NO and open, are unfed; channel 4 too.
         assert_eq!(o.fed(), 0b001, "one switched on at a time, the lowest first");
         assert_eq!(o.feed(2), Feed::Waiting);
-        o.step(SWITCH_ON_INTERVAL_S - 1, 8, &c, &r);
+        o.step(SWITCH_ON_INTERVAL_S - 1, 8, &c, &z);
         assert_eq!(o.fed(), 0b001);
-        o.step(SWITCH_ON_INTERVAL_S, 8, &c, &r);
+        o.step(SWITCH_ON_INTERVAL_S, 8, &c, &z);
         assert_eq!(o.fed(), 0b101);
         assert_eq!([o.feed(0), o.feed(1), o.feed(2), o.feed(4)], [Feed::On, Feed::Off, Feed::On, Feed::Off]);
     }
 
     #[test]
-    fn booting_every_regulated_zone_is_open_so_an_no_house_feeds_nothing() {
-        let c = config();
-        let mut r = Regulator::new();
-        let mut readings = [None; ZONES];
-        readings[0] = Some(reading(2200, 200));
-        r.step(0, false, &readings);
-        let mut o = Outputs::new();
-        o.step(0, 8, &c, &r);
-        assert_eq!(o.valve(0), Valve::Open);
-        assert_eq!(o.fed(), 0b100, "only zone 1's NC channel, open and fed");
-    }
-
-    #[test]
     fn switching_off_is_at_once_and_channels_past_the_board_are_never_fed() {
         let mut c = config();
-        let r = regulator();
+        let z = zones();
         let mut o = Outputs::new();
-        o.step(0, 8, &c, &r);
-        o.step(30, 8, &c, &r);
+        o.step(0, 8, &c, &z);
+        o.step(30, 8, &c, &z);
         assert_eq!(o.fed(), 0b101);
         c.zones[0].actuators = Actuators::NONE;
-        o.step(31, 8, &c, &r);
+        o.step(31, 8, &c, &z);
         assert_eq!(o.fed(), 0b100, "channel 0 left its zone: unfed at once");
         assert_eq!(o.valve(0), Valve::Closed);
         let mut o = Outputs::new();
-        o.step(0, 2, &c, &r);
-        o.step(30, 2, &c, &r);
+        o.step(0, 2, &c, &z);
+        o.step(30, 2, &c, &z);
         assert_eq!(o.fed(), 0, "channel 2 is past a board of 2");
         assert_eq!(o.feed(CHANNELS), Feed::Off, "past every board: no panic");
+    }
+
+    /// Four zones on a channel each, all closed: 28.4, 6.0, 7.0 and 5.5 m,
+    /// zone 3's unknown in a second case.
+    fn manifold(min_open_dm: u16) -> (Config, Valves) {
+        let mut c = Config::DEFAULT;
+        for (k, length) in [284, 60, 70, 55].into_iter().enumerate() {
+            c.zones[k].actuators = Actuators { board: Path::HERE, channels: 1 << k, other: 0 };
+            c.zones[k].loop_length_dm = Some(length);
+        }
+        c.manifold.min_open_dm = min_open_dm;
+        let mut z = [None; ZONES];
+        z[..4].fill(Some(Valve::Closed));
+        (c, z)
+    }
+
+    fn valves(o: &Outputs) -> [Valve; 4] {
+        core::array::from_fn(|ch| o.valve(ch))
+    }
+
+    #[test]
+    fn the_minimum_open_length_holds_the_longest_loops_open_first() {
+        let mut o = Outputs::new();
+        let (c, z) = manifold(0);
+        o.step(0, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::Closed; 4], "0, the default, holds none open");
+
+        let (c, z) = manifold(300);
+        o.step(1, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::Closed, Valve::KeptOpen, Valve::Closed], "28.4, then 7.0 m");
+        let (c, z) = manifold(250);
+        o.step(2, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::Closed, Valve::Closed, Valve::Closed]);
+
+        // A zone open by itself counts: zone 2's 7.0 m and zone 0's 28.4 m
+        // are enough for 30.0 m, zone 1 held open no more.
+        let (c, mut z) = manifold(300);
+        z[2] = Some(Valve::Open);
+        o.step(3, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::Closed, Valve::Open, Valve::Closed]);
+        // A zone known nowhere is open, and counts too.
+        z[2] = None;
+        o.step(4, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::Closed, Valve::Open, Valve::Closed]);
+    }
+
+    #[test]
+    fn a_zone_of_unknown_length_is_never_held_open_and_one_held_is_fed_as_open() {
+        let (mut c, z) = manifold(10_000);
+        c.zones[3].loop_length_dm = None;
+        let mut o = Outputs::new();
+        o.step(0, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::KeptOpen, Valve::KeptOpen, Valve::Closed], "all it can");
+        // NO: held open is unfed, the closed one fed.
+        assert_eq!(o.fed(), 0b1000);
+        assert_eq!(o.feed(0), Feed::Off);
+        // On a board of 2 channels only its two zones count.
+        let (c, z) = manifold(10_000);
+        let mut o = Outputs::new();
+        o.step(0, 2, &c, &z);
+        assert_eq!(valves(&o), [Valve::KeptOpen, Valve::KeptOpen, Valve::Closed, Valve::Closed]);
+    }
+
+    #[test]
+    fn two_zones_of_one_length_hold_the_lower_open() {
+        let (mut c, z) = manifold(60);
+        c.zones[1].loop_length_dm = Some(70);
+        c.zones[0].loop_length_dm = Some(10);
+        let mut o = Outputs::new();
+        o.step(0, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::Closed, Valve::KeptOpen, Valve::Closed, Valve::Closed], "7.0 m, zones 1 and 2");
     }
 }

@@ -45,6 +45,12 @@
 //! accepts but does not hold is tried again after [`KEEP_RETRY_MS`] at the
 //! soonest ([`Event::ChildNotHeld`]).
 //!
+//! What the parent knows of the zones whose actuators are on the child or
+//! below it, and which the child does not regulate ([`crate::valves`]),
+//! goes down too ([`ChildPoller::want_valves`]): written after a hot
+//! block whenever it changes, and every [`VALVES_REFRESH_MS`] while it
+//! names a zone, as the child holds it only for [`crate::valves::HOLD_MS`].
+//!
 //! Setpoint commands for a zone whose unit lies below the child go down
 //! the same way ([`ChildPoller::command`]): written to the child's own
 //! command registers before its next cycle, and passed on by the child,
@@ -94,6 +100,7 @@ use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
 use crate::regulate;
 use crate::stored::Set;
+use crate::valves::{self, Told};
 
 use super::link::{Link, Next};
 use super::{CYCLE_MS, Counters, Event, Failure, LOOK_MS, LOOK_ROOM_MS, Problem, bump, problem};
@@ -114,6 +121,11 @@ pub const MAX_DEVICES: usize = MAX_LISTED as usize;
 /// A kept group the child accepted but does not hold is written again
 /// this long after, at the soonest.
 pub const KEEP_RETRY_MS: u64 = 30_000;
+
+/// How often the parent writes what it knows of the zones on the child's
+/// actuators while it names any (a proposal, 19.12.2026): a third of how
+/// long the child holds it.
+pub const VALVES_REFRESH_MS: u64 = valves::HOLD_MS / 3;
 
 /// How often the parent writes its clock to the child (§8.1, a proposal):
 /// a DS3231 drifts at most 2 ppm, 1.2 ms in this time.
@@ -161,6 +173,8 @@ pub enum Kept {
     Command(u8),
     /// The rollout's pause, retry counter and go (§12.7).
     Rollout,
+    /// What the parent knows of the zones on the child's actuators.
+    Valves,
 }
 
 impl fmt::Display for Kept {
@@ -171,6 +185,7 @@ impl fmt::Display for Kept {
             Kept::Clock => f.write_str("the clock"),
             Kept::Command(k) => write!(f, "zone {k}'s setpoint command"),
             Kept::Rollout => f.write_str("the rollout's pause, retry and go"),
+            Kept::Valves => f.write_str("the zones' valves"),
         }
     }
 }
@@ -392,6 +407,24 @@ pub enum Request {
     Command(u8),
     /// Write `rollout_pause`, `rollout_retry` and `rollout_go`.
     Rollout,
+    /// Write what the parent knows of the zones on the child's actuators.
+    Valves,
+}
+
+impl Request {
+    /// Whether it writes what the parent keeps on the child, whose refusal
+    /// is an answer, not a failed poll.
+    const fn keeps(self) -> bool {
+        matches!(
+            self,
+            Request::House
+                | Request::ZoneWrite(..)
+                | Request::Clock
+                | Request::Command(_)
+                | Request::Rollout
+                | Request::Valves
+        )
+    }
 }
 
 impl fmt::Display for Request {
@@ -417,6 +450,7 @@ impl fmt::Display for Request {
             Request::Clock => f.write_str("clock"),
             Request::Command(k) => write!(f, "zone {k}: setpoint command"),
             Request::Rollout => f.write_str("rollout pause, retry and go"),
+            Request::Valves => f.write_str("zones' valves"),
         }
     }
 }
@@ -586,6 +620,16 @@ pub struct ChildPoller {
     rollout: RolloutKept,
     /// What the child refused of them, not asked again until it changes.
     rollout_refused: Option<RolloutKept>,
+    /// What the parent knows of the zones on the child's actuators, to keep
+    /// there.
+    valves: Told,
+    /// What the child took last; nothing after it restarted.
+    valves_held: Told,
+    /// What was last sent, and when the child took it.
+    sent_valves: Told,
+    valves_written_ms: Option<u64>,
+    /// What the child refused, not sent again until it changes.
+    valves_refused: Option<Told>,
     /// What was written to the child since its last hot block was read
     /// (`DownPending` bits): the child may not show it as its own yet.
     written_since_hot: u16,
@@ -676,6 +720,11 @@ impl ChildPoller {
             hot_rollout: [0; 3],
             rollout: [0; 3],
             rollout_refused: None,
+            valves: Told::NONE,
+            valves_held: Told::NONE,
+            sent_valves: Told::NONE,
+            valves_written_ms: None,
+            valves_refused: None,
         }
     }
 
@@ -775,6 +824,11 @@ impl ChildPoller {
                 master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
                     .expect("three registers fit any request")
             }
+            Request::Valves => {
+                self.sent_valves = self.valves;
+                master::write_multiple(self.unit, valves::FIRST, &self.valves.words(), out)
+                    .expect("six registers fit any request")
+            }
             Request::Clock => {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
@@ -839,12 +893,7 @@ impl ChildPoller {
             }
             // A definite answer from a coordinator that is there: not a
             // failed poll, and not worth asking again.
-            Err(p @ Problem::Exception(code))
-                if matches!(
-                    request,
-                    Request::House | Request::ZoneWrite(..) | Request::Clock | Request::Command(_) | Request::Rollout
-                ) =>
-            {
+            Err(p @ Problem::Exception(code)) if request.keeps() => {
                 self.link.problem(p);
                 self.link.next_request();
                 return Some(self.refused(request, code, now_ms));
@@ -869,8 +918,9 @@ impl ChildPoller {
                 self.identified = true;
                 self.compatible = true;
                 self.clock_synced_ms = None;
-                // Perhaps of another release now.
+                // Perhaps of another release now, and restarted.
                 self.rollout_refused = None;
+                (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
                 self.step = Step::Send(Request::Base);
                 None
             }
@@ -912,7 +962,8 @@ impl ChildPoller {
             | Request::ZoneWrite(..)
             | Request::Clock
             | Request::Command(_)
-            | Request::Rollout => {
+            | Request::Rollout
+            | Request::Valves => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -984,6 +1035,8 @@ impl ChildPoller {
             }
             Request::Clock => master::write_multiple_response(adu, self.unit, co::UTC_TIME.addr, 2),
             Request::Rollout => master::write_multiple_response(adu, self.unit, co::ROLLOUT_PAUSE.addr, 3),
+            #[expect(clippy::cast_possible_truncation, reason = "six registers")]
+            Request::Valves => master::write_multiple_response(adu, self.unit, valves::FIRST, valves::WORDS as u16),
             Request::Command(k) => {
                 let n = u16::try_from(self.command_registers(k).1).expect("at most four");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
@@ -996,6 +1049,12 @@ impl ChildPoller {
     /// definite answer from a coordinator that is there: not a failed poll,
     /// and not worth asking again until what is wanted changes.
     fn refused(&mut self, request: Request, code: u8, now_ms: u64) -> Event {
+        if request == Request::Valves {
+            // A child of a build without them.
+            self.valves_refused = Some(self.sent_valves);
+            self.step = self.first_or_rest(now_ms);
+            return Event::ChildRefused { kept: Kept::Valves, code };
+        }
         if request == Request::Rollout {
             // A child of a release without them.
             self.rollout_refused = Some(self.sent_rollout);
@@ -1047,7 +1106,8 @@ impl ChildPoller {
             | Request::ZoneWrite(..)
             | Request::Clock
             | Request::Command(_)
-            | Request::Rollout => 0,
+            | Request::Rollout
+            | Request::Valves => 0,
         }
     }
 
@@ -1064,7 +1124,8 @@ impl ChildPoller {
             | Request::ZoneWrite(..)
             | Request::Clock
             | Request::Command(_)
-            | Request::Rollout => {}
+            | Request::Rollout
+            | Request::Valves => {}
             Request::Look => self.zones_changed([word(0), word(1), word(2)]),
             Request::First(i) => {
                 let device = &mut self.devices[usize::from(i)];
@@ -1259,6 +1320,11 @@ impl ChildPoller {
             }
             Request::Hot if self.listed_version != Some(self.hot_inventory_version) => Step::Send(Request::Inventory),
             Request::Hot | Request::First(_) => self.first_or_rest(now_ms),
+            Request::Valves => {
+                bump(&mut self.link.counters.writes);
+                (self.valves_held, self.valves_written_ms) = (self.sent_valves, Some(now_ms));
+                self.first_or_rest(now_ms)
+            }
             Request::FirstSelect(i) => Step::Send(Request::First(i)),
             Request::Inventory if self.relist && self.announced > 0 => Step::Send(Request::Entries(0)),
             Request::Inventory | Request::Entries(_) => {
@@ -1343,6 +1409,25 @@ impl ChildPoller {
     /// others, did not refuse these, and takes any.
     fn rollout_due(&self) -> bool {
         !self.in_safe_mode() && self.hot_rollout != self.rollout && self.rollout_refused != Some(self.rollout)
+    }
+
+    /// Keep `told` on the child: what the parent knows of the zones whose
+    /// actuators are on it or below it, and which it does not regulate
+    /// ([`crate::valves`]).
+    pub const fn want_valves(&mut self, told: Told) {
+        self.valves = told;
+    }
+
+    /// Whether what the parent knows of the zones is to be written: the
+    /// child holds another, or what it holds is due to be given again, and
+    /// it did not refuse it.
+    fn valves_due(&self, now_ms: u64) -> bool {
+        let stale = self.valves != Told::NONE
+            && self.valves_written_ms.is_none_or(|at| now_ms.saturating_sub(at) >= VALVES_REFRESH_MS);
+        self.identified
+            && !self.in_safe_mode()
+            && self.valves_refused != Some(self.valves)
+            && (self.valves != self.valves_held || stale)
     }
 
     /// Keep `house` on the child (§8.4), or nothing where `None`: a parent
@@ -1512,6 +1597,9 @@ impl ChildPoller {
     /// setpoint changed, the house's settings where they differ, a zone's
     /// job, and the page of a zone that changed; then the rest.
     fn first_or_rest(&mut self, now_ms: u64) -> Step {
+        if self.valves_due(now_ms) {
+            return Step::Send(Request::Valves);
+        }
         if self.first != 0 {
             let i = self.first.trailing_zeros();
             self.first &= self.first - 1;
@@ -1575,10 +1663,16 @@ impl ChildPoller {
     }
 
     /// Start the next cycle at once where something waits for it: a zone's
-    /// job or urgent read, the house's settings, the rollout's registers.
+    /// job or urgent read, the house's settings, the rollout's registers,
+    /// the zones' valves.
     /// Wake the port, since [`Self::due_ms`] may have moved earlier.
     pub fn hurry(&mut self, now_ms: u64) {
-        if self.job.is_some() || self.urgent_read() || self.house_due(now_ms) || self.rollout_due() {
+        if self.job.is_some()
+            || self.urgent_read()
+            || self.house_due(now_ms)
+            || self.rollout_due()
+            || self.valves_due(now_ms)
+        {
             self.start_now(now_ms);
         }
     }
@@ -1778,6 +1872,7 @@ impl ChildPoller {
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
         (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
         (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, [0; 3], None);
+        (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
     }
 
     /// The child's own block, its first [`LEN`] registers; `None` before

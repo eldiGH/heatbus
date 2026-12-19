@@ -6,11 +6,11 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-19, after the actuator chain drove the bench's LEDs (`tree.md`, "What drives the channels").
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-19, after the minimum open pipe length and the zones' state across boards (`tree.md`).
 
-1. **The minimum open pipe length and the zone state to other boards** ("Heating", the actuators): both need no hardware, and the second makes a zone whose channels are on another board regulate at all.
-2. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
-3. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds and three objcopies, with two images to keep straight.
+1. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
+2. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds and three objcopies, with two images to keep straight.
+3. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
@@ -18,9 +18,8 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Heating
 
-- **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** The zones' state drives the 74HC595 chain, NC and NO, switched on one channel every 30 s (`tree.md`, "What drives the channels"); on the bench LEDs stand in for them. Missing:
-  - **the zone state to the board whose channels a zone uses:** a zone regulated on one coordinator with its channels on another has them held open there;
-  - **the minimum open pipe length (§10.6)** (`heatbus_control::min_open` has it): a setting `L_min` in the coordinator's own region, 0 (off) by default, the longest loops opened first (proposals);
+- **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** The zones' state drives the 74HC595 chain, NC and NO, switched on one channel every 30 s, on whichever board a zone's actuators are, with the minimum open pipe length on each board (`tree.md`, "What drives the channels" and after); on the bench LEDs stand in for them. Missing:
+  - `L_min` itself (§10.6 `[TODO]`): from the bypass valve's setting and the boiler's minimum, generous to start; and whether the owner wants a fixed order of zones rather than the longest first;
   - travel times (0x00C6–0x00CF reserved): the chosen actuator's;
   - `heatbus channels COORDINATOR` shows a child's mapping only, not its channels' valve and feed (they are on the child's own page);
   - on the bench: the actuator itself, once the manifold's thread is measured, then inrush and travel times, NO and NC, with the INA226, and the MOSFETs behind the 74HC595.

@@ -60,9 +60,9 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::bits::{down_pending, error_flags};
+use heatbus_registers::bits::{down_pending, error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, ZoneMode};
+use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, Valve, ZoneMode};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
@@ -70,13 +70,14 @@ use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
-use crate::outputs::Outputs;
+use crate::outputs::{Outputs, Valves};
 use crate::poll::Port;
 use crate::poll::writes::Group;
 use crate::regulate::{self, Reading, Regulator};
 use crate::request;
 use crate::update::rollout;
 use crate::uplink::Uplink;
+use crate::valves::{self, Above, Told};
 use settings::Staged;
 
 mod settings;
@@ -129,6 +130,8 @@ pub struct Coordinator {
     regulator: Regulator,
     /// What its actuator channels do with it.
     outputs: Outputs,
+    /// What the parent gave of the zones regulated elsewhere.
+    above: Above,
     /// What each port's child showed of its zone state: its version, `None`
     /// while it shows none.
     below: [Option<u16>; MAX_PORTS],
@@ -293,6 +296,7 @@ impl Coordinator {
             uplink: Uplink::new(&config.ports, 0),
             regulator: Regulator::new(),
             outputs: Outputs::new(),
+            above: Above::NONE,
             below: [None; MAX_PORTS],
             below_version: 0,
             zone_changes: 0,
@@ -392,6 +396,47 @@ impl Coordinator {
             Port::Coordinator(child) => child.zone_state(k).copied(),
             _ => None,
         })
+    }
+
+    /// What zone `k`'s loops are to do, as this coordinator knows it, with
+    /// `ports`, at `now_ms` ([`valves`]): its own regulation, else a child's
+    /// zone state but that of the port at index `except`, else what the
+    /// parent gave; `None` where none of them knows.
+    pub fn valve(&self, ports: &[Port], k: usize, now_ms: u64, except: Option<usize>) -> Option<Valve> {
+        let of = |flags: u16| if flags & zone_flags::OPEN != 0 { Valve::Open } else { Valve::Closed };
+        if let Some(zone) = self.regulator.zone(k).filter(|z| z.flags != 0) {
+            return Some(of(zone.flags));
+        }
+        let below = ports.iter().enumerate().filter(|&(i, _)| Some(i) != except).find_map(|(_, port)| match port {
+            Port::Coordinator(child) => child.zone_state(k).map(|entry| of(entry[0])),
+            _ => None,
+        });
+        below.or_else(|| self.above.told(now_ms).valve(k))
+    }
+
+    /// Drive its channels as its zones say, and tell each child what it
+    /// cannot know of the zones whose actuators are on it or below it
+    /// ([`valves`]).
+    fn drive(&mut self, uptime_s: u32, now_ms: u64, ports: &mut [Port]) {
+        let valves: Valves = core::array::from_fn(|k| self.valve(ports, k, now_ms, None));
+        self.outputs.step(uptime_s, self.board.channels, &self.config, &valves);
+        let mut told = [Told::NONE; MAX_PORTS];
+        for (i, told) in told.iter_mut().enumerate().take(ports.len()) {
+            let hop = u8::try_from(i + 1).ok();
+            for (k, zone) in self.config.zones.iter().enumerate() {
+                if !zone.actuators.is_none()
+                    && zone.actuators.board.first() == hop
+                    && let Some(valve) = self.valve(ports, k, now_ms, Some(i))
+                {
+                    *told = told.with(k, valve);
+                }
+            }
+        }
+        for (port, told) in ports.iter_mut().zip(told) {
+            if let Port::Coordinator(child) = port {
+                child.want_valves(told);
+            }
+        }
     }
 
     /// Pass setpoint `command` to zone `k`'s room unit, as a parent's write
@@ -622,7 +667,7 @@ impl Coordinator {
             .iter()
             .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
         self.regulator.step(uptime_s, cycle_done, &readings);
-        self.outputs.step(uptime_s, self.board.channels, &self.config, &self.regulator);
+        self.drive(uptime_s, now_ms, ports);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
             let now = match port {
                 Port::Coordinator(child) => child.zone_state_version(),
@@ -794,8 +839,11 @@ impl Bank<'_> {
     /// The zone state's register at `addr` (§10.3): a zone this
     /// coordinator regulates shows its own state, any other the state of
     /// the first child below which it is regulated. The version moves with
-    /// either.
+    /// either. Past the zones, what the parent gave ([`valves`]).
     fn zone_state_word(&self, addr: u16) -> u16 {
+        if let Some(word) = self.coordinator.above.word(addr, self.now_ms) {
+            return word;
+        }
         if addr == co::ZONE_STATE_VERSION.addr {
             return self.coordinator.regulator.version().wrapping_add(self.coordinator.below_version);
         }
@@ -929,7 +977,7 @@ impl RegisterBank for Bank<'_> {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        if let Some(written) = self.write_text_or_grid(start, values) {
+        if let Some(written) = self.write_text_or_grid(start, values).or_else(|| self.write_above(start, values)) {
             return written;
         }
         let c = &*self.coordinator;
@@ -1104,6 +1152,13 @@ impl Bank<'_> {
         } else {
             Err(Exception::GatewayPathUnavailable)
         }
+    }
+
+    /// A write of what the parent gives of the zones ([`valves::written`]);
+    /// `None` for a write elsewhere.
+    fn write_above(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        let told = valves::written(start, values)?;
+        Some(told.map(|told| self.coordinator.above.give(told, self.now_ms)))
     }
 
     /// A write to the selected zone's name or grid, which take bytes rather
@@ -2649,6 +2704,123 @@ pub(crate) mod tests {
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
         assert_eq!(read(&mut bank, co::CHANNEL_VALVE.addr, 2).unwrap(), [Valve::Closed.raw(), Feed::Off.raw()]);
+    }
+
+    /// The valve of `c`'s channel `ch`.
+    fn valve_of(c: &mut Coordinator, ports: &[Port], now_ms: u64, ch: u16) -> heatbus_registers::enums::Valve {
+        let mut bank = c.bank(ports, now_ms);
+        write(&mut bank, co::CHANNEL.addr, &[ch]).unwrap();
+        heatbus_registers::enums::Valve::from_raw(read(&mut bank, co::CHANNEL_VALVE.addr, 1).unwrap()[0]).unwrap()
+    }
+
+    #[test]
+    fn booting_every_regulated_zone_is_open_so_an_no_house_feeds_nothing() {
+        use heatbus_registers::enums::Valve;
+        let mut config = mapped();
+        config.zones[0].set_actuators(Actuators { board: Path::HERE, channels: 0b1, other: 0 });
+        let mut c = Coordinator::new(&BOARD, config);
+        let mut b = bench();
+        with_port(&mut b, |ports| c.advance(0, ports));
+        assert_eq!(c.outputs().valve(0), Valve::Open, "before the first poll cycle");
+        assert_eq!(c.outputs().fed(), 0);
+    }
+
+    #[test]
+    fn a_zone_regulated_below_a_child_drives_the_parents_channels() {
+        use heatbus_registers::enums::Valve;
+        // Zone 0 is regulated on K2, its unit on K2's port; its loops are on
+        // K1's channel 0.
+        let mut t = Tree::new();
+        t.k[0].config.zones[0].set_actuators(Actuators { board: Path::HERE, channels: 0b1, other: 0 });
+        let closed = |t: &Tree| t.k[1].regulator().zone(0).is_some_and(|z| z.flags != 0 && !z.is_open());
+        t.until(closed);
+        t.until(|t| t.k[0].outputs().valve(0) == Valve::Closed);
+        // Turned up at the wall: open on K2, then on K1's channel.
+        t.turn(250);
+        t.until(|t| t.k[1].regulator().zone(0).is_some_and(regulate::ZoneState::is_open));
+        let took = t.until(|t| t.k[0].outputs().valve(0) == Valve::Open);
+        assert!(took < 2_000, "within the next hot block and zone state read: {took} ms");
+        let (now, ports) = (t.now, core::mem::take(&mut t.ports[0]));
+        assert_eq!(valve_of(&mut t.k[0], &ports, now, 0), Valve::Open);
+    }
+
+    #[test]
+    fn what_the_parent_gives_of_a_zone_reaches_its_board_below_and_lapses() {
+        use heatbus_registers::enums::Valve;
+        // Zone 5, regulated above K1, has its loops on K2's channel 2.
+        let mut t = Tree::new();
+        let board = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, other: 0 };
+        t.k[0].config.zones[5].set_actuators(board);
+        t.until(|t| t.k[1].config().channel_zone(2) == Some(5));
+        t.run(1_000);
+        assert_eq!(t.k[1].outputs().valve(2), Valve::Open, "known nowhere: open");
+        // K1's parent gives it closed.
+        let give = |t: &mut Tree, words: &[u16]| {
+            let now = t.now;
+            let (k1, ports) = (&mut t.k[0], &t.ports[0]);
+            write(&mut k1.bank(ports, now), valves::FIRST, words)
+        };
+        give(&mut t, &[0b10_0000, 0, 0, 0, 0, 0]).unwrap();
+        let took = t.until(|t| t.k[1].outputs().valve(2) == Valve::Closed);
+        assert!(took < 2_000, "passed on at once: {took} ms");
+        let (now, ports) = (t.now, &t.ports[1]);
+        let mut bank = t.k[1].bank(ports, now);
+        assert_eq!(read(&mut bank, valves::FIRST, 7).unwrap()[..6], [0b10_0000, 0, 0, 0, 0, 0], "K2 holds it");
+        // Given open.
+        give(&mut t, &[0b10_0000, 0, 0, 0b10_0000, 0, 0]).unwrap();
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
+        give(&mut t, &[0b10_0000, 0, 0, 0, 0, 0]).unwrap();
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Closed);
+        // K1 keeps it on K2 while it holds: K2 does not let it lapse.
+        t.run(valves::HOLD_MS - 5_000);
+        assert_eq!(t.k[1].outputs().valve(2), Valve::Closed, "refreshed by K1");
+        // K1's parent falls silent: K1's lapses, so does K2's, and the loop
+        // opens.
+        let took = t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
+        assert!(took < 7_000, "{took} ms");
+        let now = t.now;
+        assert_eq!(read(&mut t.k[0].bank(&t.ports[0], now), co::ABOVE_AGE.addr, 1).unwrap(), [na::U16]);
+    }
+
+    #[test]
+    fn the_zones_given_from_above_are_written_whole_and_never_shown_in_the_zone_state() {
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 1_000);
+        for words in [&[0b1, 0, 0][..], &[0, 0, 0, 0b1, 0, 0]] {
+            assert_eq!(exception(write(&mut bank, valves::FIRST, words)), Exception::IllegalDataValue, "{words:?}");
+        }
+        assert_eq!(exception(write(&mut bank, co::ABOVE_AGE.addr, &[0])), Exception::IllegalDataAddress);
+        write(&mut bank, valves::FIRST, &[0b11, 0, 0x8000, 0b1, 0, 0]).unwrap();
+        let mut bank = c.bank(&[], 3_500);
+        assert_eq!(read(&mut bank, valves::FIRST, 7).unwrap(), [0b11, 0, 0x8000, 0b1, 0, 0, 2]);
+        assert_eq!(read(&mut bank, co::RANGE_ZONE_STATE.first, 125).unwrap(), [0; 125], "not regulated here");
+        assert_eq!(c.valve(&[], 47, 3_500, None), Some(heatbus_registers::enums::Valve::Closed));
+        assert_eq!(c.valve(&[], 2, 3_500, None), None);
+    }
+
+    #[test]
+    fn the_minimum_open_length_is_set_on_the_board_and_holds_its_longest_zone_open() {
+        use heatbus_registers::enums::Valve;
+        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(read(&mut bank, co::MIN_OPEN_LENGTH.addr, 1).unwrap(), [0]);
+        assert_eq!(exception(write(&mut bank, co::MIN_OPEN_LENGTH.addr, &[10_001])), Exception::IllegalDataValue);
+        write(&mut bank, co::MIN_OPEN_LENGTH.addr, &[200]).unwrap();
+        assert!(c.take_changes().own(), "stored in its own region");
+        // Zone 0, its unit warm, on channel 0, 28.4 m.
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE.addr, &[0]).unwrap();
+        write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b1, 0, 0]).unwrap();
+        write(&mut bank, co::ZONE_LOOP_LENGTH.addr, &[284]).unwrap();
+        let mut b = bench();
+        b.run_until(5_000);
+        with_port(&mut b, |ports| c.advance(5_000, ports));
+        assert!(c.regulator().zone(0).is_some_and(|z| z.flags != 0 && !z.is_open()), "regulation closes it");
+        assert_eq!(valve_of(&mut c, &[], 5_000, 0), Valve::KeptOpen);
+        // Reset: none held open.
+        write(&mut c.bank(&[], 5_000), co::MIN_OPEN_LENGTH.addr, &[na::U16]).unwrap();
+        with_port(&mut b, |ports| c.advance(6_000, ports));
+        assert_eq!(valve_of(&mut c, &[], 6_000, 0), Valve::Closed);
     }
 
     #[test]
