@@ -22,7 +22,8 @@ use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{network_set, zone_actuators_set};
 use heatbus_registers::enums::{
-    ActuatorType, DeviceType, HttpsState, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, WifiState,
+    ActuatorType, DeviceType, Feed, HttpsState, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, Valve,
+    WifiState,
 };
 use heatbus_registers::{coordinator as co, na, room_unit as ru};
 
@@ -144,6 +145,10 @@ pub struct ChannelView {
     pub zone: Option<u16>,
     /// Which way its actuators work.
     pub actuator: Option<ActuatorType>,
+    /// Whether its loop is to be open (`channel_valve`).
+    pub valve: Option<Valve>,
+    /// Whether its actuators are fed now (`channel_feed`).
+    pub feed: Option<Feed>,
 }
 
 impl Network {
@@ -296,11 +301,17 @@ impl Network {
         (0..count)
             .map(|ch| {
                 write_words(m, co::CHANNEL.addr, &[ch]).with_context(|| format!("selecting channel {ch}"))?;
-                let [zone, actuator] = read(m, co::CHANNEL_ZONE.addr, 2)?[..] else {
-                    unreachable!("a read of 2 registers returns 2")
+                let [zone, actuator, valve, feed] = read(m, co::CHANNEL_ZONE.addr, 4)?[..] else {
+                    unreachable!("a read of 4 registers returns 4")
                 };
                 let zone = Some(zone).filter(|&z| z != na::U16);
-                Ok(ChannelView { number: ch, zone, actuator: ActuatorType::from_raw(actuator) })
+                Ok(ChannelView {
+                    number: ch,
+                    zone,
+                    actuator: ActuatorType::from_raw(actuator),
+                    valve: Valve::from_raw(valve),
+                    feed: Feed::from_raw(feed),
+                })
             })
             .collect()
     }

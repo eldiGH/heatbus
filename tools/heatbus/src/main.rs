@@ -15,7 +15,7 @@ use heatbus_node::config::{Actuators, House, Zone};
 use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::error_flags;
-use heatbus_registers::enums::{RolloutState, SetpointCommand};
+use heatbus_registers::enums::{ActuatorType, Feed, RolloutState, SetpointCommand, Valve};
 use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
 use heatbus_serial::Port;
 
@@ -801,9 +801,15 @@ fn channels(net: &mut Network, coordinator: Path) -> Result<()> {
         }
         for view in views {
             let zone = view.zone.map(|k| net.zone(k)).transpose()?;
-            let actuator = view
-                .actuator
-                .map_or_else(|| "?".to_owned(), |a| co::CHANNEL_ACTUATOR.display(a.raw().into()).to_string());
+            let shown = |reg: &heatbus_registers::Reg, raw: Option<u16>| {
+                raw.map_or_else(|| "?".to_owned(), |raw| reg.display(raw.into()).to_string())
+            };
+            let actuator = format!(
+                "{:<16} {}, {}",
+                shown(&co::CHANNEL_ACTUATOR, view.actuator.map(ActuatorType::raw)),
+                shown(&co::CHANNEL_VALVE, view.valve.map(Valve::raw)),
+                shown(&co::CHANNEL_FEED, view.feed.map(Feed::raw)),
+            );
             println!("{}", show::channel(view.number, zone.as_ref(), &actuator));
         }
         return Ok(());

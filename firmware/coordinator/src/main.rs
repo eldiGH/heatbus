@@ -22,7 +22,8 @@
 //! so that the stall of an erase falls where no line expects a byte.
 //! A port's room unit is in the zone whose `zone_unit` is that port (`[1]`,
 //! `[2]`); with none, the unit is polled and shown the house's appearance,
-//! and no zone regulates on it. No outputs yet.
+//! and no zone regulates on it. The zones' state drives the actuator
+//! channels' 74HC595 chain (`shift`, `heatbus_node::outputs`).
 //!
 //! The parent can update the firmware through the upstream port (§12.7,
 //! `heatbus_node::update`, `heatbus_rp::update`): the image goes into the
@@ -79,6 +80,7 @@ mod random;
 mod rs485;
 mod rtc;
 mod rx_dma;
+mod shift;
 mod uart;
 mod upstream;
 mod wifi;
@@ -93,7 +95,7 @@ use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, I2c};
 use embassy_rp::multicore::{Stack, spawn_core1};
-use embassy_rp::peripherals::{CORE1, DMA_CH0, DMA_CH1, DMA_CH3, I2C0, PIO0, PIO1, TRNG, UART0};
+use embassy_rp::peripherals::{CORE1, DMA_CH0, DMA_CH1, DMA_CH3, I2C0, PIN_4, PIN_5, PIO0, PIO1, TRNG, UART0};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::trng::{self, Trng};
 use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart};
@@ -194,7 +196,7 @@ static BOARD: Board = Board {
         &[PortMode::RoomUnit, PortMode::UplinkMaster],
         &[PortMode::UplinkSlave],
     ],
-    // One 74HC595 (B3), not fitted yet: its channels can be configured.
+    // One 74HC595 (B3): GP18 SER, GP19 SRCLK, GP20 RCLK, GP21 OE, GP22 SRCLR.
     channels: 8,
 };
 /// The master lines' port numbers, each run by a task of its own: the
@@ -482,6 +484,8 @@ fn spawn_gp25_led(spawner: Spawner) {
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
     let mut p = embassy_rp::init(embassy_rp::config::Config::default());
+    // The actuators' outputs held off before anything else (§6.2).
+    let mut chain = shift::Chain::new(p.PIN_18, p.PIN_19, p.PIN_20, p.PIN_21, p.PIN_22, BOARD.channels);
     info!(
         "heatbus coordinator {=str}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
          unit {=u8} on PIO1 (port 3), {=u32} 8N1",
@@ -512,9 +516,7 @@ async fn main_task(spawner: Spawner) {
     let Pio { common: mut up_common, irq_flags: up_irq, sm2: up_tx, sm3: up_rx, .. } = Pio::new(p.PIO1, Irqs);
     let up_dma = Dma { tx: dma::Channel::new(p.DMA_CH3, Irqs), rx: p.DMA_CH4, buffer: &UPSTREAM_RX };
     let up_line = Rs485::new(&mut up_common, up_irq, up_tx, up_rx, p.PIN_11, p.PIN_12, UPSTREAM_RX_GPIO, up_de, up_dma);
-    let mut i2c_config = i2c::Config::default();
-    i2c_config.frequency = 100_000;
-    let rtc_bus = I2c::new_async(p.I2C0, p.PIN_5, p.PIN_4, Irqs, i2c_config);
+    let rtc_bus = rtc_bus(p.I2C0, p.PIN_5, p.PIN_4);
 
     let mut uart_config = embassy_rp::uart::Config::default();
     uart_config.baudrate = baud::SLOW;
@@ -581,7 +583,7 @@ async fn main_task(spawner: Spawner) {
         } else {
             network.is_some().then_some(WifiState::Failed)
         };
-        shared.lock(|s| s.borrow_mut().tick(now, wifi, &mut zone_state_version));
+        shared.lock(|s| s.borrow_mut().tick(now, wifi, &mut zone_state_version, &mut chain));
         // No port's task runs in safe mode.
         let alive = safe || PORT_ALIVE_MS.iter().all(|alive_ms| came_round(alive_ms, ALIVE_WITHIN));
         // Core 1 runs once the network was started, root or not.
@@ -886,10 +888,14 @@ impl Shared {
     /// is told to join, where no task reports it: the board has no chip, or
     /// the network waits after a reset ([`Starts`]). `logged` is the version
     /// of the zones' state last logged.
-    fn tick(&mut self, now: Instant, wifi: Option<WifiState>, logged: &mut Option<u16>) {
+    fn tick(&mut self, now: Instant, wifi: Option<WifiState>, logged: &mut Option<u16>, chain: &mut shift::Chain<'_>) {
         self.advance(now);
-        // The outputs are only the zone state until the actuators'
-        // chain is fitted (B3): log what they would do.
+        // What the actuator channels are to be fed (§6.2), latched.
+        let fed = self.coordinator.outputs().fed();
+        if chain.latched() != Some(fed) {
+            info!("channels fed: {=u32:08b}", fed);
+        }
+        chain.write(fed);
         let regulator = self.coordinator.regulator();
         if logged.replace(regulator.version()) != Some(regulator.version()) {
             for k in MASTER_PORTS.iter().filter_map(|&port| self.coordinator.config().zone_on(port)) {
@@ -1293,6 +1299,13 @@ fn log_child(child: &child::ChildPoller, request: child::Request, event: Option<
         Some(e) => info!("{}", e),
         None => {}
     }
+}
+
+/// The DS3231's I²C bus at 100 kHz: SCL GP5, SDA GP4.
+fn rtc_bus(i2c: Peri<'static, I2C0>, scl: Peri<'static, PIN_5>, sda: Peri<'static, PIN_4>) -> rtc::Bus {
+    let mut config = i2c::Config::default();
+    config.frequency = 100_000;
+    I2c::new_async(i2c, scl, sda, Irqs, config)
 }
 
 /// The RTC: read it at start and every [`RESYNC_MS`], each read at its

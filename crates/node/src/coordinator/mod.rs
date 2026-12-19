@@ -70,6 +70,7 @@ use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::name::NAME_REGISTERS;
+use crate::outputs::Outputs;
 use crate::poll::Port;
 use crate::poll::writes::Group;
 use crate::regulate::{self, Reading, Regulator};
@@ -126,6 +127,8 @@ pub struct Coordinator {
     uplink: Uplink,
     /// Its zones' regulation, and their state.
     regulator: Regulator,
+    /// What its actuator channels do with it.
+    outputs: Outputs,
     /// What each port's child showed of its zone state: its version, `None`
     /// while it shows none.
     below: [Option<u16>; MAX_PORTS],
@@ -289,6 +292,7 @@ impl Coordinator {
             window_base: 0,
             uplink: Uplink::new(&config.ports, 0),
             regulator: Regulator::new(),
+            outputs: Outputs::new(),
             below: [None; MAX_PORTS],
             below_version: 0,
             zone_changes: 0,
@@ -369,6 +373,12 @@ impl Coordinator {
     /// Its zones' regulation (§10.3).
     pub const fn regulator(&self) -> &Regulator {
         &self.regulator
+    }
+
+    /// What its actuator channels do (§6.2): [`Outputs::fed`] is what the
+    /// board drives.
+    pub const fn outputs(&self) -> &Outputs {
+        &self.outputs
     }
 
     /// Zone `k`'s entry in the zone state (§10.3), with `ports`: its own
@@ -612,6 +622,7 @@ impl Coordinator {
             .iter()
             .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
         self.regulator.step(uptime_s, cycle_done, &readings);
+        self.outputs.step(uptime_s, self.board.channels, &self.config, &self.regulator);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
             let now = match port {
                 Port::Coordinator(child) => child.zone_state_version(),
@@ -867,6 +878,8 @@ impl Bank<'_> {
             a if a == co::ZONE_SET.addr => request::low(zone.set.bits()),
             a if a == co::CHANNEL.addr => u16::try_from(c.channel).unwrap_or(na::U16),
             a if a == co::CHANNEL_COUNT.addr => u16::try_from(c.board.channels).unwrap_or(u16::MAX),
+            a if a == co::CHANNEL_VALVE.addr => c.outputs.valve(c.channel).raw(),
+            a if a == co::CHANNEL_FEED.addr => c.outputs.feed(c.channel).raw(),
             a if co::RANGE_ROLLOUT.contains(a) => c.rollout_word(a),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_versions.get(c.zone).copied().unwrap_or(0),
             a if a == co::SELECTOR.addr => selector_hi,
@@ -2612,6 +2625,30 @@ pub(crate) mod tests {
         write(&mut bank, co::ZONE_BOARD.addr, &[na::U16, na::U16]).unwrap();
         assert_eq!(read(&mut bank, co::ZONE_ACTUATORS_SET.addr, 1).unwrap(), [0]);
         assert!(c.take_changes().zone(2));
+    }
+
+    #[test]
+    fn a_channel_shows_its_valve_and_whether_it_is_fed() {
+        use heatbus_registers::enums::{Feed, Valve};
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = c.bank(&[], 0);
+        // Zone 2, regulated nowhere here, on channel 1, an NC actuator.
+        write(&mut bank, co::ZONE.addr, &[2]).unwrap();
+        write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b10, 0, 0b10]).unwrap();
+        let mut b = bench();
+        b.run_until(1_000);
+        with_port(&mut b, |ports| c.advance(1_000, ports));
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::CHANNEL.addr, &[1]).unwrap();
+        assert_eq!(
+            read(&mut bank, co::CHANNEL_VALVE.addr, 2).unwrap(),
+            [Valve::Open.raw(), Feed::On.raw()],
+            "open, as the failsafe would leave it: an NC actuator is fed"
+        );
+        assert_eq!(c.outputs().fed(), 0b10);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
+        assert_eq!(read(&mut bank, co::CHANNEL_VALVE.addr, 2).unwrap(), [Valve::Closed.raw(), Feed::Off.raw()]);
     }
 
     #[test]

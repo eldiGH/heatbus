@@ -29,7 +29,8 @@
 //! - [`safe_mode`]: what a device that keeps crashing starts in, so that it
 //!   can still be updated.
 //! - [`regulate`]: the coordinator's regulation of its zones (§10.3,
-//!   §10.4) and the zone state its parent reads.
+//!   §10.4) and the zone state its parent reads; [`outputs`]: what its
+//!   actuator channels do with it (§6.2).
 //! - [`baseline`]: each zone's base from its schedule or manual setpoint
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
@@ -50,6 +51,7 @@ pub mod led;
 pub mod mqtt;
 pub mod name;
 pub mod network;
+pub mod outputs;
 pub mod poll;
 pub mod regulate;
 pub mod request;

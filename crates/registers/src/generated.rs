@@ -465,6 +465,119 @@ pub mod enums {
         }
     }
 
+    /// Whether a channel's loop is to be open or closed (§6.2): what regulation, the failsafe ladder and the minimum open length (§10.6) ask of it, before the actuator's type makes it a coil state.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum Valve {
+        /// Closed.
+        Closed = 0,
+        /// Open.
+        Open = 1,
+    }
+
+    impl Valve {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "Valve",
+            doc: "Whether a channel's loop is to be open or closed (§6.2): what regulation, the failsafe ladder and the minimum open length (§10.6) ask of it, before the actuator's type makes it a coil state.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "closed", value: 0, doc: "Closed." },
+                crate::EnumValue { name: "open", value: 1, doc: "Open." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Closed),
+                1 => Some(Self::Open),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Closed => "closed",
+                Self::Open => "open",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for Valve {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
+    /// Whether a channel's actuators are fed now (§6.2): 24 V on, or off. Switching on is staggered (§10.4 level 5), switching off never is.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum Feed {
+        /// Unfed.
+        Off = 0,
+        /// Fed.
+        On = 1,
+        /// To be fed, waiting for its turn: at most one channel is switched on every 30 s.
+        Waiting = 2,
+    }
+
+    impl Feed {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "Feed",
+            doc: "Whether a channel's actuators are fed now (§6.2): 24 V on, or off. Switching on is staggered (§10.4 level 5), switching off never is.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "off", value: 0, doc: "Unfed." },
+                crate::EnumValue { name: "on", value: 1, doc: "Fed." },
+                crate::EnumValue { name: "waiting", value: 2, doc: "To be fed, waiting for its turn: at most one channel is switched on every 30 s." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::Off),
+                1 => Some(Self::On),
+                2 => Some(Self::Waiting),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Off => "off",
+                Self::On => "on",
+                Self::Waiting => "waiting",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for Feed {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -5331,6 +5444,48 @@ pub mod coordinator {
         doc: "Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.",
     };
 
+    /// `0x00c4` `channel_valve`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed.
+    pub const CHANNEL_VALVE: crate::Reg = crate::Reg {
+        name: "channel_valve",
+        addr: 0x00c4,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::Valve::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed.",
+    };
+
+    /// `0x00c5` `channel_feed`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time.
+    pub const CHANNEL_FEED: crate::Reg = crate::Reg {
+        name: "channel_feed",
+        addr: 0x00c5,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::Feed::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time.",
+    };
+
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
     ///
     /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
@@ -6540,6 +6695,8 @@ pub mod coordinator {
         CHANNEL_COUNT,
         CHANNEL_ZONE,
         CHANNEL_ACTUATOR,
+        CHANNEL_VALVE,
+        CHANNEL_FEED,
         ZONE,
         SETPOINT_MIN,
         SETPOINT_MAX,
@@ -6596,12 +6753,12 @@ pub mod coordinator {
         HTTPS_RENEW,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

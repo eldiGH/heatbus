@@ -184,6 +184,8 @@ Base `0x0000`, 3328 registers.
 | `0x00c1` | `channel_count` | u16 | R |  |  |  |  | How many actuator channels this board has (§6.2). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x00c2` | `channel_zone` | u16 | R |  |  |  |  | The zone, by its number in the house, whose loops the selected channel's actuators open and close (§10.2): the zone whose `zone_board` is this coordinator and whose `zone_channels` hold the channel; "not available" for none, and the channel stays unfed. A view of the zones (owner, 16.12.2026: what a terminal drives belongs to the zone, so the root holds it), not stored of its own. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x00c3` | `channel_actuator` | u16 | R |  |  |  |  | Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is. Enum [`ActuatorType`](#actuatortype). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x00c4` | `channel_valve` | u16 | R |  |  |  |  | Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed. Enum [`Valve`](#valve). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x00c5` | `channel_feed` | u16 | R |  |  |  |  | Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time. Enum [`Feed`](#feed). Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0100` | `zone` | u16 | R/W |  |  |  | 0 … 47 | Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0101` | `setpoint_min` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0102` | `setpoint_max` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -241,7 +243,7 @@ Base `0x0000`, 3328 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0000–0x00ff` | `identity` | Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; 0x00C4–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s). |
+| `0x0000–0x00ff` | `identity` | Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2). Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s). |
 | `0x0100–0x03ff` | `schedule` | Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5). |
 | `0x0400–0x04ff` | `zone_state` | Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, not with its temperature, which the parent reads from the unit's mirror. |
 | `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). |
@@ -353,6 +355,25 @@ Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does.
 |---|---|---|
 | 0 | `normally_open` | NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open). |
 | 1 | `normally_closed` | NC: closed unfed, open while fed. |
+
+### `Valve` *(provisional)*
+
+Whether a channel's loop is to be open or closed (§6.2): what regulation, the failsafe ladder and the minimum open length (§10.6) ask of it, before the actuator's type makes it a coil state.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `closed` | Closed. |
+| 1 | `open` | Open. |
+
+### `Feed` *(provisional)*
+
+Whether a channel's actuators are fed now (§6.2): 24 V on, or off. Switching on is staggered (§10.4 level 5), switching off never is.
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | `off` | Unfed. |
+| 1 | `on` | Fed. |
+| 2 | `waiting` | To be fed, waiting for its turn: at most one channel is switched on every 30 s. |
 
 ### `Language` *(provisional)*
 
@@ -812,6 +833,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.channel_count` (`0x00c1`): How many actuator channels this board has (§6.2).
 - `coordinator.channel_zone` (`0x00c2`): The zone, by its number in the house, whose loops the selected channel's actuators open and close (§10.2): the zone whose `zone_board` is this coordinator and whose `zone_channels` hold the channel; "not available" for none, and the channel stays unfed. A view of the zones (owner, 16.12.2026: what a terminal drives belongs to the zone, so the root holds it), not stored of its own.
 - `coordinator.channel_actuator` (`0x00c3`): Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.
+- `coordinator.channel_valve` (`0x00c4`): Whether the selected channel's loop is to be open: its zone's, where this coordinator regulates the zone (`zone_flags` `open`, with the minimum open length); open where its zone is regulated elsewhere or nowhere, as the failsafe would leave it (a proposal, 19.12.2026); closed for a channel in no zone, which stays unfed.
+- `coordinator.channel_feed` (`0x00c5`): Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time.
 - `coordinator.zone` (`0x0100`): Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
 - `coordinator.setpoint_min` (`0x0101`): The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.setpoint_max` (`0x0102`): The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
@@ -876,6 +899,8 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `ClockStatus`: How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.
 - enum `PortMode`: What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).
 - enum `ActuatorType`: Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does. Its channel's terminal sets its failsafe, and detection checks the terminal against this.
+- enum `Valve`: Whether a channel's loop is to be open or closed (§6.2): what regulation, the failsafe ladder and the minimum open length (§10.6) ask of it, before the actuator's type makes it a coil state.
+- enum `Feed`: Whether a channel's actuators are fed now (§6.2): 24 V on, or off. Switching on is staggered (§10.4 level 5), switching off never is.
 - enum `Language`: The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.
 - enum `ClockShow`: What the top of the room unit's screens shows once the coordinator has set the time (§9.5).
 - enum `TimeFormat`: How the room unit writes a time of day: the clock and a hold's end.
