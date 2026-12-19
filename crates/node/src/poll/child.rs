@@ -1260,6 +1260,7 @@ impl ChildPoller {
     /// every poll.
     fn afresh(&mut self) {
         (self.house_refused, self.rollout_refused) = (None, None);
+        (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
         (self.job, self.page, self.page_for, self.page_urgent) = (None, None, None, false);
         (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
         for sync in &mut self.sync {
@@ -2326,5 +2327,34 @@ pub(crate) mod tests {
             }
             assert!(child.is_stale(), "silent from {dies_ms}");
         }
+    }
+
+    #[test]
+    fn a_child_that_refused_the_valves_and_restarted_is_told_them_at_once() {
+        let (mut child, mut k2, mut ports) = online();
+        k2.advance(2_500, &mut ports);
+        child.want_valves(Told::NONE.with(0, heatbus_registers::enums::Valve::Closed));
+        // Its old release has no such registers.
+        let (mut now, mut req, mut refused) = (2_500, [0u8; MAX_ADU], 0);
+        while now < 12_000 {
+            now = now.max(child.due_ms());
+            let Some((request, n)) = child.request(now, &mut req) else { continue };
+            now += 30;
+            let reply = if request == Request::Valves {
+                refused += 1;
+                vec![1, 0x90, Exception::IllegalDataAddress as u8, 0, 0]
+            } else {
+                bus(&mut k2.bank(&ports, now), &req[..n])
+            };
+            child.reply(now, Ok(adu(&reply)));
+        }
+        assert_eq!(refused, 1, "a write refused is not tried again while it is the same");
+        // It boots the new release, and is never silent long enough to turn stale.
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        let sent = run(&mut child, &mut k2, &ports, (now, now + 12_000), |_| false);
+        assert!(!child.is_stale());
+        let at = |wanted: Request| sent.iter().find(|&&(_, request)| request == wanted).map(|&(at, _)| at);
+        let seen = at(Request::Own).expect("its own block, read every few seconds, shows it restarted");
+        assert!(at(Request::Valves).is_some_and(|at| at > seen && at - seen <= CYCLE_MS + 100), "{sent:?}");
     }
 }
