@@ -6,9 +6,9 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-18, after updates for both kinds of room unit (`updates.md`, "one image a board").
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-19, after the actuator chain drove the bench's LEDs (`tree.md`, "What drives the channels").
 
-1. **The actuator chain (B3)** ("Heating"), as soon as it is wired (not yet, 2026-12-17): the largest step towards heating a room, and the only one that waits for hardware.
+1. **The minimum open pipe length and the zone state to other boards** ("Heating", the actuators): both need no hardware, and the second makes a zone whose channels are on another board regulate at all.
 2. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
 3. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds and three objcopies, with two images to keep straight.
 
@@ -18,7 +18,12 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Heating
 
-- **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** Regulation works out each zone's state and drives nothing: the outputs are registers and a log line. Missing: the driver for the 74HC595 chain, the NC/NO mapping applied to it (`heatbus_control` has it), the staggered switch-on, the minimum open pipe length. The channels and loop lengths can already be configured. On the bench: inrush and travel times of the chosen actuator, NO and NC, with the INA226.
+- **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** The zones' state drives the 74HC595 chain, NC and NO, switched on one channel every 30 s (`tree.md`, "What drives the channels"); on the bench LEDs stand in for them. Missing:
+  - **the zone state to the board whose channels a zone uses:** a zone regulated on one coordinator with its channels on another has them held open there;
+  - **the minimum open pipe length (§10.6)** (`heatbus_control::min_open` has it): a setting `L_min` in the coordinator's own region, 0 (off) by default, the longest loops opened first (proposals);
+  - travel times (0x00C6–0x00CF reserved): the chosen actuator's;
+  - `heatbus channels COORDINATOR` shows a child's mapping only, not its channels' valve and feed (they are on the child's own page);
+  - on the bench: the actuator itself, once the manifold's thread is measured, then inrush and travel times, NO and NC, with the INA226, and the MOSFETs behind the 74HC595.
 - **The failsafe relay and the detection of an actuator's type (B5; §6.2, §6.3).** Nothing built: the kick from software, what the relay does when it stops, the 74HC165 readback.
 - **Regulation's second phase (§10.3).** Hysteresis runs; of the TPI in `heatbus-control`, only the fixed safe duty uses anything.
 - **The power supply with every actuator at once (B4), and the clock's holdover on its capacitor (B6).**

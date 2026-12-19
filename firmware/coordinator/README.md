@@ -19,7 +19,9 @@ What the firmware does now:
 - on a Pico 2 W made the root: joins the Wi-Fi, sets its clock by NTP, and publishes to an MQTT broker for Home Assistant (see The root's network and MQTT);
 - a watchdog, fed only while the port tasks run and, on a Pico 2 W, the network's core does.
 
-What it does not do yet: no outputs (the 74HC595 chain, B3), no admin page.
+- drives its actuator channels' 74HC595 chain from the zones' state (see The actuator chain).
+
+What it does not do yet: no failsafe relay or type readback (B5), no minimum open pipe length, no admin page.
 
 ## What you need
 
@@ -535,3 +537,24 @@ Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heat
   - the JST plug seated fully in the target's DEBUG connector.
 
   To tell the target from the cable, move the Debug Probe's cable to the same Pico. If that probe answers, the target is fine.
+
+## The actuator chain (B3)
+
+The channels' outputs go to a chain of 74HC595s (`src/shift.rs`), what drives them is `heatbus_node::outputs` (`docs/notes/tree.md`, "What drives the channels"). On the bench, one 74HC595 with an LED on each output stands in for 8 channels:
+
+| Pico | 74HC595 |
+| --- | --- |
+| GP18 | SER (14) |
+| GP19 | SRCLK (11) |
+| GP20 | RCLK (12) |
+| GP21 | OE (13), and 4.7 kΩ to 3V3: the outputs stay off while the pin floats at reset |
+| GP22 | SRCLR (10) |
+| 3V3, GND | VCC (16), GND (8) |
+
+Q0 is channel 0. With the notch on top, the pins run 1–8 down the left and 9–16 **up** the right: VCC is beside the notch.
+
+To check the chip alone, without the firmware's timing, drive the pins through the probe: IO_BANK0's `GPIOn_CTRL` (`0x40028004 + 8n`) set to `0xF005` forces the pin high, `0xE005` low, `0x0005` gives it back (`probe-rs write --chip RP235x --probe … b32 ADDR VALUE`). OE low, SRCLR high, eight shifts of 0 and a latch clear it; then SER high, one shift and a latch light Q0, and each further shift and latch moves the light on.
+
+To check the firmware's: put a zone's actuators on the board (`heatbus zone NAME board=1 channels=0 other=0`, channel 0 of the other type than the house's), move its setpoint above and below the room, and watch the LED; the log says `channels fed: …` at each change. Clear them after with `actuators=none`, then `actuators=default`: a restore alone lets the parent learn them back from the child.
+
+On the bench (19.12.2026, release 0.98): the probe's walk went Q0 to Q7; Bedroom on channel 0 as NC lit Q0 while heating and put it out at once below the room; with two zones, the second channel came on 30 s after the first (`channels fed: 00000100`, then `00000001` 30 s later).
