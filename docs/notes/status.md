@@ -42,7 +42,7 @@
    **A second master port (2026-12-17, release 0.55):** port 2 on UART0, each port a task of its own, the line to the parent now port 3. What went wrong on the way is in that README.
 4. 74HC595 → MOSFET → actuator, NO and NC, inrush logging (B3); failsafe relay and type detection (B5), DS3231 holdover (B6), PSU test (B4).
 
-   **The chain without actuators (2026-12-19, release 0.98):** the zones' state drives K2's 74HC595, LEDs in place of MOSFETs: NC and NO, the switch-on one channel every 30 s (`docs/notes/tree.md`, "What drives the channels"; `firmware/coordinator/README.md`). The actuators wait for the manifold's thread to be measured.
+   **The chain without actuators (2026-12-19, release 0.98):** the zones' state drives K2's 74HC595, LEDs in place of MOSFETs: NC and NO, the switch-on one channel every 30 s (`docs/notes/tree.md`, "What drives the channels"; `firmware/coordinator/README.md`). Release 0.99 (2026-12-19): a zone's state reaches the board with its channels, up and down the tree, and the minimum open pipe length holds the longest loops open (`tree.md`). The actuators wait for the manifold's thread to be measured.
 5. 30 m of cable beside a loaded 230 V cord for a weekend (B2). **Length done, 2026-12-10 to 12-14:** the coordinator and room unit of step 3 on 30 m of OWY 4×0.75, coiled, from that evening on a PC's power strip. 352,021 polls in 97.8 h, none failed. Both retries came when a debugger attached. **The 230 V part waits** (owner, 2026-12-14: no setup for it now). The cable was coiled, not laid along a loaded cord. Results are in `firmware/coordinator/README.md`.
 
 Hardware-free groundwork (done before step 1): spec + generator, `protocol`, `control`, `node`, `node-sim`, all with host tests.

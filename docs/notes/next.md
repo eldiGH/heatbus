@@ -20,6 +20,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 - **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** The zones' state drives the 74HC595 chain, NC and NO, switched on one channel every 30 s, on whichever board a zone's actuators are, with the minimum open pipe length on each board (`tree.md`, "What drives the channels" and after); on the bench LEDs stand in for them. Missing:
   - `L_min` itself (§10.6 `[TODO]`): from the bypass valve's setting and the boiler's minimum, generous to start; and whether the owner wants a fixed order of zones rather than the longest first;
+  - **`min_open_length` below the root cannot be set from it** (found on the bench, 19.12.2026): it is the board's own, as its ports' modes are, and the tool writes only to the coordinator at its port, so the upper manifold's coordinator needs the PC on its own line. Either keep it on each board from the root, as the zones' actuators are (a board's settings held by board path), or let the tool write through the window;
   - travel times (0x00C6–0x00CF reserved): the chosen actuator's;
   - `heatbus channels COORDINATOR` shows a child's mapping only, not its channels' valve and feed (they are on the child's own page);
   - on the bench: the actuator itself, once the manifold's thread is measured, then inrush and travel times, NO and NC, with the INA226, and the MOSFETs behind the 74HC595.
