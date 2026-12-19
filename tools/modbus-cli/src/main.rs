@@ -8,8 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Master, Session, Target, baseline, clock_offset, firmware_image, fw_version, hold, inventory,
-    read_all, read_grid, read_name, refresh, set_clock, update, wall, wanted, week, write, write_grid, write_name,
-    zones,
+    read_all, read_grid, read_name, refresh, release, set_clock, signature_path, update, version_text, wall, wanted,
+    week, write, write_grid, write_name, zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -18,7 +18,7 @@ use heatbus_node::poll::{Event, FULL_EVERY_MS, REMOVE_AFTER_MS, Request, STALE_A
 use heatbus_node::update::sender::{Outcome, Step};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{inventory_status, zone_flags};
-use heatbus_registers::enums::SetpointSource;
+use heatbus_registers::enums::{SetpointSource, UpdateError};
 use heatbus_registers::{Access, DEFAULT_UNIT_ID, Reg, coordinator as co, room_unit as ru};
 use heatbus_serial::Port;
 
@@ -88,9 +88,11 @@ enum Command {
         /// The image: a binary from the flash's start, as
         /// `rust-objcopy -O binary` makes from the firmware's ELF.
         image: std::path::PathBuf,
-        /// The image's `fw_version`, major.minor: 0.2.
+        /// The image's `fw_version`, major.minor: 0.2. Taken from its
+        /// signature file, `<image>.sig`, where there is one; a root takes
+        /// no image without it (`heatbus-release sign`).
         #[arg(long, value_name = "MAJOR.MINOR")]
-        fw_version: String,
+        fw_version: Option<String>,
     },
     /// The clock of the coordinator at the port (§8.1): how far it is
     /// ahead of the PC's, measured at its second ticks to about ±12 ms;
@@ -194,27 +196,7 @@ fn main() -> Result<()> {
         }
         Command::Update { image, fw_version: version } => {
             anyhow::ensure!(args.path.is_none(), "an update goes to the device at the port");
-            let version = fw_version(&version)?;
-            let bytes = std::fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
-            let image = firmware_image(&bytes)?;
-            println!("{} bytes, SHA-256 {}", image.len(), hex(&image.sha256()));
-            if let Some(ms) = master.shorten_latency().filter(|&ms| ms > 1) {
-                eprintln!(
-                    "the adapter's latency timer is {ms} ms: the transfer will take a third longer at 115200 baud, \
-                     and several times longer at 1 Mbaud (docs/notes/commands.md, \"The adapter's latency timer\")"
-                );
-            }
-            let outcome = update(&mut master, image, version, |s| match s.step() {
-                Step::Chunk => {
-                    if s.offset() % (16 * 240) == 0 {
-                        println!("  {:>7} / {} bytes at {} baud", s.offset(), s.size(), s.baud());
-                    }
-                }
-                Step::Identify | Step::Fast => {}
-                step => println!("{step:?} (the device ran {}.{})", s.previous() >> 8, s.previous() & 0xFF),
-            })?;
-            println!("{outcome}");
-            anyhow::ensure!(matches!(outcome, Outcome::Confirmed | Outcome::Current), "the update did not take");
+            update_command(&mut master, &image, version.as_deref())?;
         }
         Command::Clock { set, ticks } => {
             anyhow::ensure!(args.path.is_none(), "the clock is the coordinator's at the port");
@@ -304,6 +286,52 @@ fn print_subtree(poller: &ChildPoller, now_ms: u64) {
 }
 
 /// `bytes` in hex.
+/// `modbus-cli update`: send `image`, with its signature file where there
+/// is one, to the device at the port.
+fn update_command(master: &mut Master, image: &std::path::Path, version: Option<&str>) -> Result<()> {
+    let version = version.map(fw_version).transpose()?;
+    let bytes = std::fs::read(image).with_context(|| format!("reading {}", image.display()))?;
+    let sig_path = signature_path(image);
+    let sig = match std::fs::read_to_string(&sig_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", sig_path.display())),
+    };
+    let sent = firmware_image(&bytes)?;
+    let release = release(&sent, sig.as_deref(), version)?;
+    println!("{} bytes, SHA-256 {}, version {}", sent.len(), hex(&sent.sha256()), version_text(release.version));
+    match (release.signature, release.untrusted) {
+        (None, _) => println!("unsigned: a root refuses it (heatbus-release sign)"),
+        (Some(_), None) => println!("signed with the release key"),
+        (Some(_), Some(e)) => eprintln!("signed, but not with the key of this build ({e}): a root of it refuses it"),
+    }
+    if let Some(ms) = master.shorten_latency().filter(|&ms| ms > 1) {
+        eprintln!(
+            "the adapter's latency timer is {ms} ms: the transfer will take a third longer at 115200 baud, \
+             and several times longer at 1 Mbaud (docs/notes/commands.md, \"The adapter's latency timer\")"
+        );
+    }
+    let (outcome, error) = update(master, sent, release, |s| match s.step() {
+        Step::Chunk => {
+            if s.offset() % (16 * 240) == 0 {
+                println!("  {:>7} / {} bytes at {} baud", s.offset(), s.size(), s.baud());
+            }
+        }
+        Step::Identify | Step::Fast => {}
+        step => println!("{step:?} (the device ran {}.{})", s.previous() >> 8, s.previous() & 0xFF),
+    })?;
+    println!("{outcome}");
+    match error {
+        Some(UpdateError::Signature) => {
+            eprintln!("the device takes signed releases only: sign the image (heatbus-release sign)");
+        }
+        Some(UpdateError::None) | None => {}
+        Some(error) => eprintln!("the device's update_error: {}", error.name()),
+    }
+    anyhow::ensure!(matches!(outcome, Outcome::Confirmed | Outcome::Current), "the update did not take");
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");

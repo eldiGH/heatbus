@@ -1,6 +1,6 @@
 [package]
 name = "heatbus-tls"
-description = "heatbus's TLS for the root: the broker's certificate checked against trusted roots (rustls-webpki, ECDSA from RustCrypto), behind embedded-tls's client. no_std, no heap."
+description = "heatbus's TLS for the root: the broker's certificate checked against trusted roots (rustls-webpki, ECDSA from RustCrypto), behind embedded-tls's client; a release's signature checked. no_std, no heap."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

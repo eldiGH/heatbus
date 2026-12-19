@@ -120,8 +120,9 @@ use heatbus_node::safe_mode::Guarded;
 use heatbus_node::update::downstream::{self, Downstream, Held, Transfer};
 use heatbus_node::update::image::Image;
 use heatbus_node::update::sender::{Sender, Step};
+use heatbus_node::update::signature::{self, Checker, RELEASE_KEY, SIGNATURE_LEN};
 use heatbus_node::update::trial::PUT_OFF_MS;
-use heatbus_node::update::{Receiver, WithUpdate};
+use heatbus_node::update::{Announced, Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
 use heatbus_registers::DEFAULT_UNIT_ID;
@@ -651,6 +652,35 @@ fn ports(config: &Config) -> &'static mut [poll::Port; MASTERS] {
     ports
 }
 
+/// What a request from the parent did to the update, `before` it in that
+/// state and with that many begins refused unsigned: on the root a
+/// transfer begun, or refused for its signature, and how long the request
+/// took, as the signature's check stalls the line; anywhere the whole
+/// image in flash.
+fn log_update((before, unsigned): (UpdateState, u32), update: &Receiver, root: bool, started: Instant) {
+    let state = update.state();
+    let begun = state == UpdateState::Receiving && before != state;
+    if root && (begun || update.unsigned() != unsigned) {
+        let took = started.elapsed().as_micros();
+        info!("update: begin {}, the request took {=u64} us", if begun { "taken" } else { "refused unsigned" }, took);
+    }
+    if before != UpdateState::Ready && state == UpdateState::Ready {
+        info!("update: image in flash, {=u32} chunks put off while a port waited for a reply", update.put_off());
+    }
+}
+
+/// The release key's check, for the root's `begin`: it takes releases from
+/// outside the tree, signed only, while below it a coordinator trusts its
+/// parent (§12.7): ECDSA by
+/// `heatbus_tls`, which only a coordinator links.
+struct ReleaseKey;
+
+impl Checker for ReleaseKey {
+    fn signed(&self, image: &Announced, signature: &[u8; SIGNATURE_LEN]) -> bool {
+        heatbus_tls::release::verify(RELEASE_KEY.bytes(), &signature::message(image), signature).is_ok()
+    }
+}
+
 /// The update's receiver, `trial` where this image is on trial: its own
 /// static, built out of line (see [`shared_state`]).
 #[inline(never)]
@@ -807,7 +837,8 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     return None;
                 }
                 let clock_before = *s.coordinator.clock();
-                let was_ready = s.update.state() == UpdateState::Ready;
+                let before = (s.update.state(), s.update.unsigned());
+                let root = s.coordinator.config().network.root;
                 let mut own = s.coordinator.bank(&s.ports[..], now.as_millis());
                 let mut bank = WithUpdate {
                     device: &mut Guarded { device: &mut own, safe: s.safe },
@@ -815,14 +846,10 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
                     partition: &mut Other::new(&mut s.nvm, s.slot),
                     may_stall: port::idle(),
                     put_off: speed.baud() > baud::FAST,
+                    signed_by: root.then_some(&ReleaseKey as &dyn Checker),
                 };
                 let served = serve(UNIT, frame, &mut bank, &mut out);
-                if !was_ready && s.update.state() == UpdateState::Ready {
-                    info!(
-                        "update: image in flash, {=u32} chunks put off while a port waited for a reply",
-                        s.update.put_off()
-                    );
-                }
+                log_update(before, s.update, root, now);
                 if !served.ignored {
                     s.answered = true;
                     heard = true;

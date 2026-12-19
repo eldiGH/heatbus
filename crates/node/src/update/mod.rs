@@ -2,13 +2,16 @@
 //! image into the partition it does not run from while it goes on working;
 //! the parent's, [`sender`], which sends one; [`rollout`], when a parent
 //! offers the image it carries; [`downstream`], how a coordinator's ports
-//! take part in it; and [`image`], the boot ROM's view of one.
+//! take part in it; [`image`], the boot ROM's view of one; and
+//! [`signature`], the release key's signature the root takes images by.
 //!
 //! The registers are the `update` block of the spec (0x0F00–0x0FFF), the
 //! same on every device type and never moved. A parent:
 //!
 //! 1. writes `update_size`, `update_version`, `update_sha256` and
-//!    `update_control = begin` in one request;
+//!    `update_control = begin` in one request; to the root, first the
+//!    image's signature, `update_signature`, which the root checks at
+//!    `begin` ([`WithUpdate::signed_by`]);
 //! 2. writes the image in chunks of up to 240 bytes, each `update_offset`
 //!    and its data in one request, from offset 0 on;
 //! 3. reads `update_state`: `ready` once the last chunk is in and the
@@ -54,6 +57,7 @@ pub mod downstream;
 pub mod image;
 pub mod rollout;
 pub mod sender;
+pub mod signature;
 pub mod trial;
 
 use core::fmt;
@@ -63,6 +67,8 @@ use heatbus_protocol::slave::RegisterBank;
 use heatbus_registers::enums::{UpdateControl, UpdateError, UpdateState};
 use heatbus_registers::update as up;
 use sha2::{Digest, Sha256};
+
+use signature::{Checker, SIGNATURE_LEN, SIGNATURE_WORDS};
 
 /// The flash's erase unit: a partition is erased a sector at a time.
 pub const SECTOR: u32 = 4096;
@@ -77,6 +83,8 @@ pub(crate) const HASH: u16 = up::UPDATE_VERSION.addr + 1;
 const DATA: u16 = up::UPDATE_OFFSET.addr + 2;
 /// Registers of a request that describes an image and begins it.
 pub const BEGIN_WORDS: usize = 20;
+/// The first register of `update_signature`.
+pub(crate) const SIGNATURE: u16 = up::RANGE_UPDATE_SIGNATURE.first;
 
 #[expect(clippy::cast_possible_truncation, reason = "20 and 120")]
 const _: () = {
@@ -84,6 +92,11 @@ const _: () = {
     assert!(up::UPDATE_CONTROL.addr - up::UPDATE_SIZE.addr + 1 == BEGIN_WORDS as u16, "one request begins");
     assert!(MAX_CHUNK / 2 + 2 <= heatbus_protocol::pdu::MAX_WRITE as usize, "a chunk is one request");
     assert!(DATA + (MAX_CHUNK / 2) as u16 <= up::BASE + up::LEN, "the data lies in the block");
+    assert!(
+        up::RANGE_UPDATE_SIGNATURE.last - SIGNATURE + 1 == SIGNATURE_WORDS as u16,
+        "the signature's range holds one"
+    );
+    assert!(SIGNATURE > DATA + (MAX_CHUNK / 2) as u16, "the signature lies past a chunk's data");
 };
 
 /// The partition an image is received into: the one the device does not
@@ -138,6 +151,11 @@ impl Announced {
     /// Nothing announced yet: every register 0.
     pub const NONE: Announced = Announced { size: 0, version: 0, sha256: [0; 32] };
 
+    /// `image` as sent, announced as `fw_version` `version`.
+    pub fn of(image: &image::Image<'_>, version: u16) -> Announced {
+        Announced { size: u32::try_from(image.len()).unwrap_or(u32::MAX), version, sha256: image.sha256() }
+    }
+
     /// `update_sha256`'s registers, the first byte in the high half.
     pub fn hash_words(&self) -> [u16; HASH_WORDS] {
         core::array::from_fn(|i| u16::from_be_bytes([self.sha256[2 * i], self.sha256[2 * i + 1]]))
@@ -163,6 +181,8 @@ impl Announced {
 pub struct Receiver {
     /// The image the registers describe, as last written.
     announced: Announced,
+    /// `update_signature`, as last written.
+    signature: [u8; SIGNATURE_LEN],
     /// The image being received, as announced when it began.
     transfer: Announced,
     state: UpdateState,
@@ -178,6 +198,8 @@ pub struct Receiver {
     /// Chunks answered busy, the ports waiting for a reply and no room
     /// left for the chunk, or its end to write.
     put_off: u32,
+    /// `begin`s refused for their signature, since start.
+    unsigned: u32,
     hasher: Sha256,
     trial: bool,
     apply: bool,
@@ -194,6 +216,7 @@ impl Receiver {
     pub fn new() -> Receiver {
         Receiver {
             announced: Announced::NONE,
+            signature: [0; SIGNATURE_LEN],
             transfer: Announced::NONE,
             state: UpdateState::Idle,
             error: UpdateError::None,
@@ -201,6 +224,7 @@ impl Receiver {
             written: 0,
             sectors: Sectors([[0; SECTOR as usize]; 2]),
             put_off: 0,
+            unsigned: 0,
             hasher: Sha256::new(),
             trial: false,
             apply: false,
@@ -227,6 +251,12 @@ impl Receiver {
     /// written first: each cost the sender one more request.
     pub const fn put_off(&self) -> u32 {
         self.put_off
+    }
+
+    /// `begin`s refused since start because the image's signature was not
+    /// the release key's (on the root): for the log.
+    pub const fn unsigned(&self) -> u32 {
+        self.unsigned
     }
 
     /// The image being received, or received.
@@ -278,27 +308,33 @@ impl Receiver {
             a if a == up::UPDATE_SIZE.addr + 1 => low(self.announced.size),
             a if a == up::UPDATE_VERSION.addr => self.announced.version,
             a if (HASH..HASH + 16).contains(&a) => self.announced.hash_words()[usize::from(a - HASH)],
+            a if (SIGNATURE..=up::RANGE_UPDATE_SIGNATURE.last).contains(&a) => {
+                signature::words(&self.signature)[usize::from(a - SIGNATURE)]
+            }
             _ => 0,
         }
     }
 
     /// Write `values` from `start`, an address in the `update` block: all
-    /// of them or, on error, none. A chunk is programmed into `partition`.
-    /// `may_stall` says whether the device's own ports are idle, so that a
-    /// gathered sector may be written now, and `put_off` whether a chunk
-    /// that cannot wait for that may be answered busy
-    /// ([`WithUpdate::put_off`]).
+    /// of them or, on error, none. A chunk is programmed into `partition`;
+    /// `when` says whether that may stall the device now, and whether
+    /// `begin` needs a signature ([`When`]). A `begin` refused for its
+    /// signature fails the transfer under way too, with `update_error`
+    /// `signature`, so that the sender can read why; one that needs a
+    /// signature checked while the ports are busy is answered busy (06),
+    /// whatever the sender's speed, as only a sender that signs gets there.
     pub fn write(
         &mut self,
         start: u16,
         values: &[u16],
         partition: &mut impl Partition,
-        (may_stall, put_off): (bool, bool),
+        when: When<'_>,
     ) -> Result<(), Exception> {
         if start == up::UPDATE_OFFSET.addr {
-            return self.chunk(values, partition, may_stall, put_off);
+            return self.chunk(values, partition, when.may_stall, when.put_off);
         }
         let mut announced = self.announced;
+        let mut signature = self.signature;
         let mut control = None;
         for (addr, &word) in (start..).zip(values) {
             match addr {
@@ -316,6 +352,10 @@ impl Receiver {
                 a if a == up::UPDATE_CONTROL.addr => {
                     control = Some(UpdateControl::from_raw(word).ok_or(Exception::IllegalDataValue)?);
                 }
+                a if (SIGNATURE..=up::RANGE_UPDATE_SIGNATURE.last).contains(&a) => {
+                    let i = 2 * usize::from(a - SIGNATURE);
+                    signature[i..i + 2].copy_from_slice(&word.to_be_bytes());
+                }
                 _ => return Err(Exception::IllegalDataAddress),
             }
         }
@@ -324,6 +364,20 @@ impl Receiver {
                 let size = announced.size;
                 let fits = size > 0 && size.is_multiple_of(2) && size <= partition.capacity();
                 if !fits || self.trial {
+                    return Err(Exception::IllegalDataValue);
+                }
+                // The check stalls the device as long as two sectors'
+                // writes (88 ms on the RP2350): only while its ports wait
+                // for no reply, else busy, and the sender asks again.
+                if when.signed_by.is_some() && !when.may_stall {
+                    return Err(Exception::ServerDeviceBusy);
+                }
+                if let Some(checker) = when.signed_by
+                    && !checker.signed(&announced, &signature)
+                {
+                    self.state = UpdateState::Failed;
+                    self.error = UpdateError::Signature;
+                    self.unsigned += 1;
                     return Err(Exception::IllegalDataValue);
                 }
                 self.begin(announced);
@@ -338,6 +392,7 @@ impl Receiver {
             None => {}
         }
         self.announced = announced;
+        self.signature = signature;
         Ok(())
     }
 
@@ -456,6 +511,20 @@ impl Receiver {
     }
 }
 
+/// What a write to the `update` block may do now, beside its values.
+#[derive(Clone, Copy)]
+pub struct When<'a> {
+    /// Whether the device's own ports are idle, so that a gathered sector
+    /// may be written now ([`WithUpdate::may_stall`]).
+    pub may_stall: bool,
+    /// Whether a chunk that cannot wait for that may be answered busy
+    /// ([`WithUpdate::put_off`]).
+    pub put_off: bool,
+    /// What `begin` checks the image's signature with, if anything
+    /// ([`WithUpdate::signed_by`]).
+    pub signed_by: Option<&'a dyn Checker>,
+}
+
 /// The two sectors' buffers, shown in `Debug` only by their size.
 #[derive(Clone)]
 struct Sectors([[u8; SECTOR as usize]; 2]);
@@ -485,6 +554,11 @@ pub struct WithUpdate<'a, B, P> {
     /// answer asks for (§5.5). An older sender counts a busy answer
     /// against its restarts, so below it the sector is written regardless.
     pub put_off: bool,
+    /// What checks that an image is signed with the release key
+    /// ([`signature::RELEASE_KEY`]), for it to be taken: on the root,
+    /// which takes releases from outside the tree (§12.7); `None` below
+    /// it, where a device trusts its parent, and on a room unit.
+    pub signed_by: Option<&'a dyn Checker>,
 }
 
 impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
@@ -504,7 +578,8 @@ impl<B: RegisterBank, P: Partition> RegisterBank for WithUpdate<'_, B, P> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         if up::BLOCK.contains(start) {
-            self.update.write(start, values, self.partition, (self.may_stall, self.put_off))
+            let when = When { may_stall: self.may_stall, put_off: self.put_off, signed_by: self.signed_by };
+            self.update.write(start, values, self.partition, when)
         } else {
             self.device.write(start, values)
         }
@@ -605,6 +680,11 @@ pub(crate) mod tests {
         pub(crate) may_stall: bool,
         /// As `WithUpdate::put_off`.
         pub(crate) put_off: bool,
+        /// As `WithUpdate::signed_by`: the root's key.
+        pub(crate) signed_by: Option<signature::tests::TestKey>,
+        /// Whether it is of a release from before signatures, which has no
+        /// `update_signature` and refuses a write to it (02).
+        pub(crate) before_signatures: bool,
     }
 
     impl Device {
@@ -615,20 +695,38 @@ pub(crate) mod tests {
                 partition: Ram::new(capacity),
                 may_stall: true,
                 put_off: true,
+                signed_by: None,
+                before_signatures: false,
             }
         }
 
         /// Answer the request `frame`, through `serve`.
         pub(crate) fn serve(&mut self, frame: &[u8]) -> Vec<u8> {
-            let mut bank = WithUpdate {
+            /// A device's banks as one from before signatures sees them.
+            struct Old<B>(B);
+            impl<B: RegisterBank> RegisterBank for Old<B> {
+                fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+                    self.0.read(start, out)
+                }
+                fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+                    if start >= SIGNATURE { Err(Exception::IllegalDataAddress) } else { self.0.write(start, values) }
+                }
+            }
+            let bank = WithUpdate {
                 device: &mut self.header,
                 update: &mut self.update,
                 partition: &mut self.partition,
                 may_stall: self.may_stall,
                 put_off: self.put_off,
+                signed_by: self.signed_by.as_ref().map(|k| k as &dyn Checker),
             };
             let mut out = [0; MAX_ADU];
-            let served = serve(1, adu(frame), &mut bank, &mut out);
+            let served = if self.before_signatures {
+                serve(1, adu(frame), &mut Old(bank), &mut out)
+            } else {
+                let mut bank = bank;
+                serve(1, adu(frame), &mut bank, &mut out)
+            };
             out[..served.reply.unwrap()].to_vec()
         }
 
@@ -696,6 +794,59 @@ pub(crate) mod tests {
         d.write(up::UPDATE_CONTROL.addr, &[UpdateControl::Apply.raw()]).unwrap();
         assert!(d.update.take_apply());
         assert!(!d.update.take_apply(), "once");
+    }
+
+    #[test]
+    fn the_root_begins_an_image_only_with_its_signature() {
+        let signer = signature::tests::TestKey::new(3);
+        let mut d = Device::new(64 * 1024);
+        d.signed_by = Some(signature::tests::TestKey::new(3));
+        let img = image(480);
+        let announced = announce(&img, 0x0102);
+        let begin = announced.begin_words();
+        assert_eq!(d.write(up::UPDATE_SIZE.addr, &begin), exception(Exception::IllegalDataValue), "none");
+        assert_eq!((state(&mut d), d.update.error()), (UpdateState::Failed, UpdateError::Signature));
+
+        // Another image's signature is not taken.
+        let other = announce(&img, 0x0103);
+        d.write(SIGNATURE, &signature::words(&signer.sign(&other))).unwrap();
+        assert_eq!(d.write(up::UPDATE_SIZE.addr, &begin), exception(Exception::IllegalDataValue));
+        assert_eq!((d.update.error(), d.update.unsigned()), (UpdateError::Signature, 2));
+
+        let words = signature::words(&signer.sign(&announced));
+        d.write(SIGNATURE, &words).unwrap();
+        assert_eq!(d.read(SIGNATURE, 32).unwrap(), words, "the signature reads back");
+        d.may_stall = false;
+        assert_eq!(d.write(up::UPDATE_SIZE.addr, &begin), exception(Exception::ServerDeviceBusy), "a port waits");
+        d.may_stall = true;
+        d.write(up::UPDATE_SIZE.addr, &begin).unwrap();
+        assert_eq!((state(&mut d), d.update.error()), (UpdateState::Receiving, UpdateError::None));
+        d.chunk(0, &img[..240]).unwrap();
+        d.chunk(240, &img[240..]).unwrap();
+        assert_eq!(state(&mut d), UpdateState::Ready);
+
+        // Below the root the same device takes it unsigned.
+        let mut below = Device::new(64 * 1024);
+        below.write(up::UPDATE_SIZE.addr, &begin).unwrap();
+        assert_eq!(state(&mut below), UpdateState::Receiving);
+    }
+
+    #[test]
+    fn a_signature_signs_the_image_announced_not_the_bytes_sent() {
+        // The bytes are tied to the announced hash by the transfer's own
+        // check: a signed announcement with other bytes fails at the end.
+        let signer = signature::tests::TestKey::new(3);
+        let mut d = Device::new(64 * 1024);
+        d.signed_by = Some(signature::tests::TestKey::new(3));
+        let img = image(480);
+        let announced = announce(&img, 1);
+        d.write(SIGNATURE, &signature::words(&signer.sign(&announced))).unwrap();
+        d.write(up::UPDATE_SIZE.addr, &announced.begin_words()).unwrap();
+        let mut forged = img.clone();
+        forged[100] ^= 1;
+        d.chunk(0, &forged[..240]).unwrap();
+        d.chunk(240, &forged[240..]).unwrap();
+        assert_eq!((state(&mut d), d.update.error()), (UpdateState::Failed, UpdateError::Hash));
     }
 
     #[test]

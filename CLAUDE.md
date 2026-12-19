@@ -72,7 +72,7 @@ heatbus/
 │   │                        #   HTTP, updates, the LED; its crate doc lists the modules
 │   ├── sensors/             # heatbus-sensors: sans-I/O drivers (SHT4x, SCD4x, SGP41, BMP390, APDS-9960), the gas index, the hub, the bus clear
 │   ├── store/               # heatbus-store: settings in NOR flash across power cuts: checksummed records, tagged entries
-│   ├── tls/                 # heatbus-tls: the MQTT broker's certificate checked; behind `server`, the admin page's TLS 1.3 server
+│   ├── tls/                 # heatbus-tls: the MQTT broker's certificate checked; a release's signature checked; behind `server`, the admin page's TLS 1.3 server
 │   └── display/             # heatbus-display: the room unit's screens as scenes, shapes, font, motion, transitions, the words
 ├── tools/
 │   ├── regen/               # heatbus-regen: spec → crates/registers/src/generated.rs + docs/registers.md
@@ -81,6 +81,7 @@ heatbus/
 │   ├── modbus-cli/          # heatbus-modbus-cli: host Modbus master, registers by name; the low-level tool
 │   ├── heatbus/             # heatbus: the network in human terms from a PC on the bus; backups as TOML
 │   ├── screens/             # heatbus-screens: the room unit's screens as PNG files
+│   ├── release/             # heatbus-release: the release key made, a release signed with it, a signature checked
 │   └── bench/               # Python bench scripts: b1_timing.py (and its tests), ui_console.py
 ├── third-party/embedded-tls/ # embedded-tls 0.19.0 with two panics fixed, in place of the published crate; its README says when to drop it
 ├── docs/registers.md        # GENERATED register reference (do not edit)

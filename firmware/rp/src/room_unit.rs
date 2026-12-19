@@ -402,6 +402,8 @@ fn handle<const FLASH_SIZE: usize>(
             partition,
             may_stall: true,
             put_off: false,
+            // A room unit trusts its coordinator (§12.7).
+            signed_by: None,
         },
         out,
     );

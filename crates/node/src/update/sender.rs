@@ -34,6 +34,16 @@
 //! (§12.7, owner 16.12.2026). A device that lost the image meanwhile (a
 //! restart) refuses `apply`, and the transfer begins again.
 //!
+//! An image may carry its release's signature ([`Sender::signed`]): it is
+//! written to `update_signature` before every `begin`, for a root, which
+//! takes no image without it ([`super::signature`]). A device that refuses
+//! the write is of a release from before signatures, which checks none:
+//! the image is begun without it. A root that refuses the `begin` says why
+//! in `update_error` (`signature`), which [`SendError::Refused`] leaves to
+//! the caller to read. A root whose own ports wait for a reply answers the
+//! `begin` busy rather than stall them through the check, and gets it again
+//! as a chunk put off. A coordinator sends its children no signature.
+//!
 //! After `apply`, the device reboots into the image on trial. The sender
 //! reads its `fw_version` and `update_state` once a second: the new
 //! version, no longer on trial, means [`Outcome::Confirmed`]; the old one
@@ -50,7 +60,8 @@ use heatbus_registers::enums::{Command, UpdateControl, UpdateError, UpdateState}
 use heatbus_registers::{room_unit as ru, update as up};
 
 use super::image::Image;
-use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK};
+use super::signature::{self, SIGNATURE_LEN, SIGNATURE_WORDS};
+use super::{Announced, BEGIN_WORDS, HASH, MAX_CHUNK, SIGNATURE};
 use crate::baud::{self, FALLBACK_MS, SLOW, SWITCH_MS};
 use crate::poll::Failure;
 
@@ -85,6 +96,9 @@ const CHUNK_WORDS: usize = 2 + MAX_CHUNK / 2;
 /// The registers that begin a transfer.
 #[expect(clippy::cast_possible_truncation, reason = "20")]
 const BEGIN: u16 = BEGIN_WORDS as u16;
+/// The registers of a signature.
+#[expect(clippy::cast_possible_truncation, reason = "32")]
+const SIGNED: u16 = SIGNATURE_WORDS as u16;
 
 /// The registers read for the transfer's state: `update_state` to
 /// `update_sha256`'s last.
@@ -133,8 +147,8 @@ pub enum SendError {
     Refused(MasterError),
     /// No usable reply, [`RETRIES`] times in a row.
     Unreachable(Failure),
-    /// The device answered a chunk busy [`BUSY_RETRIES`] times in a row:
-    /// its own ports never came free.
+    /// The device answered a chunk, or a signed `begin`, busy
+    /// [`BUSY_RETRIES`] times in a row: its own ports never came free.
     Busy,
     /// The device failed the transfer [`RESTARTS`] times; the last time,
     /// for this reason.
@@ -152,7 +166,7 @@ impl fmt::Display for SendError {
             SendError::OnTrial => f.write_str("the device runs an image on trial"),
             SendError::Refused(e) => write!(f, "the device refused: {e}"),
             SendError::Unreachable(e) => write!(f, "{RETRIES} requests in a row failed, the last: {e}"),
-            SendError::Busy => write!(f, "the device answered a chunk busy {BUSY_RETRIES} times in a row"),
+            SendError::Busy => write!(f, "the device answered busy {BUSY_RETRIES} times in a row"),
             SendError::Failed(e) => write!(f, "the device failed the transfer {RESTARTS} times: {}", e.name()),
             SendError::Unconfirmed => {
                 write!(f, "the device neither confirmed the image nor returned to the old one in {CONFIRM_MS} ms")
@@ -173,6 +187,8 @@ pub enum Step {
     Fast,
     /// Reading the transfer's state.
     Status,
+    /// Writing the image's signature, before [`Step::Begin`].
+    Sign,
     /// Describing the image and beginning its transfer.
     Begin,
     /// Sending the chunk at [`Sender::offset`].
@@ -201,6 +217,8 @@ pub struct Sender<'a> {
     unit: u8,
     image: Image<'a>,
     announced: Announced,
+    /// The release's signature of the image, written before `begin`.
+    signature: Option<[u8; SIGNATURE_LEN]>,
     step: Step,
     /// The next chunk's offset.
     offset: u32,
@@ -229,11 +247,11 @@ impl<'a> Sender<'a> {
     /// Send `image`, whose `fw_version` is `version`, to the device at
     /// `unit`, on a line that runs `top` baud at most.
     pub fn new(unit: u8, image: Image<'a>, version: u16, top: u32) -> Sender<'a> {
-        let size = u32::try_from(image.len()).unwrap_or(u32::MAX);
         Sender {
             unit,
             image,
-            announced: Announced { size, version, sha256: image.sha256() },
+            announced: Announced::of(&image, version),
+            signature: None,
             step: Step::Identify,
             offset: 0,
             lost: 0,
@@ -247,6 +265,25 @@ impl<'a> Sender<'a> {
             ask: baud::asked(baud::command(top)).unwrap_or(SLOW),
             hold: false,
         }
+    }
+
+    /// The image as it would be announced: what its release's signature
+    /// signs ([`signature::message`]).
+    pub const fn announced(&self) -> &Announced {
+        &self.announced
+    }
+
+    /// Send `signature`, the release's of the image, before `begin`.
+    #[must_use]
+    pub const fn signed(mut self, signature: [u8; SIGNATURE_LEN]) -> Sender<'a> {
+        self.signature = Some(signature);
+        self
+    }
+
+    /// The step that begins the transfer: the signature first, where the
+    /// image has one.
+    const fn begin(&self) -> Step {
+        if self.signature.is_some() { Step::Sign } else { Step::Begin }
     }
 
     /// Hold `apply` back, or let it go, at `now_ms`: the image is sent and
@@ -334,6 +371,10 @@ impl<'a> Sender<'a> {
             Step::Slow => master::write_single(unit, ru::CMD.addr, Command::Baud9600.raw(), out),
             Step::Status => master::read_holding(unit, up::BASE, STATUS_LEN, out),
             Step::Check | Step::Trial => master::read_holding(unit, up::UPDATE_STATE.addr, 2, out),
+            Step::Sign => {
+                let words = signature::words(&self.signature.unwrap_or([0; SIGNATURE_LEN]));
+                master::write_multiple(unit, SIGNATURE, &words, out)?
+            }
             Step::Begin => master::write_multiple(unit, up::UPDATE_SIZE.addr, &self.announced.begin_words(), out)?,
             Step::Chunk => {
                 let mut words = [0; CHUNK_WORDS];
@@ -388,7 +429,11 @@ impl<'a> Sender<'a> {
                 .map(|()| self.hold_image()),
             Step::Status => master::read_response(adu, self.unit, STATUS_LEN).map(|w| self.status(&w)),
             Step::Check | Step::Trial => master::read_response(adu, self.unit, 2).map(|w| self.state(now_ms, &w)),
+            Step::Sign => {
+                master::write_multiple_response(adu, self.unit, SIGNATURE, SIGNED).map(|()| self.step = Step::Begin)
+            }
             Step::Begin => master::write_multiple_response(adu, self.unit, up::UPDATE_SIZE.addr, BEGIN).map(|()| {
+                self.busy = 0;
                 self.offset = 0;
                 self.step = Step::Chunk;
             }),
@@ -445,8 +490,9 @@ impl<'a> Sender<'a> {
     /// The device refused the request with an exception, `e`.
     const fn refused(&mut self, now_ms: u64, e: MasterError) {
         match self.step {
-            // No room for it while the device's ports are busy: again soon.
-            Step::Chunk if matches!(e, MasterError::Exception(BUSY)) => {
+            // No room for it, or no time for a signature's check, while
+            // the device's ports are busy: again soon.
+            Step::Chunk | Step::Begin if matches!(e, MasterError::Exception(BUSY)) => {
                 self.busy += 1;
                 self.due_ms = now_ms + BUSY_MS;
                 if self.busy > BUSY_RETRIES {
@@ -465,6 +511,8 @@ impl<'a> Sender<'a> {
                 }
             }
             Step::Slow => self.hold_image(),
+            // A release from before signatures, which checks none.
+            Step::Sign => self.step = Step::Begin,
             _ => self.step = Step::Done(Outcome::Failed(SendError::Refused(e))),
         }
     }
@@ -526,7 +574,7 @@ impl<'a> Sender<'a> {
                 if received == self.announced.size { Step::Check } else { Step::Chunk }
             }
             Some(UpdateState::Ready) if same => self.ready(),
-            _ => Step::Begin,
+            _ => self.begin(),
         };
     }
 
@@ -786,6 +834,78 @@ pub(crate) mod tests {
 
     fn sender(image: &[u8]) -> Sender<'_> {
         Sender::new(1, Image::new(image).unwrap(), NEW, FASTEST)
+    }
+
+    #[test]
+    fn a_root_takes_a_signed_image_and_refuses_one_without_its_signature() {
+        let img = image(5_000);
+        let signer = crate::update::signature::tests::TestKey::new(3);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.device.signed_by = Some(crate::update::signature::tests::TestKey::new(3));
+        let s = sender(&img);
+        let signature = signer.sign(s.announced());
+        let mut s = s.signed(signature);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(&bench.device.partition.bytes[..5_000], &img[..]);
+
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.device.signed_by = Some(crate::update::signature::tests::TestKey::new(3));
+        let mut s = sender(&img);
+        let refused = Outcome::Failed(SendError::Refused(MasterError::Exception(Exception::IllegalDataValue.code())));
+        assert_eq!(bench.run(&mut s), refused);
+        assert_eq!(bench.device.update.error(), UpdateError::Signature, "the root says why");
+        assert_eq!(bench.chunks, 0, "nothing sent");
+    }
+
+    #[test]
+    fn a_root_whose_ports_are_busy_puts_the_check_off_and_gets_begin_again() {
+        let img = image(5_000);
+        let signer = crate::update::signature::tests::TestKey::new(3);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.device.signed_by = Some(crate::update::signature::tests::TestKey::new(3));
+        // Busy for the first ten requests: identify, the switch, the
+        // status, the signature, and begin several times.
+        bench.ports_busy = |n| n <= 10;
+        let s = sender(&img);
+        let signature = signer.sign(s.announced());
+        let mut s = s.signed(signature);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.device.signed_by = Some(crate::update::signature::tests::TestKey::new(3));
+        bench.ports_busy = |_| true;
+        let s = sender(&img);
+        let signature = signer.sign(s.announced());
+        let mut s = s.signed(signature);
+        assert_eq!(bench.run(&mut s), Outcome::Failed(SendError::Busy), "never free");
+        assert_eq!(bench.chunks, 0);
+    }
+
+    #[test]
+    fn a_signature_is_written_again_where_the_device_restarted() {
+        let img = image(5_000);
+        let signer = crate::update::signature::tests::TestKey::new(3);
+        let mut bench = Bench::fast(Boot::Confirms(3));
+        bench.device.signed_by = Some(crate::update::signature::tests::TestKey::new(3));
+        bench.hold_until = 600_000;
+        bench.restart_while_held = true;
+        let s = sender(&img);
+        let signature = signer.sign(s.announced());
+        let mut s = s.signed(signature);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
+        assert_eq!(bench.chunks, 2 * 21, "sent again, signed again");
+    }
+
+    #[test]
+    fn a_device_from_before_signatures_gets_a_signed_image_without_one() {
+        let img = image(5_000);
+        let signer = crate::update::signature::tests::TestKey::new(3);
+        let mut bench = Bench::fastest(Boot::Confirms(3));
+        bench.device.before_signatures = true;
+        let s = sender(&img);
+        let signature = signer.sign(s.announced());
+        let mut s = s.signed(signature);
+        assert_eq!(bench.run(&mut s), Outcome::Confirmed);
     }
 
     #[test]

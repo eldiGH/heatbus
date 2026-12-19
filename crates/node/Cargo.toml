@@ -20,6 +20,9 @@ defmt = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+# A release signed and checked as the tools and the coordinator do.
+p256.workspace = true
+heatbus-tls.workspace = true
 
 [lints]
 workspace = true

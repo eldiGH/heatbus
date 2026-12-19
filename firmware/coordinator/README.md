@@ -401,10 +401,18 @@ HEATBUS_ROOM_UNIT_BIN=/tmp/room-unit.bin HEATBUS_ROOM_UNIT_AMOLED_BIN=/tmp/amole
 rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
 ```
 
-**Send it** to the coordinator from the PC, on the upstream port's adapter:
+**Sign it** with the release key (§12.7, `docs/notes/updates.md`, "Signed releases"): the root takes no image without its signature. This writes `/tmp/release.bin.sig` beside it, and refuses a key other than the one in `crates/node/src/update/release-key.pub`:
 
 ```sh
-cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update /tmp/release.bin --fw-version 0.2
+cargo run --release -p heatbus-release -- sign /tmp/release.bin --fw-version 0.2
+```
+
+The key is `~/.config/heatbus/release-key.pem` (or `$HEATBUS_RELEASE_KEY`). A first one, for a fork or after a key was lost: `heatbus-release keygen`, which writes the private key there and the public one into the repository, for the next build.
+
+**Send it** to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from `release.bin.sig`:
+
+```sh
+cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update /tmp/release.bin
 ```
 
 It prints each step, ends with the verdict, and fails unless the coordinator confirmed the image. The coordinator sends the release on at once, between its polls (a child coordinator the image it holds, before it boots it), and its devices hold it until the go: once the root has run its trial 45 s and confirmed, every device boots it (from 0.31; until then each coordinator ran its release healthily for 3 minutes first, 10 minutes until 0.11). Its log shows `update:` lines. A transfer cut short goes on where it stopped when the same command is run again.

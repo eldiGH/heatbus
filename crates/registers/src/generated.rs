@@ -1712,6 +1712,8 @@ pub mod enums {
         TrialRefused = 6,
         /// As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog.
         TrialReset = 7,
+        /// `update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional).
+        Signature = 8,
     }
 
     impl UpdateError {
@@ -1729,6 +1731,7 @@ pub mod enums {
                 crate::EnumValue { name: "trial_line_busy", value: 5, doc: "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
                 crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
                 crate::EnumValue { name: "trial_reset", value: 7, doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
+                crate::EnumValue { name: "signature", value: 8, doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
             ],
         };
 
@@ -1743,6 +1746,7 @@ pub mod enums {
                 5 => Some(Self::TrialLineBusy),
                 6 => Some(Self::TrialRefused),
                 7 => Some(Self::TrialReset),
+                8 => Some(Self::Signature),
                 _ => None,
             }
         }
@@ -1763,6 +1767,7 @@ pub mod enums {
                 Self::TrialLineBusy => "trial_line_busy",
                 Self::TrialRefused => "trial_refused",
                 Self::TrialReset => "trial_reset",
+                Self::Signature => "signature",
             }
         }
     }
@@ -1780,7 +1785,7 @@ pub mod enums {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum UpdateControl {
-        /// Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial.
+        /// Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, during a trial, and on the root where `update_signature` does not sign it (`update_error` then `signature`).
         Begin = 1,
         /// Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`.
         Apply = 2,
@@ -1795,7 +1800,7 @@ pub mod enums {
             doc: "Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "begin", value: 1, doc: "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial." },
+                crate::EnumValue { name: "begin", value: 1, doc: "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, during a trial, and on the root where `update_signature` does not sign it (`update_error` then `signature`)." },
                 crate::EnumValue { name: "apply", value: 2, doc: "Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`." },
                 crate::EnumValue { name: "abort", value: 3, doc: "Drop the transfer under way: back to `idle`." },
             ],
@@ -7040,7 +7045,7 @@ pub mod coordinator {
     };
 }
 
-/// Firmware update: Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.
+/// Firmware update: Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18, the chunk's data from 0x0F22 and the signature at 0x0FA0–0x0FBF are ranges below.
 pub mod update {
     /// The block's first address.
     pub const BASE: u16 = 0x0f00;
@@ -7243,17 +7248,26 @@ pub mod update {
         doc: "A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0.",
     };
 
+    /// `0x0fa0–0x0fbf`: The release key's ECDSA P-256 signature of the image announced, `r` then `s`, 32 registers, the first byte in the high half of the first; written before `update_begin`, and read back as written. The root takes an image only with it, and refuses `update_begin` otherwise (03, `update_error` `signature`); a device below the root takes its parent's image without one (§12.7; a proposal, 20.12.2026). What is signed: `heatbus_node::update::signature`.
+    pub const RANGE_UPDATE_SIGNATURE: crate::RangeDef = crate::RangeDef {
+        name: "update_signature",
+        first: 0x0fa0,
+        last: 0x0fbf,
+        doc: "The release key's ECDSA P-256 signature of the image announced, `r` then `s`, 32 registers, the first byte in the high half of the first; written before `update_begin`, and read back as written. The root takes an image only with it, and refuses `update_begin` otherwise (03, `update_error` `signature`); a device below the root takes its parent's image without one (§12.7; a proposal, 20.12.2026). What is signed: `heatbus_node::update::signature`.",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_UPDATE_SHA256,
         RANGE_UPDATE_DATA,
+        RANGE_UPDATE_SIGNATURE,
     ];
 
     /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "update",
         title: "Firmware update",
-        doc: "Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.",
+        doc: "Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18, the chunk's data from 0x0F22 and the signature at 0x0FA0–0x0FBF are ranges below.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

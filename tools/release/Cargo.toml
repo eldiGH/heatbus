@@ -1,0 +1,20 @@
+[package]
+name = "heatbus-release"
+description = "heatbus releases: the release key made, an image signed with it, and a signature checked (§12.7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+heatbus-node.workspace = true
+heatbus-modbus-cli.workspace = true
+heatbus-tls.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+p256 = { workspace = true, features = ["pkcs8", "pem", "std"] }
+rand_core = { workspace = true, features = ["getrandom"] }
+
+[lints]
+workspace = true

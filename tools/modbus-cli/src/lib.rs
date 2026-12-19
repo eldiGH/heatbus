@@ -15,7 +15,8 @@
 //!   (`heatbus_node::poll::child`) in real time: the PC as the parent of
 //!   the coordinator at the port, mirroring its subtree through its window.
 //! - [`Image`] and [`update`]: a firmware image sent to the device at the
-//!   port, as a parent does (§12.7, `heatbus_node::update::sender`).
+//!   port, as a parent does (§12.7, `heatbus_node::update::sender`), with
+//!   its release's signature where `<image>.sig` holds one ([`release`]).
 //! - [`read_grid`], [`write_grid`] and [`week`]: a coordinator's zone's
 //!   weekly grid (§8.2), and the text it is read and written as.
 
@@ -35,14 +36,16 @@ use heatbus_node::poll::commands::Command;
 use heatbus_node::poll::writes::{Wall, Wanted};
 use heatbus_node::poll::{Event, Failure, Problem, REPLY_TIMEOUT_MS, Request, RoomUnitPoller};
 use heatbus_node::regulate;
+use heatbus_node::update::Announced;
 use heatbus_node::update::image;
 use heatbus_node::update::sender::{Outcome, Sender};
+use heatbus_node::update::signature::{self, RELEASE_KEY, SIGNATURE_LEN, Signed};
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::MAX_READ;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver, timing};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{DeviceType, SelectorStatus, SetpointSource};
+use heatbus_registers::enums::{DeviceType, SelectorStatus, SetpointSource, UpdateError};
 use heatbus_registers::{Block, Reg, coordinator as co, room_unit as ru, update as up};
 use heatbus_serial::Port;
 
@@ -485,25 +488,90 @@ pub fn fw_version(text: &str) -> Result<u16> {
     Ok(u16::from(part(major)?) << 8 | u16::from(part(minor)?))
 }
 
-/// Send `image`, whose `fw_version` is `version`, to the device at the port,
-/// have it boot the image on trial, and wait for the verdict, at 1 Mbaud
-/// or 115200 baud where the device takes it (§5.5). `progress` is told of every step
-/// and every chunk.
+/// The signature file of the image at `image`: `<image>.sig`
+/// (`heatbus_node::update::signature::Signed`).
+pub fn signature_path(image: &std::path::Path) -> std::path::PathBuf {
+    let mut path = image.as_os_str().to_owned();
+    path.push(".sig");
+    std::path::PathBuf::from(path)
+}
+
+/// What is sent with an image: its `fw_version`, and its release's
+/// signature where it has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// The image's `fw_version`.
+    pub version: u16,
+    /// The signature, from `<image>.sig`.
+    pub signature: Option<[u8; SIGNATURE_LEN]>,
+    /// Why the signature is not the one a root of this tool's build takes,
+    /// where it is not: signed with another key.
+    pub untrusted: Option<heatbus_tls::release::Error>,
+}
+
+/// What to send with `image`: from `sig`, the text of its signature file,
+/// where there is one, which must name this image; else `version` alone,
+/// which a root refuses. A `version` given beside a signature file must
+/// be the file's.
+pub fn release(image: &image::Image<'_>, sig: Option<&str>, version: Option<u16>) -> Result<Release> {
+    let Some(sig) = sig else {
+        let version = version.context("no signature file: give the image's --fw-version")?;
+        return Ok(Release { version, signature: None, untrusted: None });
+    };
+    let signed = Signed::parse(sig).context("the signature file")?;
+    if let Some(version) = version {
+        ensure!(
+            version == signed.image.version,
+            "the signature file says the image is {}",
+            version_text(signed.image.version)
+        );
+    }
+    ensure!(
+        Announced::of(image, signed.image.version) == signed.image,
+        "the signature file is of another image ({} bytes as sent, against this one's {})",
+        signed.image.size,
+        image.len()
+    );
+    let message = signature::message(&signed.image);
+    let untrusted = heatbus_tls::release::verify(RELEASE_KEY.bytes(), &message, &signed.signature).err();
+    Ok(Release { version: signed.image.version, signature: Some(signed.signature), untrusted })
+}
+
+/// A `fw_version` as major.minor.
+pub fn version_text(version: u16) -> String {
+    format!("{}.{}", version >> 8, version & 0xFF)
+}
+
+/// Send `image` as `release` says to the device at the port, have it boot
+/// the image on trial, and wait for the verdict, at 1 Mbaud or 115200 baud
+/// where the device takes it (§5.5). `progress` is told of every step and
+/// every chunk. Where it failed, also the device's `update_error`, read at
+/// the speed the line ran (the device falls back to 9600 by itself only
+/// later), `None` where that read failed too.
 pub fn update(
     master: &mut Master,
     image: image::Image<'_>,
-    version: u16,
+    release: Release,
     mut progress: impl FnMut(&Sender<'_>),
-) -> Result<Outcome> {
-    let mut sender = Sender::new(master.unit(), image, version, baud::FASTEST);
+) -> Result<(Outcome, Option<UpdateError>)> {
+    let mut sender = Sender::new(master.unit(), image, release.version, baud::FASTEST);
+    if let Some(signature) = release.signature {
+        sender = sender.signed(signature);
+    }
     let started = Instant::now();
     let now_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut out = [0u8; MAX_ADU];
     let mut last = (sender.step(), sender.offset());
     loop {
         if let Some(outcome) = sender.outcome() {
+            let error = match outcome {
+                Outcome::Failed(_) => {
+                    read(master, up::UPDATE_ERROR.addr, 1).ok().and_then(|w| UpdateError::from_raw(w[0]))
+                }
+                _ => None,
+            };
             master.set_baud(sender.baud())?;
-            return Ok(outcome);
+            return Ok((outcome, error));
         }
         let Some(n) = sender.request(now_ms(), &mut out) else {
             let wait = sender.due_ms().saturating_sub(now_ms());

@@ -11,6 +11,9 @@
 //! with ECDSA from RustCrypto ([`ecdsa`]), and checks that the server holds
 //! its certificate's key. The roots trusted are in [`roots`].
 //!
+//! [`release`] checks a release's signature with the same P-256, for the
+//! root (§12.7).
+//!
 //! The contract with the platform:
 //!
 //! - it gives the time, as Unix seconds, when the connection opens: a
@@ -25,6 +28,7 @@
 extern crate alloc;
 
 pub mod ecdsa;
+pub mod release;
 pub mod roots;
 #[cfg(feature = "server")]
 pub mod server;

@@ -264,7 +264,7 @@ Base `0x0000`, 3328 registers.
 
 ## Firmware update (`update`)
 
-Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18 and the chunk's data from 0x0F22 are ranges below.
+Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18, the chunk's data from 0x0F22 and the signature at 0x0FA0–0x0FBF are ranges below.
 
 Base `0x0f00`, 256 registers.
 
@@ -283,6 +283,7 @@ Base `0x0f00`, 256 registers.
 |---|---|---|
 | `0x0f09–0x0f18` | `update_sha256` | The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`. |
 | `0x0f22–0x0f99` | `update_data` | A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0. |
+| `0x0fa0–0x0fbf` | `update_signature` | The release key's ECDSA P-256 signature of the image announced, `r` then `s`, 32 registers, the first byte in the high half of the first; written before `update_begin`, and read back as written. The root takes an image only with it, and refuses `update_begin` otherwise (03, `update_error` `signature`); a device below the root takes its parent's image without one (§12.7; a proposal, 20.12.2026). What is signed: `heatbus_node::update::signature`. |
 
 ## Enums
 
@@ -589,6 +590,7 @@ Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).
 | 5 | `trial_line_busy` | As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in. |
 | 6 | `trial_refused` | As `trial_not_answered`, but the boot ROM refused to confirm it. |
 | 7 | `trial_reset` | As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog. |
+| 8 | `signature` | `update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional). |
 
 ### `UpdateControl`
 
@@ -596,7 +598,7 @@ Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).
 
 | Value | Name | Meaning |
 |---|---|---|
-| 1 | `begin` | Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, and during a trial. |
+| 1 | `begin` | Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, during a trial, and on the root where `update_signature` does not sign it (`update_error` then `signature`). |
 | 2 | `apply` | Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`. |
 | 3 | `abort` | Drop the transfer under way: back to `idle`. |
 

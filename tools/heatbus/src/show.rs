@@ -332,6 +332,7 @@ const fn trial_failure(error: UpdateError) -> &'static str {
         UpdateError::TrialLineBusy => "the new image's line to its parent was never quiet",
         UpdateError::TrialRefused => "its boot ROM refused to confirm the new image",
         UpdateError::TrialReset => "the new image restarted during its trial",
+        UpdateError::Signature => "the image is not signed with the release key",
     }
 }
 

@@ -56,7 +56,7 @@ crates/
   tls/                TLS for the root's MQTT broker: its certificate checked against trusted roots (rustls-webpki,
                       ECDSA), behind embedded-tls's TLS 1.3 client; no heap. Behind its `server` feature, the admin
                       page's TLS 1.3 server: rustls with RustCrypto, on a heap the coordinator gives it on core 1,
-                      and the board's own self-signed certificate
+                      and the board's own self-signed certificate; a release's signature checked for the root
   display/            the room unit's screens: a 4-bit frame, anti-aliased shapes, a stroke font, the layouts and pages,
                       redrawn only where they change and shared between two cores, rolling figures and a gliding ring,
                       sliding pages and fading screens, the fade; Polish or English, the date and time formats, an
@@ -70,6 +70,7 @@ tools/
   heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates,
                       the root's Wi-Fi and MQTT broker, backups
   screens/            draws the room unit's screens to PNG files, to review them without a board
+  release/            the release key: made, a coordinator's release signed with it, a signature checked
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          the bench's Pico 2 room unit firmware: no screen, RS-485, sensors

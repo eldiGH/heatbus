@@ -17,6 +17,7 @@ members = [
     "tools/modbus-cli",
     "tools/heatbus",
     "tools/screens",
+    "tools/release",
 ]
 exclude = ["firmware", "third-party"]
 
@@ -55,6 +56,8 @@ pki-types = { package = "rustls-pki-types", version = "1", default-features = fa
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "sha384"] }
 digest = { version = "0.10", default-features = false }
+# The release key made from the operating system's random numbers (heatbus-release).
+rand_core = { version = "0.6", default-features = false }
 heapless = { version = "0.9", default-features = false }
 
 # The admin page's HTTPS server (heatbus-tls's `server`, owner 16.12.2026):

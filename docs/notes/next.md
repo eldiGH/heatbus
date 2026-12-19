@@ -6,10 +6,10 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-19, after the minimum open pipe length and the zones' state across boards (`tree.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after signed releases (`updates.md`).
 
-1. **Signed releases, then the admin page** ("The network"), in that order: the page must not take an image that is not checked.
-2. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds and three objcopies, with two images to keep straight.
+1. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds, three objcopies and a signature, with two images to keep straight. `heatbus-release` exists now, with the key and the signing; the build goes into it.
+2. **The admin page** ("The network"): the login first, then the page; an upload goes through the same signature check as the bus.
 3. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
@@ -44,7 +44,8 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 - **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it. Still to decide for it: how many login attempts, how long a session lives, and a check of `Origin` or a token on every change, since any page open in a browser on the LAN can send the root a request.
 - **The admin panel: devices and updates in view** (owner, 2026-12-15): a status page with every device (path, type, firmware version, link health and counters, errors, age), and during a firmware update what exactly happens and what the rollout waits for: which device is being updated, the transfer's progress, the trial and its outcome, the coordinator's healthy minutes still to go (`Rollout::stable_in_ms`), a device that failed the image and why, and the health period between devices once there is more than one. The data is in the registers (the inventory, the `update` block, error and link counters, and the rollout page at 0x0800, built 2026-12-15).
-- **Signed releases (§4.9, §12.7),** before the page takes an upload: the key, the signature, its check at the root. Proposal (review, 17.12.2026): ECDSA P-256, which the TLS code already verifies, the public key in the firmware, the private one offline; devices below trust their parent, no secure boot and no fuses.
+- **The release key's keeping** (built 20.12.2026, `updates.md`, "Signed releases"): the bench's key was made on the PC that builds the releases, `~/.config/heatbus/release-key.pem`. Before a root is installed, the owner decides where the key lives (the PC, or offline and brought out for a release) and keeps a copy offline: a lost key means every root updated by hand. A passphrase on the key file is not built.
+- **Uploads through the page take the signature with the image:** the release file and its `.sig`, or one file holding both, to decide with the page.
 
 ### Before anything is installed
 
@@ -55,7 +56,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
 - **Touch and the sensors on one I²C bus for an hour,** on the unit's own board if they share one there: on the 1.43" board they share I²C1, on the 1.75" board's header the sensors have I²C0 to themselves.
 - **Protocol 1.1 released.** Claude goes through the provisional registers (`docs/registers.md` lists them) and the open proposals in the notes once more, and drops the marks; the owner does not review them one by one (17.12.2026). After it the `update` block never moves.
-- **A release made by one command** (`tools/release`): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, both room units' images included, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
+- **A release made by one command** (`tools/release`, `heatbus-release`, which has `keygen`, `sign` and `verify` since 20.12.2026): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, both room units' images included, the signature, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
 - **Bench checks still open:** the DS3231 through a power cut, and its drift; a power cut during a flash save; a flash that fails; the touch at the glass's edge; a subtree of many devices.
 - **A card for the cabinet** (review, 17.12.2026): that pulling the plug heats the house as before, which loop is which zone, where the design is, what the LED's blinks mean. The cheapest failsafe there is.
 

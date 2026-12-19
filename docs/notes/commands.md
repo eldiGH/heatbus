@@ -29,7 +29,8 @@ cargo run -p heatbus-modbus-cli -- -d PATH schedule 0 WEEK.txt # zone 0's week f
 cargo run -p heatbus-modbus-cli -- -d PATH write zone=0; … write zone_unit=1   # a fresh coordinator finds its room unit once a parent talks to it (§4.9), and regulates no zone until a zone's unit is [1]
 cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
 cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
-cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin --fw-version 0.2   # a firmware image to the device at PATH (§12.7); building a release: firmware/coordinator/README.md
+cargo run -p heatbus-release -- sign IMAGE.bin --fw-version 0.2   # IMAGE.bin.sig: the release key's signature, which a root takes no image without (§12.7); the key: ~/.config/heatbus/release-key.pem
+cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin   # a firmware image to the device at PATH (§12.7), with IMAGE.bin.sig and its version; unsigned, give --fw-version 0.2; building a release: firmware/coordinator/README.md
 cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] | map UNIT ZONE | channels [COORD] [--min-open METRES] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE | rollout [wait]   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one
 probe-rs download --chip RP235x --probe 2e8a:000c:SERIAL --binary-format bin --base-address 0x10002000 RELEASE.bin   # a release into partition A through the probe; again at 0x101C1000 for B, then `probe-rs reset`. Write the same release to every board, or the rollout replaces it

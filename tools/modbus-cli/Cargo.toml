@@ -13,6 +13,7 @@ heatbus-protocol.workspace = true
 heatbus-node.workspace = true
 heatbus-control.workspace = true
 heatbus-serial.workspace = true
+heatbus-tls.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
