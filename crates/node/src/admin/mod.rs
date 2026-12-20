@@ -30,7 +30,7 @@
 //! asks it to drop the session key, [`Answer::Feed`] to turn the
 //! connection into the feed, rechecking each second that the key it was
 //! opened under is still the one ([`session::Session::holds`]). The login
-//! checks the password, which takes a quarter of a second (`password`):
+//! checks the password, which takes 0.59 s on the RP2350 (`password`):
 //! the platform answers on a core that can spare it.
 
 use core::fmt::{self, Write};

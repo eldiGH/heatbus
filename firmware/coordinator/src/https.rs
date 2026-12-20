@@ -5,7 +5,7 @@
 //! that shows the heap and the last handshake's time; the app comes after.
 //!
 //! Its keys are this core's to make ([`keys`]): the certificate's, the
-//! session key, and the password's hash, which takes a quarter of a second
+//! session key, and the password's hash, which takes 0.59 s
 //! of PBKDF2 that the bus's core must not spend.
 //!
 //! On the root only. Its certificate is the board's own, self-signed
@@ -615,7 +615,7 @@ const _: () = assert!(FEED_IN >= messages::MAX_MESSAGE, "the page's frames fit")
 
 /// What the server answers `head` with its `body`: in the coordinator's
 /// time, under its session key and password. A login checks the password
-/// here, a quarter of a second of this core's.
+/// here, 0.59 s of this core's.
 fn answer(shared: &'static SharedCell, head: &http::Head<'_>, body: &[u8]) -> Answer {
     let now_ms = Instant::now().as_millis();
     let (unix_s, key, hash) = shared.lock(|s| {

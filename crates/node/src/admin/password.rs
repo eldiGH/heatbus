@@ -5,10 +5,10 @@
 //! The password is set over the bus (`admin_password`, as the Wi-Fi's
 //! is), held in RAM until the network's core has hashed it, and never
 //! stored as written: whoever reads the flash learns nothing of a password
-//! the owner may use elsewhere. Hashing takes [`ITERATIONS`] rounds, about
-//! a quarter of a second on the RP2350 (an estimate from SHA-256's speed,
-//! not measured), so it runs on core 1, never on the bus's core; the
-//! rounds are stored with the hash, so a later release may raise them.
+//! the owner may use elsewhere. Hashing takes [`ITERATIONS`] rounds, 0.59 s
+//! on the RP2350 (bench, 20.12.2026), so it runs on core 1, never on the
+//! bus's core; the rounds are stored with the hash, so a later release may
+//! change them.
 
 use super::hmac::{self, TAG_BYTES};
 
