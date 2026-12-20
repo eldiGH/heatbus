@@ -130,8 +130,12 @@ export class Wish<T> {
     return () => this.#listeners.delete(run);
   }
 
-  /** The value as the feed tells it: a wish with the root and now seen is over. */
+  /**
+   * The value as the feed tells it: a wish with the root and now seen is over. Only a value other than the last
+   * is news: a zone's message comes again with every reading, its setpoint as old as before.
+   */
   actual(value: T | null): void {
+    if (value === this.#actual) return;
     this.#actual = value;
     if (this.#root !== null && this.#root !== 'unknown' && this.#root.value === value) this.#root = null;
     if (this.#waiting && this.#state.wanted !== null && this.#state.wanted === value) this.#end(null);
@@ -167,16 +171,18 @@ export class Wish<T> {
   /** The view is going: send a wish still resting at once, and tell nobody how it ends. */
   flush(): void {
     const resting = this.#resting;
+    const send = resting !== null && this.#toSend(resting.value);
     this.drop();
-    if (resting && this.#toSend(resting.value)) {
+    if (send) {
       this.#root = { value: resting.value };
       void this.#effects.send(resting.value);
     }
   }
 
-  /** Forget the wish and its timers, unsent. */
+  /** Forget the wish and its timers, unsent. What the root holds beyond the feed is then not known. */
   drop(): void {
     this.#generation += 1;
+    if (this.#root !== null) this.#root = 'unknown';
     this.#end(null);
   }
 

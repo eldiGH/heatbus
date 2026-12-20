@@ -259,3 +259,28 @@ test('a wish back at the value the feed last told ends quietly where the feed sa
   assert.deepEqual(w.sent, [21.5, 21]);
   assert.deepEqual(w.state, { wanted: null, error: null });
 });
+
+test('after a wish dropped, as where its hold was refused, the same value is sent when next chosen', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.asked(22);
+  w.wish.drop();
+  w.wish.set(22);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [22], 'the root may not hold 22');
+});
+
+test('the feed repeating its old value is no word on what was asked since', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  w.wish.set(21);
+  await w.pass(REST_MS);
+  // The zone's message comes again with the temperature, its setpoint still the old 21.
+  w.wish.actual(21);
+  assert.equal(w.state.wanted, 21, 'not confirmed by a value older than the ask');
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [21.5, 21, 21.5], 'the root holds 21, so 21.5 is asked for again');
+});

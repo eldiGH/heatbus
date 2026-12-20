@@ -346,15 +346,20 @@ mod tests {
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {cookie}\r\n\r\n"
         );
         stream.write_all(upgrade.as_bytes()).unwrap();
-        // The answer, hello and the first tick's messages; then the key
+        // Once the feed is open and its first tick's clock has come, the key
         // goes, and an ask follows before the next tick.
-        std::thread::sleep(Duration::from_millis(300));
+        let mut all = vec![];
+        while !all.windows(7).any(|w| w == b"\"clock\"") {
+            let mut some = [0; 512];
+            let n = stream.read(&mut some).unwrap();
+            assert_ne!(n, 0, "the feed closed early");
+            all.extend_from_slice(&some[..n]);
+        }
         lock(&root).key = session_key();
         let ask = br#"{"type":"normal","id":1,"zone":0,"value":25}"#;
         let mut frame = vec![0x81, 0x80 | u8::try_from(ask.len()).unwrap(), 0, 0, 0, 0];
         frame.extend_from_slice(ask);
         stream.write_all(&frame).unwrap();
-        let mut all = vec![];
         stream.read_to_end(&mut all).unwrap();
         server.join().unwrap();
         assert!(all.ends_with(&[0x88, 2, 0x0F, 0xA1]), "closed with 4001");
