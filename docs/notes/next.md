@@ -54,6 +54,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### Before anything is installed
 
+- **A zone's temperature at the root lags its unit's** (bench, 20.12.2026, release 0.113): the root showed the Bedroom at 22.5 °C in the zone's state (`heatbus zone 1`, the admin page's card) while its unit read 22.2 °C (the page's device row) for over a minute. The zone is regulated on K2, so the root shows the state K2 sends up; whether a step or deadband on the way up holds it, or it is stale, not looked into.
 - **Safe mode's retry after an hour** has run on the host only, not on the bench.
 - **A parent that restarts before a manual setpoint went down loses it** (bench, 17.12.2026): K1, changed 0.2 s before `cmd = reboot`, came back with 18.0 °C and took K2's 19.5 ten seconds later, as a parent just started takes its child's. A change normally goes down within a second, so this needs an unlucky moment, or a child out of reach. Keeping in flash what both last agreed on would end it.
 - **What crashed a device, kept for the next start** (an idea, 17.12.2026): the kept RAM (`heatbus_rp::kept`) has room for a panic's file and line, which a register could show, so a crash in a wall is not only counted.
