@@ -8,8 +8,11 @@
 //
 // `npm run dev` serves the page with hot reload and passes the server's routes
 // on to a root on the bench: `HEATBUS_ROOT=https://<its address> npm run dev`,
-// then open http://localhost:5173. The root checks `Origin` against the host
-// it was sent to, so the proxy sends the root's own origin.
+// then open http://localhost:5173. Or to the simulated house, with no board:
+// `cargo run -p heatbus-node-sim -- --root 127.0.0.1:8099` at the repository's
+// root, then `HEATBUS_ROOT=http://127.0.0.1:8099 npm run dev` (password
+// `simulated`). The root checks `Origin` against the host it was sent to, so
+// the proxy sends the root's own origin.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,8 +50,13 @@ function gzip(): Plugin {
   };
 }
 
-/** A route of the root's, passed on to `target`, as from the root's own page. */
+/**
+ * A route of the root's, passed on to `target`, as from the root's own page: its origin
+ * is `https://` and the host, as the root checks it, also where the target is the
+ * simulated house over plain HTTP (`heatbus-node-sim --root`).
+ */
 function toRoot(target: string, ws = false): ProxyOptions {
+  const origin = `https://${new URL(target).host}`;
   return {
     target,
     ws,
@@ -56,8 +64,8 @@ function toRoot(target: string, ws = false): ProxyOptions {
     // The bench's root has a self-signed certificate of its own.
     secure: false,
     configure(proxy) {
-      proxy.on('proxyReq', (request) => request.setHeader('origin', target));
-      proxy.on('proxyReqWs', (request) => request.setHeader('origin', target));
+      proxy.on('proxyReq', (request) => request.setHeader('origin', origin));
+      proxy.on('proxyReqWs', (request) => request.setHeader('origin', origin));
     },
   };
 }

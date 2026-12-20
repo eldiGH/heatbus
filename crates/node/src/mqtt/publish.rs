@@ -127,7 +127,7 @@ enum Entity {
 
 /// What a zone's state showed when it was published, to tell a change.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Shown {
+pub(crate) struct Shown {
     name: Name,
     mode: ZoneMode,
     normal: DeciCelsius,
@@ -236,10 +236,10 @@ impl Default for Publisher {
 }
 
 /// What a message is written from.
-struct View<'a> {
-    c: &'a Coordinator,
-    ports: &'a [Port],
-    now_ms: u64,
+pub(crate) struct View<'a> {
+    pub(crate) c: &'a Coordinator,
+    pub(crate) ports: &'a [Port],
+    pub(crate) now_ms: u64,
 }
 
 impl View<'_> {
@@ -251,7 +251,7 @@ impl View<'_> {
         self.c.config().network.prefix()
     }
 
-    fn zone(&self, k: usize) -> Option<&Zone> {
+    pub(crate) fn zone(&self, k: usize) -> Option<&Zone> {
         self.c.config().zones.get(k)
     }
 
@@ -272,12 +272,12 @@ impl View<'_> {
         })
     }
 
-    fn held(&self) -> impl Iterator<Item = Held> + '_ {
+    pub(crate) fn held(&self) -> impl Iterator<Item = Held> + '_ {
         tree::held(self.ports, self.now_ms)
     }
 
     /// Zone `k`'s state as it would be published.
-    fn shown(&self, k: usize) -> Option<Shown> {
+    pub(crate) fn shown(&self, k: usize) -> Option<Shown> {
         let zone = self.zone(k)?;
         let unit = self.unit(k);
         let local = self.c.clock().local(self.now_ms, &self.c.config().house.time_zone());
@@ -323,7 +323,7 @@ fn path_segment(line: &mut impl Write, path: Path) {
 }
 
 /// The device's path in a payload: `"2-1"`, `"root"`.
-fn path_text(path: Path) -> Line<48> {
+pub(crate) fn path_text(path: Path) -> Line<48> {
     let mut line = Line::new();
     path_segment(&mut line, path);
     line
@@ -727,11 +727,20 @@ fn flag_names(j: &mut Json<'_>, flags: u16) {
 
 /// Zone `k`'s state as JSON.
 fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Option<usize> {
+    let mut j = Json::new(payload);
+    j.open();
+    zone_fields(&mut j, v, k, shown)?;
+    j.close();
+    Some(j.finish()?.len())
+}
+
+/// Zone `k`'s state, as the members of an object open in `j`: the state's
+/// topic carries them, and the admin page's feed (`crate::admin::watch`).
+pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Shown) -> Option<()> {
     let zone = v.zone(k)?;
     let [flags, target, temperature, duty, source] = shown.entry;
     let regulated = flags & zone_flags::REGULATED != 0;
-    let mut j = Json::new(payload);
-    j.open().key("name");
+    j.key("name");
     if zone.name.is_empty() {
         j.null();
     } else {
@@ -794,8 +803,7 @@ fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Op
     j.key("condensation_capped").bool(flags & zone_flags::CONDENSATION_CAPPED != 0);
     j.key("clamped").bool(flags & zone_flags::CLAMPED != 0);
     j.key("stale").bool(shown.stale);
-    j.close();
-    Some(j.finish()?.len())
+    Some(())
 }
 
 /// One discovery message of zone `k` (§13.10): a climate entity, Auto and
@@ -932,6 +940,13 @@ fn measurements(v: &View<'_>, path: Path, topic: &mut Line<TOPIC_BYTES>, payload
     let _ = topic.write_str("/measurements");
     let mut j = Json::new(payload);
     j.open().key("ts").time_or_null(v.utc_ms());
+    measurement_fields(&mut j, node);
+    j.close();
+    Some((j.finish()?.len(), false))
+}
+
+/// A room unit's readings, as the members of an object open in `j`.
+pub(crate) fn measurement_fields(j: &mut Json<'_>, node: Option<Node<'_>>) {
     for (name, reg) in MEASURED {
         j.key(name).register(reg, words(node, reg));
     }
@@ -941,8 +956,6 @@ fn measurements(v: &View<'_>, path: Path, topic: &mut Line<TOPIC_BYTES>, payload
         Some(flags) => j.bool(flags >> 8 == 0),
         None => j.null(),
     };
-    j.close();
-    Some((j.finish()?.len(), false))
 }
 
 /// A device's diagnostics (§13.8): its version, uptime, errors and how
@@ -957,41 +970,61 @@ fn diagnostics(
     let _ = write!(topic, "{}/node/", v.prefix());
     path_segment(topic, device.path);
     let _ = topic.write_str("/diagnostics");
-    let word = |reg: &Reg| node.and_then(|n| n.word(reg.addr));
     let mut j = Json::new(payload);
     j.open().key("ts").time_or_null(v.utc_ms());
-    j.key("type").string(if device.coordinator { "coordinator" } else { "room_unit" });
-    j.key("fw_version");
-    match word(&ru::FW_VERSION) {
-        Some(fw) => j.string(version_text(fw).as_str().unwrap_or("")),
-        None => j.null(),
-    };
+    j.key("type").string(kind(device));
+    device_fields(&mut j, device, node);
     j.key("uptime").register(&ru::UPTIME, words(node, &ru::UPTIME));
-    j.key("errors");
-    flag_names(&mut j, word(&ru::ERROR_FLAGS).unwrap_or(0));
-    j.key("error_count").register(&ru::ERROR_COUNT, words(node, &ru::ERROR_COUNT));
-    if !device.coordinator {
-        j.key("temp_mcu").register(&ru::TEMP_MCU, words(node, &ru::TEMP_MCU));
-        j.key("v_supply").register(&ru::V_SUPPLY, words(node, &ru::V_SUPPLY));
-    }
     j.key("age").fixed_or_null(device.age_ms.map(|ms| i64::try_from(ms / 1000).unwrap_or(i64::MAX)), 0);
     j.key("stale").bool(device.stale).close();
     Some((j.finish()?.len(), false))
 }
 
+/// What kind of device `device` is, as its diagnostics name it.
+pub(crate) const fn kind(device: &Held) -> &'static str {
+    if device.coordinator { "coordinator" } else { "room_unit" }
+}
+
+/// A device's diagnostics but its kind, uptime, age and staleness (the
+/// last three change as time goes), as the members of an object open in
+/// `j`.
+pub(crate) fn device_fields(j: &mut Json<'_>, device: &Held, node: Option<Node<'_>>) {
+    let word = |reg: &Reg| node.and_then(|n| n.word(reg.addr));
+    j.key("fw_version");
+    match word(&ru::FW_VERSION) {
+        Some(fw) => j.string(version_text(fw).as_str().unwrap_or("")),
+        None => j.null(),
+    };
+    j.key("errors");
+    flag_names(j, word(&ru::ERROR_FLAGS).unwrap_or(0));
+    j.key("error_count").register(&ru::ERROR_COUNT, words(node, &ru::ERROR_COUNT));
+    if !device.coordinator {
+        j.key("temp_mcu").register(&ru::TEMP_MCU, words(node, &ru::TEMP_MCU));
+        j.key("v_supply").register(&ru::V_SUPPLY, words(node, &ru::V_SUPPLY));
+    }
+}
+
 /// The root's own diagnostics.
 fn root_diagnostics(v: &View<'_>, topic: &mut Line<TOPIC_BYTES>, payload: &mut [u8]) -> Option<(usize, bool)> {
     let _ = write!(topic, "{}/node/root/diagnostics", v.prefix());
-    let status = v.c.network_status();
     let mut j = Json::new(payload);
-    j.open().key("ts").time_or_null(v.utc_ms()).key("type").string("coordinator");
-    j.key("fw_version").string(version_text(v.c.board().fw_version).as_str()?);
-    j.key("uptime").int(i64::try_from(v.now_ms / 1000).unwrap_or(i64::MAX));
-    j.key("errors");
-    flag_names(&mut j, v.c.errors().flags());
-    j.key("wifi_rssi").fixed_or_null(status.rssi_dbm.map(i64::from), 0);
-    j.key("clock").string(v.c.clock().status().name()).close();
+    j.open().key("ts").time_or_null(v.utc_ms());
+    j.key("type").string("coordinator");
+    root_fields(&mut j, v)?;
+    j.key("uptime").int(i64::try_from(v.now_ms / 1000).unwrap_or(i64::MAX)).close();
     Some((j.finish()?.len(), false))
+}
+
+/// The root's own diagnostics but its kind and uptime, as the members of
+/// an object open in `j`.
+pub(crate) fn root_fields(j: &mut Json<'_>, v: &View<'_>) -> Option<()> {
+    let status = v.c.network_status();
+    j.key("fw_version").string(version_text(v.c.board().fw_version).as_str()?);
+    j.key("errors");
+    flag_names(j, v.c.errors().flags());
+    j.key("wifi_rssi").fixed_or_null(status.rssi_dbm.map(i64::from), 0);
+    j.key("clock").string(v.c.clock().status().name());
+    Some(())
 }
 
 /// The rollout page (§12.7).

@@ -1,19 +1,24 @@
-//! `heatbus-node-sim`: a simulated room unit on a pty or a serial port.
+//! `heatbus-node-sim`: a simulated room unit on a pty or a serial port, or
+//! with `--root`, a simulated house serving the admin page's routes.
 
 use std::io::BufRead;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use heatbus_node_sim::admin::{self, Root};
 use heatbus_node_sim::sim::Sim;
 use heatbus_serial::Port;
 
 /// A simulated heatbus room unit. Without --device it creates a
 /// pseudo-terminal and prints its path; point any Modbus RTU master at it.
-/// Type `help` for console commands.
+/// Type `help` for console commands. With --root, a simulated house
+/// instead: a root, a child coordinator and three room units, serving the
+/// admin page's routes and its live feed over plain HTTP.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -35,10 +40,20 @@ struct Args {
     /// Do not log every transaction.
     #[arg(long, short)]
     quiet: bool,
+    /// Simulate a house whose root serves the admin page's routes at this
+    /// address, for `HEATBUS_ROOT=http://ADDRESS npm run dev` in `admin-page/`.
+    #[arg(long, value_name = "ADDRESS")]
+    root: Option<String>,
+    /// The admin page's password, with --root.
+    #[arg(long, default_value = "simulated")]
+    password: String,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(address) = &args.root {
+        return root(address, &args);
+    }
     let mut port = match &args.device {
         Some(dev) => Port::serial(dev, args.baud)?,
         None => Port::pty()?,
@@ -89,4 +104,30 @@ fn main() -> Result<()> {
         let _ = std::fs::remove_file(link);
     }
     result
+}
+
+/// The simulated house, its root serving the admin page at `address`.
+fn root(address: &str, args: &Args) -> Result<()> {
+    let root = Arc::new(Mutex::new(Root::new(args.seed, &args.password)?));
+    let listener = TcpListener::bind(address).with_context(|| format!("listening on {address}"))?;
+    let started = Instant::now();
+    let quiet = args.quiet;
+    let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line: String| {
+        if !quiet {
+            println!("[{:>9.3}] {line}", started.elapsed().as_secs_f64());
+        }
+    });
+    println!("heatbus simulated house: its root serves the admin page's routes on http://{address}");
+    println!("  in admin-page/: HEATBUS_ROOT=http://{address} npm run dev, then http://localhost:5173");
+    println!("  the password: {}", args.password);
+    {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            loop {
+                admin::lock(&root).step();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+    admin::serve(&listener, &root, &log)
 }

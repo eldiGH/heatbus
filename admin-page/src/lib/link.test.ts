@@ -129,6 +129,21 @@ test('with a session the feed opens and is live at its hello', async () => {
   assert.deepEqual(w.link.view.clock, { utc: Date.parse('2026-12-20T10:00:01Z'), at: 1234 });
 });
 
+test('the house comes with the feed, is kept while it is lost, and goes at a logout', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  w.socket.send({ type: 'device', path: 'root', stale: false, kind: 'coordinator', fw_version: '0.1', errors: [] });
+  assert.deepEqual([...w.link.view.house.devices.keys()], ['root']);
+  w.socket.on.close(1006);
+  assert.equal(w.status().kind, 'lost');
+  assert.equal(w.link.view.house.devices.size, 1, 'kept, dimmed');
+  w.link.loggedOut();
+  assert.equal(w.link.view.house.devices.size, 0);
+});
+
 test('a type it does not know is ignored, and so is garbage', async () => {
   const w = new World();
   w.sessions.push({ kind: 'held' });

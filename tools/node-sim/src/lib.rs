@@ -1,7 +1,9 @@
 //! A simulated heatbus room unit (§12.6): the firmware's own `RoomUnit`
 //! model behind a pseudo-terminal or a real serial port, so a coordinator
 //! or any Modbus master (mbpoll, libmodbus) can be developed and tested
-//! without hardware.
+//! without hardware; and a simulated house ([`house`]) whose root serves
+//! the admin page's routes ([`admin`]), so the page can be designed without
+//! a board.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -10,7 +12,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 
+pub mod admin;
 pub mod env;
+pub mod house;
 pub mod sim;
 
 use heatbus_serial::Port;

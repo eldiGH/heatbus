@@ -64,7 +64,8 @@ crates/
 tools/
   regen/              the generator: spec → crates/registers/src/generated.rs + docs/registers.md
   serial/             serial ports and pseudo-terminals, shared by the host tools
-  node-sim/           a simulated room unit on a pseudo-terminal or a real serial port
+  node-sim/           a simulated room unit on a pseudo-terminal or a real serial port;
+                      with --root, a simulated house serving the admin page
   modbus-cli/         a Modbus master: a room unit's or a coordinator's registers by name, a coordinator's inventory, zones and schedules, the coordinator's poll loop,
                       the PC as a coordinator's parent, a coordinator's clock, and firmware updates
   heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates,

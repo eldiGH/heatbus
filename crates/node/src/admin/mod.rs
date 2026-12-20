@@ -5,7 +5,8 @@
 //! - [`password`]: the password, kept as PBKDF2 of it, and the limit on
 //!   wrong ones.
 //! - [`session`]: the signed token in the session's cookie.
-//! - [`websocket`]: the feed's frames; [`feed`]: its messages.
+//! - [`websocket`]: the feed's frames; [`feed`]: its messages; [`watch`]:
+//!   what it shows of the tree.
 //! - [`hmac`]: HMAC-SHA-256 and PBKDF2, under both.
 //! - [`page`]: the page's files, the app's bundle.
 //!
@@ -43,6 +44,7 @@ pub mod hmac;
 pub mod page;
 pub mod password;
 pub mod session;
+pub mod watch;
 pub mod websocket;
 
 use password::{Attempts, PasswordHash};

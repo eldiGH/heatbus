@@ -41,6 +41,7 @@ use embedded_io_async::{Read, ReadReady, Write};
 use heatbus_node::admin::page;
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{self, Session, Signer};
+use heatbus_node::admin::watch::{Step, Watcher};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{self, Answer, Context, Server, feed as messages};
 use heatbus_node::http;
@@ -710,7 +711,8 @@ const FEED_POLL: Duration = Duration::from_millis(50);
 const FEED_TICK: Duration = Duration::from_secs(1);
 
 /// The live feed (`heatbus_node::admin::feed`), for `session`, opened under
-/// the session key `key`: hello, then the clock each second, until the page
+/// the session key `key`: hello, then the clock each second and what
+/// changed in the tree (`heatbus_node::admin::watch`), until the page
 /// closes it, the connection fails, or the session ends (a logout
 /// everywhere, a new password: the key is no longer `key`). Its frames go
 /// through `buf`, the request's, whose first `filled` bytes are the page's,
@@ -730,7 +732,10 @@ async fn feed<T: Read + Write + ReadReady>(
     let n = messages::hello(&mut out[4..], crate::FW_VERSION, PROTOCOL_VERSION, &session).ok_or(Ended::Request)?.len();
     send(tls, out, Opcode::Text, n).await?;
     info!("admin: the feed is open");
-    let mut tick = Instant::now() + FEED_TICK;
+    // What the page has been sent of the tree: its first pass, at once, is
+    // the snapshot.
+    let mut watcher = Watcher::NEW;
+    let mut tick = Instant::now();
     loop {
         // A read is not cancel-safe, so the feed reads only once the page
         // has sent something.
@@ -783,6 +788,23 @@ async fn feed<T: Read + Write + ReadReady>(
             }
             let n = messages::clock(&mut out[4..], utc_ms).ok_or(Ended::Request)?.len();
             send(tls, out, Opcode::Text, n).await?;
+            // The coordinator is held for one step at a time, so the bus's
+            // core waits for no more than one message's writing.
+            loop {
+                let step = shared.lock(|s| {
+                    let s = s.borrow();
+                    match watcher.step(s.coordinator, &s.ports[..], now_ms, &mut out[4..]) {
+                        Step::Send(text) => Some(Some(text.len())),
+                        Step::Quiet => Some(None),
+                        Step::Done => None,
+                    }
+                });
+                match step {
+                    Some(Some(n)) => send(tls, out, Opcode::Text, n).await?,
+                    Some(None) => {}
+                    None => break,
+                }
+            }
         }
         Timer::after(FEED_POLL).await;
     }

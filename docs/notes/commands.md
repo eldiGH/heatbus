@@ -16,6 +16,8 @@ cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer                           
 
 ```bash
 cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (prints the /dev/pts path) or on --device
+cargo run -p heatbus-node-sim -- --root 127.0.0.1:8099   # a simulated house for the admin page (password `simulated`);
+                                             # then in admin-page/: HEATBUS_ROOT=http://127.0.0.1:8099 npm run dev
 cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files
 cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
 cargo run -p heatbus-modbus-cli -- -d PATH poll --clock --set language=english   # poll, keeping the PC's clock and the glass's language on the unit

@@ -1,15 +1,19 @@
-<!-- The page with a session: the header with the link's state, and the root as the feed shows it.
-     The tree, the readings, updates and the configuration join it as views of their own
-     (docs/notes/admin-page.md, "The order of work"). -->
+<!-- The page with a session: the header with the link's state, then the house as the feed shows it:
+     every zone's room, the root, the tree of devices. Updates and the configuration join it as views
+     of their own (docs/notes/admin-page.md, "The order of work"). -->
 <script lang="ts">
+  import { flip } from 'svelte/animate';
   import { fade, fly } from 'svelte/transition';
 
   import { logout } from '../lib/api.ts';
   import type { View } from '../lib/link.ts';
   import { showVersion } from '../lib/messages.ts';
   import { drift, rootNow, span } from '../lib/time.ts';
+  import { zonesInOrder } from '../lib/tree.ts';
+  import Devices from './Devices.svelte';
   import Mark from './Mark.svelte';
   import Status from './Status.svelte';
+  import ZoneCard from './ZoneCard.svelte';
 
   let { view, now, onretry, onloggedout }: { view: View; now: number; onretry: () => void; onloggedout: () => void } =
     $props();
@@ -22,6 +26,8 @@
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
   let clockKnown = $derived(view.clock !== null);
+  let zones = $derived(zonesInOrder(view.house.zones));
+  let heating = $derived(zones.filter((z) => z.open && !z.stale).length);
 
   const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -88,41 +94,66 @@
 
 <main class={{ stale: !live }}>
   {#if view.hello}
-    <section class="card root" in:fly={{ y: 14, duration: 500 }}>
-      <div class="label">The root coordinator</div>
-      {#if rootTime !== null}
-        <div class="time figures">{time.format(rootTime)}</div>
-        <div class="date">{date.format(rootTime)}</div>
-        {#if off}
-          <div class="note" transition:fade>Its clock is {off}.</div>
+    <section class="rooms">
+      <div class="heading">
+        <h2>Rooms</h2>
+        {#if zones.length > 0}
+          <span class="summary" in:fade>
+            {heating === 0 ? 'None heating' : `${String(heating)} of ${String(zones.length)} heating`}
+          </span>
         {/if}
-      {:else if clockKnown}
-        <div class="time unset">--:--:--</div>
-        <div class="date">Its clock is not set yet.</div>
-      {:else}
-        <div class="time unset">&nbsp;</div>
-        <div class="date">&nbsp;</div>
-      {/if}
-      <dl>
-        <div>
-          <dt>Firmware</dt>
-          <dd class="figures">{showVersion(view.hello.firmware)}</dd>
-        </div>
-        <div>
-          <dt>Logged in</dt>
-          <dd title={when.format(view.hello.login)}>{span(Math.max(0, now - view.hello.login))} ago</dd>
-        </div>
-      </dl>
+      </div>
+      <div class="grid">
+        {#each zones as zone, i (zone.zone)}
+          <div animate:flip={{ duration: 400 }} in:fly={{ y: 14, duration: 500, delay: 40 * i }} out:fade>
+            <ZoneCard {zone} history={view.house.history.get(zone.zone) ?? []} {now} />
+          </div>
+        {:else}
+          <p class="empty">No zone is in use yet.</p>
+        {/each}
+      </div>
     </section>
 
-    <section class="card next" in:fly={{ y: 14, duration: 500, delay: 80 }}>
-      <div class="label">Coming to this page</div>
-      <ul>
-        <li>The tree and every room's readings, live</li>
-        <li>Updates as they spread, device by device</li>
-        <li>Zones, schedules and ports to set</li>
-      </ul>
-    </section>
+    <div class="lower">
+      <section class="card root" in:fly={{ y: 14, duration: 500 }}>
+        <div class="label">The root coordinator</div>
+        {#if rootTime !== null}
+          <div class="time figures">{time.format(rootTime)}</div>
+          <div class="date">{date.format(rootTime)}</div>
+          {#if off}
+            <div class="note" transition:fade>Its clock is {off}.</div>
+          {/if}
+        {:else if clockKnown}
+          <div class="time unset">--:--:--</div>
+          <div class="date">Its clock is not set yet.</div>
+        {:else}
+          <div class="time unset">&nbsp;</div>
+          <div class="date">&nbsp;</div>
+        {/if}
+        <dl>
+          <div>
+            <dt>Firmware</dt>
+            <dd class="figures">{showVersion(view.hello.firmware)}</dd>
+          </div>
+          <div>
+            <dt>Logged in</dt>
+            <dd title={when.format(view.hello.login)}>{span(Math.max(0, now - view.hello.login))} ago</dd>
+          </div>
+        </dl>
+      </section>
+
+      <div class="devices" in:fly={{ y: 14, duration: 500, delay: 80 }}>
+        <Devices devices={view.house.devices} zones={view.house.zones} />
+      </div>
+
+      <section class="card next" in:fly={{ y: 14, duration: 500, delay: 160 }}>
+        <div class="label">Coming to this page</div>
+        <ul>
+          <li>Updates as they spread, device by device</li>
+          <li>Zones, schedules and ports to set</li>
+        </ul>
+      </section>
+    </div>
   {:else}
     <section class="card waiting" in:fade>
       <span class="spinner" aria-hidden="true"></span>
@@ -212,13 +243,12 @@
   }
 
   main {
-    max-width: 1080px;
+    max-width: 1180px;
     margin: 0 auto;
     padding: clamp(20px, 4vw, 40px);
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    gap: 20px;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
     transition:
       opacity 0.6s,
       filter 0.6s;
@@ -226,6 +256,39 @@
   main.stale {
     opacity: 0.6;
     filter: saturate(0.4);
+  }
+  .heading {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  h2 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .summary {
+    color: var(--muted);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 18px;
+  }
+  .empty {
+    margin: 0;
+    color: var(--muted);
+  }
+  .lower {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 20px;
+    align-items: start;
+  }
+  .devices {
+    grid-row: span 2;
   }
   .card {
     padding: 24px;

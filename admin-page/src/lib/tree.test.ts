@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { type Device, type Message, type Zone, parse } from './messages.ts';
+import { EMPTY, HISTORY_MS, type House, apply, hops, ordered, zoneOf } from './tree.ts';
+
+// As the simulated house sends them (`heatbus-node-sim --root`).
+const ZONE =
+  '{"type":"zone","zone":0,"unit":"1","name":"Living room","mode":"auto","normal":21.5,"setpoint":21.5,' +
+  '"target":21.5,"source":"manual","hold":null,"next":null,"current":20.6,"humidity":45.08,"duty":100,' +
+  '"open":true,"action":"heating","regulation":"ok","condensation_floor":null,"condensation_capped":false,' +
+  '"clamped":false,"stale":false}';
+
+function zone(change: Partial<Zone> = {}): Zone {
+  const z = parse(ZONE);
+  assert.equal(z?.type, 'zone');
+  return { ...z, ...change };
+}
+
+function device(path: string, kind: Device['kind'] = 'room_unit'): Device {
+  return { type: 'device', path, kind, stale: false, firmware: '0.1', errors: [], readings: null };
+}
+
+/** `house` after each message, at `at`. */
+function run(house: House, at: number, ...messages: Message[]): House {
+  return messages.reduce((h, m) => apply(h, m, at), house);
+}
+
+const hello: Message = { type: 'hello', firmware: [0, 1], protocol: [1, 1], login: 0 };
+const clock: Message = { type: 'clock', utc: 0 };
+
+test('zones and devices are kept by number and path, and gone removes them', () => {
+  let h = run(EMPTY, 0, zone(), device('1'), device('root', 'coordinator'));
+  assert.equal(h.zones.get(0)?.name, 'Living room');
+  assert.deepEqual([...h.devices.keys()], ['1', 'root']);
+  h = run(h, 1, { type: 'gone', what: { zone: 0 } }, { type: 'gone', what: { path: '1' } });
+  assert.equal(h.zones.size, 0);
+  assert.equal(h.history.size, 0);
+  assert.deepEqual([...h.devices.keys()], ['root']);
+});
+
+test('a zone’s temperatures are kept as they change, for half an hour', () => {
+  let h = run(EMPTY, 0, zone({ current: 20 }));
+  h = run(h, 1000, zone({ current: 20, duty: 50 }));
+  h = run(h, 2000, zone({ current: 20.1 }));
+  assert.deepEqual(h.history.get(0), [
+    { at: 0, value: 20 },
+    { at: 2000, value: 20.1 },
+  ]);
+  h = run(h, 2000 + HISTORY_MS + 1, zone({ current: 20.2 }));
+  assert.deepEqual(
+    h.history.get(0)?.map((s) => s.value),
+    [20.2],
+  );
+  h = run(h, 3000 + HISTORY_MS, zone({ current: null }));
+  assert.equal(h.history.get(0)?.length, 1, 'no temperature, nothing recorded');
+});
+
+test('a feed opened again drops what its first pass did not send, after its second clock', () => {
+  let h = run(EMPTY, 0, zone(), zone({ zone: 1, unit: '2' }), device('1'), device('2'));
+  h = run(h, 1, hello, clock, zone(), device('1'));
+  assert.equal(h.zones.size, 2, 'kept while the pass runs');
+  h = run(h, 2, clock);
+  assert.deepEqual([...h.zones.keys()], [0]);
+  assert.deepEqual([...h.devices.keys()], ['1']);
+  assert.equal(h.confirming, null);
+  h = run(h, 3, clock, zone({ zone: 4 }));
+  assert.equal(h.zones.size, 2, 'and after it, nothing is dropped');
+});
+
+test('devices in the tree’s order, with their depth', () => {
+  const devices = new Map(['2-1', '10', '2', 'root', '1', '2-10', 'x'].map((p) => [p, device(p)]));
+  assert.deepEqual(
+    ordered(devices).map((p) => [p.device.path, p.depth]),
+    [
+      ['root', 0],
+      ['1', 1],
+      ['2', 1],
+      ['2-1', 2],
+      ['2-10', 2],
+      ['10', 1],
+    ],
+  );
+  assert.deepEqual(hops('3-1'), [3, 1]);
+  assert.equal(hops('0'), null);
+  assert.equal(zoneOf(new Map([[0, zone()]]), '1')?.name, 'Living room');
+});

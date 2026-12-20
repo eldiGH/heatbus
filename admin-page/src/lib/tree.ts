@@ -1,0 +1,135 @@
+// The house as the feed tells it (`heatbus_node::admin::watch`): the zones in
+// use, the devices the root holds, and each zone's temperatures since the page
+// opened. The root keeps no history: a graph shows what arrived while the page
+// was open, and long history is Home Assistant's (docs/notes/admin-page.md).
+//
+// A feed sends everything when it opens, then only what changes; what went is
+// said once, as `gone`. A feed opened again after a loss has missed those, so
+// after its `hello` the page keeps what it showed until the first pass is over,
+// at the second clock (one comes before the pass and one after), and then drops
+// whatever the pass did not send.
+
+import type { Device, Message, Zone } from './messages.ts';
+
+/** How long a zone's temperatures are kept, ms. */
+export const HISTORY_MS = 30 * 60_000;
+
+/** A temperature, and when it came on the page's clock. */
+export interface Sample {
+  at: number;
+  value: number;
+}
+
+/** What the feed has told of the house. */
+export interface House {
+  zones: ReadonlyMap<number, Zone>;
+  devices: ReadonlyMap<string, Device>;
+  /** Each zone's temperatures, oldest first. */
+  history: ReadonlyMap<number, readonly Sample[]>;
+  /** Since a feed's `hello`, until its first pass is over: what it sent, and the clocks it sent. */
+  confirming: { zones: ReadonlySet<number>; devices: ReadonlySet<string>; clocks: number } | null;
+}
+
+/** Nothing told yet. */
+export const EMPTY: House = { zones: new Map(), devices: new Map(), history: new Map(), confirming: null };
+
+/** `map` with `key` set to `value`. */
+function set<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): Map<K, V> {
+  return new Map(map).set(key, value);
+}
+
+/** `map` without `key`. */
+function without<K, V>(map: ReadonlyMap<K, V>, key: K): Map<K, V> {
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+}
+
+/** `history` with zone `zone`'s temperature added at `at`, where it changed, and what is too old dropped. */
+function record(history: House['history'], zone: Zone, at: number): House['history'] {
+  if (zone.current === null) return history;
+  const samples = history.get(zone.zone) ?? [];
+  if (samples.at(-1)?.value === zone.current) return history;
+  const kept = samples.filter((s) => at - s.at <= HISTORY_MS);
+  return set(history, zone.zone, [...kept, { at, value: zone.current }]);
+}
+
+/** `house` after `message`, which came at `at` on the page's clock. */
+export function apply(house: House, message: Message, at: number): House {
+  const c = house.confirming;
+  switch (message.type) {
+    case 'hello':
+      return { ...house, confirming: { zones: new Set(), devices: new Set(), clocks: 0 } };
+    case 'clock': {
+      if (!c) return house;
+      if (c.clocks + 1 < 2) return { ...house, confirming: { ...c, clocks: c.clocks + 1 } };
+      const zones = new Map([...house.zones].filter(([k]) => c.zones.has(k)));
+      const devices = new Map([...house.devices].filter(([p]) => c.devices.has(p)));
+      const history = new Map([...house.history].filter(([k]) => zones.has(k)));
+      return { zones, devices, history, confirming: null };
+    }
+    case 'zone':
+      return {
+        ...house,
+        zones: set(house.zones, message.zone, message),
+        history: record(house.history, message, at),
+        confirming: c && { ...c, zones: new Set(c.zones).add(message.zone) },
+      };
+    case 'device':
+      return {
+        ...house,
+        devices: set(house.devices, message.path, message),
+        confirming: c && { ...c, devices: new Set(c.devices).add(message.path) },
+      };
+    case 'gone':
+      if ('zone' in message.what) {
+        return {
+          ...house,
+          zones: without(house.zones, message.what.zone),
+          history: without(house.history, message.what.zone),
+        };
+      }
+      return { ...house, devices: without(house.devices, message.what.path) };
+    case 'unknown':
+      return house;
+  }
+}
+
+/** A device's path as hops, `[]` for the root's; `null` where it is not a path. */
+export function hops(path: string): number[] | null {
+  if (path === 'root') return [];
+  const parts = path.split('-').map(Number);
+  return parts.every((n) => Number.isInteger(n) && n >= 1 && n <= 15) ? parts : null;
+}
+
+/** A device in the tree's order, with how deep it lies below the root. */
+export interface Placed {
+  device: Device;
+  depth: number;
+}
+
+/** The devices in the tree's order: the root, then each port's device followed by those below it. */
+export function ordered(devices: ReadonlyMap<string, Device>): Placed[] {
+  const placed = [...devices.values()].flatMap((device) => {
+    const h = hops(device.path);
+    return h ? [{ device, hops: h }] : [];
+  });
+  placed.sort((a, b) => {
+    for (let i = 0; i < Math.min(a.hops.length, b.hops.length); i += 1) {
+      const d = (a.hops[i] ?? 0) - (b.hops[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return a.hops.length - b.hops.length;
+  });
+  return placed.map(({ device, hops: h }) => ({ device, depth: h.length }));
+}
+
+/** The zones in their order, by number. */
+export function zonesInOrder(zones: ReadonlyMap<number, Zone>): Zone[] {
+  return [...zones.values()].sort((a, b) => a.zone - b.zone);
+}
+
+/** The zone whose unit is at `path`, if any. */
+export function zoneOf(zones: ReadonlyMap<number, Zone>, path: string): Zone | undefined {
+  return [...zones.values()].find((z) => z.unit === path);
+}

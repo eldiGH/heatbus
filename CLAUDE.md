@@ -80,7 +80,8 @@ heatbus/
 ├── tools/
 │   ├── regen/               # heatbus-regen: spec → crates/registers/src/generated.rs + docs/registers.md
 │   ├── serial/              # heatbus-serial: serial ports and pseudo-terminals, shared by the host tools
-│   ├── node-sim/            # heatbus-node-sim: a simulated room unit on a pseudo-terminal or a real serial port
+│   ├── node-sim/            # heatbus-node-sim: a simulated room unit on a pseudo-terminal or a real serial port; with --root,
+│   │                        #   a simulated house serving the admin page's routes and feed
 │   ├── modbus-cli/          # heatbus-modbus-cli: host Modbus master, registers by name; the low-level tool
 │   ├── heatbus/             # heatbus: the network in human terms from a PC on the bus; backups as TOML
 │   ├── screens/             # heatbus-screens: the room unit's screens as PNG files

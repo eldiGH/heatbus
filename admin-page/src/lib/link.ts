@@ -15,6 +15,7 @@
 
 import type { SessionState } from './api.ts';
 import { type Clock, type Hello, parse } from './messages.ts';
+import { EMPTY, type House, apply } from './tree.ts';
 
 /** The close code the root ends the feed with when the session ends. */
 export const SESSION_ENDED = 4001;
@@ -52,6 +53,8 @@ export interface View {
   hello: Hello | null;
   /** The root's clock as last sent, and when it came on the page's clock. */
   clock: { utc: number | null; at: number } | null;
+  /** The house as the feed told it; kept while the link is lost. */
+  house: House;
 }
 
 /** What an open feed's socket tells the link. */
@@ -83,7 +86,7 @@ export interface Effects {
 /** The link: a Svelte store of its `View`. */
 export class Link {
   #effects: Effects;
-  #view: View = { status: { kind: 'checking' }, hello: null, clock: null };
+  #view: View = { status: { kind: 'checking' }, hello: null, clock: null, house: EMPTY };
   #listeners = new Set<(view: View) => void>();
   #socket: Socket | null = null;
   #attempt = 0;
@@ -130,7 +133,7 @@ export class Link {
     this.#generation += 1;
     this.#checking = false;
     this.#drop();
-    this.#set({ status: { kind: 'login' }, hello: null, clock: null });
+    this.#set({ status: { kind: 'login' }, hello: null, clock: null, house: EMPTY });
   }
 
   /** Try now rather than at the next retry: a button, or the page shown again. Nothing while a check waits. */
@@ -215,22 +218,29 @@ export class Link {
     const message = parse(data);
     if (!message) return;
     this.#watch();
+    const now = this.#effects.now();
+    const house = apply(this.#view.house, message, now);
     switch (message.type) {
       case 'hello':
         this.#attempt = 0;
         this.#lostSince = null;
-        this.#set({ status: { kind: 'live' }, hello: message });
+        this.#set({ status: { kind: 'live' }, hello: message, house });
         break;
       case 'clock':
-        this.#clock(message);
+        this.#clock(message, now, house);
+        break;
+      case 'zone':
+      case 'device':
+      case 'gone':
+        this.#set({ house });
         break;
       case 'unknown':
         break;
     }
   }
 
-  #clock(message: Clock): void {
-    this.#set({ clock: { utc: message.utc, at: this.#effects.now() } });
+  #clock(message: Clock, at: number, house: House): void {
+    this.#set({ clock: { utc: message.utc, at }, house });
   }
 
   /** The feed ended with `code`, or went silent where `null`. */
