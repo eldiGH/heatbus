@@ -326,6 +326,7 @@ mod tests {
     use heatbus_node::coordinator::tree;
     use heatbus_node::poll::child::CLOCK_LEAD_MS;
     use heatbus_registers::bits::zone_flags::REGULATED;
+    use heatbus_registers::enums::SetpointSource;
 
     /// The house after `ms` of its time.
     fn run(mut house: House, ms: u64) -> House {
@@ -389,6 +390,48 @@ mod tests {
             assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 170, "zone {k} held");
             ask(&mut house, format!(r#"{{"type":"end_hold","id":4,"zone":{k}}}"#));
             assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 235, "zone {k} after its hold");
+        }
+    }
+
+    /// A setpoint asked for a moment after a hold changes that hold, though
+    /// the root has not read the hold from the unit yet; and one a moment
+    /// after the hold's end is a change for good (review, 21.12.2026: it
+    /// went by what the unit last showed, 1 to 2.5 s old).
+    #[test]
+    fn a_setpoint_right_after_a_hold_or_its_end_goes_by_what_was_asked() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        let mut now = 30_000;
+        // Ask, then let `steps` of the house's time pass.
+        let mut ask = |house: &mut House, text: String, steps: usize| {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let result = feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).unwrap();
+            assert!(result.ends_with(br#""error":null}"#), "{text}: {}", String::from_utf8_lossy(result));
+            for _ in 0..steps {
+                now += STEP_MS as u64;
+                house.step(now);
+            }
+        };
+        for k in [1, 7] {
+            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"manual"}}"#), 500);
+            ask(&mut house, format!(r#"{{"type":"setpoint","id":2,"zone":{k},"value":21}}"#), 500);
+            ask(&mut house, format!(r#"{{"type":"hold","id":3,"zone":{k},"value":17,"minutes":90}}"#), 1);
+            ask(&mut house, format!(r#"{{"type":"setpoint","id":4,"zone":{k},"value":17.5}}"#), 500);
+            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_eq!((heats_to, source), (175, SetpointSource::Hold.raw()), "zone {k}: the hold at the new value");
+            assert_eq!(
+                house.root.config().zones[k].manual_setpoint,
+                DeciCelsius(210),
+                "zone {k}: its normal as it was"
+            );
+            ask(&mut house, format!(r#"{{"type":"end_hold","id":5,"zone":{k}}}"#), 1);
+            ask(&mut house, format!(r#"{{"type":"setpoint","id":6,"zone":{k},"value":22}}"#), 500);
+            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_eq!((heats_to, source), (220, SetpointSource::Manual.raw()), "zone {k}: for good, no hold");
+            assert_eq!(house.root.config().zones[k].manual_setpoint, DeciCelsius(220), "zone {k}");
         }
     }
 

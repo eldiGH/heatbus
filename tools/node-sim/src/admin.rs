@@ -223,12 +223,19 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
             match feed::incoming(&frame, &incoming) {
                 Incoming::Nothing => {}
                 Incoming::Ask(ask) => {
-                    // The house's next step advances the root on what this changed.
+                    // Only while the session still holds, as on the root. The
+                    // house's next step advances the root on what this changed.
                     let len = {
                         let mut root = lock(root);
-                        let house = &mut root.house;
-                        feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).map(<[u8]>::len)
+                        let unix_s = root.house.root.clock().unix_s(root.now_ms());
+                        if root.key != key || unix_s.is_some_and(|s| !session.holds(s)) {
+                            None
+                        } else {
+                            let house = &mut root.house;
+                            Some(feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).map(<[u8]>::len))
+                        }
                     };
+                    let Some(len) = len else { return close(stream, Close::SessionEnded) };
                     send(stream, Opcode::Text, &out[..len.context("a result")?])?;
                 }
                 Incoming::Pong => send(stream, Opcode::Pong, &incoming[frame.payload.0..frame.payload.1])?,
@@ -313,6 +320,46 @@ mod tests {
         assert!(login("wrong one", "https://127.0.0.1:8080").starts_with("HTTP/1.1 401"));
         assert!(login("simulated", "https://elsewhere").starts_with("HTTP/1.1 403"));
         assert!(exchange(&root, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    /// An ask on a feed whose session ended since its last tick is not
+    /// carried out: the feed closes with 4001 (review, 21.12.2026).
+    #[test]
+    fn an_ask_after_a_logout_everywhere_closes_the_feed_unanswered() {
+        let root = Arc::new(Mutex::new(Root::new(1, "simulated").unwrap()));
+        lock(&root).step();
+        let login = exchange(
+            &root,
+            "POST /login HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nContent-Length: 18\r\n\r\npassword=simulated",
+        );
+        let cookie = login.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let house = root.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            connection(stream, &house, &|_| {}).unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let upgrade = format!(
+            "GET /feed HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {cookie}\r\n\r\n"
+        );
+        stream.write_all(upgrade.as_bytes()).unwrap();
+        // The answer, hello and the first tick's messages; then the key
+        // goes, and an ask follows before the next tick.
+        std::thread::sleep(Duration::from_millis(300));
+        lock(&root).key = session_key();
+        let ask = br#"{"type":"normal","id":1,"zone":0,"value":25}"#;
+        let mut frame = vec![0x81, 0x80 | u8::try_from(ask.len()).unwrap(), 0, 0, 0, 0];
+        frame.extend_from_slice(ask);
+        stream.write_all(&frame).unwrap();
+        let mut all = vec![];
+        stream.read_to_end(&mut all).unwrap();
+        server.join().unwrap();
+        assert!(all.ends_with(&[0x88, 2, 0x0F, 0xA1]), "closed with 4001");
+        assert!(!all.windows(8).any(|w| w == b"\"result\""), "no result");
+        assert_ne!(lock(&root).house.root.config().zones[0].manual_setpoint.0, 250);
     }
 
     #[test]

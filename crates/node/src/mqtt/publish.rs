@@ -304,12 +304,15 @@ impl View<'_> {
 /// Carry out `command` on `c` with its `ports`, as MQTT's side and the
 /// admin page's feed both do (`crate::admin::feed`); `Err` where it cannot
 /// be. The thermostat's setpoint is what applies now: a hold running is
-/// held on at the new temperature, to the end it had (owner, 17.12.2026).
+/// held on at the new temperature, to the end it had (owner, 17.12.2026);
+/// a hold asked for moments ago counts as running, and one ended moments
+/// ago as over, before the unit shows either ([`Coordinator::hold_asked`]).
 pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command) -> Result<(), Refused> {
     let done = |done: bool, why| if done { Ok(()) } else { Err(why) };
     match command {
         Command::Setpoint(k, command) => {
-            let command = match (command, hold_left(c, ports, k)) {
+            let hold = c.hold_asked(k).unwrap_or_else(|| hold_left(c, ports, k));
+            let command = match (command, hold) {
                 (ZoneCommand::Set(value), Some(seconds)) => ZoneCommand::Hold { value, seconds },
                 (command, _) => command,
             };

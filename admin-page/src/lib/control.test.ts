@@ -169,3 +169,93 @@ test('a dropped wish sends nothing', async () => {
   assert.deepEqual(w.sent, []);
   assert.equal(w.state.wanted, null);
 });
+
+test('a step back while the first is taken but not yet seen is sent', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  w.wish.set(21);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [21.5, 21], 'the root holds 21.5, whatever the feed still says');
+  w.wish.actual(21.5);
+  assert.equal(w.state.wanted, 21, 'the first value passing by does not end the second wish');
+  w.wish.actual(21);
+  assert.deepEqual(w.state, { wanted: null, error: null });
+});
+
+test('a step back to a value the root is still answering for is sent', async () => {
+  const w = new World();
+  w.hold = [];
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  w.wish.set(21);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [21.5, 21]);
+});
+
+test('a value asked for again while it waits to be seen is not sent twice', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  w.wish.set(22);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [21.5]);
+  assert.equal(w.state.wanted, 21.5, 'still waiting to be seen');
+  w.wish.actual(21.5);
+  assert.equal(w.state.wanted, null);
+});
+
+test('after an ask with no answer the next is always sent', async () => {
+  const w = new World();
+  w.outcome = { kind: 'lost' };
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  assert.match(w.state.error ?? '', /may not be set/);
+  w.outcome = { kind: 'done' };
+  w.wish.set(21);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, [21.5, 21], 'the root may hold 21.5');
+});
+
+test('a wish flushed is sent at once, and one already sent is not sent again', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(22);
+  w.wish.flush();
+  assert.deepEqual(w.sent, [22]);
+  await w.pass(REST_MS + SEEN_MS);
+  assert.deepEqual(w.sent, [22]);
+  assert.deepEqual(w.state, { wanted: null, error: null }, 'nobody is left to tell');
+  w.wish.set(23);
+  await w.pass(REST_MS);
+  w.wish.flush();
+  assert.deepEqual(w.sent, [22, 23]);
+});
+
+test('a value asked for by other means is waited for, and a pending wish not sent behind it', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(22);
+  w.wish.asked(22);
+  await w.pass(REST_MS);
+  assert.deepEqual(w.sent, []);
+  assert.equal(w.state.wanted, 22);
+  w.wish.actual(22);
+  assert.equal(w.state.wanted, null);
+});
+
+test('a wish back at the value the feed last told ends quietly where the feed says nothing new', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(21.5);
+  await w.pass(REST_MS);
+  w.wish.set(21);
+  await w.pass(REST_MS + SEEN_MS);
+  assert.deepEqual(w.sent, [21.5, 21]);
+  assert.deepEqual(w.state, { wanted: null, error: null });
+});

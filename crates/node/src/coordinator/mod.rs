@@ -149,6 +149,9 @@ pub struct Coordinator {
     schedule_versions: [u16; ZONES],
     /// Each zone's setpoint command from the parent, until carried out.
     zone_commands: [Option<ZoneCommand>; ZONES],
+    /// The hold last asked of each zone through [`Coordinator::command`]:
+    /// its seconds, `None` for its end, and the uptime then.
+    holds_asked: [Option<(Option<u16>, u32)>; ZONES],
     command: Option<Command>,
     config: Config,
     config_version: u16,
@@ -305,6 +308,7 @@ impl Coordinator {
             keepers: [Keeper::NEW; ZONES],
             schedule_versions: [0; ZONES],
             zone_commands: [None; ZONES],
+            holds_asked: [None; ZONES],
             command: None,
             config,
             config_version: 0,
@@ -482,8 +486,24 @@ impl Coordinator {
             return false;
         };
         *slot = Some(command);
+        match command {
+            ZoneCommand::Hold { seconds, .. } => self.holds_asked[k] = Some((Some(seconds), self.uptime_s)),
+            ZoneCommand::EndHold => self.holds_asked[k] = Some((None, self.uptime_s)),
+            ZoneCommand::Set(_) => {}
+        }
         self.down_changed |= down_pending::SETPOINT;
         true
+    }
+
+    /// The hold asked of zone `k` through [`Coordinator::command`] within
+    /// the last [`HOLD_NEWS_S`]: its seconds, `Some(None)` for its end;
+    /// `None` where nothing was, and what its unit last showed is the
+    /// newer. A hold or its end takes a second or two to come back from the
+    /// unit, below a child the longer, and what is asked meanwhile must go
+    /// by what was asked before it (review, 21.12.2026).
+    pub fn hold_asked(&self, k: usize) -> Option<Option<u16>> {
+        let (hold, at_s) = (*self.holds_asked.get(k)?)?;
+        (self.uptime_s.saturating_sub(at_s) <= HOLD_NEWS_S).then_some(hold)
     }
 
     /// Whether something changed here that the pollers have not seen:
@@ -1128,6 +1148,11 @@ fn reaches_unit(config: &Config, ports: &[Port], k: usize) -> bool {
         _ => false,
     }
 }
+
+/// How long a hold asked for, or its end, counts over what the zone's unit
+/// last showed, in seconds: on the bench it showed below a child within
+/// 2.5 s.
+const HOLD_NEWS_S: u32 = 5;
 
 /// Where the grid's registers start: the selected zone's 336 cells, two a
 /// register, the earlier cell in the high byte (§8.2, §5.7).

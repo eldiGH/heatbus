@@ -116,8 +116,7 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
         _ if payload.trim_matches('"') == "end" => Command::Setpoint(k, ZoneCommand::EndHold),
         _ => {
             let value = setpoint(field(payload, "setpoint").ok_or(Refused::Payload)?)?;
-            let minutes = field(payload, "minutes").and_then(|m| m.parse::<u16>().ok()).ok_or(Refused::Payload)?;
-            let seconds = (1..=MAX_HOLD_MIN).contains(&minutes).then(|| minutes * 60).ok_or(Refused::Payload)?;
+            let seconds = hold_seconds(field(payload, "minutes"))?;
             Command::Setpoint(k, ZoneCommand::Hold { value, seconds })
         }
     };
@@ -126,7 +125,14 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
 
 /// The longest hold, in minutes: what `command_length` holds, in whole
 /// minutes (18 h 12 min).
-pub(crate) const MAX_HOLD_MIN: u16 = u16::MAX / 60;
+const MAX_HOLD_MIN: u16 = u16::MAX / 60;
+
+/// A hold's length in seconds, from its `minutes` as written: 1 to
+/// [`MAX_HOLD_MIN`].
+pub(crate) fn hold_seconds(minutes: Option<&str>) -> Result<u16, Refused> {
+    let minutes = minutes.and_then(|m| m.parse::<u16>().ok()).ok_or(Refused::Payload)?;
+    (1..=MAX_HOLD_MIN).contains(&minutes).then(|| minutes * 60).ok_or(Refused::Payload)
+}
 
 /// A setpoint in °C, `21`, `21.5` or `21.25` (rounded to 0.1 °C), within
 /// the absolute range.

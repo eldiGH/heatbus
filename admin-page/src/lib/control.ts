@@ -4,7 +4,8 @@
 // message, once its room unit has it.
 //
 // A `Wish` is one value being changed by hand: shown at once, sent once the hand rests, and kept until the feed
-// shows it. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
+// shows it. The feed tells of a change a second or two after the root took it, so a wish also keeps what the root
+// was last asked for, and goes by that where it is the newer. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
 
 /** What the page asks for. */
 export type Command =
@@ -51,7 +52,7 @@ export function stepped(value: number, steps: number, min: number, max: number):
 
 /** Why an ask was not done, in words. */
 export function outcomeWords(outcome: Exclude<Outcome, { kind: 'done' }>): string {
-  if (outcome.kind === 'lost') return 'No answer from the root. Not set.';
+  if (outcome.kind === 'lost') return 'No answer from the root: it may not be set.';
   switch (outcome.reason) {
     case 'no_unit':
       return 'This room has no unit to take it.';
@@ -100,8 +101,17 @@ export class Wish<T> {
   readonly #effects: WishEffects<T>;
   readonly #restMs: number;
   #state: WishState<T> = { wanted: null, error: null };
+  /** The value as the feed last told it. */
   #actual: T | null = null;
-  #sent = false;
+  /**
+   * What the root holds that the feed has not shown yet: a value it was asked for, taken or still being answered;
+   * `unknown` after an ask with no answer or one never seen; `null` where the feed is the latest there is.
+   */
+  #root: { value: T } | 'unknown' | null = null;
+  /** The value waiting for the hand to rest, not sent yet. */
+  #resting: { value: T } | null = null;
+  /** Whether the wanted value is with the root and waits to be seen on the feed. */
+  #waiting = false;
   #cancel: (() => void) | null = null;
   /** Counts the wishes: an answer counts only for the last. */
   #generation = 0;
@@ -120,55 +130,98 @@ export class Wish<T> {
     return () => this.#listeners.delete(run);
   }
 
-  /** The value as the feed tells it: a wish sent and seen is over. */
+  /** The value as the feed tells it: a wish with the root and now seen is over. */
   actual(value: T | null): void {
     this.#actual = value;
-    if (this.#sent && this.#state.wanted !== null && this.#state.wanted === value) this.#end(null);
+    if (this.#root !== null && this.#root !== 'unknown' && this.#root.value === value) this.#root = null;
+    if (this.#waiting && this.#state.wanted !== null && this.#state.wanted === value) this.#end(null);
   }
 
   /** The user chose `value`. */
   set(value: T): void {
     this.#cancel?.();
     this.#generation += 1;
-    this.#sent = false;
+    this.#waiting = false;
+    this.#resting = { value };
     this.#set({ wanted: value, error: null });
-    this.#cancel = this.#effects.after(this.#restMs, () => void this.#send(value));
+    this.#cancel = this.#effects.after(this.#restMs, () => {
+      this.#cancel = null;
+      this.#resting = null;
+      if (this.#toSend(value)) void this.#send(value);
+      else if (this.#root === null) this.#end(null);
+      else this.#wait(value);
+    });
   }
 
-  /** Forget the wish and its timers: the view is going. */
+  /** The root was asked for `value` by other means (a hold carries its temperature): wait to see it, send nothing. */
+  asked(value: T): void {
+    this.#cancel?.();
+    this.#cancel = null;
+    this.#generation += 1;
+    this.#resting = null;
+    this.#root = { value };
+    this.#set({ wanted: value, error: null });
+    this.#wait(value);
+  }
+
+  /** The view is going: send a wish still resting at once, and tell nobody how it ends. */
+  flush(): void {
+    const resting = this.#resting;
+    this.drop();
+    if (resting && this.#toSend(resting.value)) {
+      this.#root = { value: resting.value };
+      void this.#effects.send(resting.value);
+    }
+  }
+
+  /** Forget the wish and its timers, unsent. */
   drop(): void {
     this.#generation += 1;
     this.#end(null);
   }
 
+  /** Whether `value` is other than what the root holds, as far as known: whether to ask for it. */
+  #toSend(value: T): boolean {
+    if (this.#root === 'unknown') return true;
+    return value !== (this.#root === null ? this.#actual : this.#root.value);
+  }
+
   async #send(value: T): Promise<void> {
-    this.#cancel = null;
-    // Back where it was: nothing to ask.
-    if (value === this.#actual) {
-      this.#end(null);
-      return;
-    }
     const generation = this.#generation;
+    const before = this.#root;
+    const asked = { value };
+    this.#root = asked;
     const outcome = await this.#effects.send(value);
+    // Where nothing was asked since: a refusal leaves the root as it was, no answer leaves it unknown.
+    if (this.#root === asked && outcome.kind !== 'done') this.#root = outcome.kind === 'refused' ? before : 'unknown';
     if (generation !== this.#generation) return;
-    if (outcome.kind !== 'done') {
-      this.#end(outcomeWords(outcome));
-      return;
-    }
-    this.#sent = true;
-    if (value === this.#actual) {
+    if (outcome.kind === 'done') this.#wait(value);
+    else this.#end(outcomeWords(outcome));
+  }
+
+  /**
+   * The root has `value`: keep showing it until the feed does, for `SEEN_MS` at most. What the feed said before
+   * the root was asked is no word on it: only where the feed is the latest there is does its value count at once.
+   * The feed says nothing new where the room ends as it was, so the wait's end is no fault there.
+   */
+  #wait(value: T): void {
+    if (this.#root === null && value === this.#actual) {
       this.#end(null);
       return;
     }
+    this.#waiting = true;
     this.#cancel = this.#effects.after(SEEN_MS, () => {
-      this.#end('Taken by the root, but not seen in the room yet.');
+      const seen = value === this.#actual;
+      this.#root = seen ? null : 'unknown';
+      this.#end(seen ? null : 'Taken by the root, but not seen in the room yet.');
     });
   }
 
   #end(error: string | null): void {
     this.#cancel?.();
     this.#cancel = null;
-    this.#sent = false;
+    this.#waiting = false;
+    this.#resting = null;
     this.#set({ wanted: null, error });
   }
 

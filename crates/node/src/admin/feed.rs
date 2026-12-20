@@ -32,7 +32,7 @@ use crate::baseline::ZoneCommand;
 use crate::clock::UNIX_2000_S;
 use crate::config::ZONES;
 use crate::coordinator::Coordinator;
-use crate::mqtt::command::{self, Command, MAX_HOLD_MIN, Refused, field};
+use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::poll::Port;
@@ -121,8 +121,7 @@ fn asked(text: &str) -> Result<Command, Refused> {
     Ok(match kind {
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
         "hold" => {
-            let minutes = field(text, "minutes").and_then(|m| m.parse::<u16>().ok()).ok_or(Refused::Payload)?;
-            let seconds = (1..=MAX_HOLD_MIN).contains(&minutes).then(|| minutes * 60).ok_or(Refused::Payload)?;
+            let seconds = command::hold_seconds(field(text, "minutes"))?;
             Command::Setpoint(k, ZoneCommand::Hold { value: value()?, seconds })
         }
         "end_hold" => Command::Setpoint(k, ZoneCommand::EndHold),

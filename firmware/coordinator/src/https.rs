@@ -750,17 +750,30 @@ async fn feed<T: Read + Write + ReadReady>(
                     messages::Incoming::Nothing => {}
                     messages::Incoming::Ask(ask) => {
                         // Carried out under the lock, as MQTT's commands
-                        // are; the bus's core then advances on the news.
+                        // are, and only while the session still holds: the
+                        // tick below looks once a second, and a logout
+                        // everywhere counts at once. The bus's core then
+                        // advances on the news.
+                        let now_ms = Instant::now().as_millis();
                         let n = shared.lock(|s| {
                             let mut s = s.borrow_mut();
                             let s = &mut *s;
+                            let same_key = s.coordinator.config().network.session_key().copied() == key;
+                            let unix_s = s.coordinator.clock().unix_s(now_ms);
+                            if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
+                                return None;
+                            }
                             let n =
                                 messages::carry_out(&ask, s.coordinator, &s.ports[..], &mut out[4..]).map(<[u8]>::len);
                             if s.coordinator.has_news() {
                                 crate::NEWS.signal(());
                             }
-                            n
+                            Some(n)
                         });
+                        let Some(n) = n else {
+                            info!("admin: the session ended, the feed with it");
+                            return close_feed(tls, out, Close::SessionEnded).await;
+                        };
                         send(tls, out, Opcode::Text, n.ok_or(Ended::Request)?).await?;
                     }
                     messages::Incoming::Pong => {

@@ -57,10 +57,11 @@
     normal.actual(zone?.normal ?? null);
     mode.actual(zone?.mode ?? null);
   });
+  // Leaving the page within a press's rest still sends it.
   onDestroy(() => {
-    setpoint.drop();
-    normal.drop();
-    mode.drop();
+    setpoint.flush();
+    normal.flush();
+    mode.flush();
   });
 
   /** What the room is set to heat to: as asked for, else as its unit applies it. */
@@ -70,10 +71,19 @@
 
   /** Why a hold was not started or ended, until the next try. */
   let holdError = $state<string | null>(null);
-  async function hold(command: (zone: number) => Command) {
+  /** Ask for a hold's `command`; whether it was taken. */
+  async function hold(command: (zone: number) => Command): Promise<boolean> {
     holdError = null;
     const outcome = await asks(command);
     holdError = outcome.kind === 'done' ? null : outcomeWords(outcome);
+    return outcome.kind === 'done';
+  }
+  /** Hold the temperature shown for `minutes`. The hold carries it, so a press still resting is not sent behind it. */
+  async function holdFor(minutes: number) {
+    if (set === null) return;
+    const value = set;
+    setpoint.asked(value);
+    if (!(await hold((zone) => ({ type: 'hold', zone, value, minutes })))) setpoint.drop();
   }
   let failed = $derived($setpoint.error ?? holdError);
 
@@ -172,7 +182,7 @@
                   type="button"
                   disabled={!live}
                   aria-label="Hold for {minutes / 60} hours"
-                  onclick={() => hold((zone) => ({ type: 'hold', zone, value: set, minutes }))}
+                  onclick={() => holdFor(minutes)}
                 >
                   {minutes / 60} h
                 </button>
