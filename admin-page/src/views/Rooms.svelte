@@ -5,7 +5,7 @@
   import { fade } from 'svelte/transition';
 
   import { attention } from '../lib/attention.ts';
-  import { heating as heats } from '../lib/format.ts';
+  import { heatingWords } from '../lib/format.ts';
   import { grouped, groupTitle } from '../lib/groups.ts';
   import type { View } from '../lib/link.ts';
   import { zonesInOrder } from '../lib/tree.ts';
@@ -14,18 +14,15 @@
 
   let { view }: { view: View } = $props();
 
-  let zones = $derived(zonesInOrder(view.house.zones));
   let groups = $derived(grouped(view.house.zones));
-  let heating = $derived(zones.filter(heats).length);
+  let summary = $derived(heatingWords(zonesInOrder(view.house.zones)));
   let items = $derived(attention(view.house, view.clock));
 </script>
 
 <div class="page-heading">
   <h1 class="page-title">Rooms</h1>
-  {#if zones.length > 0}
-    <span class="summary figures" in:fade>
-      {heating === 0 ? 'None heating' : `${heating} of ${zones.length} heating`}
-    </span>
+  {#if summary !== null}
+    <span class="summary figures" in:fade>{summary}</span>
   {/if}
 </div>
 

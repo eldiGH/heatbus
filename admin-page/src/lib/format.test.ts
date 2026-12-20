@@ -6,6 +6,7 @@ import {
   deviceName,
   errorWords,
   heating,
+  heatingWords,
   hectopascals,
   pathWords,
   sourceWords,
@@ -47,6 +48,15 @@ test('words for sources, devices and paths', () => {
 test('a zone heats while its loop is open, its unit silent or not', () => {
   assert.equal(heating(zone({ open: true, stale: true, regulation: 'lost' })), true);
   assert.equal(heating(zone({ open: false })), false);
+});
+
+// Review, 20.12.2026: "5 of 10 heating" counted a zone with no unit among the ten.
+test('the rooms heating are counted among those with a unit', () => {
+  const zones = [zone({ open: true }), zone({ zone: 1, open: false }), zone({ zone: 2, unit: null, open: false })];
+  assert.equal(heatingWords(zones), '1 of 2 heating');
+  assert.equal(heatingWords(zones.slice(1)), 'None heating');
+  assert.equal(heatingWords(zones.slice(2)), null);
+  assert.equal(heatingWords([]), null);
 });
 
 test('a zone with no name goes by its number, from 1', () => {

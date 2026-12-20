@@ -2,10 +2,12 @@
      (`lib/route.ts`): the rooms, the devices, updates, the settings, or one room's or device's own page. On a
      narrow screen the navigation is a bar along the bottom, under the thumb. -->
 <script lang="ts">
+  import { tick } from 'svelte';
   import { fade } from 'svelte/transition';
 
   import { attention, worst } from '../lib/attention.ts';
   import type { View } from '../lib/link.ts';
+  import { Places } from '../lib/places.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
   import Devices from './Devices.svelte';
@@ -36,9 +38,15 @@
   /** The worst of what wants a look, shown on the rooms' tab from every view. */
   let alarm = $derived(worst(attention(view.house, view.clock).filter((item) => item.severity !== 'note')));
 
+  const places = new Places();
+
   function moved() {
+    places.leave(route, window.scrollY);
     route = parse(location.hash);
-    window.scrollTo({ top: 0 });
+    const top = places.arrive(route);
+    void tick().then(() => {
+      window.scrollTo({ top });
+    });
   }
 </script>
 

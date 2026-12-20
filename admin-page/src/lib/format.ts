@@ -47,6 +47,15 @@ export function heating(zone: Zone): boolean {
   return zone.open;
 }
 
+/** How many of the zones with a room unit heat, in words; `null` with none to count. A zone with no unit yet has
+ * no loop to open. */
+export function heatingWords(zones: readonly Zone[]): string | null {
+  const regulated = zones.filter((zone) => zone.unit !== null);
+  if (regulated.length === 0) return null;
+  const on = regulated.filter(heating).length;
+  return on === 0 ? 'None heating' : `${on} of ${regulated.length} heating`;
+}
+
 /** A zone's name: its own, or its number from 1 where it has none. */
 export function zoneName(zone: Zone): string {
   return zone.name ?? `Zone ${zone.zone + 1}`;

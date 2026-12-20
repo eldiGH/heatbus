@@ -4,7 +4,17 @@
   import { fade } from 'svelte/transition';
 
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
-  import { NONE, degrees, hectopascals, deviceName, errorWords, pathWords, whole, zoneName } from '../lib/format.ts';
+  import {
+    NONE,
+    degrees,
+    hectopascals,
+    heating as heats,
+    deviceName,
+    errorWords,
+    pathWords,
+    whole,
+    zoneName,
+  } from '../lib/format.ts';
   import type { View } from '../lib/link.ts';
   import { href } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
@@ -139,7 +149,7 @@
               <span class="name">{zoneName(room)}</span>
               <span class="sub">
                 {degrees(room.current)}{room.target === null ? '' : `, to ${degrees(room.target)}`}
-                · {room.open ? 'heating' : 'idle'}
+                · {heats(room) ? 'heating' : 'idle'}
               </span>
             </span>
             <span class="chevron" aria-hidden="true">›</span>

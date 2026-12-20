@@ -49,7 +49,7 @@ struct Args {
     password: String,
     /// With --root: these room units never answer, to see the failsafe on
     /// the page (0 the first zone's, as `0,6`).
-    #[arg(long, value_name = "UNITS", value_delimiter = ',')]
+    #[arg(long, value_name = "UNITS", value_delimiter = ',', requires = "root")]
     silent: Vec<usize>,
 }
 

@@ -155,7 +155,9 @@ a {
   background: var(--wait);
 }
 
-.dot.bad {
+/* A device that does not answer is the worst a device can be, as in the list of what wants a look. */
+.dot.bad,
+.dot.stale {
   background: var(--bad);
 }
 

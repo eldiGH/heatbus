@@ -39,8 +39,21 @@ pub static BOARD: Board = Board {
 /// The modes a master port of the board takes.
 const MASTER: &[PortMode] = &[PortMode::RoomUnit, PortMode::UplinkMaster];
 
-/// The root's port its child coordinator is on, from 1.
+/// The root's port its child coordinator is on, from 1: the one after its
+/// own room units'.
 const CHILD_PORT: u8 = 5;
+
+const _: () = {
+    let (mut own, mut k) = (0, 0);
+    while k < ROOMS.len() {
+        if ROOMS[k].unit.len() == 1 {
+            own += 1;
+        }
+        k += 1;
+    }
+    assert!(own + 1 == CHILD_PORT as usize, "the child's port follows the root's own room units'");
+    assert!(BOARD.ports.len() > CHILD_PORT as usize, "the board has the child's port, and one to a parent after it");
+};
 
 /// What a zone's week holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +122,8 @@ pub struct House {
     rooms: Vec<f64>,
     /// The units that do not answer ([`House::silence`]).
     silent: Vec<bool>,
+    /// The time the house started at, in ms since 2000-01-01 00:00 UTC.
+    started_utc_ms: u64,
     next_second_ms: u64,
 }
 
@@ -149,9 +164,19 @@ fn pollers(modes: &[PortMode]) -> Vec<Port> {
 }
 
 impl House {
-    /// The house just started; `seed` starts the first unit's noise, the
-    /// others the next seeds.
+    /// The house just started, at this PC's time; `seed` starts the first
+    /// unit's noise, the others the next seeds.
     pub fn new(seed: u64) -> House {
+        House::at(seed, utc_ms())
+    }
+
+    /// The house just started at `utc_ms` (ms since 2000-01-01 00:00 UTC):
+    /// its clock runs on from there with the house's own time, so what its
+    /// weeks ask for follows from the start and the steps alone. The child
+    /// has the time only once a step falls on the ms the root writes it at
+    /// (`heatbus_node::poll::child::CLOCK_LEAD_MS` before a second of the
+    /// root's): until then its zones know no week.
+    pub fn at(seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
         root.network = root.network.with_root(1);
         for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
@@ -177,6 +202,7 @@ impl House {
             units: (0..units).map(|k| Sim::new(1, seed + k as u64)).collect(),
             rooms: ROOMS.iter().take(units).map(|room| room.start).collect(),
             silent: vec![false; units],
+            started_utc_ms: utc_ms,
             next_second_ms: 0,
         };
         for (k, room) in ROOMS.iter().enumerate() {
@@ -205,7 +231,7 @@ impl House {
     pub fn step(&mut self, now_ms: u64) {
         if now_ms >= self.next_second_ms {
             self.next_second_ms = now_ms - now_ms % 1000 + 1000;
-            self.root.clock_mut().set_ms(now_ms, utc_ms());
+            self.root.clock_mut().set_ms(now_ms, self.started_utc_ms + now_ms);
             for (k, (unit, room)) in self.units.iter_mut().zip(&mut self.rooms).enumerate() {
                 let open = self.root.zone_entry(&self.root_ports, k).is_some_and(|[flags, ..]| flags & OPEN != 0);
                 *room += if open { WARMING } else { -COOLING };
@@ -296,44 +322,85 @@ fn poll_child(port: &mut Port, child: &mut Coordinator, ports: &[Port], now_ms: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heatbus_control::time::{DAYS_1970_TO_2000, days_from_civil};
     use heatbus_node::coordinator::tree;
+    use heatbus_node::poll::child::CLOCK_LEAD_MS;
     use heatbus_registers::bits::zone_flags::REGULATED;
 
     /// The house after `ms` of its time.
     fn run(mut house: House, ms: u64) -> House {
-        for now in (0..ms).step_by(10) {
+        for now in (0..ms).step_by(STEP_MS) {
             house.step(now);
         }
         house
     }
 
-    #[test]
-    fn the_root_holds_every_device_and_its_zones_are_regulated() {
-        let house = run(House::new(1), 30_000);
+    /// The tests' step, ms.
+    const STEP_MS: usize = 10;
+
+    /// Wednesday 16 December 2026 at `hour` UTC, an hour behind the house's
+    /// own time, in ms since 2000; and the few ms past it that let the
+    /// root's clock reach the child. A parent starts that write
+    /// `CLOCK_LEAD_MS` before one of its seconds and leaves a late one to
+    /// the next second, so with steps [`STEP_MS`] apart from a whole second
+    /// it would never start, and the child's zones would know no week.
+    fn wednesday(hour: u64) -> u64 {
+        let days = days_from_civil(2026, 12, 16) - DAYS_1970_TO_2000;
+        u64::try_from(days).unwrap() * 86_400_000 + hour * 3_600_000 + (1_000 - CLOCK_LEAD_MS) % STEP_MS as u64
+    }
+
+    /// What `room` heats to, 0.1 °C: its setpoint, or its week's setback.
+    fn target(room: &Room, night: bool) -> i16 {
+        let set_back = match room.week {
+            Week::Manual | Week::Empty => false,
+            Week::Night => night,
+            // By day at noon, inside its working day's setback.
+            Week::Day => true,
+        };
+        if set_back { room.setpoint - SETBACK } else { room.setpoint }
+    }
+
+    /// The house started at `utc_ms` holds every device after half a
+    /// minute, and every zone heats to what its week says then.
+    fn the_house_is_regulated(utc_ms: u64, night: bool) {
+        let house = run(House::at(1, utc_ms), 30_000);
         let held: Vec<_> = tree::held(&house.root_ports, 30_000).map(|h| (h.path, h.stale)).collect();
         let devices = [&[1][..], &[2], &[3], &[4], &[5], &[5, 1], &[5, 2], &[5, 3], &[5, 4], &[5, 5]];
         assert_eq!(held, devices.map(|hops| (Path::from_hops(hops).unwrap(), false)));
-        // Every zone's setpoint reached its unit, below the child too (its
-        // week's setback at night), and a zone left open warmed its room.
+        // Every zone's setpoint reached its unit, below the child too, and
+        // a zone left open warmed its room.
         for (k, room) in ROOMS.iter().enumerate().take(house.units.len()) {
-            let [flags, target, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            let [flags, heats_to, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
             assert_ne!(flags & REGULATED, 0, "zone {k}");
-            let target = target.cast_signed();
-            let scheduled = room.week != Week::Manual && room.week != Week::Empty;
-            assert!(
-                target == room.setpoint || (scheduled && target == room.setpoint - SETBACK),
-                "zone {k} heats to {target}"
-            );
+            assert_eq!(heats_to.cast_signed(), target(room, night), "zone {k}");
             assert_eq!(flags & OPEN != 0, house.rooms[k] > room.start, "zone {k}: {:?}", house.rooms);
         }
     }
 
+    // Review, 20.12.2026: the house took this PC's time, so with weeks in
+    // it this test asserted another house by night than by day.
+    #[test]
+    fn the_root_holds_every_device_and_its_zones_are_regulated_by_day() {
+        the_house_is_regulated(wednesday(11), false);
+    }
+
+    #[test]
+    fn the_root_holds_every_device_and_its_zones_are_regulated_by_night() {
+        the_house_is_regulated(wednesday(23), true);
+    }
+
+    #[test]
+    fn the_houses_clock_runs_from_its_start() {
+        let house = run(House::at(1, wednesday(11)), 5_000);
+        assert_eq!(house.root.clock().utc_ms(4_990), Some(wednesday(11) + 4_990));
+    }
+
     #[test]
     fn a_silenced_unit_stops_answering() {
-        let mut house = run(House::new(1), 30_000);
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
         assert!(house.silence(6));
         assert!(!house.silence(9), "the zone with no unit");
-        for now in (30_000..60_000).step_by(10) {
+        for now in (30_000..60_000).step_by(STEP_MS) {
             house.step(now);
         }
         let stale: Vec<_> = tree::held(&house.root_ports, 60_000).filter(|h| h.stale).map(|h| h.path).collect();
