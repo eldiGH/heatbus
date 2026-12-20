@@ -74,6 +74,7 @@ On the bench (20.12.2026):
 - **What a release keeps** beside `heatbus-X.Y.bin` and its `.sig`: the room units' images, the three ELF files (a defmt log is read with its own build), the firmware's `Cargo.lock`, `rust-toolchain.toml`, and `BUILD`: the commit, `rustc -vV` and `cargo -V`, the size and SHA-256 as sent. In some years the source alone may not build; with these the same toolchain and crates can be fetched again.
 - **Changes not committed are refused**, as the release could not be rebuilt from its commit; `--allow-dirty` builds them and keeps them in `changes.diff`, the files git does not track yet included, which `git apply` takes on the commit (checked 20.12.2026: 13 files, the tree as built).
 - **Reproducible on one PC:** the same source built twice into two archives gave the same bytes for all three images (20.12.2026). Not tried: from a fresh clone, or on another PC.
+- On the bench (20.12.2026): 0.106 made by the command, the first into the archive, 22 s after the PC had built the branch once; sent to K1 on 0.105, `modbus-cli update` returned after 90 s, and every device ran 0.106 2 min 17 s after the PC began, the room units' `fw_version` from the variable too; no problem raised, the configuration compared with a backup, unchanged.
 - The key and the target directory are checked first: the key before the build (a wrong one would waste the build), the target directory from `cargo metadata`. `cargo` and `rust-objcopy` (cargo-binutils) come from the `PATH`.
 
 ## RAM kept across a reset

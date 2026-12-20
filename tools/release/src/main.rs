@@ -102,7 +102,7 @@ const EXAMPLES: &str = "Examples:
   heatbus-release public                       # release-key.pub again, from the key there
   heatbus-release sign coordinator.bin --fw-version 1.0
   heatbus-release verify coordinator.bin
-  modbus-cli update coordinator.bin            # sends coordinator.bin.sig with it";
+  heatbus-modbus-cli update coordinator.bin    # sends coordinator.bin.sig with it";
 
 /// Write `key`'s public half to `file`, as the firmware reads it; the hex.
 fn write_public(key: &p256::ecdsa::SigningKey, file: &Path) -> Result<String> {
@@ -134,7 +134,7 @@ fn main() -> Result<()> {
                 made.release.display(),
                 made.signed.image.size
             );
-            println!("send it: modbus-cli -d /dev/ttyUSB0 update {}", made.release.display());
+            println!("send it: heatbus-modbus-cli -d /dev/ttyUSB0 update {}", made.release.display());
         }
         Command::List { archive: dir } => {
             let archive = Archive::new(dir.map_or_else(archive::default_dir, Ok)?);
