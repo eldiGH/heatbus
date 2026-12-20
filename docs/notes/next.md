@@ -6,9 +6,9 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after a release in one command (`updates.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after a release in one command (`updates.md`) and the admin page's decisions (`admin-page.md`).
 
-1. **The admin page** ("The network"): the login first, then the page; an upload goes through the same signature check as the bus.
+1. **The admin page** ("The network", [`admin-page.md`](admin-page.md)): its server side first (the WebSocket, the login's POST, signed sessions, the limit on attempts), then the Svelte app with the login view and the live connection, then the views; an upload goes through the same signature check as the bus.
 2. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 3. **Protocol 1.1 released** ("Before anything is installed"): the provisional registers and open proposals once more, then the `update` block never moves.
 
@@ -42,7 +42,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The network
 
-- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it. Still to decide for it: how many login attempts, how long a session lives, and a check of `Origin` or a token on every change, since any page open in a browser on the LAN can send the root a request.
+- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work and serve a placeholder. Missing: the login, a certificate of the owner's own uploaded, the page (zones, schedules, ports, devices, updates), backups through it. Decided 20.12.2026 ([`admin-page.md`](admin-page.md)): a Svelte app fed by a WebSocket, a login by POST, a session in an `HttpOnly` cookie holding a signed token (30 days from its last use, a year at most), `Origin` checked on every change. Still to decide: how many login attempts, how the first password is set, the messages' format.
 - **The admin panel: devices and updates in view** (owner, 2026-12-15): a status page with every device (path, type, firmware version, link health and counters, errors, age), and during a firmware update what exactly happens and what the rollout waits for: which device is being updated, the transfer's progress, the trial and its outcome, the coordinator's healthy minutes still to go (`Rollout::stable_in_ms`), a device that failed the image and why, and the health period between devices once there is more than one. The data is in the registers (the inventory, the `update` block, error and link counters, and the rollout page at 0x0800, built 2026-12-15).
 - **The release key's keeping** (built 20.12.2026, `updates.md`, "Signed releases"): the bench's key was made on the PC that builds the releases, `~/.config/heatbus/release-key.pem`. Before a root is installed, the owner decides where the key lives (the PC, or offline and brought out for a release) and keeps a copy offline: a lost key means every root updated by hand. A passphrase on the key file is not built.
 - **Uploads through the page take the signature with the image:** the release file and its `.sig`, or one file holding both, to decide with the page Only behind the login: a signature does not expire, so an old signed release, a known-bad one too, installs as well as the latest (`updates.md`, "A signature does not expire").

@@ -48,6 +48,7 @@ What was built, decided, proposed and measured is in `docs/notes/`, one file a t
 | [`docs/notes/updates.md`](docs/notes/updates.md) | the `update` block, trials, the rollout and its go, halts and retries, RAM kept across a reset, the safe mode |
 | [`docs/notes/network.md`](docs/notes/network.md) | Wi-Fi, NTP, the HTTPS admin page, MQTT, TLS, Home Assistant discovery |
 | [`docs/notes/room-unit.md`](docs/notes/room-unit.md) | the interaction state machine, screens, words, colours, the condensation guard on the glass, sensors, the case |
+| [`docs/notes/admin-page.md`](docs/notes/admin-page.md) | the admin page's app (Svelte), its WebSocket feed, the login and sessions, how the bundle is built |
 | [`firmware/CLAUDE.md`](firmware/CLAUDE.md) | anything in `firmware/`: what the bench taught about the RP2350, embassy, flash, both cores, probes |
 | [`docs/notes/status.md`](docs/notes/status.md) | the order of work (§16) and what each bench step showed |
 | [`docs/notes/next.md`](docs/notes/next.md) | choosing what to do next: the one list of everything left, improvements and ideas included, with a suggested order |
