@@ -37,6 +37,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 ### The coordinator
 
 - **Its board (§6):** the RP2350B, ports with their protection and switched 24 V, the shift registers, the relay, the clock chip. To decide with it: whether it has a USB port.
+  - **More flash and RAM for the root** (owner, 20.12.2026: the right solution, to settle with the board; a proposal, §6.8): the RP2350 stays, with 16 MB of flash instead of the Pico 2 W's 4 MB and a PSRAM chip on the memory bus's second chip select for the admin page's TLS heap. Its chip select can only be GPIO 0, 8, 19 or 47, so the pin plan reserves one. What it rests on and what to check first: [`network.md`](network.md), "The root at the edge of its flash and RAM".
 - **The root's button and recovery AP (§4.9).** Root is a flag set over the bus for now. With the button: root mode, the AP, the factory reset, two roots wired together raising an error.
 - **The root finding its own ports.** The design has the root probe its unconfigured ports; the code (`Coordinator::may_probe`) wants a parent heard within 5 minutes and does not count the root flag. On the bench the PC plays that parent. Without it, set the mode: `write port_2_mode=room_unit`.
 
