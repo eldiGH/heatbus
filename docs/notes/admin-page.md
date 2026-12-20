@@ -157,6 +157,7 @@ A line answered in no time let a poller be due again at the same millisecond, an
 - **The upload:** the release file and its `.sig`, or one file holding both (`next.md`).
 - **The feed's volume in a full house.** Every reading moves a little each second, so each room unit sends a zone and a device message about every second: some 0.7 KB a second a unit, 15 KB for 20, through TLS on core 1. Not measured on the bench; a deadband for the feed, as MQTT has (§13.4), if it ever weighs.
 - **The configuration and updates** (step 3's rest): more of what the page sends on the feed, after a room's control ("Control as built"); in the order "The structure" gives.
+- **A hold pressed at the temperature the room already has** keeps the buttons' value in the warm colour for 10 s: the feed's setpoint never changes to end the wait (third review, 21.12.2026; cosmetic). `holdFor` could skip `Wish.asked` where the value is the room's own and nothing rests.
 - **A result goes to the feed that asked,** and another page open at the time learns of the change from the zone's message alone. Nothing says who changed what.
 - **The child coordinator's `port_link` is said beside its silent unit's zone** in what wants a look: true, and twice the same fault. To fold into the zone's line, if it bothers.
 - **A unit that never answered since the root started is no device** (the root holds none for it), so its room's page says only where it should be.
