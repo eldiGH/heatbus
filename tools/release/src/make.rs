@@ -226,11 +226,17 @@ pub fn build_file(facts: &BuildFacts) -> String {
     text
 }
 
-/// `cargo build --release` in `firmware` for the release `name`, with
-/// none of the shell's settings that would change what is built.
+/// `cargo build --release` in `firmware` for the release `name`, for
+/// [`TARGET`] whatever `CARGO_BUILD_TARGET` or a configuration says (the
+/// ELF files are read from its directory, and an old one there would be
+/// signed as the new release), with none of the shell's settings that
+/// would change what is built.
 fn cargo_build(firmware: &Path, name: &str) -> Command {
     let mut command = Command::new("cargo");
-    command.args(["build", "--release", "--locked"]).current_dir(firmware).env("HEATBUS_FW_VERSION", name);
+    command
+        .args(["build", "--release", "--locked", "--target", TARGET])
+        .current_dir(firmware)
+        .env("HEATBUS_FW_VERSION", name);
     for var in cleared(std::env::vars_os().map(|(var, _)| var)) {
         command.env_remove(var);
     }
@@ -441,6 +447,14 @@ mod tests {
             ["DEFMT_LOG", "DEFMT_RTT_BUFFER_SIZE", "RUSTFLAGS", "CARGO_PROFILE_RELEASE_OPT_LEVEL", "PATH", "HOME"];
         let cleared = cleared(vars.iter().map(std::ffi::OsString::from));
         assert_eq!(cleared, ["DEFMT_LOG", "DEFMT_RTT_BUFFER_SIZE", "RUSTFLAGS", "CARGO_PROFILE_RELEASE_OPT_LEVEL"]);
+    }
+
+    #[test]
+    fn the_firmware_is_built_for_the_target_its_elf_files_are_read_from() {
+        let command = cargo_build(Path::new("firmware"), "0.106");
+        let args: Vec<_> = command.get_args().collect();
+        let at = args.iter().position(|a| *a == "--target").expect("--target given");
+        assert_eq!(args[at + 1], TARGET, "whatever CARGO_BUILD_TARGET or the config says");
     }
 
     #[test]
