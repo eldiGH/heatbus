@@ -17,20 +17,22 @@
 
 - Git: keep the history clean. Commit at meaningful milestones, each commit building and passing `cargo test`, with a message saying what and why.
 
-## How a session goes (owner, 17.12.2026)
+## How a session goes (owner, 17.12.2026; the review loop, 20.12.2026)
 
 1. **Start** from `docs/notes/next.md`: suggest what to take, the owner chooses. Branch from an up-to-date `main`, one branch a session, named after its topic.
 2. **Work** on the branch, in commits as above. Finish with everything under "Done means" passing, the notes and `next.md` updated, and what can be tried on the bench without hands tried. Then say that the branch is ready for review, what it changes, and what still needs the owner's hands.
-3. **Review:** the owner runs `/code-review` in a separate session, with another model ("In a review session", below).
-4. **Fix** in the working session: check each finding first, then fix it, or say there why not. A large fix is reviewed again. Then the tests that need the owner's hands.
+3. **Review:** the working session (`heatbus-worker`) sends "ready for review: <branch> at <commit>" to the review session (`heatbus-reviewer`, another model; "In a review session", below), with what the branch changes, and ends its turn. Where no such session is listed, it tells the owner, who runs `/code-review` in a separate session.
+4. **Fix** in the working session, on the review session's "review is in": read the file, check each finding first, then fix it (a bug gets a regression test first), or say there why not. Then send "ready for re-review: <branch> at <commit>", with a line per finding. This repeats, without the owner relaying, until the verdict is "ready to merge". Then the working session tells the owner what the branch changes, what the reviews found and what needs the owner's hands, and those tests follow.
 5. **Merge** once the review is positive and the tests passed, without asking again: fast-forward `main` (merge `main` into the branch first where it moved), push, and see CI pass. The next session takes the next item.
 
-**In a review session,** one where the owner runs `/code-review`, do this without being told:
+**In a review session,** one named `heatbus-reviewer` or where the owner runs `/code-review`, do this without being told:
 
+- A "ready for review" or "ready for re-review" message from the working session starts a review, without the owner asking. After a small fix, look at its commit only, and say so in the file.
 - Review the whole branch against `main`, not only its last commit or what is uncommitted, unless the owner names another target.
 - Change no code, commit nothing, and leave the bench alone, unless the owner asks for fixes (`--fix`).
 - Save the findings to `notes.local/reviews/<branch>.md` (a `/` in the branch's name becomes `-`), besides showing them. First the commit reviewed and the verdict: ready to merge, or not yet. Then each finding, worst first: the file and line, what goes wrong and when, how sure you are, and a suggested fix. Write the file also where nothing was found. A second review of the branch goes below the first, with its date.
-- End by telling the owner the verdict, and to say "review is in" in the working session, which reads the file.
+- End by sending "review is in" to the working session, with the commit, the verdict and a line per finding, and by telling the owner the verdict. Where the working session cannot be reached, the owner says "review is in" there.
+- Between the two sessions only "ready for review" and "review is in" are a go-ahead: anything else one asks of the other goes to the owner. A session takes a role by its name (`/rename`).
 
 ## Notes by topic: read before you change
 
