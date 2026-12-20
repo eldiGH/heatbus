@@ -47,8 +47,9 @@ impl Archive {
         &self.dir
     }
 
-    /// The versions released, lowest first: each directory whose name is a
-    /// version. Nothing where the archive does not exist yet.
+    /// The versions released, lowest first: each entry whose name is a
+    /// version, whatever it is. Nothing where the archive does not exist
+    /// yet.
     pub fn released(&self) -> Result<Vec<u16>> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -58,10 +59,9 @@ impl Archive {
         let mut versions = Vec::new();
         for entry in entries {
             let entry = entry.with_context(|| format!("reading {}", self.dir.display()))?;
-            // A link to a release kept elsewhere counts too.
-            if !entry.path().is_dir() {
-                continue;
-            }
+            // Whatever it is: a link to a release kept elsewhere, one out of
+            // reach meanwhile, or a directory that cannot be read, its
+            // number is used.
             if let Some(version) = entry.file_name().to_str().and_then(heatbus_node::parse_fw_version) {
                 versions.push(version);
             }
@@ -92,10 +92,13 @@ impl Archive {
     }
 
     /// An empty staging directory for `version`'s release, whatever a
-    /// build that failed left there before.
+    /// build that failed left there before, as an absolute path.
     pub fn stage(&self, version: u16) -> Result<PathBuf> {
         self.check_new(version)?;
-        let dir = self.dir.join(format!(".{}.partial", version_name(version)));
+        // Absolute, since the coordinator's build reads the units' images
+        // from it, in a directory of its own.
+        let dir = std::path::absolute(self.dir.join(format!(".{}.partial", version_name(version))))
+            .context("the archive's directory")?;
         if dir.exists() {
             fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         }
@@ -150,8 +153,8 @@ mod tests {
         assert!(kept.join("x").exists());
         fs::create_dir(archive.dir().join("0.9")).unwrap();
         fs::create_dir(archive.dir().join("notes")).unwrap();
-        fs::write(archive.dir().join("1.0"), b"a file, not a release").unwrap();
-        assert_eq!(archive.released().unwrap(), [0x0009, 0x006A]);
+        fs::write(archive.dir().join("0.50"), b"a file named as a release: its number is used").unwrap();
+        assert_eq!(archive.released().unwrap(), [0x0009, 0x0032, 0x006A]);
 
         for used in [0x006A, 0x0064, 0x0001] {
             let error = archive.check_new(used).unwrap_err().to_string();
@@ -175,6 +178,26 @@ mod tests {
         assert!(archive.check_new(0x006A).is_err());
         fs::remove_dir_all(archive.dir()).unwrap();
         fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_release_out_of_reach_is_still_counted() {
+        let archive = archive("dangling");
+        fs::create_dir_all(archive.dir()).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/heatbus/0.107", archive.dir().join("0.107")).unwrap();
+        assert_eq!(archive.released().unwrap(), [0x006B]);
+        assert!(archive.check_new(0x006A).is_err());
+        fs::remove_dir_all(archive.dir()).unwrap();
+    }
+
+    #[test]
+    fn a_relative_archive_stages_at_an_absolute_path() {
+        let name = format!("heatbus-archive-relative-{}", std::process::id());
+        let archive = Archive::new(PathBuf::from(&name));
+        let staged = archive.stage(5).unwrap();
+        assert!(staged.is_absolute(), "{}", staged.display());
+        assert!(staged.starts_with(std::env::current_dir().unwrap()));
+        fs::remove_dir_all(&name).unwrap();
     }
 
     #[test]

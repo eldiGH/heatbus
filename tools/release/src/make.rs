@@ -24,8 +24,10 @@
 //! `Cargo.lock` or not at all; `cargo` and `rust-objcopy` (cargo-binutils)
 //! are taken from the `PATH`.
 
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -224,14 +226,30 @@ pub fn build_file(facts: &BuildFacts) -> String {
     text
 }
 
-/// `cargo build --release` in `firmware` for the release `name`.
+/// `cargo build --release` in `firmware` for the release `name`, with
+/// none of the shell's settings that would change what is built.
 fn cargo_build(firmware: &Path, name: &str) -> Command {
     let mut command = Command::new("cargo");
     command.args(["build", "--release", "--locked"]).current_dir(firmware).env("HEATBUS_FW_VERSION", name);
+    for var in cleared(std::env::vars_os().map(|(var, _)| var)) {
+        command.env_remove(var);
+    }
     for unit in &ROOM_UNITS {
         command.env_remove(unit.variable);
     }
     command
+}
+
+/// Of the variables `vars`, those a release is built without: defmt's
+/// (`firmware/.cargo/config.toml` sets them, and a shell's would win: a
+/// `DEFMT_LOG` left at debug logs the Wi-Fi password), the compiler's
+/// flags and cargo's profile settings. Each would change the bytes, and
+/// `BUILD` would not say so.
+fn cleared(vars: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    const PREFIXES: [&str; 3] = ["DEFMT_", "CARGO_PROFILE_", "CARGO_TARGET_THUMBV8M"];
+    const NAMES: [&str; 4] = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER"];
+    vars.filter(|var| var.to_str().is_some_and(|v| NAMES.contains(&v) || PREFIXES.iter().any(|p| v.starts_with(p))))
+        .collect()
 }
 
 /// The key the repository's firmware takes: its `release-key.pub`.
@@ -250,18 +268,45 @@ fn changes(repo: &Path) -> Result<String> {
 /// does not track yet included (`git apply` takes it on the commit), as
 /// bytes, since a file need not be UTF-8.
 fn changes_diff(repo: &Path) -> Result<Vec<u8>> {
-    let mut diff = output_bytes(git(repo).args(["diff", "HEAD", "--binary"]))?;
-    let untracked = output(git(repo).args(["ls-files", "--others", "--exclude-standard", "-z"]))?;
-    for file in untracked.split('\0').filter(|f| !f.is_empty()) {
+    let mut diff = output_bytes(plain_diff(repo).args(["HEAD", "--"]))?;
+    let untracked = output_bytes(git(repo).args(["ls-files", "--others", "--exclude-standard", "-z"]))?;
+    for file in untracked.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+        let file = Path::new(OsStr::from_bytes(file));
+        ensure!(
+            !repo.join(file).join(".git").exists(),
+            "{}: a git repository of its own, which a diff cannot keep: commit it apart, or move it away",
+            file.display()
+        );
         // `--no-index` exits 1 where the files differ, as these always do.
-        let out = git(repo)
-            .args(["diff", "--binary", "--no-index", "--", "/dev/null", file])
+        let out = plain_diff(repo)
+            .args(["--no-index", "--", "/dev/null"])
+            .arg(file)
             .output()
-            .with_context(|| format!("git diff of {file}"))?;
-        ensure!(out.status.code() == Some(1), "git diff of {file}: {}", String::from_utf8_lossy(&out.stderr));
+            .with_context(|| format!("git diff of {}", file.display()))?;
+        ensure!(
+            out.status.code() == Some(1),
+            "git diff of {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
         diff.extend_from_slice(&out.stdout);
     }
     Ok(diff)
+}
+
+/// `git diff` as `git apply` takes it, whatever the user's configuration
+/// says: no external tool, conversion or colour, the `a/` and `b/`
+/// prefixes, binary files in full.
+fn plain_diff(repo: &Path) -> Command {
+    let mut command = git(repo);
+    command.args(["-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.quotePath=true"]).args([
+        "diff",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+    ]);
+    command
 }
 
 /// `git` in the repository.
@@ -355,6 +400,47 @@ mod tests {
         assert!(diff.windows(4).any(|w| w == b"caf\xe9"), "the tracked file's byte");
         assert!(diff.windows(4).any(|w| w == b"na\xefv"), "the untracked file's byte");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_diff_is_gits_own_whatever_it_is_told_to_show() {
+        let dir = repo("config");
+        for (key, value) in [("diff.noprefix", "true"), ("color.ui", "always"), ("diff.external", "false")] {
+            output(git(&dir).args(["config", key, value])).unwrap();
+        }
+        fs::write(dir.join("a.txt"), b"two\n").unwrap();
+        fs::write(dir.join("b.txt"), b"new\n").unwrap();
+        let diff = String::from_utf8(changes_diff(&dir).unwrap()).unwrap();
+        assert!(diff.contains("--- a/a.txt\n+++ b/a.txt\n"), "{diff}");
+        assert!(diff.contains("+++ b/b.txt\n"), "{diff}");
+        assert!(!diff.contains('\x1b'), "no colour: {diff}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_untracked_name_not_in_utf8_is_kept_and_a_nested_repository_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = repo("names");
+        fs::write(dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), b"x\n").unwrap();
+        let diff = changes_diff(&dir).unwrap();
+        // Quoted as git quotes such a name, which `git apply` reads.
+        let text = String::from_utf8(diff).unwrap();
+        assert!(text.contains("+++ \"b/caf\\351.txt\"\n"), "{text}");
+        let nested = dir.join("nested");
+        fs::create_dir(&nested).unwrap();
+        output(git(&nested).args(["init", "-q"])).unwrap();
+        fs::write(nested.join("x"), b"x").unwrap();
+        let error = changes_diff(&dir).unwrap_err().to_string();
+        assert!(error.contains("nested"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_shells_build_settings_stay_out_of_a_release() {
+        let vars =
+            ["DEFMT_LOG", "DEFMT_RTT_BUFFER_SIZE", "RUSTFLAGS", "CARGO_PROFILE_RELEASE_OPT_LEVEL", "PATH", "HOME"];
+        let cleared = cleared(vars.iter().map(std::ffi::OsString::from));
+        assert_eq!(cleared, ["DEFMT_LOG", "DEFMT_RTT_BUFFER_SIZE", "RUSTFLAGS", "CARGO_PROFILE_RELEASE_OPT_LEVEL"]);
     }
 
     #[test]
