@@ -291,7 +291,9 @@ impl View<'_> {
             setpoint: json::value(&ru::SETPOINT_EFFECTIVE, words(unit, &ru::SETPOINT_EFFECTIVE)),
             entry: self.c.zone_entry(self.ports, k).unwrap_or_default(),
             hold_until_ms: remaining.and_then(|s| Some(utc? + u64::from(s) * 1000)),
-            next: next.and_then(|(in_s, v)| Some((utc? / 60_000 * 60_000 + u64::from(in_s) * 1000, v))),
+            // A change falls on a minute: `in_s` counts whole seconds from
+            // now, so now's fraction of a second is all there is to round off.
+            next: next.and_then(|(in_s, v)| Some(((utc? + u64::from(in_s) * 1000 + 30_000) / 60_000 * 60_000, v))),
             humidity: json::value(&ru::HUMIDITY, words(unit, &ru::HUMIDITY)),
             floor: json::value(&ru::CONDENSATION_FLOOR, words(unit, &ru::CONDENSATION_FLOOR)),
             stale: self.held().find(|h| h.path == zone.unit).is_none_or(|h| h.stale),
@@ -1051,6 +1053,7 @@ mod tests {
     use crate::coordinator::Board;
     use crate::poll::tests::{Line as Wire, bench};
     use crate::text::Text;
+    use heatbus_control::schedule;
     use heatbus_control::time::{DAYS_1970_TO_2000, days_from_civil};
     use heatbus_protocol::units::DeciCelsius;
     use heatbus_registers::bits::down_pending;
@@ -1098,6 +1101,30 @@ mod tests {
 
     fn find<'a>(msgs: &'a [(String, Value, bool)], topic: &str) -> &'a (String, Value, bool) {
         msgs.iter().find(|(t, ..)| t == topic).unwrap_or_else(|| panic!("no {topic} in {msgs:?}"))
+    }
+
+    /// The admin page showed a change of 06:00 as "05:59" (20.12.2026):
+    /// the seconds to the change, counted from now, were added to now
+    /// with its seconds cut off.
+    #[test]
+    fn the_next_change_is_on_its_minute_whatever_the_second() {
+        let mut b = bench();
+        let mut config = *root().config();
+        // Wednesday 16:00 to 16:30, local: 15:00 UTC in the default zone.
+        config.zones[0].grid.0[2 * schedule::CELLS_PER_DAY + 32] = schedule::encode(DeciCelsius(210)).unwrap();
+        let mut c = Coordinator::new(&BOARD, config);
+        b.run_until(1_500);
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        for second in [0, 1, 40, 59] {
+            c.clock_mut().set(1_500, utc_s() + second);
+            c.advance(1_500, &mut ports);
+            let mut p = Publisher::new();
+            p.connected();
+            let msgs = drain(&mut p, &c, &ports, 1_500);
+            let (_, state, _) = find(&msgs, "heatbus/zone/0/state");
+            assert_eq!(state["next"]["at"], "2026-12-16T15:00:00Z", "at 14:00:{second:02} UTC");
+            assert_eq!(state["next"]["setpoint"].as_f64(), Some(21.0));
+        }
     }
 
     #[test]
