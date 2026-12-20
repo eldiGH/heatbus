@@ -541,6 +541,9 @@ async fn connection(
         let used = body.map_or(len, |n| head_end + n);
         // More of the next request than leaves room for this one's answer
         // (only a client that pipelines sends any): answered, then closed.
+        // An upgrade with more than that of frames behind it loses them
+        // (the feed then likely closes with 1002): no browser sends a frame
+        // before the 101.
         let close = close || len - used > REQUEST_BYTES - ANSWER_BYTES;
         let used = if close { len } else { used };
         request.copy_within(used..len, 0);
