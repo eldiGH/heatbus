@@ -6,7 +6,7 @@
 
   import { session } from './lib/api.ts';
   import { Link } from './lib/link.ts';
-  import Home from './views/Home.svelte';
+  import Shell from './views/Shell.svelte';
   import Login from './views/Login.svelte';
   import Mark from './views/Mark.svelte';
   import { span } from './lib/time.ts';
@@ -95,7 +95,7 @@
         </div>
       </div>
     {:else}
-      <Home
+      <Shell
         view={$link}
         {now}
         onretry={() => {

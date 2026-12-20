@@ -2,7 +2,7 @@
 
 The root's page in a browser (§4.9): the tree, live readings, updates as they proceed, the configuration. Its HTTPS server, certificate, headers and redirect are in [`network.md`](network.md) ("The admin page's HTTPS server"); what a release's upload must pass is in [`updates.md`](updates.md) ("Signed releases"). "The owner" is the project's owner.
 
-**State (20.12.2026):** the server side built (step 1, "The server as built"), and the app's first step (step 2, "The app as built"): `admin-page/`, Svelte 5 with Vite and TypeScript under ESLint and Prettier, with the login, the live connection and the root's own card, embedded in the coordinator's image and served from it. Of step 3, the tree and readings ("The tree and readings as built"), and node-sim serving the feed from a simulated house ("node-sim's house"); updates and the configuration come next.
+**State (20.12.2026):** the server side built (step 1, "The server as built"), and the app (`admin-page/`, Svelte 5 with Vite and TypeScript under ESLint and Prettier), embedded in the coordinator's image and served from it: the login, the live connection, and the house in four sections, read-only so far ("The structure", "The sections as built"): the rooms as tiles with what wants a look above them, a page a room and a page a device, each device's firmware, the session. node-sim serves the feed from a simulated house of two floors ("node-sim's house"). Next: the page's first messages to the root, a room's setpoint, hold and mode ("The structure", the order).
 
 ## What it is for (owner, 20.12.2026)
 
@@ -36,11 +36,36 @@ No access and refresh token pair: that split serves where the short token goes t
 
 **The code is clean TypeScript under strict static checking** (owner, 20.12.2026), so that the owner can change the page by hand with the tools catching mistakes: ESLint with typescript-eslint's `strictTypeChecked` and `stylisticTypeChecked` and eslint-plugin-svelte, Prettier for the layout (with its Svelte plugin), `svelte-check` for the components' types under `strict` and `noUncheckedIndexedAccess`, the logic's tests under `node --test`. CI runs all of them, and a warning fails it, as clippy's do.
 
+## The structure (owner, 20.12.2026, later the same day)
+
+The first page put everything on one scroll, every room a card with nine facts. The owner: good-looking, but it will not read in a real house (two coordinators, nine room units). Decided, on Claude's proposals and the owner's own:
+
+- **The page controls everything, and Home Assistant is a convenience on top** (owner: "a rule I would like to stick with"): setpoints, holds, modes and the schedules, which nothing else edits, are all set from the page. HA is never required, and nothing is built so that it is the better way.
+- **It works well on a phone:** one responsive app, its navigation a bar along the bottom on a narrow screen.
+- **Four sections,** each an overview, two of them with a page an item:
+
+  | Section | Overview | An item's page |
+  | --- | --- | --- |
+  | Rooms | what wants a look, then every room as a tile, in groups | a room: its readings and how fresh they are, its graph, its controls and schedule, its unit |
+  | Devices | the tree with each device's health | a device: a coordinator's ports and actuators, a unit's sensors, its link and errors |
+  | Updates | every device with its version and where its update stands; the upload, go, pause, retry | |
+  | Settings | the network, the clock, the password, backups, the rooms' groups, the session | |
+
+- **A tile says what a glance needs** (name, temperature, target, heating or not, a dot where something is wrong); everything else is on the room's page.
+- **What wants a look is one list above the rooms,** worst first, each line leading to its page, so nobody reads every room to learn that all is well.
+- **The rooms' groups and order are the house's, kept in the root's flash** (the owner's leaning, over the browser's storage; Claude agrees: the phone, the desktop and HA's frame then show the same, and a backup holds them). A proposal for when it is built: a group and a position a zone, and the groups' names on the root. Until then a room belongs to the coordinator its unit hangs on, which in the owner's house is the floor.
+- **A room's page shows how old what it shows is,** and when each sensor last measured (owner). Proposals: how old the root's copy of a device is, exactly, from one time sent when a device goes silent (an age in every message would send every device every second); for each reading, when it last changed as the page saw it, and its sensor's interval; an age register a sensor on the unit only if that proves too vague.
+- **A coordinator's page shows every actuator channel** (owner): its zone, its type, whether its valve is open and fed, and why: the room's temperature, the condensation guard, the minimum open length, the failsafe. The channel page has all of it (`channel_valve`'s `kept_open` is the minimum length; the zone's state the rest), but the root reads no child's channel page today: to settle when it is built.
+- **Updates shows every device** (owner): the version it runs, an image being sent or received and how far, its trial and the outcome.
+- Claude's additions: a unit found in no room yet is in the list of what wants a look (asking which room it is comes with the configuration); backup and restore in Settings.
+
+**The order** (Claude's, the owner said nothing against it): 1. the structure, read-only, from what the feed already carries (built, below); 2. control: the page's first messages to the root, a room's setpoint, hold and mode; 3. the week's editor (proposal: periods on a phone, "22:00–06:00 → 18°", a week to paint on a desktop, both editing the same half-hour cells); 4. freshness and actuators, with what the feed and the protocol lack for them; 5. updates; 6. groups and the rest of Settings.
+
 ## The order of work (owner, 20.12.2026)
 
 1. **The server:** the WebSocket, the login's POST, signed sessions, the limit on attempts; the model in `heatbus-node`, tested on the host.
 2. **The app:** the Svelte skeleton with the login view and the live connection.
-3. **The views:** the tree and readings, then updates, then the configuration.
+3. **The views:** the tree and readings, then updates, then the configuration. Reordered by "The structure": control and the week's editor come before updates.
 
 ## The server as built (20.12.2026; proposals where the decisions above left it open)
 
@@ -76,8 +101,25 @@ node-sim serves the feed too ("node-sim's house", below).
 
 - **The feed's messages of the house** (`heatbus_node::admin::watch`): a `device` message for the root (`path` `"root"`) and for each device the root holds, a `zone` message for each zone in use (one with a room unit or a name), each sent when the feed opens and again whenever what it says changes; a device no longer held or a zone out of use once, with `"gone": true`. A zone carries its unit's `path` and MQTT's zone state (§13.6, the same writer: `crate::mqtt::publish::zone_fields`); a device its `kind`, `stale`, MQTT's diagnostics and a room unit's readings, but not its uptime or age, which change every second. What was last sent is kept as a 32-bit hash each (FNV-1a), 0.7 KB a feed, so every connection has its own; the HTTPS tasks' pool did not grow (0x5FC0 before and after). The firmware asks for one step of the pass at a time under the shared lock, so core 0 never waits for more than one message's writing. The longest message, a zone of 24 quotes in its name with a hold and a next change, fits 512 bytes (`the_longest_zone_and_device_fit`).
 - **The page** (`src/lib/tree.ts`): the zones and devices by number and path; a feed opened again after a loss has missed what went meanwhile, so the page keeps what it showed until that feed's first pass is over, at its second clock, and then drops what the pass did not send. Each zone's temperatures are kept for 30 minutes from when the page opened (`HISTORY_MS`), as the root keeps none, and the newest before them, which still holds at the window's start (review, 20.12.2026).
-- **The view:** "Rooms", a card a zone: its temperature, tweened as it moves; heating or idle, with a glow and a pulsing dot while its loop is open, a zone whose unit is silent too, as the failsafe runs it (review, 20.12.2026); what it heats to and why (`source`); a graph of its temperatures since the page opened, steps not slopes, its target dashed, spanning from its first sample (a minute at least) up to half an hour (`src/lib/spark.ts`); humidity, the share of time open (MQTT's `duty`, 0–1, §13.6), a hold or the next change; and what is wrong, worst first (no unit, the unit silent with the failsafe's level, the failsafe's levels, the condensation guard at its limit, a clamped setpoint). Then the root's card, and "Devices", the tree in path order, each with a dot (answers, errors, silent), its zone's name for a room unit, its path and firmware, its errors, a room unit's temperature, humidity and CO₂.
-- **Tried 20.12.2026** in Chrome against node-sim's house through `npm run dev`: the login with the simulator's password, the four rooms (three heating, the hall without a unit), the five devices, the graphs filling, no console error. On the bench, release 0.113 on every device, core 0's stack 7,848 of 43,668 B never used, as before; from K1, with the owner logged in (20:25): live, the two rooms and the four devices, the silent unit's zone with the failsafe's line, no console error.
+- **The view** was one page: a card a zone with everything on it, the root's card, the tree. Replaced the same day ("The sections as built"). What it settled stays: a zone heats while its loop is open, a silent unit's too, as the failsafe runs it (review, 20.12.2026); the graph is steps, not slopes, its target dashed, from its first sample (a minute at least) up to half an hour (`src/lib/spark.ts`); what is wrong is said worst first.
+- **Tried 20.12.2026** in Chrome against node-sim's house through `npm run dev`, and on the bench from K1 (release 0.113, the owner logged in): live, the rooms and the devices, the silent unit's zone with the failsafe's line, no console error; core 0's stack 7,848 of 43,668 B never used, as before.
+
+## The sections as built (20.12.2026; proposals where "The structure" left it open)
+
+Step 1 of the structure's order: every view from what the feed already carries, nothing sent to the root yet.
+
+- **Where one is, is the address's fragment** (`src/lib/route.ts`): `#/rooms`, `#/rooms/3` (a zone's number from 1, as its default name), `#/devices`, `#/devices/5-1`, `#/devices/root`, `#/updates`, `#/settings`. A union of the views, one function each way, the window's `hashchange`: the browser's back button and a bookmark work, and a view the code forgets does not compile. The fragment, not the path: the root answers 404 for a path it has no file for, and a fragment works unchanged behind a proxy and in HA's frame. Hand-written, about 70 lines, rather than SvelteKit (decided against above; its client would add to a bundle on a root short of flash, and it starts from an inline script, which `default-src 'self'` forbids; neither measured) or a router library. The owner asked whether this was a hack; it stands as a proposal, and changing it touches `route.ts` and `Shell.svelte` alone.
+- **The shell** (`views/Shell.svelte`): the header with the sections and the link's state; under 720 px the sections are a bar along the bottom. The rooms' tab carries a dot from every view while something is wrong (not for notes). The account menu went: logging out is in Settings.
+- **What wants a look** (`src/lib/attention.ts`): a zone's trouble (a silent unit with the failsafe's level, the failsafe's levels, the guard at its limit, a clamped setpoint, no unit), a device's (silent and no zone's unit, since a zone's silent unit is said once, as the zone's; errors; a room unit in no room), the root's clock (not set, or 2 s or more from the computer's). Three weights: `bad`, heating runs on a failsafe or a device is silent; `wait`, something is off but heating is right; `note`, to know or to set up. Bad and wait are listed outright; notes are folded under them ("1 note"), so a zone waiting for its unit never pushes the rooms down the page. With none, one quiet line, "All is well".
+- **Rooms** (`views/Rooms.svelte`, `RoomTile.svelte`, `src/lib/groups.ts`): tiles of 168 px at least, two a row on a phone; grouped by the coordinator each zone's unit hangs on, the root's first, the zones with no unit last, the headings only where there are two groups or more.
+- **A room** (`views/Room.svelte`): the temperature large, heating or idle, what it heats to and why; the graph with how long it spans and the lowest and highest in it, left out while there is no temperature; "Heating" (its normal temperature, the share of time open, a hold or the next change, the guard's floor), "Air" (humidity, and from its unit CO₂, pressure in hPa, light), and its unit, leading to the device.
+- **Devices** (`views/Devices.svelte`, `Device.svelte`): the tree, each row leading to the device's page: whether it answers, its firmware, its errors; a room unit's room and readings; a coordinator's ports (the devices on them) and the rooms it regulates (the zones whose unit hangs on it); the root's clock, which left the first page's own card.
+- **Updates** (`views/Updates.svelte`): each device's firmware against the root's, and how many differ: a parent updates a device whose version is not its own (§12.7), so one that differs waits its turn or failed the image. The rollout itself is step 5.
+- **Settings** (`views/Settings.svelte`): the session's age, log out, log out everywhere (confirmed first).
+- **Shared:** a card, a label, a list of facts, rows that are links, the dots (`src/app.css`); the temperature that moves to each reading (`views/Temperature.svelte`); the tests' zone and device (`src/lib/testing.ts`).
+- **The bundle:** 71 KB in all, 5 KB more than the one page: code 34.6 KB gzipped (30.3 before), CSS 4.5 KB (3.7), the font 31 KB.
+- **Tried 20.12.2026** in headless Chrome against node-sim's house (one unit silent) through `npm run dev`, at 1280 × 800 and 390 × 844, light and dark: every view; a tile to its room, the room's unit to its device, back, the tabs, the browser's back twice, a room and a device that do not exist; no console error or warning. **On the bench (20.12.2026, release 0.115):** on every device 2 min 23 s after the PC began, no errors, the configuration as before (a backup compared); K1 serves the page's script byte for byte as built here, and answers 401 without a session. The image is 1,570,208 bytes as sent. Not looked at there: the views themselves with the bench's own house, which takes the owner's login; core 0's stack (no task changed).
+- **Found with it, in the root's model:** a zone's next scheduled change was told up to a minute early, 06:00 as 05:59:20, and differently every second, to MQTT too (`mqtt::publish`: the seconds to the change, counted from now, were added to now with its seconds cut off). So a zone with a change ahead differed from what was last sent every second. Fixed, with its test (`the_next_change_is_on_its_minute_whatever_the_second`).
 
 ## node-sim's house (20.12.2026)
 
@@ -97,4 +139,6 @@ A line answered in no time let a poller be due again at the same millisecond, an
 - **The first password through the recovery AP,** once the button exists (§4.9); over the bus it is built.
 - **The upload:** the release file and its `.sig`, or one file holding both (`next.md`).
 - **The feed's volume in a full house.** Every reading moves a little each second, so each room unit sends a zone and a device message about every second: some 0.7 KB a second a unit, 15 KB for 20, through TLS on core 1. Not measured on the bench; a deadband for the feed, as MQTT has (§13.4), if it ever weighs.
-- **The configuration and updates** (step 3's rest): what the page sends on the feed, which nothing reads yet.
+- **The configuration and updates** (step 3's rest): what the page sends on the feed, which nothing reads yet; in the order "The structure" gives.
+- **The child coordinator's `port_link` is said beside its silent unit's zone** in what wants a look: true, and twice the same fault. To fold into the zone's line, if it bothers.
+- **A unit that never answered since the root started is no device** (the root holds none for it), so its room's page says only where it should be.

@@ -16,6 +16,11 @@ export function whole(value: number | null, unit: string): string {
   return value === null ? NONE : `${Math.round(value).toLocaleString('en')} ${unit}`;
 }
 
+/** A pressure in Pa, as `983 hPa`. */
+export function hectopascals(pascals: number | null): string {
+  return whole(pascals === null ? null : pascals / 100, 'hPa');
+}
+
 /** What a zone's setpoint comes from (`SetpointSource`'s names), in words. */
 export function sourceWords(source: string | null): string | null {
   switch (source) {
@@ -42,37 +47,21 @@ export function heating(zone: Zone): boolean {
   return zone.open;
 }
 
-/** What the failsafe's level means, in words, where it is not `ok`. */
-function level(regulation: Zone['regulation']): string | null {
-  switch (regulation) {
-    case 'lost':
-      return 'No reading for 30 min: a safe share of the time open';
-    case 'holding':
-      return 'No reading for 5 min: regulating on the last one';
-    case 'boot':
-      return 'Starting: open until the first readings';
-    case 'ok':
-    case null:
-      return null;
-  }
-}
-
-/** What is wrong with a zone's regulation, in words, if anything; the worst first, a silent unit with its level. */
-export function zoneTrouble(zone: Zone): string | null {
-  if (zone.unit === null) return 'No room unit yet';
-  const failsafe = level(zone.regulation);
-  if (zone.stale) return failsafe ? `Its room unit does not answer. ${failsafe}` : 'Its room unit does not answer';
-  if (failsafe) return failsafe;
-  if (zone.condensationCapped) return 'Very humid: the condensation guard is at its limit';
-  if (zone.clamped) return 'Its setpoint lies outside its limits';
-  return null;
+/** A zone's name: its own, or its number from 1 where it has none. */
+export function zoneName(zone: Zone): string {
+  return zone.name ?? `Zone ${zone.zone + 1}`;
 }
 
 /** A device's name in the tree: its zone's, where it is a zone's unit. */
 export function deviceName(device: Device, zone: Zone | undefined): string {
   if (device.path === 'root') return 'Root coordinator';
   if (device.kind === 'coordinator') return 'Coordinator';
-  return zone?.name ?? 'Room unit';
+  return zone ? zoneName(zone) : 'Room unit';
+}
+
+/** The names of a device's error flags, as words. */
+export function errorWords(errors: readonly string[]): string {
+  return errors.join(', ').replaceAll('_', ' ');
 }
 
 /** A device's path as the tools write it: `root`, `port 2 › 1`. */

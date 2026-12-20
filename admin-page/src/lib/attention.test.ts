@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
+import type { Device, Zone } from './messages.ts';
+import { device, zone } from './testing.ts';
+import { EMPTY, type House } from './tree.ts';
+
+function house(zones: Zone[], devices: Device[]): House {
+  return {
+    ...EMPTY,
+    zones: new Map(zones.map((z) => [z.zone, z])),
+    devices: new Map(devices.map((d) => [d.path, d])),
+  };
+}
+
+const CLOCK = { utc: 1000, at: 1000 };
+
+// Review, 20.12.2026: a zone whose unit is silent runs the failsafe's duty, and its trouble names it.
+test('a zone’s trouble names a silent unit with the failsafe’s level', () => {
+  const silent = zone({ stale: true, regulation: 'lost', current: null });
+  assert.deepEqual(zoneTrouble(silent), {
+    severity: 'bad',
+    text: 'Its room unit does not answer. No reading for 30 min: a safe share of the time open',
+  });
+  assert.equal(
+    zoneTrouble({ ...silent, regulation: 'holding' })?.text,
+    'Its room unit does not answer. No reading for 5 min: regulating on the last one',
+  );
+  assert.equal(zoneTrouble({ ...silent, regulation: 'ok' })?.text, 'Its room unit does not answer');
+  assert.equal(zoneTrouble(zone({ regulation: 'boot' }))?.severity, 'wait');
+  assert.equal(zoneTrouble(zone({ unit: null }))?.severity, 'note');
+  assert.equal(zoneTrouble(zone({ clamped: true }))?.severity, 'note');
+  assert.equal(zoneTrouble(zone()), null);
+});
+
+test('a house where all is well wants no look', () => {
+  const h = house([zone()], [device('root', { kind: 'coordinator' }), device('1')]);
+  assert.deepEqual(attention(h, CLOCK), []);
+  assert.equal(worst([]), null);
+});
+
+test('what wants a look comes worst first, each leading to its page, a silent unit said once', () => {
+  const h = house(
+    [
+      zone({ zone: 0, name: 'Hall', unit: null }),
+      zone({ zone: 1, name: 'Study', unit: '5-1', stale: true, regulation: 'lost' }),
+      zone({ zone: 2, name: null, unit: '1', regulation: 'holding' }),
+    ],
+    [
+      device('root', { kind: 'coordinator' }),
+      device('1', { errors: ['sensor_fault'] }),
+      device('2'),
+      device('5', { kind: 'coordinator', stale: true }),
+      device('5-1', { stale: true }),
+    ],
+  );
+  const items = attention(h, { utc: null, at: 0 });
+  assert.deepEqual(
+    items.map((i) => [i.severity, i.about, i.route]),
+    [
+      ['bad', 'Study', { view: 'room', zone: 1 }],
+      ['bad', 'Coordinator', { view: 'device', path: '5' }],
+      ['wait', 'Zone 3', { view: 'room', zone: 2 }],
+      ['wait', 'Zone 3', { view: 'device', path: '1' }],
+      ['wait', 'Root coordinator', { view: 'device', path: 'root' }],
+      ['note', 'Hall', { view: 'room', zone: 0 }],
+      ['note', 'Room unit', { view: 'device', path: '2' }],
+    ],
+  );
+  assert.equal(items[3]?.text, 'Reports sensor fault');
+  assert.equal(worst(items), 'bad');
+  assert.equal(worst(items.slice(2)), 'wait');
+});
+
+test('a clock far from this computer’s is a note', () => {
+  const items = attention(house([], []), { utc: 60_000, at: 0 });
+  assert.deepEqual(
+    items.map((i) => [i.severity, i.text]),
+    [['note', 'Its clock is 1 min ahead of this computer']],
+  );
+});
+
+test('a silent unit of a zone is the zone’s trouble, one of no zone its own', () => {
+  assert.equal(deviceTrouble(device('1', { stale: true }), zone()), null);
+  assert.equal(deviceTrouble(device('1', { stale: true }), undefined)?.severity, 'bad');
+  assert.equal(health(device('1', { stale: true, errors: ['sensor_fault'] })), 'stale');
+  assert.equal(health(device('1', { errors: ['sensor_fault'] })), 'errors');
+  assert.equal(health(device('1')), 'ok');
+});

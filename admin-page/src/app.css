@@ -95,3 +95,168 @@ input {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* What the views share: a card, a small heading above its content, a list of facts, a dot for how something is,
+   and the link back from a room's or a device's page. */
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.card {
+  padding: 22px 24px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.facts {
+  margin: 14px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 14px 16px;
+}
+
+.facts dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 1px 0 0;
+  font-weight: 550;
+}
+
+.dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: background 0.5s;
+}
+
+.dot.ok {
+  background: var(--ok);
+}
+
+.dot.wait,
+.dot.errors {
+  background: var(--wait);
+}
+
+.dot.bad {
+  background: var(--bad);
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -6px;
+  padding: 4px 8px 4px 6px;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--muted);
+  border-radius: 8px;
+}
+
+.back:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.page-title {
+  margin: 6px 0 0;
+  font-size: clamp(24px, 5vw, 30px);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.row-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -10px;
+  padding: 10px;
+  border-radius: var(--radius-small);
+  transition: background 0.2s;
+}
+
+.row-link:hover {
+  background: var(--surface-2);
+}
+
+.row-link .chevron {
+  flex: none;
+  color: var(--faint);
+}
+
+:focus-visible {
+  outline: 2px solid var(--warm);
+  outline-offset: 2px;
+}
+
+.page-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.page-heading .page-title {
+  margin: 0;
+}
+
+.page-heading .summary,
+.empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.label + .empty {
+  margin-top: 10px;
+}
+
+/* A list of rows, each a link: a name, a line under it, and what stands at its right. */
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rows > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}

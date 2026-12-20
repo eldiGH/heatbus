@@ -1,0 +1,94 @@
+<!-- The settings: so far this browser's session and how it ends. The network, the password, backups and the rooms'
+     groups join it with the configuration (docs/notes/admin-page.md). -->
+<script lang="ts">
+  import { logout } from '../lib/api.ts';
+  import type { Hello } from '../lib/messages.ts';
+  import { span } from '../lib/time.ts';
+
+  let { hello, now, onloggedout }: { hello: Hello; now: number; onloggedout: () => void } = $props();
+
+  const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+  let confirming = $state(false);
+  let leaving = $state(false);
+  /** Why the last logout failed. */
+  let failed = $state<string | null>(null);
+
+  async function out(everywhere: boolean) {
+    leaving = true;
+    failed = null;
+    const result = await logout(everywhere);
+    leaving = false;
+    if (result.kind === 'failed') {
+      // Nobody was logged out: say so rather than show the login as if it had worked.
+      failed = `Nobody was logged out: ${result.reason}`;
+      return;
+    }
+    confirming = false;
+    onloggedout();
+  }
+</script>
+
+<h1 class="page-title">Settings</h1>
+
+<section class="card">
+  <div class="label">This session</div>
+  <p>Logged in {span(Math.max(0, now - hello.login))} ago, on {when.format(hello.login)}.</p>
+  {#if confirming}
+    <p class="warning">Every browser logged in to this page will have to log in again.</p>
+    <div class="buttons">
+      <button type="button" class="danger" disabled={leaving} onclick={() => out(true)}>Log out everywhere</button>
+      <button type="button" disabled={leaving} onclick={() => (confirming = false)}>Cancel</button>
+    </div>
+  {:else}
+    <div class="buttons">
+      <button type="button" disabled={leaving} onclick={() => out(false)}>Log out</button>
+      <button type="button" disabled={leaving} onclick={() => (confirming = true)}>Log out everywhere…</button>
+    </div>
+  {/if}
+  {#if failed}
+    <p class="failed" role="alert">{failed}</p>
+  {/if}
+</section>
+
+<style>
+  .page-title {
+    margin: 0;
+  }
+  .card {
+    max-width: 520px;
+  }
+  p {
+    margin: 10px 0 0;
+    color: var(--muted);
+  }
+  .buttons {
+    margin-top: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  button {
+    padding: 8px 16px;
+    font-size: 14px;
+    font-weight: 550;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    border-color: var(--faint);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .danger,
+  .failed {
+    color: var(--bad);
+  }
+  .danger {
+    font-weight: 600;
+  }
+</style>

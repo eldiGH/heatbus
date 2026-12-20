@@ -1,6 +1,6 @@
 # heatbus — project orientation
 
-**heatbus** is firmware and host tools for zoned underfloor heating. **Coordinators** sit at the manifolds: they drive the actuators and run the control loop and the schedule. **Room units** sit in the wall boxes: sensors, a setpoint knob, a display. Every link is point-to-point RS-485 carrying **Modbus RTU, 9600 8N1**. Coordinators form a tree; the root one publishes to MQTT for Home Assistant. Heating never depends on HA: every coordinator regulates on its own NVM setpoints and schedule.
+**heatbus** is firmware and host tools for zoned underfloor heating. **Coordinators** sit at the manifolds: they drive the actuators and run the control loop and the schedule. **Room units** sit in the wall boxes: sensors, a setpoint knob, a display. Every link is point-to-point RS-485 carrying **Modbus RTU, 9600 8N1**. Coordinators form a tree; the root one publishes to MQTT for Home Assistant. Heating never depends on HA: every coordinator regulates on its own NVM setpoints and schedule. HA is a convenience on top (owner, 20.12.2026): everything can be set from the root's admin page, and nothing is built so that HA is required or the better way.
 
 ## Ground rules
 
@@ -56,7 +56,7 @@ What was built, decided, proposed and measured is in `docs/notes/`, one file a t
 
 The owner's decisions of 04.12.2026 on the first design gaps (how a room-unit port is polled, how versions work, how releases spread) are in the design document: §4.5, §5.2, §5.4, §5.6, §5.7, §12.4, §12.7, §13.11.
 
-**State (19.12.2026):** on the bench, nothing installed. Steps 1 and 3 are done (the Modbus slave, the coordinator as master), step 5's 30 m cable passed without its 230 V part, step 2 (the room unit's interface and sensors) runs on the AMOLED boards, and step 4 has begun: the zones' state drives a 74HC595 with LEDs, with no actuators or failsafe relay yet. Child coordinators, schedules, updates, Wi-Fi, MQTT over TLS and the admin page's HTTPS server run on the bench; the admin page itself does not exist yet. What is missing: `docs/notes/next.md`.
+**State (19.12.2026):** on the bench, nothing installed. Steps 1 and 3 are done (the Modbus slave, the coordinator as master), step 5's 30 m cable passed without its 230 V part, step 2 (the room unit's interface and sensors) runs on the AMOLED boards, and step 4 has begun: the zones' state drives a 74HC595 with LEDs, with no actuators or failsafe relay yet. Child coordinators, schedules, updates, Wi-Fi, MQTT over TLS and the admin page's HTTPS server run on the bench; the admin page shows the house in its sections, read-only (20.12.2026), and sets nothing yet. What is missing: `docs/notes/next.md`.
 
 ## Layout
 

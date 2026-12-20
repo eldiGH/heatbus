@@ -106,6 +106,13 @@ export function hops(path: string): number[] | null {
   return parts.every((n) => Number.isInteger(n) && n >= 1 && n <= 15) ? parts : null;
 }
 
+/** The path of the coordinator a device hangs on, `root` for one on the root's own port; `null` for the root's. */
+export function parent(path: string): string | null {
+  const h = hops(path);
+  if (!h || h.length === 0) return null;
+  return h.length === 1 ? 'root' : h.slice(0, -1).join('-');
+}
+
 /** A device in the tree's order, with how deep it lies below the root. */
 export interface Placed {
   device: Device;
@@ -126,6 +133,13 @@ export function ordered(devices: ReadonlyMap<string, Device>): Placed[] {
     return a.hops.length - b.hops.length;
   });
   return placed.map(({ device, hops: h }) => ({ device, depth: h.length }));
+}
+
+/** The devices on `path`'s own ports, in their ports' order. */
+export function below(devices: ReadonlyMap<string, Device>, path: string): Device[] {
+  return ordered(devices)
+    .map(({ device }) => device)
+    .filter((device) => parent(device.path) === path);
 }
 
 /** The zones in their order, by number. */

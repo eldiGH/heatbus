@@ -1,0 +1,74 @@
+// Where in the page one is, kept in the address's fragment (`#/rooms/3`): the
+// root serves one document, so the views are the app's own, and the fragment
+// gives each an address the browser's back button and a bookmark keep
+// (docs/notes/admin-page.md, "The structure").
+
+import { hops } from './tree.ts';
+
+/** The page's sections, as its navigation lists them. */
+export const SECTIONS = ['rooms', 'devices', 'updates', 'settings'] as const;
+
+/** One of the page's sections. */
+export type Section = (typeof SECTIONS)[number];
+
+/** A view of the page: a section's overview, or one room's or one device's page. */
+export type Route =
+  | { view: 'rooms' }
+  | { view: 'room'; zone: number }
+  | { view: 'devices' }
+  | { view: 'device'; path: string }
+  | { view: 'updates' }
+  | { view: 'settings' };
+
+/** The view a fragment names; the rooms for none, and for one that names nothing. */
+export function parse(hash: string): Route {
+  const [section, item, ...rest] = hash.replace(/^#\/?/, '').split('/');
+  if (rest.length > 0) return { view: 'rooms' };
+  switch (section) {
+    case 'rooms': {
+      if (item === undefined) return { view: 'rooms' };
+      // A zone's number as the page writes it, from 1.
+      const n = /^[1-9]\d{0,2}$/.test(item) ? Number(item) : null;
+      return n === null ? { view: 'rooms' } : { view: 'room', zone: n - 1 };
+    }
+    case 'devices':
+      if (item === undefined) return { view: 'devices' };
+      return hops(item) ? { view: 'device', path: item } : { view: 'devices' };
+    case 'updates':
+    case 'settings':
+      return item === undefined ? { view: section } : { view: 'rooms' };
+    case undefined:
+    default:
+      return { view: 'rooms' };
+  }
+}
+
+/** A view's fragment, as a link's `href`. */
+export function href(route: Route): string {
+  switch (route.view) {
+    case 'room':
+      return `#/rooms/${route.zone + 1}`;
+    case 'device':
+      return `#/devices/${route.path}`;
+    case 'rooms':
+    case 'devices':
+    case 'updates':
+    case 'settings':
+      return `#/${route.view}`;
+  }
+}
+
+/** The section a view belongs to. */
+export function sectionOf(route: Route): Section {
+  switch (route.view) {
+    case 'room':
+      return 'rooms';
+    case 'device':
+      return 'devices';
+    case 'rooms':
+    case 'devices':
+    case 'updates':
+    case 'settings':
+      return route.view;
+  }
+}

@@ -1,25 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { type Device, type Message, type Zone, parse } from './messages.ts';
+import type { Message } from './messages.ts';
+import { device, zone } from './testing.ts';
 import { EMPTY, HISTORY_MS, type House, apply, hops, ordered, zoneOf } from './tree.ts';
-
-// As the simulated house sends them (`heatbus-node-sim --root`).
-const ZONE =
-  '{"type":"zone","zone":0,"unit":"1","name":"Living room","mode":"auto","normal":21.5,"setpoint":21.5,' +
-  '"target":21.5,"source":"manual","hold":null,"next":null,"current":20.6,"humidity":45.08,"duty":100,' +
-  '"open":true,"action":"heating","regulation":"ok","condensation_floor":null,"condensation_capped":false,' +
-  '"clamped":false,"stale":false}';
-
-function zone(change: Partial<Zone> = {}): Zone {
-  const z = parse(ZONE);
-  assert.equal(z?.type, 'zone');
-  return { ...z, ...change };
-}
-
-function device(path: string, kind: Device['kind'] = 'room_unit'): Device {
-  return { type: 'device', path, kind, stale: false, firmware: '0.1', errors: [], readings: null };
-}
 
 /** `house` after each message, at `at`. */
 function run(house: House, at: number, ...messages: Message[]): House {
@@ -30,7 +14,7 @@ const hello: Message = { type: 'hello', firmware: [0, 1], protocol: [1, 1], logi
 const clock: Message = { type: 'clock', utc: 0 };
 
 test('zones and devices are kept by number and path, and gone removes them', () => {
-  let h = run(EMPTY, 0, zone(), device('1'), device('root', 'coordinator'));
+  let h = run(EMPTY, 0, zone(), device('1'), device('root', { kind: 'coordinator' }));
   assert.equal(h.zones.get(0)?.name, 'Living room');
   assert.deepEqual([...h.devices.keys()], ['1', 'root']);
   h = run(h, 1, { type: 'gone', what: { zone: 0 } }, { type: 'gone', what: { path: '1' } });

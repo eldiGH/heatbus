@@ -1,0 +1,33 @@
+// What the tests build their houses from: a zone and a device as the simulated house sends them
+// (`heatbus-node-sim --root`), each with what a test changes.
+
+import assert from 'node:assert/strict';
+
+import { type Device, type Zone, parse } from './messages.ts';
+
+const ZONE =
+  '{"type":"zone","zone":0,"unit":"1","name":"Living room","mode":"auto","normal":21.5,"setpoint":21.5,' +
+  '"target":21.5,"source":"manual","hold":null,"next":null,"current":20.6,"humidity":45.08,"duty":100,' +
+  '"open":true,"action":"heating","regulation":"ok","condensation_floor":null,"condensation_capped":false,' +
+  '"clamped":false,"stale":false}';
+
+/** A zone as the feed sends it, with `change`. */
+export function zone(change: Partial<Zone> = {}): Zone {
+  const z = parse(ZONE);
+  assert.equal(z?.type, 'zone');
+  return { ...z, ...change };
+}
+
+/** A device at `path` that answers, with `change`. */
+export function device(path: string, change: Partial<Device> = {}): Device {
+  return {
+    type: 'device',
+    path,
+    kind: 'room_unit',
+    stale: false,
+    firmware: '0.1',
+    errors: [],
+    readings: null,
+    ...change,
+  };
+}

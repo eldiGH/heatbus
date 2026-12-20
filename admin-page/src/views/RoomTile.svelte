@@ -1,0 +1,137 @@
+<!-- One room in the overview: its name, its temperature as it moves, what it heats to and whether its loop is open.
+     The rest is on the room's own page, which the tile leads to. -->
+<script lang="ts">
+  import { zoneTrouble } from '../lib/attention.ts';
+  import { degrees, heating as heats, zoneName } from '../lib/format.ts';
+  import type { Zone } from '../lib/messages.ts';
+  import { href } from '../lib/route.ts';
+  import Temperature from './Temperature.svelte';
+
+  let { zone }: { zone: Zone } = $props();
+
+  let heating = $derived(heats(zone));
+  let trouble = $derived(zoneTrouble(zone));
+</script>
+
+<a
+  class={{ tile: true, heating, quiet: zone.unit === null || zone.stale }}
+  href={href({ view: 'room', zone: zone.zone })}
+>
+  <span class="top">
+    <span class="name">{zoneName(zone)}</span>
+    {#if trouble}
+      <span class="dot {trouble.severity}" title={trouble.text}></span>
+    {/if}
+  </span>
+  <span class="temp"><Temperature value={zone.current} /></span>
+  <span class="bottom">
+    <span class="target">
+      {#if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
+    </span>
+    <span class={{ state: true, on: heating }}>
+      <span class="pulse" aria-hidden="true"></span>
+      {heating ? 'Heating' : 'Idle'}
+    </span>
+  </span>
+</a>
+
+<style>
+  .tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 14px 16px 13px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    transition:
+      border-color 0.8s var(--ease),
+      transform 0.2s var(--ease),
+      opacity 0.6s;
+  }
+  .tile:hover {
+    transform: translateY(-2px);
+  }
+  /* A warm glow from the top while the loop is open. */
+  .tile::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(120% 80% at 50% -20%, color-mix(in srgb, var(--warm) 18%, transparent), transparent);
+    opacity: 0;
+    transition: opacity 0.8s var(--ease);
+    pointer-events: none;
+  }
+  .tile.heating::before {
+    opacity: 1;
+  }
+  .tile.heating {
+    border-color: color-mix(in srgb, var(--warm) 30%, var(--line));
+  }
+  .tile.quiet {
+    opacity: 0.72;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .name {
+    font-size: 14.5px;
+  }
+  .temp {
+    margin-top: 4px;
+    font-size: 36px;
+    font-weight: 300;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+  }
+  .bottom {
+    margin-top: 2px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .target strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    transition: color 0.6s;
+  }
+  .state.on {
+    color: var(--warm);
+  }
+  .pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--faint);
+    transition: background 0.6s;
+  }
+  .on .pulse {
+    background: var(--warm);
+    animation: pulse 2.4s var(--ease) infinite;
+  }
+  @keyframes pulse {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--warm) 55%, transparent);
+    }
+    70%,
+    100% {
+      box-shadow: 0 0 0 8px transparent;
+    }
+  }
+</style>
