@@ -6,7 +6,7 @@ export function rootNow(clock: { utc: number | null; at: number } | null, now: n
   return clock.utc + Math.max(0, now - clock.at);
 }
 
-/** How far the root's clock is from this computer's, or `null` within `tolerance_ms` (the feed's own delay). */
+/** How far the root's clock is from this computer's, or `null` within `toleranceMs` (the feed's own delay). */
 export function drift(clock: { utc: number | null; at: number } | null, toleranceMs = 2000): string | null {
   if (!clock || clock.utc === null) return null;
   const ms = clock.utc - clock.at;

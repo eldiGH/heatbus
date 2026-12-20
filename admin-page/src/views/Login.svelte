@@ -84,7 +84,15 @@
       <p class="lead">The heating's admin page</p>
 
       <!-- For password managers: the page has one user. -->
-      <input type="text" name="username" autocomplete="username" value="heatbus" hidden />
+      <input
+        class="unseen"
+        type="text"
+        name="username"
+        autocomplete="username"
+        value="heatbus"
+        tabindex="-1"
+        readonly
+      />
       <label>
         <span>Password</span>
         <input
@@ -165,6 +173,15 @@
     transition:
       border-color 0.2s,
       box-shadow 0.2s;
+  }
+  /* Out of sight but not `hidden`, which some password managers skip. */
+  .unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   label input:focus {
     border-color: var(--warm);

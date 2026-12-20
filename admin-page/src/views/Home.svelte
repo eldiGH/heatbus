@@ -27,12 +27,19 @@
   const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+  /** Why the last logout failed, shown in the menu until it closes. */
+  let failed = $state<string | null>(null);
+
   async function out(everywhere: boolean) {
     leaving = true;
-    // Whatever the root said, this browser's cookie goes or no longer checks:
-    // the login is shown either way, and it tells if the session still holds.
-    await logout(everywhere);
+    failed = null;
+    const result = await logout(everywhere);
     leaving = false;
+    if (result.kind === 'failed') {
+      // Nobody was logged out: say so rather than show the login as if it had worked.
+      failed = `Nobody was logged out: ${result.reason}`;
+      return;
+    }
     menu = false;
     confirming = false;
     onloggedout();
@@ -42,6 +49,7 @@
     if (menu && !(event.target as Element).closest('.account')) {
       menu = false;
       confirming = false;
+      failed = null;
     }
   }
 </script>
@@ -68,6 +76,9 @@
           {:else}
             <button type="button" disabled={leaving} onclick={() => out(false)}>Log out</button>
             <button type="button" disabled={leaving} onclick={() => (confirming = true)}> Log out everywhere… </button>
+          {/if}
+          {#if failed}
+            <p class="failed" role="alert">{failed}</p>
           {/if}
         </div>
       {/if}
@@ -191,6 +202,9 @@
   }
   .menu button:hover:not(:disabled) {
     background: var(--surface-2);
+  }
+  .menu .failed {
+    color: var(--bad);
   }
   .menu .danger {
     color: var(--bad);

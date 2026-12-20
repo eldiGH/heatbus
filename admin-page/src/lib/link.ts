@@ -90,6 +90,10 @@ export class Link {
   #lostSince: number | null = null;
   #cancelRetry: (() => void) | null = null;
   #cancelSilence: (() => void) | null = null;
+  /** Counts each check, login and logout: a check's answer counts only while it is still the last. */
+  #generation = 0;
+  /** Whether a check waits for its answer: then no other starts. */
+  #checking = false;
 
   constructor(effects: Effects) {
     this.#effects = effects;
@@ -114,6 +118,8 @@ export class Link {
 
   /** The login succeeded: open the feed. */
   loggedIn(): void {
+    this.#generation += 1;
+    this.#checking = false;
     this.#attempt = 0;
     this.#lostSince = null;
     this.#openFeed();
@@ -121,14 +127,16 @@ export class Link {
 
   /** The page logged out: close the feed and show the login. */
   loggedOut(): void {
+    this.#generation += 1;
+    this.#checking = false;
     this.#drop();
     this.#set({ status: { kind: 'login' }, hello: null, clock: null });
   }
 
-  /** Try now rather than at the next retry: a button, or the page shown again. */
+  /** Try now rather than at the next retry: a button, or the page shown again. Nothing while a check waits. */
   retryNow(): void {
     const kind = this.#view.status.kind;
-    if (kind === 'lost' || kind === 'unavailable') {
+    if ((kind === 'lost' || kind === 'unavailable') && !this.#checking) {
       this.#cancelRetry?.();
       void this.#check();
     }
@@ -141,7 +149,12 @@ export class Link {
 
   async #check(): Promise<void> {
     this.#cancelRetry = null;
+    this.#generation += 1;
+    const generation = this.#generation;
+    this.#checking = true;
     const state = await this.#effects.session();
+    if (generation !== this.#generation) return;
+    this.#checking = false;
     switch (state.kind) {
       case 'held':
         this.#openFeed();

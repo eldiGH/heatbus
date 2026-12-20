@@ -21,19 +21,44 @@ export type LoginResult =
   | { kind: 'refused'; reason: string }
   | { kind: 'unreachable' };
 
-/** The request's answer, or `null` where none came. */
+/** What a logout came to. */
+export type LogoutResult =
+  /** Done, or no session held anyway (401). */
+  | { kind: 'done' }
+  /** Nobody was logged out: the root refused, with its text, or did not answer. */
+  | { kind: 'failed'; reason: string };
+
+/**
+ * The longest a request waits for its answer. Above the worst the root takes:
+ * a handshake (1.7 s), a wait for a free connection (2 s) and a login's
+ * password check (0.6 s). Without it a root that is off keeps a request
+ * waiting for the browser's own limit, a minute or more.
+ */
+export const REQUEST_TIMEOUT_MS = 10_000;
+
+/** The request's answer, or `null` where none came in time. */
 async function send(path: string, init?: RequestInit): Promise<Response | null> {
   try {
-    return await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+    return await fetch(path, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...init,
+    });
   } catch {
     return null;
   }
 }
 
-/** The root's text for a refusal, or its status where it gave none. */
-async function reason(response: Response): Promise<string> {
-  const text = (await response.text().catch(() => '')).trim();
-  return text || `${response.status} ${response.statusText}`;
+/**
+ * The root's text for a refusal: its body where that is plain text, as the
+ * admin page's answers are, else its status (the busy answer is a whole HTML
+ * page).
+ */
+export async function reason(response: Response): Promise<string> {
+  const plain = response.headers.get('Content-Type')?.startsWith('text/plain') ?? false;
+  const text = plain ? (await response.text().catch(() => '')).trim() : '';
+  return text || `${response.status} ${response.statusText}`.trim();
 }
 
 /** Whether a session holds (`GET /session`): a browser hides the feed's refusal. */
@@ -72,7 +97,9 @@ export async function login(password: string): Promise<LoginResult> {
 }
 
 /** Log this browser out, or every browser (`POST /logout`, `/logout-everywhere`). */
-export async function logout(everywhere: boolean): Promise<boolean> {
+export async function logout(everywhere: boolean): Promise<LogoutResult> {
   const response = await send(everywhere ? '/logout-everywhere' : '/logout', { method: 'POST' });
-  return response?.status === 204;
+  if (!response) return { kind: 'failed', reason: 'The coordinator does not answer.' };
+  if (response.status === 204 || response.status === 401) return { kind: 'done' };
+  return { kind: 'failed', reason: await reason(response) };
 }

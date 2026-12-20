@@ -67,7 +67,7 @@ jobs:
       - run: node --test
         working-directory: home-assistant
 
-  # Its lint, types, tests and build (docs/notes/admin-page.md, "The tools").
+  # Its lint, types, tests and build (docs/notes/admin-page.md, "The app as built").
   admin-page:
     runs-on: ubuntu-latest
     defaults:

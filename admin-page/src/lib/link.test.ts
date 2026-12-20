@@ -32,10 +32,16 @@ class FakeSocket implements Socket {
 class World {
   now = 0;
   sessions: SessionState[] = [];
+  /** Where set, checks wait here until the test answers them, oldest first. */
+  held: ((state: SessionState) => void)[] | null = null;
   sockets: FakeSocket[] = [];
   timers: { at: number; f: () => void; live: boolean }[] = [];
   link = new Link({
-    session: () => Promise.resolve(this.sessions.shift() ?? { kind: 'unreachable' }),
+    session: () => {
+      const held = this.held;
+      if (held) return new Promise((resolve) => held.push(resolve));
+      return Promise.resolve(this.sessions.shift() ?? { kind: 'unreachable' });
+    },
     open: (handlers) => {
       const socket = new FakeSocket(handlers);
       this.sockets.push(socket);
@@ -63,6 +69,14 @@ class World {
       due.f();
     }
     this.now = end;
+    await settle();
+  }
+
+  /** Answer the oldest check still waiting with `state`. */
+  async answer(state: SessionState): Promise<void> {
+    const resolve = this.held?.shift();
+    assert.ok(resolve, 'a check is waiting');
+    resolve(state);
     await settle();
   }
 
@@ -220,4 +234,52 @@ test('logging out closes the feed', async () => {
   assert.equal(w.status().kind, 'login');
   await w.pass(60_000);
   assert.equal(w.status().kind, 'login', 'the silence timer was cancelled');
+});
+
+test('a retry asked for while a check waits starts no second chain of checks', async () => {
+  const w = new World();
+  w.held = [];
+  w.link.start();
+  await w.answer({ kind: 'unreachable' });
+  await w.pass(1000);
+  assert.equal(w.held.length, 1, 'the retry’s check waits');
+  w.link.retryNow();
+  w.link.retryNow();
+  assert.equal(w.held.length, 1, 'no check is started while one waits');
+  await w.answer({ kind: 'unreachable' });
+  // The root comes back: every later check finds the session.
+  w.held = null;
+  w.sessions = Array.from({ length: 10 }, () => ({ kind: 'held' }));
+  await w.pass(2000);
+  w.socket.send(HELLO);
+  assert.equal(w.status().kind, 'live');
+  for (let i = 0; i < 40; i++) {
+    await w.pass(1000);
+    w.socket.send({ type: 'clock', utc: null });
+  }
+  assert.equal(w.sockets.length, 1, 'no stray check reopened the feed');
+  assert.equal(w.status().kind, 'live');
+});
+
+test('a check answered after a logout or a login changes nothing', async () => {
+  const w = new World();
+  w.held = [];
+  w.link.start();
+  await w.answer({ kind: 'unreachable' });
+  await w.pass(1000);
+  w.link.loggedOut();
+  await w.answer({ kind: 'held' });
+  assert.equal(w.status().kind, 'login', 'the logout stands');
+  assert.equal(w.sockets.length, 0);
+
+  w.link.start();
+  w.link.loggedIn();
+  await w.answer({ kind: 'none' });
+  w.socket.send(HELLO);
+  assert.equal(w.status().kind, 'live', 'the login stands');
+
+  // Lost again: a retry asked for starts a check, the superseded ones forgotten.
+  w.socket.on.close(1006);
+  w.link.retryNow();
+  assert.equal(w.held.length, 1, 'a check starts');
 });

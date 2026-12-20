@@ -100,6 +100,16 @@ pub const SOCKETS: usize = ACCEPTORS + REDIRECTS;
 const REDIRECTS: usize = 2;
 /// A handshake, and each request, must be done within this.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// After an answer, the next request must begin within this, or the
+/// connection ends (review, 20.12.2026). A browser keeps a connection open
+/// for its next request, and a page's load takes both [`CONNECTIONS`] (the
+/// script and the stylesheet at once): held for [`TIMEOUT`], they kept the
+/// feed, a third connection, out until it gave up waiting ([`SLOT_WAIT`])
+/// and was told busy; the page showed the root lost for 6 s and went live
+/// after 11 s (bench, release 0.111). Below `SLOT_WAIT`, so a connection
+/// that waits finds a slot. A browser opens a new one when it needs it.
+const IDLE: Duration = Duration::from_secs(1);
+const _: () = assert!(IDLE.as_ticks() < SLOT_WAIT.as_ticks(), "an idle connection makes way for a waiting one");
 /// How often an idle connection is probed for its peer.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// The TCP socket's buffers, each way: statics, not the heap's.
@@ -513,7 +523,20 @@ async fn connection(
     let mut request = [0; REQUEST_BYTES];
     // Bytes of the next request that came with the last.
     let mut carried = 0;
+    // Whether this connection has answered a request yet.
+    let mut answered = false;
     loop {
+        // Once answered, the next request's first byte within IDLE, unless
+        // some came with the last. A read cut short is not resumed (rustls's
+        // is not cancel-safe): the connection ends.
+        if answered && carried == 0 {
+            match with_timeout(IDLE, tls.read(&mut request)).await {
+                Err(_) | Ok(Ok(0)) => return Ok(()),
+                Ok(Ok(n)) => carried = n,
+                Ok(Err(_)) => return Err(Ended::Tls),
+            }
+        }
+        answered = true;
         // The whole request within the limit, not each piece of it: a client
         // sending a byte now and then would hold the slot for hours.
         let (head_end, body, len) = match with_timeout(TIMEOUT, request_whole(&mut tls, &mut request, carried)).await {
