@@ -316,10 +316,10 @@ impl Receiver {
     }
 
     /// Write `values` from `start`, an address in the `update` block: all
-    /// of them or, on error, none. A chunk is programmed into `partition`;
+    /// of them or, on error, none, with one exception, below. A chunk is programmed into `partition`;
     /// `when` says whether that may stall the device now, and whether
     /// `begin` needs a signature ([`When`]). A `begin` refused for its
-    /// signature fails the transfer under way too, with `update_error`
+    /// signature is the exception: it fails the transfer under way too, with `update_error`
     /// `signature`, so that the sender can read why; one that needs a
     /// signature checked while the ports are busy is answered busy (06),
     /// whatever the sender's speed, as only a sender that signs gets there.

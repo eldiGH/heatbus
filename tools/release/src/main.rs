@@ -2,9 +2,9 @@
 //! with it (§12.7).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{fw_version, signature_path};
 use heatbus_node::update::signature::{RELEASE_KEY, Signed};
@@ -34,6 +34,18 @@ enum Command {
         #[arg(long, default_value = PUBLIC_KEY_FILE)]
         public: PathBuf,
     },
+    /// Write the public half of the private key KEY that exists, as
+    /// `keygen` would have: for a `release-key.pub` lost, or one `keygen`
+    /// could not write.
+    Public {
+        /// The private key (default: `$HEATBUS_RELEASE_KEY`, else
+        /// `~/.config/heatbus/release-key.pem`).
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The public key's file.
+        #[arg(long, default_value = PUBLIC_KEY_FILE)]
+        public: PathBuf,
+    },
     /// Sign IMAGE, a coordinator's release as `rust-objcopy -O binary`
     /// makes it, whose `fw_version` is VERSION: writes IMAGE.sig.
     Sign {
@@ -52,24 +64,46 @@ enum Command {
 
 const EXAMPLES: &str = "Examples:
   heatbus-release keygen
+  heatbus-release public                       # release-key.pub again, from the key there
   heatbus-release sign coordinator.bin --fw-version 1.0
   heatbus-release verify coordinator.bin
   modbus-cli update coordinator.bin            # sends coordinator.bin.sig with it";
+
+/// Write `key`'s public half to `file`, as the firmware reads it; the hex.
+fn write_public(key: &p256::ecdsa::SigningKey, file: &Path) -> Result<String> {
+    let hex = public_hex(&public(key));
+    fs::write(file, &hex)
+        .with_context(|| format!("writing {} (run from the repository's root, or give --public)", file.display()))?;
+    Ok(hex)
+}
 
 fn main() -> Result<()> {
     match Args::parse().command {
         Command::Keygen { key, public: public_file } => {
             let path = key.map_or_else(default_key, Ok)?;
+            ensure!(
+                !path.exists(),
+                "{} exists (a key there is never overwritten): `heatbus-release public` writes its public half",
+                path.display()
+            );
             let new = new_key();
-            write_key(&path, &new)?;
-            let hex = public_hex(&public(&new));
-            fs::write(&public_file, &hex).with_context(|| format!("writing {}", public_file.display()))?;
+            // The public half first: where it cannot be written, no private
+            // key is left behind without it.
+            let hex = write_public(&new, &public_file)?;
+            write_key(&path, &new).with_context(|| {
+                format!("{} now names a key that was not kept: restore it from git", public_file.display())
+            })?;
             println!(
                 "private key: {} (keep it offline, and a copy of it: a lost key takes a new one by hand)",
                 path.display()
             );
             println!("public key:  {} ({})", public_file.display(), hex.trim());
             println!("rebuild the firmware: releases from then on take this key");
+        }
+        Command::Public { key, public: public_file } => {
+            let path = key.map_or_else(default_key, Ok)?;
+            let hex = write_public(&read_key(&path)?, &public_file)?;
+            println!("public key of {}: {} ({})", path.display(), public_file.display(), hex.trim());
         }
         Command::Sign { image, fw_version: version, key } => {
             let version = fw_version(&version)?;

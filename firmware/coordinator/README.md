@@ -407,7 +407,7 @@ rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
 cargo run --release -p heatbus-release -- sign /tmp/release.bin --fw-version 0.2
 ```
 
-The key is `~/.config/heatbus/release-key.pem` (or `$HEATBUS_RELEASE_KEY`). A first one, for a fork or after a key was lost: `heatbus-release keygen`, which writes the private key there and the public one into the repository, for the next build.
+The key is `~/.config/heatbus/release-key.pem` (or `$HEATBUS_RELEASE_KEY`). A first one, for a fork or after a key was lost: `heatbus-release keygen`, which writes the private key there and the public one into the repository, for the next build; `heatbus-release public` writes the public half of the key there again, where `release-key.pub` was lost or `keygen` could not write it.
 
 **Send it** to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from `release.bin.sig`:
 
