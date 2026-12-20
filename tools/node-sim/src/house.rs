@@ -1,16 +1,18 @@
-//! A simulated house for the admin page (`docs/notes/admin-page.md`): a
-//! root coordinator, K1, with a room unit on its port 1 and a child
-//! coordinator, K2, on its port 2, which has a room unit on each of its
-//! ports 1 and 2. Every device runs the firmware's own model: the
-//! coordinators `heatbus_node::coordinator`, the units [`Sim`]. The links
-//! are in memory, a transaction a port every step: each request goes through the
-//! poller's master codec, `serve` and back, as on a wire.
+//! A simulated house for the admin page (`docs/notes/admin-page.md`): two
+//! floors, a coordinator each. The root, K1, has a room unit on each of
+//! its ports 1 to 4 and the child coordinator, K2, on its port 5; K2 has a
+//! room unit on each of its ports 1 to 5. Ten zones: nine rooms, and one
+//! with a name and no unit yet. Every device runs the firmware's own
+//! model: the coordinators `heatbus_node::coordinator`, the units [`Sim`].
+//! The links are in memory, a transaction a port every step: each request
+//! goes through the poller's master codec, `serve` and back, as on a wire.
 //!
 //! The contract: call [`House::step`] every few ms with the time since the
 //! house started.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::Config;
 use heatbus_node::coordinator::{Board, Coordinator};
@@ -26,27 +28,62 @@ use heatbus_registers::enums::{Command, PortMode, ZoneMode};
 
 use crate::sim::Sim;
 
-/// The simulated coordinators' board: two master ports and an uplink, as
-/// the bench's.
+/// The simulated coordinators' board: five master ports and an uplink.
 pub static BOARD: Board = Board {
     fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
     commands: &[Command::Reboot],
-    ports: &[
-        &[PortMode::RoomUnit, PortMode::UplinkMaster],
-        &[PortMode::RoomUnit, PortMode::UplinkMaster],
-        &[PortMode::UplinkSlave],
-    ],
+    ports: &[MASTER, MASTER, MASTER, MASTER, MASTER, &[PortMode::UplinkSlave]],
     channels: 8,
 };
 
-/// The zones: their names, their units' paths from the root (the last has
-/// no unit yet), their manual setpoints, and their rooms' temperatures at
-/// the start, °C.
-const ZONES: [(&str, &[u8], i16, f64); 4] = [
-    ("Living room", &[1], 215, 20.6),
-    ("Bedroom", &[2, 1], 190, 19.4),
-    ("Bathroom", &[2, 2], 230, 22.1),
-    ("Hall", &[], 180, 18.0),
+/// The modes a master port of the board takes.
+const MASTER: &[PortMode] = &[PortMode::RoomUnit, PortMode::UplinkMaster];
+
+/// The root's port its child coordinator is on, from 1.
+const CHILD_PORT: u8 = 5;
+
+/// What a zone's week holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Week {
+    /// Manual: its setpoint all week.
+    Manual,
+    /// Auto with nothing scheduled.
+    Empty,
+    /// Auto: 2.0 °C under its manual setpoint from 22:00 to 06:00.
+    Night,
+    /// Auto: 2.0 °C under its manual setpoint but for 06:00 to 08:00 and
+    /// 17:00 to 22:00.
+    Day,
+}
+
+/// A zone of the house.
+struct Room {
+    name: &'static str,
+    /// Its unit's path from the root, none for a zone with no unit yet.
+    unit: &'static [u8],
+    /// Its manual setpoint, 0.1 °C.
+    setpoint: i16,
+    week: Week,
+    /// Its room's temperature at the start, °C.
+    start: f64,
+}
+
+/// How far below a zone's manual setpoint its week's setback is, 0.1 °C.
+const SETBACK: i16 = 20;
+
+/// The zones: the ground floor's on the root's ports, the upper floor's
+/// on the child's, and one with no unit yet.
+const ROOMS: [Room; 10] = [
+    Room { name: "Living room", unit: &[1], setpoint: 215, week: Week::Night, start: 20.6 },
+    Room { name: "Kitchen", unit: &[2], setpoint: 205, week: Week::Day, start: 20.9 },
+    Room { name: "Hall", unit: &[3], setpoint: 190, week: Week::Empty, start: 19.3 },
+    Room { name: "Bathroom", unit: &[4], setpoint: 230, week: Week::Day, start: 22.1 },
+    Room { name: "Bedroom", unit: &[CHILD_PORT, 1], setpoint: 190, week: Week::Manual, start: 19.4 },
+    Room { name: "Study", unit: &[CHILD_PORT, 2], setpoint: 210, week: Week::Day, start: 20.2 },
+    Room { name: "Children's room", unit: &[CHILD_PORT, 3], setpoint: 210, week: Week::Night, start: 21.3 },
+    Room { name: "Guest room", unit: &[CHILD_PORT, 4], setpoint: 180, week: Week::Manual, start: 17.6 },
+    Room { name: "Upper bathroom", unit: &[CHILD_PORT, 5], setpoint: 225, week: Week::Night, start: 22.4 },
+    Room { name: "Garage", unit: &[], setpoint: 120, week: Week::Empty, start: 0.0 },
 ];
 
 /// How fast a room warms while its zone is open, °C a second: 3.6 °C an
@@ -60,17 +97,18 @@ const COOLING: f64 = 0.000_5;
 pub struct House {
     /// The root.
     pub root: Coordinator,
-    /// The root's ports: a room unit, the child.
+    /// The root's ports: its room units, then the child.
     pub root_ports: Vec<Port>,
-    /// The child coordinator on the root's port 2.
+    /// The child coordinator on the root's port [`CHILD_PORT`].
     pub child: Coordinator,
-    /// The child's ports: two room units.
+    /// The child's ports: its room units.
     pub child_ports: Vec<Port>,
-    /// The room units: the root's port 1's, then the child's ports 1 and
-    /// 2's, which are zones 0, 1 and 2's.
-    pub units: [Sim; 3],
+    /// The room units, zone by zone: the root's, then the child's.
+    pub units: Vec<Sim>,
     /// Their rooms' temperatures, °C.
-    rooms: [f64; 3],
+    rooms: Vec<f64>,
+    /// The units that do not answer ([`House::silence`]).
+    silent: Vec<bool>,
     next_second_ms: u64,
 }
 
@@ -83,34 +121,66 @@ fn with_ports(mut config: Config, modes: &[PortMode]) -> Config {
     config
 }
 
+/// A week holding `setback` from 22:00 to 06:00, and through the day too
+/// where `day` says, but for 06:00 to 08:00 and 17:00 to 22:00.
+fn week(setback: DeciCelsius, day: bool) -> Grid {
+    let mut grid = Grid::EMPTY;
+    let Some(cell) = schedule::encode(setback) else { return grid };
+    for (i, slot) in grid.0.iter_mut().enumerate() {
+        let half_hour = i % CELLS_PER_DAY;
+        let night = !(12..44).contains(&half_hour);
+        if night || (day && (16..34).contains(&half_hour)) {
+            *slot = cell;
+        }
+    }
+    grid
+}
+
+/// The modes of a coordinator's ports: `units` room units, then `rest`.
+fn modes(units: usize, rest: &[PortMode]) -> Vec<PortMode> {
+    let mut modes = vec![PortMode::RoomUnit; units];
+    modes.extend_from_slice(rest);
+    modes
+}
+
+/// A port's poller for each of `modes`, the line to the parent none.
+fn pollers(modes: &[PortMode]) -> Vec<Port> {
+    modes.iter().map(|&mode| if mode == PortMode::UplinkSlave { Port::Off } else { Port::of(mode, 1) }).collect()
+}
+
 impl House {
     /// The house just started; `seed` starts the first unit's noise, the
     /// others the next seeds.
     pub fn new(seed: u64) -> House {
         let mut root = Config::DEFAULT;
         root.network = root.network.with_root(1);
-        for (k, (name, unit, ..)) in ZONES.iter().enumerate() {
-            let zone = &mut root.zones[k];
-            zone.name = Text::of(name).expect("a short name");
-            if !unit.is_empty() {
-                zone.set_unit(Path::from_hops(unit).expect("a short path"));
+        for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
+            zone.name = Text::of(room.name).expect("a short name");
+            if !room.unit.is_empty() {
+                zone.set_unit(Path::from_hops(room.unit).expect("a short path"));
             }
-            zone.set_mode(if k == 1 { ZoneMode::Manual } else { ZoneMode::Auto });
+            zone.set_mode(if room.week == Week::Manual { ZoneMode::Manual } else { ZoneMode::Auto });
+            if matches!(room.week, Week::Night | Week::Day) {
+                zone.grid = week(DeciCelsius(room.setpoint - SETBACK), room.week == Week::Day);
+            }
         }
-        let modes = [PortMode::RoomUnit, PortMode::UplinkMaster, PortMode::UplinkSlave];
-        let root = with_ports(root, &modes);
-        let child = with_ports(Config::DEFAULT, &[PortMode::RoomUnit, PortMode::RoomUnit, PortMode::UplinkSlave]);
+        let below = ROOMS.iter().filter(|room| room.unit.len() == 2).count();
+        let own = ROOMS.iter().filter(|room| room.unit.len() == 1).count();
+        let root_modes = modes(own, &[PortMode::UplinkMaster, PortMode::UplinkSlave]);
+        let child_modes = modes(below, &[PortMode::UplinkSlave]);
+        let units = own + below;
         let mut house = House {
-            root: Coordinator::new(&BOARD, root),
-            root_ports: vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::UplinkMaster, 1), Port::Off],
-            child: Coordinator::new(&BOARD, child),
-            child_ports: vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1), Port::Off],
-            units: [Sim::new(1, seed), Sim::new(1, seed + 1), Sim::new(1, seed + 2)],
-            rooms: [ZONES[0].3, ZONES[1].3, ZONES[2].3],
+            root: Coordinator::new(&BOARD, with_ports(root, &root_modes)),
+            root_ports: pollers(&root_modes),
+            child: Coordinator::new(&BOARD, with_ports(Config::DEFAULT, &child_modes)),
+            child_ports: pollers(&child_modes),
+            units: (0..units).map(|k| Sim::new(1, seed + k as u64)).collect(),
+            rooms: ROOMS.iter().take(units).map(|room| room.start).collect(),
+            silent: vec![false; units],
             next_second_ms: 0,
         };
-        for (k, (.., setpoint, _)) in ZONES.iter().enumerate() {
-            house.root.set_manual(k, DeciCelsius(*setpoint));
+        for (k, room) in ROOMS.iter().enumerate() {
+            house.root.set_manual(k, DeciCelsius(room.setpoint));
         }
         for unit in &mut house.units {
             unit.verbose = false;
@@ -119,6 +189,15 @@ impl House {
             port.look(true);
         }
         house
+    }
+
+    /// From now on room unit `unit` (zone `unit`'s) does not answer, to
+    /// see the failsafe; `false` where the house has no such unit.
+    pub fn silence(&mut self, unit: usize) -> bool {
+        self.silent.get_mut(unit).is_some_and(|silent| {
+            *silent = true;
+            true
+        })
     }
 
     /// Run the house to `now_ms`: each second the units' rooms and both
@@ -137,12 +216,18 @@ impl House {
             self.root.advance(now_ms, &mut self.root_ports);
             self.child.advance(now_ms, &mut self.child_ports);
         }
-        let [first, rest @ ..] = &mut self.units;
-        for (port, unit) in self.child_ports.iter_mut().zip(rest) {
-            poll_unit(port, unit, now_ms);
+        // The root's own units come first, then the child's, a port each: the
+        // child's last port is its line to the root.
+        let own = self.units.len() - self.child_ports.len().saturating_sub(1);
+        let (first, rest) = self.units.split_at_mut(own);
+        let (silent_first, silent_rest) = self.silent.split_at(own);
+        for ((port, unit), &silent) in self.child_ports.iter_mut().zip(rest).zip(silent_rest) {
+            poll_unit(port, unit, silent, now_ms);
         }
-        poll_unit(&mut self.root_ports[0], first, now_ms);
-        poll_child(&mut self.root_ports[1], &mut self.child, &self.child_ports, now_ms);
+        for ((port, unit), &silent) in self.root_ports.iter_mut().zip(first).zip(silent_first) {
+            poll_unit(port, unit, silent, now_ms);
+        }
+        poll_child(&mut self.root_ports[own], &mut self.child, &self.child_ports, now_ms);
         if self.root_ports.iter_mut().any(Port::take_news) || self.root.has_news() {
             self.root.advance(now_ms, &mut self.root_ports);
         }
@@ -178,18 +263,20 @@ fn reply(bytes: &[u8]) -> Result<Adu<'_>, Failure> {
     }
 }
 
-/// The request due on `port`'s room unit, answered by `unit`: one a step,
-/// as a line takes its time, where answered at once a poller may be due
-/// again at the same ms.
-fn poll_unit(port: &mut Port, unit: &mut Sim, now_ms: u64) {
+/// The request due on `port`'s room unit, answered by `unit` unless it is
+/// `silent`: one a step, as a line takes its time, where answered at once
+/// a poller may be due again at the same ms.
+fn poll_unit(port: &mut Port, unit: &mut Sim, silent: bool, now_ms: u64) {
     let Some(poller) = port.room_unit_mut() else { return };
     let (mut req, mut out) = ([0; MAX_ADU], [0; MAX_ADU]);
     if poller.due_ms() <= now_ms
         && let Some((_, n)) = poller.request(now_ms, &mut req)
     {
-        let len = answer(&req[..n], |adu| unit.handle(adu, &mut out).len);
+        let len = if silent { None } else { answer(&req[..n], |adu| unit.handle(adu, &mut out).len) };
         let _ = poller.reply(now_ms, len.map_or(Err(Failure::Timeout), |len| reply(&out[..len])));
-        drop(unit.after_reply());
+        if !silent {
+            drop(unit.after_reply());
+        }
     }
 }
 
@@ -210,26 +297,58 @@ fn poll_child(port: &mut Port, child: &mut Coordinator, ports: &[Port], now_ms: 
 mod tests {
     use super::*;
     use heatbus_node::coordinator::tree;
+    use heatbus_registers::bits::zone_flags::REGULATED;
+
+    /// The house after `ms` of its time.
+    fn run(mut house: House, ms: u64) -> House {
+        for now in (0..ms).step_by(10) {
+            house.step(now);
+        }
+        house
+    }
 
     #[test]
     fn the_root_holds_every_device_and_its_zones_are_regulated() {
-        let mut house = House::new(1);
-        for now in (0..20_000).step_by(10) {
+        let house = run(House::new(1), 30_000);
+        let held: Vec<_> = tree::held(&house.root_ports, 30_000).map(|h| (h.path, h.stale)).collect();
+        let devices = [&[1][..], &[2], &[3], &[4], &[5], &[5, 1], &[5, 2], &[5, 3], &[5, 4], &[5, 5]];
+        assert_eq!(held, devices.map(|hops| (Path::from_hops(hops).unwrap(), false)));
+        // Every zone's setpoint reached its unit, below the child too (its
+        // week's setback at night), and a zone left open warmed its room.
+        for (k, room) in ROOMS.iter().enumerate().take(house.units.len()) {
+            let [flags, target, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_ne!(flags & REGULATED, 0, "zone {k}");
+            let target = target.cast_signed();
+            let scheduled = room.week != Week::Manual && room.week != Week::Empty;
+            assert!(
+                target == room.setpoint || (scheduled && target == room.setpoint - SETBACK),
+                "zone {k} heats to {target}"
+            );
+            assert_eq!(flags & OPEN != 0, house.rooms[k] > room.start, "zone {k}: {:?}", house.rooms);
+        }
+    }
+
+    #[test]
+    fn a_silenced_unit_stops_answering() {
+        let mut house = run(House::new(1), 30_000);
+        assert!(house.silence(6));
+        assert!(!house.silence(9), "the zone with no unit");
+        for now in (30_000..60_000).step_by(10) {
             house.step(now);
         }
-        let held: Vec<_> = tree::held(&house.root_ports, 20_000).map(|h| (h.path, h.stale)).collect();
-        let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
-        assert_eq!(held, [(path(&[1]), false), (path(&[2]), false), (path(&[2, 1]), false), (path(&[2, 2]), false)]);
-        for k in 0..3 {
-            let [flags, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
-            assert_ne!(flags & heatbus_registers::bits::zone_flags::REGULATED, 0, "zone {k}");
-        }
-        // Every zone's setpoint reached its unit, below the child too, and
-        // a zone left open warmed its room.
-        for (k, (.., setpoint, start)) in ZONES.iter().take(3).enumerate() {
-            let [flags, target, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
-            assert_eq!(target.cast_signed(), *setpoint, "zone {k}");
-            assert_eq!(flags & OPEN != 0, house.rooms[k] > *start, "zone {k}: {:?}", house.rooms);
-        }
+        let stale: Vec<_> = tree::held(&house.root_ports, 60_000).filter(|h| h.stale).map(|h| h.path).collect();
+        assert_eq!(stale, [Path::from_hops(&[5, 3]).unwrap()]);
+    }
+
+    #[test]
+    fn a_week_sets_back_the_night_and_the_working_day() {
+        let cell = schedule::encode(DeciCelsius(190));
+        let night = week(DeciCelsius(190), false);
+        let day = week(DeciCelsius(190), true);
+        // Monday 05:30, 06:00, 12:00, 21:30, 22:00.
+        let at = |grid: &Grid, half_hour: usize| (grid.0[half_hour] != schedule::EMPTY).then_some(grid.0[half_hour]);
+        assert_eq!([11, 12, 24, 43, 44].map(|h| at(&night, h)), [cell, None, None, None, cell]);
+        assert_eq!([11, 12, 15, 16, 33, 34, 44].map(|h| at(&day, h)), [cell, None, None, cell, cell, None, cell]);
+        assert_eq!(at(&day, 6 * CELLS_PER_DAY + 24), cell, "on Sunday too");
     }
 }

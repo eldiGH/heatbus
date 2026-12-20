@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use heatbus_node_sim::admin::{self, Root};
 use heatbus_node_sim::sim::Sim;
@@ -17,8 +17,8 @@ use heatbus_serial::Port;
 /// A simulated heatbus room unit. Without --device it creates a
 /// pseudo-terminal and prints its path; point any Modbus RTU master at it.
 /// Type `help` for console commands. With --root, a simulated house
-/// instead: a root, a child coordinator and three room units, serving the
-/// admin page's routes and its live feed over plain HTTP.
+/// instead: a root with four room units and a child coordinator with five,
+/// serving the admin page's routes and its live feed over plain HTTP.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -47,6 +47,10 @@ struct Args {
     /// The admin page's password, with --root.
     #[arg(long, default_value = "simulated")]
     password: String,
+    /// With --root: these room units never answer, to see the failsafe on
+    /// the page (0 the first zone's, as `0,6`).
+    #[arg(long, value_name = "UNITS", value_delimiter = ',')]
+    silent: Vec<usize>,
 }
 
 fn main() -> Result<()> {
@@ -108,7 +112,13 @@ fn main() -> Result<()> {
 
 /// The simulated house, its root serving the admin page at `address`.
 fn root(address: &str, args: &Args) -> Result<()> {
-    let root = Arc::new(Mutex::new(Root::new(args.seed, &args.password)?));
+    let mut simulated = Root::new(args.seed, &args.password)?;
+    for &unit in &args.silent {
+        if !simulated.house.silence(unit) {
+            bail!("--silent {unit}: the house has no such room unit");
+        }
+    }
+    let root = Arc::new(Mutex::new(simulated));
     let listener = TcpListener::bind(address).with_context(|| format!("listening on {address}"))?;
     let started = Instant::now();
     let quiet = args.quiet;
