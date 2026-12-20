@@ -2039,6 +2039,23 @@ pub(crate) mod tests {
         assert!(used.iter().all(|&pct| pct < 35), "{used:?} %");
     }
 
+    // Bench, 20.12.2026: the root showed a zone regulated on K2 at 22.5 °C
+    // while its unit read 22.2 °C: a temperature alone never went up.
+    #[test]
+    fn a_zones_temperature_reaches_the_root_when_only_it_changed() {
+        let mut t = Tree::new();
+        t.run(20_000);
+        let at_root = |t: &Tree| t.k[0].zone_entry(&t.ports[0], 0).map(|e| e[2].cast_signed());
+        assert_eq!(at_root(&t), Some(2137));
+        let closed = t.k[1].regulator.zone(0).unwrap().flags;
+        let readings = crate::room_unit::Readings { temp_air: Some(2160), humidity: Some(4550), ..Default::default() };
+        t.unit.update_readings(readings);
+        let took = t.until(|t| at_root(t) == Some(2160));
+        std::println!("up in {took} ms");
+        assert!(took <= 3_000, "{took} ms");
+        assert_eq!(t.k[1].regulator.zone(0).unwrap().flags, closed, "nothing but the temperature changed");
+    }
+
     #[test]
     fn changes_arrive_on_a_bad_line_too_and_a_dead_one_is_asked_no_more_often() {
         let mut t = Tree::new();

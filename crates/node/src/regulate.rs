@@ -45,6 +45,7 @@ use crate::baseline::Base;
 use crate::config::ZONES;
 use crate::poll::RoomUnitPoller;
 use crate::poll::writes::Floor;
+use crate::room_unit::deadband;
 
 /// A mirror older than this holds no valid reading: the poller reads the
 /// unit's temperature and setpoint every second, and marks it stale after
@@ -172,6 +173,9 @@ struct Zone {
     /// The last valid temperature and target, and when.
     last: Option<(CentiCelsius, DeciCelsius, bool, u32)>,
     state: ZoneState,
+    /// The temperature the state held when the version last moved: one
+    /// that moves past [`deadband::TEMP_AIR`] from it moves the version.
+    announced: Option<CentiCelsius>,
 }
 
 /// Every zone's regulator.
@@ -191,7 +195,7 @@ impl Default for Regulator {
 impl Regulator {
     /// At boot: no zone regulated yet.
     pub const fn new() -> Regulator {
-        const ZONE: Zone = Zone { hysteresis: Hysteresis::new(), last: None, state: ZoneState::NONE };
+        const ZONE: Zone = Zone { hysteresis: Hysteresis::new(), last: None, state: ZoneState::NONE, announced: None };
         Regulator { boot: BootGate::new(), zones: [ZONE; ZONES], version: 0 }
     }
 
@@ -210,11 +214,15 @@ impl Regulator {
                 None => ZoneState::NONE,
             };
             moved |= (state.flags, state.target, state.duty_pct, state.source)
-                != (zone.state.flags, zone.state.target, zone.state.duty_pct, zone.state.source);
+                != (zone.state.flags, zone.state.target, zone.state.duty_pct, zone.state.source)
+                || drifted(state.temperature, zone.announced);
             zone.state = state;
         }
         if moved {
             self.version = self.version.wrapping_add(1);
+            for zone in &mut self.zones {
+                zone.announced = zone.state.temperature;
+            }
         }
     }
 
@@ -235,6 +243,16 @@ impl Regulator {
         }
         let Some(n) = addr.checked_sub(ENTRIES) else { return 0 };
         self.zone(usize::from(n / ENTRY_LEN)).map_or(0, |z| z.words()[usize::from(n % ENTRY_LEN)])
+    }
+}
+
+/// Whether `now` moved past [`deadband::TEMP_AIR`] from `announced`, or
+/// came or went: a parent reads the zone state only when its version moves,
+/// so a temperature that alone changed would otherwise never reach it.
+fn drifted(now: Option<CentiCelsius>, announced: Option<CentiCelsius>) -> bool {
+    match (now, announced) {
+        (Some(now), Some(announced)) => (i32::from(now.0) - i32::from(announced.0)).abs() >= deadband::TEMP_AIR,
+        (now, announced) => now.is_some() != announced.is_some(),
     }
 }
 
@@ -304,6 +322,25 @@ mod tests {
         readings
     }
 
+    // Bench, 20.12.2026: the root showed a zone regulated on K2 at 22.5 °C
+    // while its unit read 22.2 °C, as the temperature never moved the version.
+    #[test]
+    fn a_temperature_moved_past_its_deadband_moves_the_version() {
+        let mut r = Regulator::new();
+        r.step(0, true, &only_zone_0(Some(reading(2137, 200))));
+        let v = r.version();
+        r.step(1, true, &only_zone_0(Some(reading(2141, 200))));
+        r.step(2, true, &only_zone_0(Some(reading(2133, 200))));
+        assert_eq!(r.version(), v, "within 0.05 °C of 21.37 either way");
+        r.step(3, true, &only_zone_0(Some(reading(2142, 200))));
+        assert_ne!(r.version(), v, "0.05 °C up");
+        let v = r.version();
+        r.step(4, true, &only_zone_0(Some(reading(2138, 200))));
+        assert_eq!(r.version(), v, "measured from 21.42, the temperature it last moved with");
+        r.step(5, true, &only_zone_0(Some(reading(2137, 200))));
+        assert_ne!(r.version(), v, "0.05 °C down");
+    }
+
     #[test]
     fn every_regulated_zone_is_open_until_the_first_cycle_then_hysteresis_rules() {
         let mut r = Regulator::new();
@@ -316,7 +353,7 @@ mod tests {
         assert_eq!(r.zone(0).unwrap().words(), [zone_flags::REGULATED, 200, 2137, 0, 0]);
         let v = r.version();
         r.step(2, true, &only_zone_0(Some(reading(2136, 200))));
-        assert_eq!(r.version(), v, "the temperature alone does not move the version");
+        assert_eq!(r.version(), v, "0.01 °C, within its deadband, does not move the version");
         r.step(3, true, &only_zone_0(Some(reading(1970, 200))));
         assert!(r.zone(0).unwrap().is_open(), "19.70 °C, at 20.0 − 0.3: open");
         assert_eq!(r.zone(0).unwrap().duty_pct, 100);
