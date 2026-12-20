@@ -10,10 +10,15 @@
 // - The root sends its clock each second, so a feed silent for `SILENT_MS`
 //   is taken as dead: a root that restarted never closes the old socket.
 //
+// - What the page asks goes up the same feed (`lib/control.ts`), each ask under a number the root's `result`
+//   repeats. One with no result in `ASK_MS`, or whose feed ends first, is lost: the page then does not know
+//   whether the root took it, and says so.
+//
 // It is plain TypeScript, with its effects passed in, so `node --test` runs it.
 // It is a Svelte store: `$link` in a component is its current `View`.
 
 import type { SessionState } from './api.ts';
+import { type Command, type Outcome, encode } from './control.ts';
 import { type Clock, type Hello, parse } from './messages.ts';
 import { EMPTY, type House, apply } from './tree.ts';
 
@@ -21,6 +26,8 @@ import { EMPTY, type House, apply } from './tree.ts';
 export const SESSION_ENDED = 4001;
 /** A feed with no message for this long is taken as dead. */
 export const SILENT_MS = 5000;
+/** How long an ask waits for its result. */
+export const ASK_MS = 5000;
 /** The first wait before trying again, doubled each time up to `MAX_WAIT_MS`. */
 export const FIRST_WAIT_MS = 1000;
 /** The longest wait between two tries. */
@@ -67,6 +74,8 @@ export interface Handlers {
 
 /** An open feed's socket, as the link holds it. */
 export interface Socket {
+  /** Send the text message `data`. */
+  send(data: string): void;
   /** Close it; it tells nothing more after. */
   close(): void;
 }
@@ -97,6 +106,9 @@ export class Link {
   #generation = 0;
   /** Whether a check waits for its answer: then no other starts. */
   #checking = false;
+  /** The asks waiting for their results, by id, each with how to end it. */
+  #asks = new Map<number, (outcome: Outcome) => void>();
+  #nextAsk = 1;
 
   constructor(effects: Effects) {
     this.#effects = effects;
@@ -143,6 +155,31 @@ export class Link {
       this.#cancelRetry?.();
       void this.#check();
     }
+  }
+
+  /** Ask the root for `command`; how it ended. Lost at once while the feed is not live. */
+  ask(command: Command): Promise<Outcome> {
+    const socket = this.#socket;
+    if (!socket || this.#view.status.kind !== 'live') return Promise.resolve({ kind: 'lost' });
+    const id = this.#nextAsk;
+    this.#nextAsk += 1;
+    return new Promise((resolve) => {
+      const cancel = this.#effects.after(ASK_MS, () => {
+        this.#asks.delete(id);
+        resolve({ kind: 'lost' });
+      });
+      this.#asks.set(id, (outcome) => {
+        cancel();
+        resolve(outcome);
+      });
+      try {
+        socket.send(encode(id, command));
+      } catch {
+        // A socket closing under it: its close comes next.
+        this.#asks.get(id)?.({ kind: 'lost' });
+        this.#asks.delete(id);
+      }
+    });
   }
 
   #set(change: Partial<View>): void {
@@ -234,6 +271,12 @@ export class Link {
       case 'gone':
         this.#set({ house });
         break;
+      case 'result': {
+        const end = this.#asks.get(message.id);
+        this.#asks.delete(message.id);
+        end?.(message.error === null ? { kind: 'done' } : { kind: 'refused', reason: message.error });
+        break;
+      }
       case 'unknown':
         break;
     }
@@ -262,5 +305,9 @@ export class Link {
     const socket = this.#socket;
     this.#socket = null;
     socket?.close();
+    // Their results would have come on this socket.
+    const asks = [...this.#asks.values()];
+    this.#asks.clear();
+    for (const end of asks) end({ kind: 'lost' });
   }
 }

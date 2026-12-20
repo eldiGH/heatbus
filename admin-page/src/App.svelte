@@ -5,6 +5,7 @@
   import { fade } from 'svelte/transition';
 
   import { session } from './lib/api.ts';
+  import { type Command, after } from './lib/control.ts';
   import { Link } from './lib/link.ts';
   import Shell from './views/Shell.svelte';
   import Login from './views/Login.svelte';
@@ -25,14 +26,10 @@
       return socket;
     },
     now: () => Date.now(),
-    after: (ms, f) => {
-      const id = setTimeout(f, ms);
-      return () => {
-        clearTimeout(id);
-      };
-    },
+    after,
   });
   link.start();
+  const ask = (command: Command) => link.ask(command);
 
   /** The page's clock, for what ticks: the root's time, waits, ages. */
   let now = $state(Date.now());
@@ -98,6 +95,7 @@
       <Shell
         view={$link}
         {now}
+        {ask}
         onretry={() => {
           link.retryNow();
         }}

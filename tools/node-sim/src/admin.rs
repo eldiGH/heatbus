@@ -222,6 +222,15 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
             };
             match feed::incoming(&frame, &incoming) {
                 Incoming::Nothing => {}
+                Incoming::Ask(ask) => {
+                    // The house's next step advances the root on what this changed.
+                    let len = {
+                        let mut root = lock(root);
+                        let house = &mut root.house;
+                        feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).map(<[u8]>::len)
+                    };
+                    send(stream, Opcode::Text, &out[..len.context("a result")?])?;
+                }
                 Incoming::Pong => send(stream, Opcode::Pong, &incoming[frame.payload.0..frame.payload.1])?,
                 Incoming::Close(code) => return close(stream, code),
             }

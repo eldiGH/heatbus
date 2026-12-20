@@ -94,6 +94,7 @@ export function apply(house: House, message: Message, at: number): House {
         };
       }
       return { ...house, devices: without(house.devices, message.what.path) };
+    case 'result':
     case 'unknown':
       return house;
   }

@@ -126,11 +126,11 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
 
 /// The longest hold, in minutes: what `command_length` holds, in whole
 /// minutes (18 h 12 min).
-const MAX_HOLD_MIN: u16 = u16::MAX / 60;
+pub(crate) const MAX_HOLD_MIN: u16 = u16::MAX / 60;
 
 /// A setpoint in °C, `21`, `21.5` or `21.25` (rounded to 0.1 °C), within
 /// the absolute range.
-fn setpoint(text: &str) -> Result<DeciCelsius, Refused> {
+pub(crate) fn setpoint(text: &str) -> Result<DeciCelsius, Refused> {
     let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     if !digits(whole) || !(frac.is_empty() || digits(frac)) || whole.len() > 3 {
@@ -147,7 +147,7 @@ fn setpoint(text: &str) -> Result<DeciCelsius, Refused> {
 
 /// The value of `key` in a flat JSON object, as written: `{"key": 19.5}`
 /// gives `19.5`.
-fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let body = json.strip_prefix('{')?.strip_suffix('}')?;
     body.split(',').find_map(|pair| {
         let (k, v) = pair.split_once(':')?;

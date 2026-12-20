@@ -6,6 +6,7 @@
   import { fade } from 'svelte/transition';
 
   import { attention, worst } from '../lib/attention.ts';
+  import type { Command, Outcome } from '../lib/control.ts';
   import type { View } from '../lib/link.ts';
   import { Places } from '../lib/places.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
@@ -19,8 +20,20 @@
   import Status from './Status.svelte';
   import Updates from './Updates.svelte';
 
-  let { view, now, onretry, onloggedout }: { view: View; now: number; onretry: () => void; onloggedout: () => void } =
-    $props();
+  let {
+    view,
+    now,
+    ask,
+    onretry,
+    onloggedout,
+  }: {
+    view: View;
+    now: number;
+    /** Ask the root for a command (`Link.ask`). */
+    ask: (command: Command) => Promise<Outcome>;
+    onretry: () => void;
+    onloggedout: () => void;
+  } = $props();
 
   const NAMES: Record<Section, string> = {
     rooms: 'Rooms',
@@ -82,7 +95,7 @@
         {#if route.view === 'rooms'}
           <Rooms {view} />
         {:else if route.view === 'room'}
-          <Room zone={room} unit={roomUnit} history={view.house.history.get(route.zone) ?? []} {now} />
+          <Room zone={room} unit={roomUnit} history={view.house.history.get(route.zone) ?? []} {now} {live} {ask} />
         {:else if route.view === 'devices'}
           <Devices house={view.house} />
         {:else if route.view === 'device'}

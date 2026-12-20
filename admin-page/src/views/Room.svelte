@@ -1,9 +1,12 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
-     its unit reads it, and the unit itself. -->
+     its unit reads it, and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
+     normal temperature, its mode. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
 
   import { HEALTH_WORDS, health, zoneTrouble } from '../lib/attention.ts';
+  import { type Command, HOLDS, type Outcome, Wish, after, outcomeWords } from '../lib/control.ts';
   import {
     NONE,
     degrees,
@@ -19,6 +22,7 @@
   import { spark } from '../lib/spark.ts';
   import { span } from '../lib/time.ts';
   import { HISTORY_MS, type Sample } from '../lib/tree.ts';
+  import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
 
   let {
@@ -26,7 +30,52 @@
     unit,
     history,
     now,
-  }: { zone: Zone | undefined; unit: Device | undefined; history: readonly Sample[]; now: number } = $props();
+    live,
+    ask,
+  }: {
+    zone: Zone | undefined;
+    unit: Device | undefined;
+    history: readonly Sample[];
+    now: number;
+    /** Whether the feed is open: nothing can be asked while it is not. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
+  } = $props();
+
+  /** Ask for this room's `command`, made from its zone's number. */
+  function asks(command: (zone: number) => Command): Promise<Outcome> {
+    return zone ? ask(command(zone.zone)) : Promise.resolve({ kind: 'lost' });
+  }
+
+  // What is being changed by hand: shown at once, sent once the hand rests, kept until the feed shows it.
+  const setpoint = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'setpoint', zone, value })) });
+  const normal = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'normal', zone, value })) });
+  const mode = new Wish<Zone['mode']>({ after, send: (mode) => asks((zone) => ({ type: 'mode', zone, mode })) }, 0);
+  $effect(() => {
+    setpoint.actual(zone?.setpoint ?? null);
+    normal.actual(zone?.normal ?? null);
+    mode.actual(zone?.mode ?? null);
+  });
+  onDestroy(() => {
+    setpoint.drop();
+    normal.drop();
+    mode.drop();
+  });
+
+  /** What the room is set to heat to: as asked for, else as its unit applies it. */
+  let set = $derived($setpoint.wanted ?? zone?.setpoint ?? zone?.normal ?? null);
+  /** Where the buttons above set the normal temperature itself, so it needs none of its own. */
+  let setsNormal = $derived(zone !== undefined && zone.unit !== null && zone.source === 'manual');
+
+  /** Why a hold was not started or ended, until the next try. */
+  let holdError = $state<string | null>(null);
+  async function hold(command: (zone: number) => Command) {
+    holdError = null;
+    const outcome = await asks(command);
+    holdError = outcome.kind === 'done' ? null : outcomeWords(outcome);
+  }
+  let failed = $derived($setpoint.error ?? holdError);
 
   const W = 600;
   const H = 150;
@@ -45,8 +94,24 @@
 {#if zone}
   <div class="heading">
     <h1 class="page-title">{zoneName(zone)}</h1>
-    <span class="mode">{zone.mode === 'auto' ? 'Auto' : 'Manual'}</span>
+    <div class="mode" role="group" aria-label="Mode">
+      {#each [['auto', 'Auto'], ['manual', 'Manual']] as const as [value, name] (value)}
+        <button
+          type="button"
+          aria-pressed={($mode.wanted ?? zone.mode) === value}
+          disabled={!live}
+          onclick={() => {
+            mode.set(value);
+          }}
+        >
+          {name}
+        </button>
+      {/each}
+    </div>
   </div>
+  {#if $mode.error}
+    <p class="failed" role="alert">{$mode.error}</p>
+  {/if}
 
   {#if trouble}
     <p class="trouble {trouble.severity}" role="status" transition:fade={{ duration: 200 }}>{trouble.text}</p>
@@ -72,6 +137,54 @@
         </div>
       </div>
 
+      {#if zone.unit !== null && set !== null}
+        <div class="control">
+          <div class="set">
+            <span class="label">Heat to</span>
+            <Stepper
+              label="Temperature"
+              value={set}
+              min={zone.min}
+              max={zone.max}
+              pending={$setpoint.wanted !== null}
+              disabled={!live}
+              onchange={(value: number) => {
+                setpoint.set(value);
+              }}
+            />
+          </div>
+          <div class="hold">
+            {#if zone.hold}
+              <span class="held">
+                Held until {clock.format(zone.hold.until)}{zone.hold.then === null
+                  ? ''
+                  : `, then ${degrees(zone.hold.then)}`}
+              </span>
+              <button type="button" disabled={!live} onclick={() => hold((zone) => ({ type: 'end_hold', zone }))}>
+                End hold
+              </button>
+            {:else}
+              <span class="label">Hold it for</span>
+            {/if}
+            <span class="lengths">
+              {#each HOLDS as minutes (minutes)}
+                <button
+                  type="button"
+                  disabled={!live}
+                  aria-label="Hold for {minutes / 60} hours"
+                  onclick={() => hold((zone) => ({ type: 'hold', zone, value: set, minutes }))}
+                >
+                  {minutes / 60} h
+                </button>
+              {/each}
+            </span>
+          </div>
+          {#if failed}
+            <p class="failed" role="alert">{failed}</p>
+          {/if}
+        </div>
+      {/if}
+
       {#if graph && since !== null}
         <svg class="spark" viewBox="0 0 {W} {H}" preserveAspectRatio="none" aria-hidden="true">
           {#if graph.target !== null}
@@ -91,20 +204,35 @@
       <section class="card">
         <div class="label">Heating</div>
         <dl class="facts">
-          <div>
+          <div class={{ wide: !setsNormal }}>
             <dt>Normally</dt>
-            <dd class="figures">{degrees(zone.normal)}</dd>
+            {#if setsNormal}
+              <dd class="figures">{degrees(zone.normal)}</dd>
+            {:else}
+              <dd>
+                <Stepper
+                  small
+                  label="Normal temperature"
+                  value={$normal.wanted ?? zone.normal}
+                  min={zone.min}
+                  max={zone.max}
+                  pending={$normal.wanted !== null}
+                  disabled={!live}
+                  onchange={(value: number) => {
+                    normal.set(value);
+                  }}
+                />
+                {#if $normal.error}
+                  <p class="failed" role="alert">{$normal.error}</p>
+                {/if}
+              </dd>
+            {/if}
           </div>
           <div>
             <dt>Share of time open</dt>
             <dd class="figures">{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</dd>
           </div>
-          {#if zone.hold}
-            <div class="wide">
-              <dt>Held</dt>
-              <dd>until {clock.format(zone.hold.until)}, then {degrees(zone.hold.then)}</dd>
-            </div>
-          {:else if zone.next}
+          {#if zone.next && !zone.hold}
             <div class="wide">
               <dt>Next change</dt>
               <dd>{degrees(zone.next.setpoint)} at {clock.format(zone.next.at)}</dd>
@@ -169,16 +297,84 @@
   .heading {
     display: flex;
     align-items: center;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
   }
   .mode {
     margin-top: 8px;
-    padding: 2px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--muted);
+    display: flex;
+    padding: 3px;
+    background: var(--surface-2);
     border: 1px solid var(--line);
     border-radius: 999px;
+  }
+  .mode button {
+    padding: 4px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    transition:
+      background 0.25s var(--ease),
+      color 0.25s;
+  }
+  .mode button[aria-pressed='true'] {
+    color: var(--text);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .mode button:disabled,
+  .hold button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .failed {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--bad);
+  }
+  .control {
+    position: relative;
+    margin-top: 20px;
+    padding-top: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .set,
+  .hold {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+  }
+  .set {
+    justify-content: space-between;
+  }
+  .held {
+    font-weight: 550;
+  }
+  .lengths {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .hold button {
+    padding: 6px 12px;
+    font-size: 13.5px;
+    font-weight: 550;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .hold button:hover:not(:disabled) {
+    border-color: var(--faint);
   }
   .trouble {
     margin: 0;

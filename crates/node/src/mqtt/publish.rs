@@ -301,6 +301,26 @@ impl View<'_> {
     }
 }
 
+/// Carry out `command` on `c` with its `ports`, as MQTT's side and the
+/// admin page's feed both do (`crate::admin::feed`); `Err` where it cannot
+/// be. The thermostat's setpoint is what applies now: a hold running is
+/// held on at the new temperature, to the end it had (owner, 17.12.2026).
+pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command) -> Result<(), Refused> {
+    let done = |done: bool, why| if done { Ok(()) } else { Err(why) };
+    match command {
+        Command::Setpoint(k, command) => {
+            let command = match (command, hold_left(c, ports, k)) {
+                (ZoneCommand::Set(value), Some(seconds)) => ZoneCommand::Hold { value, seconds },
+                (command, _) => command,
+            };
+            done(c.command(ports, k, command), Refused::NoUnit)
+        }
+        Command::Normal(k, value) => done(c.set_manual(k, value), Refused::Zone),
+        Command::Mode(k, mode) => done(c.set_mode(k, mode), Refused::Zone),
+        Command::HomeAssistantOnline | Command::Nothing => Ok(()),
+    }
+}
+
 /// The seconds left of the hold zone `k`'s room unit runs, as last read.
 fn hold_left(c: &Coordinator, ports: &[Port], k: usize) -> Option<u16> {
     let unit = c.config().zones.get(k)?.unit;
@@ -424,17 +444,7 @@ impl Publisher {
                 None
             }
             Ok(Command::Nothing) => None,
-            Ok(Command::Setpoint(k, command)) => {
-                // The thermostat sets what applies now: a hold running is
-                // held on at the new temperature, to the end it had.
-                let command = match (command, hold_left(c, ports, k)) {
-                    (ZoneCommand::Set(value), Some(seconds)) => ZoneCommand::Hold { value, seconds },
-                    (command, _) => command,
-                };
-                (!c.command(ports, k, command)).then_some(Refused::NoUnit)
-            }
-            Ok(Command::Normal(k, value)) => (!c.set_manual(k, value)).then_some(Refused::Zone),
-            Ok(Command::Mode(k, mode)) => (!c.set_mode(k, mode)).then_some(Refused::Zone),
+            Ok(command) => carry_out(c, ports, command).err(),
             Err(why) => Some(why),
         };
         if let Some(why) = refused

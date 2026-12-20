@@ -360,6 +360,38 @@ mod tests {
         if set_back { room.setpoint - SETBACK } else { room.setpoint }
     }
 
+    /// What the admin page asks on its feed reaches a room unit on the
+    /// root and one below the child: a mode, then a setpoint.
+    #[test]
+    fn what_the_page_asks_reaches_the_units_on_both_floors() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        let mut now = 30_000;
+        let mut ask = |house: &mut House, text: String| {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let result = feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).unwrap();
+            assert!(result.ends_with(br#""error":null}"#), "{text}: {}", String::from_utf8_lossy(result));
+            for _ in 0..500 {
+                now += STEP_MS as u64;
+                house.step(now);
+            }
+        };
+        for k in [1, 7] {
+            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"manual"}}"#));
+            ask(&mut house, format!(r#"{{"type":"setpoint","id":2,"zone":{k},"value":23.5}}"#));
+            let [flags, heats_to, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_eq!((flags & REGULATED != 0, heats_to), (true, 235), "zone {k}");
+            assert_eq!(house.root.config().zones[k].manual_setpoint, DeciCelsius(235), "zone {k}");
+            ask(&mut house, format!(r#"{{"type":"hold","id":3,"zone":{k},"value":17,"minutes":90}}"#));
+            assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 170, "zone {k} held");
+            ask(&mut house, format!(r#"{{"type":"end_hold","id":4,"zone":{k}}}"#));
+            assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 235, "zone {k} after its hold");
+        }
+    }
+
     /// The house started at `utc_ms` holds every device after half a
     /// minute, and every zone heats to what its week says then.
     fn the_house_is_regulated(utc_ms: u64, night: bool) {

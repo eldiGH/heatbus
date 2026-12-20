@@ -748,6 +748,21 @@ async fn feed<T: Read + Write + ReadReady>(
                 };
                 match messages::incoming(&frame, incoming) {
                     messages::Incoming::Nothing => {}
+                    messages::Incoming::Ask(ask) => {
+                        // Carried out under the lock, as MQTT's commands
+                        // are; the bus's core then advances on the news.
+                        let n = shared.lock(|s| {
+                            let mut s = s.borrow_mut();
+                            let s = &mut *s;
+                            let n =
+                                messages::carry_out(&ask, s.coordinator, &s.ports[..], &mut out[4..]).map(<[u8]>::len);
+                            if s.coordinator.has_news() {
+                                crate::NEWS.signal(());
+                            }
+                            n
+                        });
+                        send(tls, out, Opcode::Text, n.ok_or(Ended::Request)?).await?;
+                    }
                     messages::Incoming::Pong => {
                         let (from, to) = frame.payload;
                         out[4..4 + to - from].copy_from_slice(&incoming[from..to]);
