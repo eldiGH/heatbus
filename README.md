@@ -70,7 +70,7 @@ tools/
   heatbus/            the network in human terms, from a PC on the bus: zones by name, the house, ports, weeks, updates,
                       the root's Wi-Fi and MQTT broker, backups
   screens/            draws the room unit's screens to PNG files, to review them without a board
-  release/            the release key: made, a coordinator's release signed with it, a signature checked
+  release/            a release built, signed and kept in one command; the release key, a signature checked
   bench/              bench scripts: B1 timing from a logic-analyser capture; the interface bench's console
 firmware/
   room-unit/          the bench's Pico 2 room unit firmware: no screen, RS-485, sensors

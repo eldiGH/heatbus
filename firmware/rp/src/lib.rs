@@ -26,3 +26,19 @@ pub mod stack;
 pub mod store;
 pub mod sync;
 pub mod update;
+
+/// This firmware's `fw_version` (0x0002, §12.7), a `const` expression in
+/// the crate that names it: `HEATBUS_FW_VERSION` at build time, which
+/// `heatbus-release build` sets for every image of a release, else the
+/// crate's version (`heatbus_node::build_fw_version`). Cargo rebuilds the
+/// crate when the variable changes.
+#[macro_export]
+macro_rules! fw_version {
+    () => {
+        heatbus_node::build_fw_version(
+            option_env!("HEATBUS_FW_VERSION"),
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+        )
+    };
+}

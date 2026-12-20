@@ -84,11 +84,63 @@ pub const fn fw_version(major: &str, minor: &str) -> u16 {
     (parse(major) << 8) | parse(minor)
 }
 
+/// `fw_version` (0x0002) from a release's name, `major.minor` (`0.106`):
+/// `None` where it is not two decimal numbers of 0–255 with a dot between.
+pub const fn parse_fw_version(text: &str) -> Option<u16> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    let mut parts = [0u16; 2];
+    let mut part = 0;
+    let mut digits = 0;
+    while i < b.len() {
+        match b[i] {
+            b'.' if part == 0 && digits > 0 => {
+                part = 1;
+                digits = 0;
+            }
+            d if d.is_ascii_digit() && digits < 3 => {
+                parts[part] = parts[part] * 10 + (d - b'0') as u16;
+                digits += 1;
+            }
+            _ => return None,
+        }
+        i += 1;
+    }
+    if part == 1 && digits > 0 && parts[0] <= 0xFF && parts[1] <= 0xFF { Some(parts[0] << 8 | parts[1]) } else { None }
+}
+
+/// A firmware's `fw_version` (§12.7): the release's, `release`, where one
+/// was given at build time (`HEATBUS_FW_VERSION`, which `heatbus-release
+/// build` sets), else the crate's, `major.minor`. In a `const`, a
+/// `release` that is not `major.minor` fails the build.
+pub const fn build_fw_version(release: Option<&str>, major: &str, minor: &str) -> u16 {
+    match release {
+        Some(text) => match parse_fw_version(text) {
+            Some(version) => version,
+            None => panic!("HEATBUS_FW_VERSION is not major.minor, each 0-255"),
+        },
+        None => fw_version(major, minor),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn fw_version_packs_major_and_minor() {
         assert_eq!(super::fw_version("1", "12"), 0x010C);
         assert_eq!(super::fw_version("0", "1"), 0x0001);
+    }
+
+    #[test]
+    fn a_release_names_its_version() {
+        use super::{build_fw_version, parse_fw_version};
+        assert_eq!(parse_fw_version("0.106"), Some(0x006A));
+        assert_eq!(parse_fw_version("1.0"), Some(0x0100));
+        assert_eq!(parse_fw_version("255.255"), Some(0xFFFF));
+        for bad in ["", "1", "1.", ".1", "1.2.3", "256.0", "0.256", "0.1000", "a.1", "0.-1", " 0.1"] {
+            assert_eq!(parse_fw_version(bad), None, "{bad:?}");
+        }
+        assert_eq!(build_fw_version(Some("0.106"), "0", "1"), 0x006A);
+        assert_eq!(build_fw_version(None, "0", "1"), 0x0001);
     }
 }

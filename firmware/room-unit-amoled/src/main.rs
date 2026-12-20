@@ -109,7 +109,7 @@ bind_interrupts!(struct Irqs {
 });
 
 const CONFIG: Config = Config {
-    fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
+    fw_version: heatbus_rp::fw_version!(),
     // Over the 1.75" board's link.
     commands: &[Command::Reboot, Command::Baud115200, Command::Baud9600],
     // The 1.43" board has no link, so no coordinator reads this there.
@@ -183,7 +183,8 @@ async fn main_task(spawner: Spawner) {
         usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus room unit", heatbus_rp::kept::forget_crashes);
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
     spawner.spawn(usb::log_task(log_port).expect("the log task is spawned once"));
-    info!("heatbus room unit (AMOLED) {=str}", env!("CARGO_PKG_VERSION"));
+    let [major, minor] = CONFIG.fw_version.to_be_bytes();
+    info!("heatbus room unit (AMOLED) {=u8}.{=u8}", major, minor);
     if after_panic {
         warn!("restarted after a panic: the lines before this run's banner are the panicked run's");
     }

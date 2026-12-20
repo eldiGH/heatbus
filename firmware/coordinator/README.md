@@ -388,31 +388,20 @@ probe-rs attach $P --no-catch-reset $T/heatbus-coordinator   # the log: "running
 
 The same for the room unit, with its image and its probe.
 
-**A release** is the coordinator's image with the room units' of the same version inside it, one for each board (`build.rs`): the Pico 2 unit's and the AMOLED unit's. A coordinator sends a unit the one for its `board`, and a unit of a board left out gets nothing. Bump the version in `firmware/Cargo.toml` first: every release bumps `fw_version`.
+**A release** is the coordinator's image with the room units' of the same version inside it, one for each board (`build.rs`): the Pico 2 unit's and the AMOLED unit's. A coordinator sends a unit the one for its `board`, and a unit of a board left out gets nothing. Every release takes a new `fw_version`, above every one before. One command, from the repository's root, builds it, signs it and keeps it:
 
 ```sh
-cd firmware
-T=target/thumbv8m.main-none-eabihf/release
-cargo build --release -p heatbus-room-unit -p heatbus-room-unit-amoled
-rust-objcopy -O binary $T/heatbus-room-unit /tmp/room-unit.bin
-rust-objcopy -O binary $T/heatbus-room-unit-amoled /tmp/amoled.bin
-HEATBUS_ROOM_UNIT_BIN=/tmp/room-unit.bin HEATBUS_ROOM_UNIT_AMOLED_BIN=/tmp/amoled.bin \
-    cargo build --release -p heatbus-coordinator
-rust-objcopy -O binary $T/heatbus-coordinator /tmp/release.bin
+cargo run --release -p heatbus-release -- build --fw-version 0.106
 ```
 
-**Sign it** with the release key (§12.7, `docs/notes/updates.md`, "Signed releases"): the root takes no image without its signature. This writes `/tmp/release.bin.sig` beside it, and refuses a key other than the one in `crates/node/src/update/release-key.pub`:
-
-```sh
-cargo run --release -p heatbus-release -- sign /tmp/release.bin --fw-version 0.2
-```
+It refuses a version not above the last release in the archive (`heatbus-release list` shows them and the next), a key other than the one in `crates/node/src/update/release-key.pub`, and changes not committed (`--allow-dirty` builds them and keeps their diff). Then it builds both room units and the coordinator with `HEATBUS_FW_VERSION` set, which every firmware takes as its `fw_version` in place of the crate's 0.1 (`heatbus_rp::fw_version!`), so `firmware/Cargo.toml` stays as it is; embeds the units' images, signs the release, and keeps it in `~/.local/share/heatbus/releases/0.106/` (or `--archive`, `$HEATBUS_RELEASES`): `heatbus-0.106.bin` and its `.sig`, the units' images, the three ELF files for reading the logs (`elf/`), the firmware's `Cargo.lock`, `rust-toolchain.toml`, and `BUILD`, which names the commit and the toolchain. It takes about 30 s after a build, a few minutes from nothing. By hand it was the steps `heatbus-release`'s `make` module lists; `heatbus-release sign` still signs an image built so.
 
 The key is `~/.config/heatbus/release-key.pem` (or `$HEATBUS_RELEASE_KEY`). A first one, for a fork or after a key was lost: `heatbus-release keygen`, which writes the private key there and the public one into the repository, for the next build; `heatbus-release public` writes the public half of the key there again, where `release-key.pub` was lost or `keygen` could not write it.
 
-**Send it** to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from `release.bin.sig`:
+**Send it** to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from the `.sig` beside it:
 
 ```sh
-cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update /tmp/release.bin
+cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update ~/.local/share/heatbus/releases/0.106/heatbus-0.106.bin
 ```
 
 It prints each step, ends with the verdict, and fails unless the coordinator confirmed the image. The coordinator sends the release on at once, between its polls (a child coordinator the image it holds, before it boots it), and its devices hold it until the go: once the root has run its trial 45 s and confirmed, every device boots it (from 0.31; until then each coordinator ran its release healthily for 3 minutes first, 10 minutes until 0.11). Its log shows `update:` lines. A transfer cut short goes on where it stopped when the same command is run again.

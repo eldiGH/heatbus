@@ -181,8 +181,9 @@ const _: () = assert!(
 /// The room unit's unit id, and this coordinator's on its parent's link
 /// (§5.2: on a point-to-point link it hardly matters).
 const UNIT: u8 = DEFAULT_UNIT_ID;
-/// This firmware's version, `major << 8 | minor`, from the crate's.
-const FW_VERSION: u16 = heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
+/// This firmware's version, `major << 8 | minor`: its release's, else the
+/// crate's (`heatbus_rp::fw_version!`).
+const FW_VERSION: u16 = heatbus_rp::fw_version!();
 /// What `cmd` can ask of this coordinator.
 const COMMANDS: &[Command] = &[Command::Reboot, Command::Baud115200, Command::Baud9600, Command::Baud1000000];
 /// The bench board: port 1 is a master line on PIO0, port 2 one on UART0,
@@ -488,9 +489,10 @@ async fn main_task(spawner: Spawner) {
     // The actuators' outputs held off before anything else (§6.2).
     let mut chain = shift::Chain::new(p.PIN_18, p.PIN_19, p.PIN_20, p.PIN_21, p.PIN_22, BOARD.channels);
     info!(
-        "heatbus coordinator {=str}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
+        "heatbus coordinator {=u8}.{=u8}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
          unit {=u8} on PIO1 (port 3), {=u32} 8N1",
-        env!("CARGO_PKG_VERSION"),
+        FW_VERSION.to_be_bytes()[0],
+        FW_VERSION.to_be_bytes()[1],
         UNIT,
         UNIT,
         baud::SLOW

@@ -88,7 +88,7 @@ bind_interrupts!(struct Irqs {
 const RX_GPIO: usize = 9;
 
 const CONFIG: Config = Config {
-    fw_version: heatbus_node::fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")),
+    fw_version: heatbus_rp::fw_version!(),
     commands: &[Command::Reboot, Command::Baud115200, Command::Baud9600],
     board: Board::Pico2,
 };
@@ -122,9 +122,11 @@ fn main() -> ! {
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
+    let [major, minor] = CONFIG.fw_version.to_be_bytes();
     info!(
-        "heatbus room unit {=str}, Modbus RTU unit {=u8} at {=u32} 8N1",
-        env!("CARGO_PKG_VERSION"),
+        "heatbus room unit {=u8}.{=u8}, Modbus RTU unit {=u8} at {=u32} 8N1",
+        major,
+        minor,
         DEFAULT_UNIT_ID,
         baud::SLOW
     );

@@ -81,7 +81,7 @@ heatbus/
 │   ├── modbus-cli/          # heatbus-modbus-cli: host Modbus master, registers by name; the low-level tool
 │   ├── heatbus/             # heatbus: the network in human terms from a PC on the bus; backups as TOML
 │   ├── screens/             # heatbus-screens: the room unit's screens as PNG files
-│   ├── release/             # heatbus-release: the release key made, a release signed with it, a signature checked
+│   ├── release/             # heatbus-release: a release built, signed and kept in one command; the release key, a signature checked
 │   └── bench/               # Python bench scripts: b1_timing.py (and its tests), ui_console.py
 ├── third-party/embedded-tls/ # embedded-tls 0.19.0 with two panics fixed, in place of the published crate; its README says when to drop it
 ├── docs/registers.md        # GENERATED register reference (do not edit)

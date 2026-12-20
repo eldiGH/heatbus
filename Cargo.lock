@@ -678,8 +678,10 @@ dependencies = [
  "heatbus-modbus-cli",
  "heatbus-node",
  "heatbus-tls",
+ "jiff",
  "p256",
  "rand_core",
+ "serde_json",
 ]
 
 [[package]]

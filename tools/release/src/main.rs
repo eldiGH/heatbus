@@ -1,5 +1,5 @@
-//! `heatbus-release`: the release key, and a coordinator's image signed
-//! with it (§12.7).
+//! `heatbus-release`: a release built, signed and kept in one step; the
+//! release key, and a coordinator's image signed with it (§12.7).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,10 +8,15 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{fw_version, signature_path};
 use heatbus_node::update::signature::{RELEASE_KEY, Signed};
-use heatbus_release::{PUBLIC_KEY_FILE, default_key, new_key, public, public_hex, read_key, sign, verify, write_key};
+use heatbus_release::archive::{self, Archive, version_name};
+use heatbus_release::key::{
+    PUBLIC_KEY_FILE, default_key, new_key, public, public_hex, read_key, sign, verify, write_key,
+};
+use heatbus_release::make::{self, Plan};
 
-/// The release key, and a coordinator's image signed with it: the root
-/// takes no image without its signature (§12.7).
+/// A release built, signed and kept; the release key, and a coordinator's
+/// image signed with it: the root takes no image without its signature
+/// (§12.7).
 #[derive(Parser)]
 #[command(version, after_help = EXAMPLES)]
 struct Args {
@@ -21,6 +26,34 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Make release VERSION: build both room units' firmwares and the
+    /// coordinator's with their images inside, all as VERSION, sign it, and
+    /// keep it in the archive with what it was built from. Refused where
+    /// VERSION is not above every release in the archive, or with changes
+    /// not committed. Run from the repository.
+    Build {
+        /// Its `fw_version`, major.minor: above every release made.
+        #[arg(long)]
+        fw_version: String,
+        /// The private key (default: `$HEATBUS_RELEASE_KEY`, else
+        /// `~/.config/heatbus/release-key.pem`).
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The archive (default: `$HEATBUS_RELEASES`, else
+        /// `~/.local/share/heatbus/releases`).
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        /// Build changes not committed too, and keep their diff with it.
+        #[arg(long)]
+        allow_dirty: bool,
+    },
+    /// The releases in the archive, and the next version.
+    List {
+        /// The archive (default: `$HEATBUS_RELEASES`, else
+        /// `~/.local/share/heatbus/releases`).
+        #[arg(long)]
+        archive: Option<PathBuf>,
+    },
     /// Make a new release key: the private one in KEY, readable by you
     /// alone and never written over, the public one into the repository
     /// for the firmware. Releases from then on take it; a house whose root
@@ -63,6 +96,8 @@ enum Command {
 }
 
 const EXAMPLES: &str = "Examples:
+  heatbus-release build --fw-version 0.106      # ~/.local/share/heatbus/releases/0.106/heatbus-0.106.bin
+  heatbus-release list
   heatbus-release keygen
   heatbus-release public                       # release-key.pub again, from the key there
   heatbus-release sign coordinator.bin --fw-version 1.0
@@ -79,6 +114,42 @@ fn write_public(key: &p256::ecdsa::SigningKey, file: &Path) -> Result<String> {
 
 fn main() -> Result<()> {
     match Args::parse().command {
+        Command::Build { fw_version: version, key, archive: dir, allow_dirty } => {
+            let version = fw_version(&version)?;
+            let archive = Archive::new(dir.map_or_else(archive::default_dir, Ok)?);
+            archive.check_new(version)?;
+            let key = read_key(&key.map_or_else(default_key, Ok)?)?;
+            let repo = std::env::current_dir().context("the current directory")?;
+            let made = make::make(&Plan {
+                repo: &repo,
+                version,
+                key: &key,
+                trusted: &RELEASE_KEY,
+                archive: &archive,
+                allow_dirty,
+            })?;
+            println!(
+                "release {}: {}, {} bytes as sent, signed",
+                version_name(version),
+                made.release.display(),
+                made.signed.image.size
+            );
+            println!("send it: modbus-cli -d /dev/ttyUSB0 update {}", made.release.display());
+        }
+        Command::List { archive: dir } => {
+            let archive = Archive::new(dir.map_or_else(archive::default_dir, Ok)?);
+            let released = archive.released()?;
+            for &version in &released {
+                println!("{}", archive.release_dir(version).display());
+            }
+            match released.last() {
+                Some(last) => println!(
+                    "next: {}",
+                    last.checked_add(1).map_or_else(|| "none, 255.255 was the last".to_owned(), version_name)
+                ),
+                None => println!("no release in {} yet", archive.dir().display()),
+            }
+        }
         Command::Keygen { key, public: public_file } => {
             let path = key.map_or_else(default_key, Ok)?;
             ensure!(

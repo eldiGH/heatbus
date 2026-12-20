@@ -6,11 +6,11 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after signed releases (`updates.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after a release in one command (`updates.md`).
 
-1. **A release made by one command** (`tools/release`, "Before anything is installed"): a release now takes three builds, three objcopies and a signature, with two images to keep straight. `heatbus-release` exists now, with the key and the signing; the build goes into it.
-2. **The admin page** ("The network"): the login first, then the page; an upload goes through the same signature check as the bus.
-3. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
+1. **The admin page** ("The network"): the login first, then the page; an upload goes through the same signature check as the bus.
+2. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
+3. **Protocol 1.1 released** ("Before anything is installed"): the provisional registers and open proposals once more, then the `update` block never moves.
 
 Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
@@ -56,7 +56,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 - **An independent limit on the flow temperature** (review, 17.12.2026; a proposal). heatbus opens and closes loops and does not control the water's temperature, so nothing of it can protect a floor from a boiler that sends water too hot. That takes a thermostat on the supply pipe, wired to the boiler by its installer. Not a software blocker.
 - **Touch and the sensors on one I²C bus for an hour,** on the unit's own board if they share one there: on the 1.43" board they share I²C1, on the 1.75" board's header the sensors have I²C0 to themselves.
 - **Protocol 1.1 released.** Claude goes through the provisional registers (`docs/registers.md` lists them) and the open proposals in the notes once more, and drops the marks; the owner does not review them one by one (17.12.2026). After it the `update` block never moves.
-- **A release made by one command** (`tools/release`, `heatbus-release`, which has `keygen`, `sign` and `verify` since 20.12.2026): the build, objcopy and embedding steps of `firmware/coordinator/README.md`, both room units' images included, the signature, and a refusal of a number already used. It keeps each released image with its toolchain's version and `Cargo.lock`: in some years the source alone may not build.
+- **The release archive's keeping** (built 20.12.2026, `updates.md`, "A release in one command"): `~/.local/share/heatbus/releases` is on the PC alone, and it is also the record of the numbers used. A copy offline with the key, or the archive in a place that is backed up, before a root is installed. A rebuild from a fresh clone, or on another PC, to see that the kept `Cargo.lock` and toolchain give the same bytes, is not tried.
 - **Bench checks still open:** the DS3231 through a power cut, and its drift; a power cut during a flash save; a flash that fails; the touch at the glass's edge; a subtree of many devices.
 - **A card for the cabinet** (review, 17.12.2026): that pulling the plug heats the house as before, which loop is which zone, where the design is, what the LED's blinks mean. The cheapest failsafe there is.
 
