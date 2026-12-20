@@ -8,6 +8,7 @@
   import { logout } from '../lib/api.ts';
   import type { View } from '../lib/link.ts';
   import { showVersion } from '../lib/messages.ts';
+  import { heating as heats } from '../lib/format.ts';
   import { drift, rootNow, span } from '../lib/time.ts';
   import { zonesInOrder } from '../lib/tree.ts';
   import Devices from './Devices.svelte';
@@ -27,7 +28,7 @@
   let off = $derived(drift(view.clock));
   let clockKnown = $derived(view.clock !== null);
   let zones = $derived(zonesInOrder(view.house.zones));
-  let heating = $derived(zones.filter((z) => z.open && !z.stale).length);
+  let heating = $derived(zones.filter(heats).length);
 
   const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });

@@ -45,13 +45,17 @@ function without<K, V>(map: ReadonlyMap<K, V>, key: K): Map<K, V> {
   return next;
 }
 
-/** `history` with zone `zone`'s temperature added at `at`, where it changed, and what is too old dropped. */
+/**
+ * `history` with zone `zone`'s temperature added at `at`, where it changed, and what is too old dropped: all but the
+ * newest sample before the window, which still holds at its start.
+ */
 function record(history: House['history'], zone: Zone, at: number): House['history'] {
   if (zone.current === null) return history;
   const samples = history.get(zone.zone) ?? [];
   if (samples.at(-1)?.value === zone.current) return history;
-  const kept = samples.filter((s) => at - s.at <= HISTORY_MS);
-  return set(history, zone.zone, [...kept, { at, value: zone.current }]);
+  const inside = samples.findIndex((s) => at - s.at <= HISTORY_MS);
+  const from = inside === -1 ? samples.length - 1 : Math.max(inside - 1, 0);
+  return set(history, zone.zone, [...samples.slice(from), { at, value: zone.current }]);
 }
 
 /** `house` after `message`, which came at `at` on the page's clock. */

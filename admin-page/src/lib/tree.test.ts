@@ -50,10 +50,12 @@ test('a zone’s temperatures are kept as they change, for half an hour', () => 
   h = run(h, 2000 + HISTORY_MS + 1, zone({ current: 20.2 }));
   assert.deepEqual(
     h.history.get(0)?.map((s) => s.value),
-    [20.2],
+    [20.1, 20.2],
+    'the newest before the window kept',
   );
+  const before = h.history;
   h = run(h, 3000 + HISTORY_MS, zone({ current: null }));
-  assert.equal(h.history.get(0)?.length, 1, 'no temperature, nothing recorded');
+  assert.equal(h.history, before, 'no temperature, nothing recorded');
 });
 
 test('a feed opened again drops what its first pass did not send, after its second clock', () => {
@@ -84,4 +86,20 @@ test('devices in the tree’s order, with their depth', () => {
   assert.deepEqual(hops('3-1'), [3, 1]);
   assert.equal(hops('0'), null);
   assert.equal(zoneOf(new Map([[0, zone()]]), '1')?.name, 'Living room');
+});
+
+// Review, 20.12.2026: the newest sample before the window still holds at its start.
+test('a temperature steady for longer than the window keeps its level', () => {
+  let h = run(EMPTY, 0, zone({ current: 20 }));
+  h = run(h, HISTORY_MS + 60_000, zone({ current: 20.5 }));
+  assert.deepEqual(h.history.get(0), [
+    { at: 0, value: 20 },
+    { at: HISTORY_MS + 60_000, value: 20.5 },
+  ]);
+  h = run(h, 3 * HISTORY_MS, zone({ current: 21 }));
+  assert.deepEqual(
+    h.history.get(0)?.map((s) => s.value),
+    [20.5, 21],
+    'only the newest of those before the window',
+  );
 });

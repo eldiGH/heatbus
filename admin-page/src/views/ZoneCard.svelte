@@ -5,7 +5,7 @@
   import { Tween } from 'svelte/motion';
   import { fade } from 'svelte/transition';
 
-  import { NONE, degrees, sourceWords, whole, zoneTrouble } from '../lib/format.ts';
+  import { NONE, degrees, heating as heats, sourceWords, whole, zoneTrouble } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import { spark } from '../lib/spark.ts';
   import { HISTORY_MS, type Sample } from '../lib/tree.ts';
@@ -15,11 +15,20 @@
   const W = 260;
   const H = 56;
 
-  const shown = Tween.of(() => zone.current ?? 0, { duration: 900, easing: cubicOut });
+  // The temperature shown, moving to each new reading; one that comes back after none moves from where the last
+  // stood, and the first is shown as it is.
+  const shown = new Tween(0, { duration: 900, easing: cubicOut });
+  let shownOnce = false;
+  $effect(() => {
+    const current = zone.current;
+    if (current === null) return;
+    void shown.set(current, shownOnce ? undefined : { duration: 0 });
+    shownOnce = true;
+  });
   let graph = $derived(spark(history, now, HISTORY_MS, W, H, zone.target));
   let trouble = $derived(zoneTrouble(zone));
   let source = $derived(sourceWords(zone.source));
-  let heating = $derived(zone.open && !zone.stale);
+  let heating = $derived(heats(zone));
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 </script>
 

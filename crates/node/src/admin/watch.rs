@@ -23,6 +23,11 @@
 //! **The platform's contract:** each second, call [`Watcher::step`] until
 //! it gives [`Step::Done`], sending each [`Step::Send`]; hold the
 //! coordinator for one step at a time, as each does a little of the pass.
+//!
+//! The devices are stepped through by their place among those held, so a
+//! device that goes mid-pass moves the ones after it up a place, and the
+//! next of them is skipped until the next pass: a second late, or in a
+//! reconnected feed's first pass, missing from the page for a second.
 
 use crate::config::ZONES;
 use crate::coordinator::Coordinator;
@@ -264,7 +269,9 @@ mod tests {
     /// The longest name: every byte a quote, which JSON writes as two
     /// (a name holds no control character). A hold and a next change each write up to 60 bytes
     /// more than the `null`s here (`{"until":"…Z","then":-3276.8}`), and
-    /// every reading at its longest, `-3276.8` for `null`, three more.
+    /// every reading at its longest, `-3276.8` for `null`, three more; and a
+    /// device with every error flag raised, each name quoted with a comma
+    /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
     fn the_longest_zone_and_device_fit() {
         let c = named(&"\"".repeat(crate::name::NAME_BYTES));
@@ -283,6 +290,7 @@ mod tests {
             }
         }
         assert!(longest.0 + 2 * 60 + 2 * 3 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
-        assert!(longest.1 + 12 * 3 <= MAX_MESSAGE, "a device of {} bytes", longest.1);
+        let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
+        assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }
 }

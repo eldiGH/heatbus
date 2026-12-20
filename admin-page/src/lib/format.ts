@@ -34,11 +34,17 @@ export function sourceWords(source: string | null): string | null {
   }
 }
 
-/** What is wrong with a zone's regulation, in words, if anything; the worst first. */
-export function zoneTrouble(zone: Zone): string | null {
-  if (zone.unit === null) return 'No room unit yet';
-  if (zone.stale) return 'Its room unit does not answer';
-  switch (zone.regulation) {
+/**
+ * Whether a zone heats now: its loop is open. A zone whose unit is silent heats too, on the failsafe's duty (§10.4),
+ * so whether it answers does not count.
+ */
+export function heating(zone: Zone): boolean {
+  return zone.open;
+}
+
+/** What the failsafe's level means, in words, where it is not `ok`. */
+function level(regulation: Zone['regulation']): string | null {
+  switch (regulation) {
     case 'lost':
       return 'No reading for 30 min: a safe share of the time open';
     case 'holding':
@@ -47,8 +53,16 @@ export function zoneTrouble(zone: Zone): string | null {
       return 'Starting: open until the first readings';
     case 'ok':
     case null:
-      break;
+      return null;
   }
+}
+
+/** What is wrong with a zone's regulation, in words, if anything; the worst first, a silent unit with its level. */
+export function zoneTrouble(zone: Zone): string | null {
+  if (zone.unit === null) return 'No room unit yet';
+  const failsafe = level(zone.regulation);
+  if (zone.stale) return failsafe ? `Its room unit does not answer. ${failsafe}` : 'Its room unit does not answer';
+  if (failsafe) return failsafe;
   if (zone.condensationCapped) return 'Very humid: the condensation guard is at its limit';
   if (zone.clamped) return 'Its setpoint lies outside its limits';
   return null;
