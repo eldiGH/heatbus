@@ -7,7 +7,7 @@ export interface Hello {
   type: 'hello';
   /** The root's firmware, `[major, minor]`. */
   firmware: [number, number];
-  /** The protocol it speaks, `[major, minor]`. */
+  /** The protocol it speaks, `[major, minor]`: not shown, since the firmware fixes it; kept to tell a root of another major. */
   protocol: [number, number];
   /** When this session logged in, in ms since the Unix epoch. */
   login: number;

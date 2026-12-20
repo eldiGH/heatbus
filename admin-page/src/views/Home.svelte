@@ -98,10 +98,6 @@
           <dd class="figures">{showVersion(view.hello.firmware)}</dd>
         </div>
         <div>
-          <dt>Protocol</dt>
-          <dd class="figures">{showVersion(view.hello.protocol)}</dd>
-        </div>
-        <div>
           <dt>Logged in</dt>
           <dd title={when.format(view.hello.login)}>{span(Math.max(0, now - view.hello.login))} ago</dd>
         </div>
@@ -256,7 +252,7 @@
   dl {
     margin: 24px 0 0;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 12px;
     padding-top: 18px;
     border-top: 1px solid var(--line);
