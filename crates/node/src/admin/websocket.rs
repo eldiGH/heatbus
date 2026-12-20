@@ -3,8 +3,8 @@
 //! place ([`Frame::parse`]), and the server's frame header
 //! ([`header`]).
 //!
-//! What the feed takes is small: text messages whole in one frame of at
-//! most the caller's buffer, and the control frames. A fragmented message,
+//! What the feed takes is small: text messages whole in one frame that
+//! fits the caller's buffer, and the control frames. A fragmented message,
 //! a binary one or one too long closes the connection with the code RFC
 //! 6455 gives for it ([`Close`]), as do the protocol's errors: a frame not
 //! masked, reserved bits set, a control frame over 125 bytes or
@@ -125,16 +125,20 @@ impl Frame {
         if !fin {
             return Err(Close::Unsupported);
         }
+        // A length in the longer form must not fit the shorter (§5.2).
         let (len, at) = match short {
             126 => match buf[..filled].get(2..4) {
-                Some(&[hi, lo]) => (usize::from(u16::from_be_bytes([hi, lo])), 4),
+                Some(&[hi, lo]) => match usize::from(u16::from_be_bytes([hi, lo])) {
+                    n if n < 126 => return Err(Close::Protocol),
+                    n => (n, 4),
+                },
                 _ => return Ok(None),
             },
             127 => match buf[..filled].get(2..10) {
-                Some(bytes) => {
-                    let len = u64::from_be_bytes(bytes.try_into().map_err(|_| Close::Protocol)?);
-                    (usize::try_from(len).map_err(|_| Close::TooBig)?, 10)
-                }
+                Some(bytes) => match u64::from_be_bytes(bytes.try_into().map_err(|_| Close::Protocol)?) {
+                    n if n <= 0xFFFF || n >> 63 != 0 => return Err(Close::Protocol),
+                    n => (usize::try_from(n).map_err(|_| Close::TooBig)?, 10),
+                },
                 None => return Ok(None),
             },
             n => (n, 2),
@@ -249,8 +253,18 @@ mod tests {
         let mut long = vec![0; 1024];
         long[..20].copy_from_slice(&client(0x81, &vec![0; 70_000])[..20]);
         assert_eq!(Frame::parse(&mut long, 20), Err(Close::TooBig), "longer than the buffer");
-        let mut huge = vec![0x81, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(Frame::parse(&mut huge, 14), Err(Close::TooBig), "2^63 bytes");
+        let mut huge = vec![0x81, 0xFF, 0x7F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(Frame::parse(&mut huge, 14), Err(Close::TooBig), "2^63 − 2^56 bytes");
+        let mut top = vec![0x81, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(Frame::parse(&mut top, 14), Err(Close::Protocol), "the 64-bit length's top bit");
+    }
+
+    #[test]
+    fn a_length_longer_than_it_needs_is_refused() {
+        let mut short_in_16 = vec![0x81, 0xFE, 0, 5, 0, 0, 0, 0, 1, 2, 3, 4, 5];
+        assert_eq!(Frame::parse(&mut short_in_16, 13), Err(Close::Protocol));
+        let mut short_in_64 = vec![0x81, 0xFF, 0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 0];
+        assert_eq!(Frame::parse(&mut short_in_64, 14), Err(Close::Protocol));
     }
 
     #[test]

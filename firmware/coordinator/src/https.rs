@@ -99,6 +99,8 @@ pub const SOCKETS: usize = ACCEPTORS + REDIRECTS;
 const REDIRECTS: usize = 2;
 /// A handshake, and each request, must be done within this.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How often an idle connection is probed for its peer.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// The TCP socket's buffers, each way: statics, not the heap's.
 const SOCKET_BYTES: usize = 4096;
 /// The port.
@@ -236,7 +238,7 @@ fn config() -> Option<Arc<ServerConfig>> {
 async fn keys(shared: &'static SharedCell) -> ! {
     let mut served: Option<[u8; KEY_BYTES]> = None;
     loop {
-        let (root, key, session_key, pending) = shared.lock(|s| {
+        let (root, key, has_session_key, pending) = shared.lock(|s| {
             let s = s.borrow();
             let network = &s.coordinator.config().network;
             (
@@ -246,11 +248,9 @@ async fn keys(shared: &'static SharedCell) -> ! {
                 network.admin_password_pending().copied(),
             )
         });
-        if root && !session_key {
-            let mut key = [0; session::KEY_BYTES];
-            Random.fill_bytes(&mut key);
+        if root && !has_session_key {
             info!("admin: a new session key");
-            shared.lock(|s| s.borrow_mut().coordinator.set_session_key(Some(key)));
+            shared.lock(|s| s.borrow_mut().coordinator.set_session_key(Some(session_key())));
         }
         if let Some(pending) = pending {
             let mut salt = [0; password::SALT_BYTES];
@@ -258,7 +258,15 @@ async fn keys(shared: &'static SharedCell) -> ! {
             let started = Instant::now();
             let hash = PasswordHash::new(pending.as_str().as_bytes(), salt, password::ITERATIONS);
             info!("admin: the password hashed in {=u64} ms", started.elapsed().as_millis());
-            shared.lock(|s| s.borrow_mut().coordinator.set_admin_hash(&pending, hash));
+            // A new password drops the session key: the next one at once.
+            let key = session_key();
+            shared.lock(|s| {
+                let coordinator = &mut *s.borrow_mut().coordinator;
+                coordinator.set_admin_hash(&pending, hash);
+                if coordinator.config().network.session_key().is_none() {
+                    coordinator.set_session_key(Some(key));
+                }
+            });
         }
         match (root, key) {
             (false, _) if served.is_some() || config().is_some() => {
@@ -297,6 +305,13 @@ async fn keys(shared: &'static SharedCell) -> ! {
         }
         Timer::after_secs(1).await;
     }
+}
+
+/// A new session key: 32 bytes from the TRNG.
+fn session_key() -> [u8; session::KEY_BYTES] {
+    let mut key = [0; session::KEY_BYTES];
+    Random.fill_bytes(&mut key);
+    key
 }
 
 /// A new key: 32 random bytes from the TRNG, drawn again in the rare case
@@ -389,6 +404,8 @@ async fn serve(
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx[..], &mut tx[..]);
         socket.set_timeout(Some(TIMEOUT));
+        // A peer gone while nothing is sent (a laptop asleep) is noticed too.
+        socket.set_keep_alive(Some(KEEP_ALIVE));
         if socket.accept(PORT).await.is_err() {
             continue;
         }
@@ -522,6 +539,10 @@ async fn connection(
         // What came of the next request goes to the front; the rest is the
         // answer's.
         let used = body.map_or(len, |n| head_end + n);
+        // More of the next request than leaves room for this one's answer
+        // (only a client that pipelines sends any): answered, then closed.
+        let close = close || len - used > REQUEST_BYTES - ANSWER_BYTES;
+        let used = if close { len } else { used };
         request.copy_within(used..len, 0);
         carried = len - used;
         let scratch = &mut request[carried..];
@@ -536,7 +557,10 @@ async fn connection(
                 };
             }
             Answer::LoggedOutEverywhere => {
-                shared.lock(|s| s.borrow_mut().coordinator.set_session_key(None));
+                // The next key at once, so the page's next request is told 401,
+                // not that the key is being made.
+                let key = session_key();
+                shared.lock(|s| s.borrow_mut().coordinator.set_session_key(Some(key)));
                 info!("admin: everyone logged out");
                 write_answer(&mut tls, scratch, frame, &answer, close).await?;
             }
@@ -704,7 +728,10 @@ async fn feed<T: Read + Write + ReadReady>(
             if !tls.read_ready().map_err(|_| Ended::Tls)? {
                 break;
             }
-            let n = tls.read(&mut incoming[filled..]).await.map_err(|_| Ended::Tls)?;
+            // Ready may be half a record, whose rest may never come: the
+            // read is bounded, and a read dropped ends the connection with it.
+            let read = with_timeout(TIMEOUT, tls.read(&mut incoming[filled..])).await;
+            let n = read.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)?;
             if n == 0 {
                 return Ok(Feed::PeerGone);
             }

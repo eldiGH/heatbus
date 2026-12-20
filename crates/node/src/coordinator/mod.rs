@@ -3688,7 +3688,14 @@ pub(crate) mod tests {
         let mut c = Coordinator::new(&BOARD, mapped());
         c.set_session_key(Some([4; crate::admin::session::KEY_BYTES]));
         let mut bank = c.bank(&[], 0);
-        write(&mut bank, network::ADMIN_PASSWORD, &text_words("correct horse", 32)).unwrap();
+        let words = text_words("correct horse", 32);
+        assert_eq!(
+            exception(write(&mut bank, network::ADMIN_PASSWORD, &words)),
+            Exception::IllegalDataValue,
+            "not the root"
+        );
+        write(&mut bank, co::ROOT.addr, &[1]).unwrap();
+        write(&mut bank, network::ADMIN_PASSWORD, &words).unwrap();
         assert_eq!(read(&mut bank, network::ADMIN_PASSWORD, 32).unwrap(), [0; 32], "write-only");
         let set = read(&mut bank, co::NETWORK_SET.addr, 1).unwrap()[0];
         assert_eq!(set & network_set::ADMIN_PASSWORD, network_set::ADMIN_PASSWORD);

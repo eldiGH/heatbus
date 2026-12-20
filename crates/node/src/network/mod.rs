@@ -519,6 +519,9 @@ impl Network {
             MQTT_PASSWORD => written(&mut network.mqtt_password, n, values, |_| true),
             MQTT_PREFIX => written(&mut network.mqtt_prefix, n, values, valid_prefix),
             ADMIN_FRAME => written(&mut network.admin_frame, n, values, valid_frame),
+            // Only the root hashes it, on its network's core: elsewhere it
+            // would wait in RAM as written for good.
+            _ if !self.root && values.iter().any(|&v| v != 0) => None,
             _ => written(&mut network.admin_password, n, values, |p| p.is_empty() || password::valid(p)),
         };
         let Some(empty) = empty else { return Some(Err(Exception::IllegalDataValue)) };
@@ -876,8 +879,8 @@ mod tests {
 
     #[test]
     fn the_admin_password_waits_to_be_hashed_and_only_its_hash_is_stored() {
-        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "correct horse", 32).unwrap();
-        assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::ADMIN_PASSWORD));
+        let n = write(&Network::DEFAULT.with_root(1), ADMIN_PASSWORD, "correct horse", 32).unwrap();
+        assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::ROOT | network_set::ADMIN_PASSWORD));
         assert!((ADMIN_PASSWORD..ADMIN_PASSWORD + 32).all(|a| n.word(a) == Some(0)), "write-only");
         let pending = *n.admin_password_pending().unwrap();
         assert_eq!(pending.as_str(), "correct horse");
@@ -901,7 +904,7 @@ mod tests {
         let back = Network::from_payload(payload);
         assert_eq!(back.admin_hash(), Some(&hash));
         assert_eq!(back.session_key(), Some(&[4; session::KEY_BYTES]));
-        assert_eq!(back.word(co::NETWORK_SET.addr), Some(network_set::ADMIN_PASSWORD));
+        assert_eq!(back.word(co::NETWORK_SET.addr), Some(network_set::ROOT | network_set::ADMIN_PASSWORD));
         for e in read(payload).entries().unwrap() {
             assert!(Network::takes(e.tag, e.value), "it takes what it wrote: 0x{:04X}", e.tag);
         }
@@ -909,8 +912,16 @@ mod tests {
     }
 
     #[test]
+    fn only_the_root_takes_an_admin_password() {
+        let off = Network::DEFAULT;
+        assert_eq!(write(&off, ADMIN_PASSWORD, "correct horse", 32), Err(Exception::IllegalDataValue));
+        assert!(write(&off, ADMIN_PASSWORD, "", 32).is_ok(), "none, anywhere");
+        assert!(write(&off.with_root(1), ADMIN_PASSWORD, "correct horse", 32).is_ok());
+    }
+
+    #[test]
     fn a_password_written_meanwhile_waits_on() {
-        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "first password", 32).unwrap();
+        let n = write(&Network::DEFAULT.with_root(1), ADMIN_PASSWORD, "first password", 32).unwrap();
         let first = *n.admin_password_pending().unwrap();
         let n = write(&n, ADMIN_PASSWORD, "second password", 32).unwrap();
         let hash = PasswordHash::new(b"first password", [1; password::SALT_BYTES], 10);
@@ -921,13 +932,16 @@ mod tests {
 
     #[test]
     fn an_admin_password_has_8_to_64_bytes_and_none_ends_every_session() {
-        assert_eq!(write(&Network::DEFAULT, ADMIN_PASSWORD, "short", 32), Err(Exception::IllegalDataValue));
-        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "correct horse", 32).unwrap();
+        assert_eq!(
+            write(&Network::DEFAULT.with_root(1), ADMIN_PASSWORD, "short", 32),
+            Err(Exception::IllegalDataValue)
+        );
+        let n = write(&Network::DEFAULT.with_root(1), ADMIN_PASSWORD, "correct horse", 32).unwrap();
         let pending = *n.admin_password_pending().unwrap();
         let n = n.with_admin_hash(&pending, PasswordHash::new(b"correct horse", [1; password::SALT_BYTES], 10));
         let n = write(&n.with_session_key(Some([4; session::KEY_BYTES])), ADMIN_PASSWORD, "", 32).unwrap();
         assert_eq!((n.admin_hash(), n.session_key(), n.admin_password_pending()), (None, None, None));
-        assert_eq!(n.word(co::NETWORK_SET.addr), Some(0));
+        assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::ROOT));
     }
 
     #[test]

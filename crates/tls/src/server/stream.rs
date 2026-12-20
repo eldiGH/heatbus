@@ -477,6 +477,43 @@ mod tests {
         assert!(quiet, "nothing sent yet, yet ready");
     }
 
+    /// Half a record makes the stream ready, and a read then waits for the
+    /// rest: whoever reads after `read_ready` bounds the read's time.
+    #[test]
+    fn half_a_record_is_ready_and_a_read_then_waits_for_the_rest() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = TlsStream::new(Arc::new(server_config()), Blocking(socket), INCOMING).unwrap();
+            embassy_futures::block_on(async {
+                tls.handshake().await.unwrap();
+                while !tls.read_ready().unwrap() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                tx.send("ready").unwrap();
+                let mut buf = [0; 16];
+                let read = tls.read(&mut buf).await;
+                tx.send(if read.is_err() { "read failed" } else { "read returned" }).unwrap();
+            });
+        });
+        let name = ServerName::try_from("heatbus.example.test").unwrap();
+        let conn = rustls::ClientConnection::new(Arc::new(client_config()), name).unwrap();
+        let mut c = rustls::StreamOwned::new(conn, TcpStream::connect(addr).unwrap());
+        while c.conn.is_handshaking() {
+            c.conn.complete_io(&mut c.sock).unwrap();
+        }
+        // An application record's header and a few of its bytes, no more.
+        c.sock.write_all(&[0x17, 0x03, 0x03, 0x00, 0x40, 1, 2, 3]).unwrap();
+        assert_eq!(rx.recv().unwrap(), "ready");
+        let waited = rx.recv_timeout(std::time::Duration::from_millis(300));
+        assert!(waited.is_err(), "the read came back on half a record: {waited:?}");
+        c.sock.shutdown(std::net::Shutdown::Both).unwrap();
+        assert_eq!(rx.recv().unwrap(), "read failed");
+        server.join().unwrap();
+    }
+
     /// A transport that gives `input`, at most 1000 bytes at a time, and
     /// keeps nothing of what it is sent.
     struct Given<'a>(&'a [u8]);

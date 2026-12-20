@@ -89,8 +89,11 @@ impl Route {
 /// Whether `head` comes from a page of the root's own origin: its
 /// `Origin` is `https://` and the host it was sent to, as a proxy passes
 /// it on (`X-Forwarded-Host`) or as it came (`Host`). A browser sends
-/// `Origin` with every `POST` and WebSocket, and a page cannot set it,
-/// nor `X-Forwarded-Host`.
+/// `Origin` with every `POST` and WebSocket, and a page cannot set it. A
+/// page of another origin can set `X-Forwarded-Host` only after a CORS
+/// preflight, which the server refuses (`OPTIONS` is 405, with no
+/// `Access-Control-*` header): that is what this rule rests on. A form and
+/// a WebSocket cannot set it at all.
 pub fn same_origin(head: &Head<'_>) -> bool {
     let host = head.forwarded_host.or(head.host);
     match (head.origin.and_then(|o| o.strip_prefix("https://")), host) {
@@ -182,9 +185,13 @@ pub enum Error {
     Wait(u64),
     /// 503: no password is set, so nobody can log in.
     NoPassword,
-    /// 503: the clock is not set, or the session key not made yet, so no
-    /// session can be started or checked.
-    NotReady,
+    /// 503: the clock is not set, so no session can be started or checked
+    /// (a proposal, 20.12.2026: a token's lifetime means nothing without
+    /// the time, and one issued without it could not be checked later).
+    NoClock,
+    /// 503: the session key is being made, within a second of a start or
+    /// of the last one's drop.
+    NoKey,
     /// 426: a WebSocket of a version other than 13.
     Version,
 }
@@ -199,7 +206,7 @@ impl Error {
             Error::NotAllowed => "405 Method Not Allowed",
             Error::TooLarge => "413 Content Too Large",
             Error::Wait(_) => "429 Too Many Requests",
-            Error::NoPassword | Error::NotReady => "503 Service Unavailable",
+            Error::NoPassword | Error::NoClock | Error::NoKey => "503 Service Unavailable",
             Error::Version => "426 Upgrade Required",
         }
     }
@@ -214,7 +221,8 @@ impl Error {
             Error::TooLarge => "too long",
             Error::Wait(_) => "too many wrong passwords: wait",
             Error::NoPassword => "no password is set: set one with `heatbus network --admin-password`",
-            Error::NotReady => "the coordinator's clock is not set yet",
+            Error::NoClock => "the coordinator's clock is not set yet: `heatbus clock --set` sets it",
+            Error::NoKey => "the coordinator is making its session key: try again in a second",
             Error::Version => "a WebSocket of version 13 only",
         }
     }
@@ -260,7 +268,7 @@ impl Server {
     /// A login with the form `body`.
     fn login(&mut self, body: &[u8], cx: &Context<'_>) -> Result<Answer, Error> {
         let hash = cx.password.ok_or(Error::NoPassword)?;
-        let (Some(signer), Some(now_s)) = (cx.signer, cx.now_s) else { return Err(Error::NotReady) };
+        let (signer, now_s) = ready(cx)?;
         if let Some(wait) = self.attempts.wait_ms(cx.now_ms) {
             return Err(Error::Wait(wait.div_ceil(1000)));
         }
@@ -278,10 +286,19 @@ impl Server {
 
 /// The session `head`'s cookie holds, and now.
 fn session(head: &Head<'_>, cx: &Context<'_>) -> Result<(Session, u64), Error> {
-    let (Some(signer), Some(now_s)) = (cx.signer, cx.now_s) else { return Err(Error::NotReady) };
+    let (signer, now_s) = ready(cx)?;
     let token = head.cookie.and_then(session::cookie).ok_or(Error::Unauthorized)?;
     let session = signer.check(token, Some(now_s)).map_err(|_| Error::Unauthorized)?;
     Ok((session, now_s))
+}
+
+/// The signer and the time, where both are there.
+const fn ready<'a>(cx: &Context<'a>) -> Result<(&'a Signer, u64), Error> {
+    match (cx.signer, cx.now_s) {
+        (_, None) => Err(Error::NoClock),
+        (None, _) => Err(Error::NoKey),
+        (Some(signer), Some(now_s)) => Ok((signer, now_s)),
+    }
 }
 
 /// `session`'s token renewed at `now_s`, where it is a day old.
@@ -452,8 +469,10 @@ mod tests {
         let head = Head::parse(b"POST /login HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n\r\n").unwrap();
         let body = b"password=correct+horse";
         assert_eq!(b.answer(&head, body, |cx| Context { password: None, ..cx }), Answer::Error(Error::NoPassword));
-        assert_eq!(b.answer(&head, body, |cx| Context { now_s: None, ..cx }), Answer::Error(Error::NotReady));
-        assert_eq!(b.answer(&head, body, |cx| Context { signer: None, ..cx }), Answer::Error(Error::NotReady));
+        assert_eq!(b.answer(&head, body, |cx| Context { now_s: None, ..cx }), Answer::Error(Error::NoClock));
+        assert_eq!(b.answer(&head, body, |cx| Context { signer: None, ..cx }), Answer::Error(Error::NoKey));
+        let session = Head::parse(b"GET /session HTTP/1.1\r\nHost: heatbus\r\n\r\n").unwrap();
+        assert_eq!(b.answer(&session, b"", |cx| Context { signer: None, ..cx }), Answer::Error(Error::NoKey));
         assert_eq!(b.answer(&head, b"user=x", |cx| cx), Answer::Error(Error::BadRequest));
     }
 
@@ -555,6 +574,17 @@ mod tests {
         assert!(response.ends_with("\r\n\r\nnot allowed here"), "{response}");
         let head = Head::parse(b"POST /login HTTP/1.1\r\nContent-Length: 257\r\n\r\n").unwrap();
         assert_eq!(Server::body(&head), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn a_preflight_is_refused_so_no_other_site_sets_a_header() {
+        let mut b = Bench::new();
+        let response = b.send(
+            "OPTIONS /login HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://evil.example\r\n\
+             Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-forwarded-host\r\n\r\n",
+        );
+        assert_eq!(status(&response), "HTTP/1.1 405 Method Not Allowed");
+        assert!(!response.to_ascii_lowercase().contains("access-control-"), "{response}");
     }
 
     #[test]
