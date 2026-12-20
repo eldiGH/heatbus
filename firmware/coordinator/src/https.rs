@@ -488,10 +488,14 @@ async fn connection(
         // Answered at once, its request never read: what it sends after
         // the handshake stays in the socket, and in no buffer of ours.
         let extra = "Retry-After: 5\r\nConnection: close\r\n";
-        let page = respond(&mut tls, frame, "503 Service Unavailable", extra, BUSY_PAGE);
+        let mut scratch = [0; 768];
+        let page = respond(&mut tls, &mut scratch, frame, "503 Service Unavailable", extra, BUSY_PAGE);
         with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)??;
         return end(tls).await;
     }
+    // The request, and in what is left of it once answered, the answer's
+    // head or the feed's frames: one buffer, which every acceptor's task
+    // carries (core 0's stack is what the statics leave).
     let mut request = [0; REQUEST_BYTES];
     // Bytes of the next request that came with the last.
     let mut carried = 0;
@@ -502,7 +506,7 @@ async fn connection(
             Err(_) => return Err(Ended::Timeout),
             Ok(Err(Ended::Request)) => {
                 let answer = Answer::Error(admin::Error::BadRequest);
-                write_answer(&mut tls, frame, &answer, true).await?;
+                write_answer(&mut tls, &mut request, frame, &answer, true).await?;
                 return end(tls).await;
             }
             Ok(Err(e)) => return Err(e),
@@ -510,60 +514,104 @@ async fn connection(
             Ok(Ok(Some(lengths))) => lengths,
         };
         let head = http::Head::parse(&request[..head_end]).ok_or(Ended::Request)?;
-        let close = head.close;
+        let (close, page) = (head.close || body.is_err(), head.method != "HEAD");
         let answer = match body {
             Ok(n) => answer(shared, &head, &request[head_end..head_end + n]),
             Err(e) => Answer::Error(e),
         };
-        let page = head.method != "HEAD";
+        // What came of the next request goes to the front; the rest is the
+        // answer's.
+        let used = body.map_or(len, |n| head_end + n);
+        request.copy_within(used..len, 0);
+        carried = len - used;
+        let scratch = &mut request[carried..];
         match answer {
-            Answer::Page => page_test(&mut tls, frame, close, page).await?,
+            Answer::Page => page_test(&mut tls, scratch, frame, close, page).await?,
             Answer::Feed { session, .. } => {
                 let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
-                write_answer(&mut tls, frame, &answer, false).await?;
-                return feed(tls, shared, session, key).await;
+                write_answer(&mut tls, scratch, frame, &answer, false).await?;
+                return match feed(&mut tls, shared, session, key, &mut request, carried).await? {
+                    Feed::Closed => end(tls).await,
+                    Feed::PeerGone => Ok(()),
+                };
             }
             Answer::LoggedOutEverywhere => {
                 shared.lock(|s| s.borrow_mut().coordinator.set_session_key(None));
                 info!("admin: everyone logged out");
-                write_answer(&mut tls, frame, &answer, close).await?;
+                write_answer(&mut tls, scratch, frame, &answer, close).await?;
             }
-            answer => write_answer(&mut tls, frame, &answer, close).await?,
+            answer => write_answer(&mut tls, scratch, frame, &answer, close).await?,
         }
-        if close || body.is_err() {
+        if close {
             return end(tls).await;
         }
-        let used = head_end + body.unwrap_or(0);
-        request.copy_within(used..len, 0);
-        carried = len - used;
     }
 }
 
-/// The test page, the app's placeholder: its body only where `page` (not
-/// for `HEAD`).
-async fn page_test<T: Read + Write>(tls: &mut TlsStream<T>, frame: &str, close: bool, page: bool) -> Result<(), Ended> {
-    {
-        let mut body = heapless::String::<512>::new();
-        let _ = core::fmt::write(
-            &mut body,
-            format_args!(
-                "<!doctype html><title>heatbus</title><h1>heatbus</h1><p>handshake {} ms; heap {} B in use, {} B peak, {} B reserved</p>\n",
-                HANDSHAKE_MS.load(Ordering::Relaxed),
-                HEAP.used.load(Ordering::Relaxed),
-                HEAP.peak.load(Ordering::Relaxed),
-                RESERVED.load(Ordering::Relaxed)
-            ),
-        );
-        let extra = if close { "Connection: close\r\n" } else { "" };
-        let body = if page { body.as_str() } else { "" };
-        // And a client that does not take its response.
-        with_timeout(TIMEOUT, respond(tls, frame, "200 OK", extra, body)).await.map_err(|_| Ended::Timeout)?
+/// The test page, the app's placeholder: its head written in `scratch`, its
+/// body only where `page` (not for `HEAD`).
+async fn page_test<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    scratch: &mut [u8],
+    frame: &str,
+    close: bool,
+    page: bool,
+) -> Result<(), Ended> {
+    let mut body = heapless::String::<160>::new();
+    let _ = core::fmt::write(
+        &mut body,
+        format_args!(
+            "<!doctype html><title>heatbus</title><h1>heatbus</h1><p>handshake {} ms; heap {} B in use, {} B peak, {} B reserved</p>\n",
+            HANDSHAKE_MS.load(Ordering::Relaxed),
+            HEAP.used.load(Ordering::Relaxed),
+            HEAP.peak.load(Ordering::Relaxed),
+            RESERVED.load(Ordering::Relaxed)
+        ),
+    );
+    let extra = if close { "Connection: close\r\n" } else { "" };
+    let body = if page { body.as_str() } else { "" };
+    // And a client that does not take its response.
+    with_timeout(TIMEOUT, respond(tls, scratch, frame, "200 OK", extra, body)).await.map_err(|_| Ended::Timeout)?
+}
+
+/// Text written into a buffer: the answers' heads, in what the request
+/// leaves of its buffer.
+struct Scratch<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> Scratch<'a> {
+    const fn new(buf: &'a mut [u8]) -> Scratch<'a> {
+        Scratch { buf, len: 0 }
+    }
+
+    fn written(&self) -> &[u8] {
+        &self.buf[..self.len]
     }
 }
 
-/// A request's head and body at most: a browser's head with its cookie,
-/// and a login's form.
-const REQUEST_BYTES: usize = 2048 + admin::MAX_BODY;
+impl core::fmt::Write for Scratch<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        self.buf.get_mut(self.len..end).ok_or(core::fmt::Error)?.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// A request's head and body at most: a browser's head with its cookie, or
+/// a login's head and form. Once answered, what the request leaves of it
+/// takes the answer's head ([`ANSWER_BYTES`]), or the feed's frames.
+const REQUEST_BYTES: usize = 2048;
+/// The longest answer's head, the page's headers and a cookie among them.
+const ANSWER_BYTES: usize = 1024;
+/// Of the request's buffer, the feed's frames coming in; the rest is for
+/// those going out.
+const FEED_IN: usize = REQUEST_BYTES - FEED_OUT;
+/// Of the request's buffer, a frame going out: its header and a message.
+const FEED_OUT: usize = 4 + messages::MAX_MESSAGE;
+const _: () = assert!(FEED_IN >= messages::MAX_MESSAGE, "the page's frames fit");
 
 /// What the server answers `head` with its `body`: in the coordinator's
 /// time, under its session key and password. A login checks the password
@@ -591,16 +639,17 @@ fn answer(shared: &'static SharedCell, head: &http::Head<'_>, body: &[u8]) -> An
 /// What the server keeps between requests: the count of wrong passwords.
 static SERVER: Mutex<CriticalSectionRawMutex, Cell<Server>> = Mutex::new(Cell::new(Server::NEW));
 
-/// Write `answer`: its head, and an error's body.
+/// Write `answer`: its head, and an error's body, composed in `scratch`.
 async fn write_answer<T: Read + Write>(
     tls: &mut TlsStream<T>,
+    scratch: &mut [u8],
     frame: &str,
     answer: &Answer,
     close: bool,
 ) -> Result<(), Ended> {
-    let mut out = heapless::String::<1536>::new();
+    let mut out = Scratch::new(scratch.get_mut(..ANSWER_BYTES).ok_or(Ended::Request)?);
     answer.write(&mut out, &http::Security { frame_ancestors: frame }, close).map_err(|_| Ended::Request)?;
-    with_timeout(TIMEOUT, tls.write_all(out.as_bytes())).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
+    with_timeout(TIMEOUT, tls.write_all(out.written())).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
 /// How often the feed looks for what the page sent, and sends the clock.
@@ -611,49 +660,55 @@ const FEED_TICK: Duration = Duration::from_secs(1);
 /// The live feed (`heatbus_node::admin::feed`), for `session`, opened under
 /// the session key `key`: hello, then the clock each second, until the page
 /// closes it, the connection fails, or the session ends (a logout
-/// everywhere, a new password: the key is no longer `key`).
-async fn feed(
-    mut tls: TlsStream<&mut TcpSocket<'_>>,
+/// everywhere, a new password: the key is no longer `key`). Its frames go
+/// through `buf`, the request's, whose first `filled` bytes are the page's,
+/// sent with its upgrade.
+async fn feed<T: Read + Write + ReadReady>(
+    tls: &mut TlsStream<T>,
     shared: &'static SharedCell,
     session: Session,
     key: Option<[u8; session::KEY_BYTES]>,
-) -> Result<(), Ended> {
-    let mut out = [0; messages::MAX_MESSAGE];
-    let hello = messages::hello(&mut out, crate::FW_VERSION, PROTOCOL_VERSION, &session).ok_or(Ended::Request)?;
-    send(&mut tls, Opcode::Text, hello).await?;
+    buf: &mut [u8; REQUEST_BYTES],
+    mut filled: usize,
+) -> Result<Feed, Ended> {
+    let (incoming, out) = buf.split_at_mut(FEED_IN);
+    if filled > incoming.len() {
+        return close_feed(tls, out, Close::TooBig).await;
+    }
+    let n = messages::hello(&mut out[4..], crate::FW_VERSION, PROTOCOL_VERSION, &session).ok_or(Ended::Request)?.len();
+    send(tls, out, Opcode::Text, n).await?;
     info!("admin: the feed is open");
-    let mut buf = [0; messages::MAX_MESSAGE];
-    let mut filled = 0;
     let mut tick = Instant::now() + FEED_TICK;
     loop {
         // A read is not cancel-safe, so the feed reads only once the page
         // has sent something.
-        while tls.read_ready().map_err(|_| Ended::Tls)? {
-            let n = tls.read(&mut buf[filled..]).await.map_err(|_| Ended::Tls)?;
-            if n == 0 {
-                return Ok(());
-            }
-            filled += n;
+        while filled > 0 || tls.read_ready().map_err(|_| Ended::Tls)? {
             loop {
-                let frame = match Frame::parse(&mut buf, filled) {
+                let frame = match Frame::parse(incoming, filled) {
                     Ok(Some(frame)) => frame,
                     Ok(None) => break,
-                    Err(code) => return close_feed(tls, code).await,
+                    Err(code) => return close_feed(tls, out, code).await,
                 };
-                match messages::incoming(&frame, &buf) {
+                match messages::incoming(&frame, incoming) {
                     messages::Incoming::Nothing => {}
                     messages::Incoming::Pong => {
                         let (from, to) = frame.payload;
-                        let mut payload = [0; 125];
-                        let ping = &buf[from..to];
-                        payload[..ping.len()].copy_from_slice(ping);
-                        send(&mut tls, Opcode::Pong, &payload[..ping.len()]).await?;
+                        out[4..4 + to - from].copy_from_slice(&incoming[from..to]);
+                        send(tls, out, Opcode::Pong, to - from).await?;
                     }
-                    messages::Incoming::Close(code) => return close_feed(tls, code).await,
+                    messages::Incoming::Close(code) => return close_feed(tls, out, code).await,
                 }
-                buf.copy_within(frame.len..filled, 0);
+                incoming.copy_within(frame.len..filled, 0);
                 filled -= frame.len;
             }
+            if !tls.read_ready().map_err(|_| Ended::Tls)? {
+                break;
+            }
+            let n = tls.read(&mut incoming[filled..]).await.map_err(|_| Ended::Tls)?;
+            if n == 0 {
+                return Ok(Feed::PeerGone);
+            }
+            filled += n;
         }
         if Instant::now() >= tick {
             tick += FEED_TICK;
@@ -669,32 +724,44 @@ async fn feed(
             });
             if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
                 info!("admin: the session ended, the feed with it");
-                return close_feed(tls, Close::SessionEnded).await;
+                return close_feed(tls, out, Close::SessionEnded).await;
             }
-            let clock = messages::clock(&mut out, utc_ms).ok_or(Ended::Request)?;
-            send(&mut tls, Opcode::Text, clock).await?;
+            let n = messages::clock(&mut out[4..], utc_ms).ok_or(Ended::Request)?.len();
+            send(tls, out, Opcode::Text, n).await?;
         }
         Timer::after(FEED_POLL).await;
     }
 }
 
-/// Close the feed with `code`, and the connection.
-async fn close_feed(mut tls: TlsStream<&mut TcpSocket<'_>>, code: Close) -> Result<(), Ended> {
-    info!("admin: the feed closes: {}", code);
-    send(&mut tls, Opcode::Close, &code.payload()).await?;
-    end(tls).await
+/// How the feed ended.
+enum Feed {
+    /// It sent its close frame: the connection is to be ended.
+    Closed,
+    /// The page closed the connection.
+    PeerGone,
 }
 
-/// Send a frame of `opcode` with `payload` (at most a message), in one
-/// record.
-async fn send<T: Read + Write>(tls: &mut TlsStream<T>, opcode: Opcode, payload: &[u8]) -> Result<(), Ended> {
-    let mut frame = [0; 4 + messages::MAX_MESSAGE];
+/// Close the feed with `code`; `out` as [`send`]'s.
+async fn close_feed<T: Read + Write>(tls: &mut TlsStream<T>, out: &mut [u8], code: Close) -> Result<Feed, Ended> {
+    info!("admin: the feed closes: {}", code);
+    out[4..6].copy_from_slice(&code.payload());
+    send(tls, out, Opcode::Close, 2).await?;
+    Ok(Feed::Closed)
+}
+
+/// Send a frame of `opcode` whose payload, `len` bytes, is at `out[4..]`:
+/// its header goes in front of it, so the frame is one record.
+async fn send<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    out: &mut [u8],
+    opcode: Opcode,
+    len: usize,
+) -> Result<(), Ended> {
     let mut head = [0; 4];
-    let n = websocket::header(opcode, payload.len(), &mut head);
-    let whole = frame.get_mut(..n + payload.len()).ok_or(Ended::Request)?;
-    whole[..n].copy_from_slice(&head[..n]);
-    whole[n..].copy_from_slice(payload);
-    with_timeout(TIMEOUT, tls.write_all(whole)).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
+    let n = websocket::header(opcode, len, &mut head);
+    out[4 - n..4].copy_from_slice(&head[..n]);
+    let frame = out.get(4 - n..4 + len).ok_or(Ended::Request)?;
+    with_timeout(TIMEOUT, tls.write_all(frame)).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
 /// End the connection after its last response: say so, and take in what
@@ -759,12 +826,13 @@ async fn request_whole<T: Read + Write>(
 /// an HTML `body`.
 async fn respond<T: Read + Write>(
     tls: &mut TlsStream<T>,
+    scratch: &mut [u8],
     frame: &str,
     status: &str,
     extra: &str,
     body: &str,
 ) -> Result<(), Ended> {
-    let mut head = heapless::String::<768>::new();
+    let mut head = Scratch::new(scratch);
     write!(
         head,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n{}{extra}Content-Length: {}\r\n\r\n",
@@ -772,6 +840,6 @@ async fn respond<T: Read + Write>(
         body.len()
     )
     .map_err(|_| Ended::Request)?;
-    tls.write_all(head.as_bytes()).await.map_err(|_| Ended::Tls)?;
+    tls.write_all(head.written()).await.map_err(|_| Ended::Tls)?;
     tls.write_all(body.as_bytes()).await.map_err(|_| Ended::Tls)
 }
