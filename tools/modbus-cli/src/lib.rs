@@ -481,9 +481,10 @@ pub fn firmware_image(bytes: &[u8]) -> Result<image::Image<'_>> {
     Ok(image::Image::new(bytes)?)
 }
 
-/// `fw_version` from `major.minor`: `0.2`.
+/// `fw_version` from `major.minor`: `0.2` (`heatbus_node::parse_fw_version`).
 pub fn fw_version(text: &str) -> Result<u16> {
-    heatbus_node::parse_fw_version(text).with_context(|| format!("{text:?}: a version is major.minor, each 0-255"))
+    heatbus_node::parse_fw_version(text)
+        .with_context(|| format!("{text:?}: a version is major.minor, each 0-255, neither 0.0 nor 255.255"))
 }
 
 /// The signature file of the image at `image`: `<image>.sig`

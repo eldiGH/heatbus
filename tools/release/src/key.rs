@@ -57,6 +57,22 @@ pub fn public_hex(key: &ReleaseKey) -> String {
     hex
 }
 
+/// The public key in `path`, as `release-key.pub` holds it.
+pub fn read_public(path: &Path) -> Result<ReleaseKey> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let hex = text.trim_end().as_bytes();
+    let digit = |c: u8| char::from(c).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    let mut bytes = [0; KEY_LEN];
+    ensure!(hex.len() == 2 * KEY_LEN, "{}: a public key is {} hex digits", path.display(), 2 * KEY_LEN);
+    for (byte, pair) in bytes.iter_mut().zip(hex.chunks_exact(2)) {
+        let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
+            bail!("{}: a public key is hex digits", path.display());
+        };
+        *byte = high << 4 | low;
+    }
+    Ok(ReleaseKey::new(bytes))
+}
+
 /// Write `key` to `path` as PKCS#8 PEM, readable by its owner alone;
 /// never over a file there, so that a key in use is not lost.
 pub fn write_key(path: &Path, key: &SigningKey) -> Result<()> {

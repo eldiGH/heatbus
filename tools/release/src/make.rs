@@ -3,8 +3,9 @@
 //! release rebuildable in years.
 //!
 //! 1. The version is checked against the archive ([`Archive::check_new`])
-//!    and the key against the one the firmware takes, before anything is
-//!    built.
+//!    and the key against the one the firmware of this repository takes,
+//!    its `release-key.pub` (not the one this tool was built with), before
+//!    anything is built.
 //! 2. Both room units' firmwares are built with `HEATBUS_FW_VERSION` set
 //!    (`heatbus_rp::fw_version!`), and made binary images by
 //!    `rust-objcopy -O binary`.
@@ -18,8 +19,10 @@
 //!    commit, in `BUILD`; with changes not committed, only where allowed,
 //!    their diff too.
 //!
-//! The commands run in the repository's `firmware/` workspace; `cargo`
-//! and `rust-objcopy` (cargo-binutils) are taken from the `PATH`.
+//! The commands run in the repository's `firmware/` workspace, with
+//! `--locked`, so that the release is built from the committed
+//! `Cargo.lock` or not at all; `cargo` and `rust-objcopy` (cargo-binutils)
+//! are taken from the `PATH`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -75,10 +78,9 @@ pub struct Plan<'a> {
     pub repo: &'a Path,
     /// Its `fw_version`.
     pub version: u16,
-    /// The release key.
+    /// The release key, which must be the one the repository's firmware
+    /// takes.
     pub key: &'a SigningKey,
-    /// The key the firmware takes, which `key` must be.
-    pub trusted: &'a ReleaseKey,
     /// Where it is kept.
     pub archive: &'a Archive,
     /// Whether changes not committed are built too, their diff kept.
@@ -98,21 +100,24 @@ pub struct Made {
 pub fn make(plan: &Plan) -> Result<Made> {
     let version = plan.version;
     let name = version_name(version);
+    let firmware = plan.repo.join("firmware");
+    ensure!(firmware.join("Cargo.toml").is_file(), "{}: not heatbus's repository (no firmware/)", plan.repo.display());
+    let trusted = trusted_key(plan.repo)?;
     ensure!(
-        key::public(plan.key) == *plan.trusted,
+        key::public(plan.key) == trusted,
         "this key is not the one the firmware takes ({PUBLIC_KEY_FILE}): a root would refuse the release"
     );
     plan.archive.check_new(version)?;
-    let firmware = plan.repo.join("firmware");
-    ensure!(firmware.join("Cargo.toml").is_file(), "{}: not heatbus's repository (no firmware/)", plan.repo.display());
 
     let commit = output(git(plan.repo).args(["rev-parse", "HEAD"]))?.trim().to_owned();
-    let changes = output(git(plan.repo).args(["status", "--porcelain"]))?;
+    let changes = changes(plan.repo)?;
     ensure!(
         changes.is_empty() || plan.allow_dirty,
         "changes not committed, which the release could not be rebuilt from:\n{changes}commit them, or give \
          --allow-dirty to keep their diff with the release"
     );
+    // Taken before the build, so that it is what the check saw.
+    let diff = if changes.is_empty() { None } else { Some(changes_diff(plan.repo)?) };
     let release_bins = target_dir(&firmware)?.join(TARGET).join("release");
 
     let staged = plan.archive.stage(version)?;
@@ -141,15 +146,15 @@ pub fn make(plan: &Plan) -> Result<Made> {
     copy(&release_bins.join(COORDINATOR), &elf.join(COORDINATOR))?;
 
     let bytes = fs::read(&release).with_context(|| format!("reading {}", release.display()))?;
-    let signed = key::sign(&bytes, version, plan.key, plan.trusted)?;
-    key::verify(&bytes, &signed, plan.trusted)?;
+    let signed = key::sign(&bytes, version, plan.key, &trusted)?;
+    key::verify(&bytes, &signed, &trusted)?;
     let signature = heatbus_modbus_cli::signature_path(&release);
     fs::write(&signature, signed.to_string()).with_context(|| format!("writing {}", signature.display()))?;
 
     copy(&firmware.join("Cargo.lock"), &staged.join("Cargo.lock"))?;
     copy(&plan.repo.join("rust-toolchain.toml"), &staged.join("rust-toolchain.toml"))?;
-    if !changes.is_empty() {
-        fs::write(staged.join("changes.diff"), changes_diff(plan.repo)?).context("writing changes.diff")?;
+    if let Some(diff) = diff {
+        fs::write(staged.join("changes.diff"), diff).context("writing changes.diff")?;
     }
     let rustc = output(Command::new("rustc").arg("-vV").current_dir(&firmware))?;
     let cargo = output(Command::new("cargo").arg("-V").current_dir(&firmware))?;
@@ -222,17 +227,30 @@ pub fn build_file(facts: &BuildFacts) -> String {
 /// `cargo build --release` in `firmware` for the release `name`.
 fn cargo_build(firmware: &Path, name: &str) -> Command {
     let mut command = Command::new("cargo");
-    command.args(["build", "--release"]).current_dir(firmware).env("HEATBUS_FW_VERSION", name);
+    command.args(["build", "--release", "--locked"]).current_dir(firmware).env("HEATBUS_FW_VERSION", name);
     for unit in &ROOM_UNITS {
         command.env_remove(unit.variable);
     }
     command
 }
 
+/// The key the repository's firmware takes: its `release-key.pub`.
+fn trusted_key(repo: &Path) -> Result<ReleaseKey> {
+    key::read_public(&repo.join(PUBLIC_KEY_FILE))
+}
+
+/// `git status --porcelain` of every change not committed, every file git
+/// does not track included, whatever git's configuration hides: empty
+/// where all is committed.
+fn changes(repo: &Path) -> Result<String> {
+    output(git(repo).args(["status", "--porcelain", "--untracked-files=all"]))
+}
+
 /// The changes not committed as one diff against `HEAD`, the files git
-/// does not track yet included (`git apply` takes it on the commit).
-fn changes_diff(repo: &Path) -> Result<String> {
-    let mut diff = output(git(repo).args(["diff", "HEAD", "--binary"]))?;
+/// does not track yet included (`git apply` takes it on the commit), as
+/// bytes, since a file need not be UTF-8.
+fn changes_diff(repo: &Path) -> Result<Vec<u8>> {
+    let mut diff = output_bytes(git(repo).args(["diff", "HEAD", "--binary"]))?;
     let untracked = output(git(repo).args(["ls-files", "--others", "--exclude-standard", "-z"]))?;
     for file in untracked.split('\0').filter(|f| !f.is_empty()) {
         // `--no-index` exits 1 where the files differ, as these always do.
@@ -241,7 +259,7 @@ fn changes_diff(repo: &Path) -> Result<String> {
             .output()
             .with_context(|| format!("git diff of {file}"))?;
         ensure!(out.status.code() == Some(1), "git diff of {file}: {}", String::from_utf8_lossy(&out.stderr));
-        diff.push_str(&String::from_utf8_lossy(&out.stdout));
+        diff.extend_from_slice(&out.stdout);
     }
     Ok(diff)
 }
@@ -286,17 +304,71 @@ fn run(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// Run `command` for its output.
+/// Run `command` for its output, as text.
 fn output(command: &mut Command) -> Result<String> {
+    let out = output_bytes(command)?;
+    String::from_utf8(out).with_context(|| format!("{command:?}: its output is not UTF-8"))
+}
+
+/// Run `command` for its output.
+fn output_bytes(command: &mut Command) -> Result<Vec<u8>> {
     let out = command.output().with_context(|| format!("running {command:?}"))?;
     ensure!(out.status.success(), "{command:?}: {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).with_context(|| format!("{command:?}: its output is not UTF-8"))
+    Ok(out.stdout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use heatbus_node::update::Announced;
+
+    /// A git repository in a directory of its own, one file committed.
+    fn repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("heatbus-make-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for args in [&["init", "-q"][..], &["config", "user.email", "a@b"], &["config", "user.name", "a"]] {
+            output(git(&dir).args(args)).unwrap();
+        }
+        fs::write(dir.join("a.txt"), b"one\n").unwrap();
+        output(git(&dir).args(["add", "a.txt"])).unwrap();
+        output(git(&dir).args(["commit", "-q", "-m", "one"])).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_untracked_file_is_a_change_whatever_git_is_told_to_show() {
+        let dir = repo("untracked");
+        assert!(changes(&dir).unwrap().is_empty());
+        output(git(&dir).args(["config", "status.showUntrackedFiles", "no"])).unwrap();
+        fs::write(dir.join("new.txt"), b"new\n").unwrap();
+        assert_eq!(changes(&dir).unwrap(), "?? new.txt\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_not_in_utf8_are_kept_byte_for_byte() {
+        let dir = repo("bytes");
+        fs::write(dir.join("a.txt"), b"caf\xe9\n").unwrap();
+        fs::write(dir.join("b.txt"), b"na\xefve\n").unwrap();
+        let diff = changes_diff(&dir).unwrap();
+        assert!(diff.windows(4).any(|w| w == b"caf\xe9"), "the tracked file's byte");
+        assert!(diff.windows(4).any(|w| w == b"na\xefv"), "the untracked file's byte");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_key_is_checked_against_the_repositorys_public_key() {
+        let dir = std::env::temp_dir().join(format!("heatbus-make-pub-{}", std::process::id()));
+        let file = dir.join(PUBLIC_KEY_FILE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mine = key::public(&key::new_key());
+        fs::write(&file, key::public_hex(&mine)).unwrap();
+        assert_eq!(trusted_key(&dir).unwrap(), mine);
+        fs::write(&file, "not a key\n").unwrap();
+        assert!(trusted_key(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_target_directory_is_cargos() {

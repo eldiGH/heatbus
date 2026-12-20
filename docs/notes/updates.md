@@ -75,7 +75,10 @@ On the bench (20.12.2026):
 - **Changes not committed are refused**, as the release could not be rebuilt from its commit; `--allow-dirty` builds them and keeps them in `changes.diff`, the files git does not track yet included, which `git apply` takes on the commit (checked 20.12.2026: 13 files, the tree as built).
 - **Reproducible on one PC:** the same source built twice into two archives gave the same bytes for all three images (20.12.2026). Not tried: from a fresh clone, or on another PC.
 - On the bench (20.12.2026): 0.106 made by the command, the first into the archive, 22 s after the PC had built the branch once; sent to K1 on 0.105, `modbus-cli update` returned after 90 s, and every device ran 0.106 2 min 17 s after the PC began, the room units' `fw_version` from the variable too; no problem raised, the configuration compared with a backup, unchanged.
-- The key and the target directory are checked first: the key before the build (a wrong one would waste the build), the target directory from `cargo metadata`. `cargo` and `rust-objcopy` (cargo-binutils) come from the `PATH`.
+- The key and the target directory are checked first: the key before the build, against the `release-key.pub` of the repository being built, not the key the tool was built with (a tool built before a `keygen`, or run in another checkout, would otherwise sign with a key the firmware inside does not take); the target directory from `cargo metadata`. `cargo` and `rust-objcopy` (cargo-binutils) come from the `PATH`.
+- **The builds run with `--locked`:** a commit whose `Cargo.lock` does not match its manifests fails, instead of being resolved again during the build and kept as a lock file of no commit. The check for changes lists every untracked file whatever git's `status.showUntrackedFiles` says, and the diff is taken before the build and kept as bytes, a file that is not UTF-8 included (review, 20.12.2026).
+- **0.0 and 255.255 are no release's number** (`heatbus_node::parse_fw_version`, review 20.12.2026): the `update` block reads 0 as "none" (the go, the version passed down), and `0xFFFF` is the u16 "not available". `modbus-cli update --fw-version` refuses them too; a firmware built with one fails to build.
+- A release directory that is a symbolic link, to an archive kept elsewhere, counts as a release.
 
 ## RAM kept across a reset
 

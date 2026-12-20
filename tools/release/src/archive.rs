@@ -58,7 +58,8 @@ impl Archive {
         let mut versions = Vec::new();
         for entry in entries {
             let entry = entry.with_context(|| format!("reading {}", self.dir.display()))?;
-            if !entry.file_type().with_context(|| format!("reading {}", entry.path().display()))?.is_dir() {
+            // A link to a release kept elsewhere counts too.
+            if !entry.path().is_dir() {
                 continue;
             }
             if let Some(version) = entry.file_name().to_str().and_then(heatbus_node::parse_fw_version) {
@@ -160,6 +161,20 @@ mod tests {
         archive.check_new(0x006B).unwrap();
         archive.check_new(0x0100).unwrap();
         fs::remove_dir_all(archive.dir()).unwrap();
+    }
+
+    #[test]
+    fn a_release_moved_away_and_linked_back_is_still_counted() {
+        let archive = archive("link");
+        let elsewhere = std::env::temp_dir().join(format!("heatbus-archive-elsewhere-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&elsewhere);
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(archive.dir()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, archive.dir().join("0.106")).unwrap();
+        assert_eq!(archive.released().unwrap(), [0x006A]);
+        assert!(archive.check_new(0x006A).is_err());
+        fs::remove_dir_all(archive.dir()).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
     }
 
     #[test]

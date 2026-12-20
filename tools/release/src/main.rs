@@ -120,14 +120,7 @@ fn main() -> Result<()> {
             archive.check_new(version)?;
             let key = read_key(&key.map_or_else(default_key, Ok)?)?;
             let repo = std::env::current_dir().context("the current directory")?;
-            let made = make::make(&Plan {
-                repo: &repo,
-                version,
-                key: &key,
-                trusted: &RELEASE_KEY,
-                archive: &archive,
-                allow_dirty,
-            })?;
+            let made = make::make(&Plan { repo: &repo, version, key: &key, archive: &archive, allow_dirty })?;
             println!(
                 "release {}: {}, {} bytes as sent, signed",
                 version_name(version),
