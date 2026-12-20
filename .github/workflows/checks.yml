@@ -39,6 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
+      # The coordinator's build.rs builds the admin page and embeds it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: admin-page/package-lock.json
       - uses: actions/cache@v4
         with:
           path: |
@@ -60,3 +66,23 @@ jobs:
           node-version: 24
       - run: node --test
         working-directory: home-assistant
+
+  # Its lint, types, tests and build (docs/notes/admin-page.md, "The tools").
+  admin-page:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin-page
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: admin-page/package-lock.json
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run build

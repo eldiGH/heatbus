@@ -496,7 +496,7 @@ heatbus -d PATH network mqtt-tls-check=off                             # encrypt
 
 ## The admin page's HTTPS server
 
-On the root, a test page on port 443, which shows the last handshake's time and the heap, under the board's own self-signed certificate; plain HTTP on port 80 redirects to it. The root makes its key once; `heatbus network` shows the certificate's fingerprint, which a browser shows too when it asks whether to trust the page:
+On the root, the admin page on port 443 (`admin-page/`, built into the image by `build.rs`, which needs Node.js and npm; `docs/notes/admin-page.md`), under the board's own self-signed certificate; plain HTTP on port 80 redirects to it. The root makes its key once; `heatbus network` shows the certificate's fingerprint, which a browser shows too when it asks whether to trust the page:
 
 ```bash
 heatbus -d PATH network                                          # admin: https://ADDRESS/, the fingerprint
@@ -517,7 +517,12 @@ curl "${H[@]}" -i -c jar -d 'password=…' https://heatbus/login  # 204 and Set-
 curl "${H[@]}" -i -b jar https://heatbus/session                 # 204; without the cookie 401
 curl "${H[@]}" -i -b jar -X POST https://heatbus/logout-everywhere   # 204; the old cookie then 401
 heatbus -d PATH network --log-out-everywhere                     # the same over the bus
+curl "${H[@]}" -sI https://heatbus/                              # 200, Content-Encoding: gzip, Cache-Control: no-store
+curl "${H[@]}" -s --compressed https://heatbus/ | head -c 200    # the page's entry; its assets under /assets/, kept a year
+curl "${H[@]}" -sI https://heatbus/nothing                       # 404
 ```
+
+The page itself is tried in a browser: open `https://ADDRESS/`, accept the certificate after checking its fingerprint, log in. Developing it against this root without flashing: `admin-page/`'s `npm run dev` (`docs/notes/admin-page.md`, "Development against the bench").
 
 The feed is a WebSocket at `wss://heatbus/feed`, which needs the cookie and the `Origin`; `curl` cannot speak it, a browser's console or a short script can. It sends `{"type":"hello",…}`, then `{"type":"clock",…}` each second.
 

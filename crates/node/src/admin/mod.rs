@@ -7,6 +7,7 @@
 //! - [`session`]: the signed token in the session's cookie.
 //! - [`websocket`]: the feed's frames; [`feed`]: its messages.
 //! - [`hmac`]: HMAC-SHA-256 and PBKDF2, under both.
+//! - [`page`]: the page's files, the app's bundle.
 //!
 //! **What is served** ([`Route`]): the page's files to anyone (they are
 //! this repository's code, with no secret in them); `POST /login` with the
@@ -26,7 +27,7 @@
 //! (`crate::http::Head`), read [`Server::body`] bytes of body, then ask
 //! [`Server::answer`] with the time, the session key and the password's
 //! hash; write the [`Answer`] ([`Answer::write`]), or for
-//! [`Answer::Page`] the page's file. [`Answer::LoggedOutEverywhere`]
+//! [`Answer::Page`] the page's file ([`page`]), or [`Error::NotFound`]. [`Answer::LoggedOutEverywhere`]
 //! asks it to drop the session key, [`Answer::Feed`] to turn the
 //! connection into the feed, rechecking each second that the key it was
 //! opened under is still the one ([`session::Session::holds`]). The login
@@ -39,6 +40,7 @@ use crate::http::{Head, Security};
 
 pub mod feed;
 pub mod hmac;
+pub mod page;
 pub mod password;
 pub mod session;
 pub mod websocket;
@@ -176,6 +178,8 @@ pub enum Error {
     Unauthorized,
     /// 403: from another origin.
     Forbidden,
+    /// 404: none of the page's files ([`page::find`]).
+    NotFound,
     /// 405: a method the path does not take.
     NotAllowed,
     /// 413: a body longer than [`MAX_BODY`].
@@ -203,6 +207,7 @@ impl Error {
             Error::BadRequest => "400 Bad Request",
             Error::Unauthorized => "401 Unauthorized",
             Error::Forbidden => "403 Forbidden",
+            Error::NotFound => "404 Not Found",
             Error::NotAllowed => "405 Method Not Allowed",
             Error::TooLarge => "413 Content Too Large",
             Error::Wait(_) => "429 Too Many Requests",
@@ -217,6 +222,7 @@ impl Error {
             Error::BadRequest => "bad request",
             Error::Unauthorized => "not logged in, or a wrong password",
             Error::Forbidden => "from another site",
+            Error::NotFound => "no such page",
             Error::NotAllowed => "not allowed here",
             Error::TooLarge => "too long",
             Error::Wait(_) => "too many wrong passwords: wait",
@@ -377,7 +383,7 @@ mod tests {
     use crate::http::Head;
 
     const NOW_S: u64 = 1_800_000_000;
-    const SECURITY: Security<'static> = Security { frame_ancestors: "'self'" };
+    const SECURITY: Security<'static> = Security { frame_ancestors: "'self'", cache: crate::http::Cache::NoStore };
 
     struct Bench {
         server: Server,

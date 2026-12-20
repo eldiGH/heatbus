@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { SessionState } from './api.ts';
+import {
+  type Handlers,
+  Link,
+  MAX_WAIT_MS,
+  SESSION_ENDED,
+  SILENT_MS,
+  type Socket,
+  type Status,
+  waitMs,
+} from './link.ts';
+
+/** A socket the test drives. */
+class FakeSocket implements Socket {
+  closed = false;
+  readonly on: Handlers;
+  constructor(on: Handlers) {
+    this.on = on;
+  }
+  close(): void {
+    this.closed = true;
+  }
+  send(message: object): void {
+    this.on.message(JSON.stringify(message));
+  }
+}
+
+/** A world of fake time, sessions and sockets. */
+class World {
+  now = 0;
+  sessions: SessionState[] = [];
+  sockets: FakeSocket[] = [];
+  timers: { at: number; f: () => void; live: boolean }[] = [];
+  link = new Link({
+    session: () => Promise.resolve(this.sessions.shift() ?? { kind: 'unreachable' }),
+    open: (handlers) => {
+      const socket = new FakeSocket(handlers);
+      this.sockets.push(socket);
+      return socket;
+    },
+    now: () => this.now,
+    after: (ms, f) => {
+      const timer = { at: this.now + ms, f, live: true };
+      this.timers.push(timer);
+      return () => {
+        timer.live = false;
+      };
+    },
+  });
+
+  /** Let time pass by `ms`, firing what falls due, and the promises they start. */
+  async pass(ms: number): Promise<void> {
+    const end = this.now + ms;
+    for (;;) {
+      await settle();
+      const due = this.timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      due.live = false;
+      this.now = due.at;
+      due.f();
+    }
+    this.now = end;
+    await settle();
+  }
+
+  /** The link's status: a call, so that an assertion on one does not narrow the next. */
+  status(): Status {
+    return this.link.view.status;
+  }
+
+  get socket(): FakeSocket {
+    const socket = this.sockets.at(-1);
+    assert.ok(socket, 'a socket was opened');
+    return socket;
+  }
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+const HELLO = { type: 'hello', firmware: [0, 111], protocol: [1, 1], login: '2026-12-20T10:00:00Z' };
+
+test('the waits double up to their limit', () => {
+  assert.equal(waitMs(0), 1000);
+  assert.equal(waitMs(1), 2000);
+  assert.equal(waitMs(4), 16_000);
+  assert.equal(waitMs(5), MAX_WAIT_MS);
+  assert.equal(waitMs(1000), MAX_WAIT_MS);
+});
+
+test('without a session the login is shown and no feed opened', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'none' });
+  w.link.start();
+  await w.pass(0);
+  assert.equal(w.status().kind, 'login');
+  assert.equal(w.sockets.length, 0);
+});
+
+test('with a session the feed opens and is live at its hello', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  assert.equal(w.status().kind, 'connecting');
+  w.socket.send(HELLO);
+  assert.equal(w.status().kind, 'live');
+  assert.deepEqual(w.link.view.hello?.firmware, [0, 111]);
+  w.now = 1234;
+  w.socket.send({ type: 'clock', utc: '2026-12-20T10:00:01Z' });
+  assert.deepEqual(w.link.view.clock, { utc: Date.parse('2026-12-20T10:00:01Z'), at: 1234 });
+});
+
+test('a type it does not know is ignored, and so is garbage', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  const before = w.link.view;
+  w.socket.send({ type: 'zones', zones: [] });
+  w.socket.on.message('not json');
+  w.socket.on.message(new ArrayBuffer(2));
+  assert.equal(w.link.view, before);
+});
+
+test('4001 ends the session: the login, and no retry', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  w.socket.on.close(SESSION_ENDED);
+  assert.equal(w.status().kind, 'login');
+  assert.equal(w.link.view.hello, null);
+  await w.pass(60_000);
+  assert.equal(w.sockets.length, 1);
+});
+
+test('a root that restarts: what was shown stays, and the feed comes back', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  w.now = 10_000;
+  w.socket.on.close(1006);
+  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 11_000 });
+  assert.ok(w.link.view.hello, 'the last hello is kept');
+  // Unreachable once, then the session holds again.
+  w.sessions.push({ kind: 'unreachable' }, { kind: 'held' });
+  await w.pass(1000);
+  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 13_000 });
+  await w.pass(2000);
+  assert.equal(w.sockets.length, 2);
+  assert.equal(w.status().kind, 'lost', 'lost until the hello');
+  w.socket.send(HELLO);
+  assert.equal(w.status().kind, 'live');
+  // The waits start again from the first.
+  w.socket.on.close(1006);
+  const status = w.status();
+  assert.equal(status.kind === 'lost' && status.retryAt - w.now, 1000);
+});
+
+test('a silent feed is taken as dead and closed', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  for (let i = 0; i < 10; i++) {
+    await w.pass(1000);
+    w.socket.send({ type: 'clock', utc: null });
+  }
+  assert.equal(w.status().kind, 'live', 'a clock each second keeps it');
+  const first = w.socket;
+  await w.pass(SILENT_MS);
+  assert.ok(first.closed);
+  assert.equal(w.status().kind, 'lost');
+  // A close that comes late from the dead socket changes nothing.
+  first.on.close(SESSION_ENDED);
+  assert.equal(w.status().kind, 'lost');
+});
+
+test('a root that cannot take a session yet says why, and is asked again', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'unavailable', reason: 'the clock is not set' }, { kind: 'none' });
+  w.link.start();
+  await w.pass(0);
+  assert.deepEqual(w.status(), { kind: 'unavailable', reason: 'the clock is not set', retryAt: 1000 });
+  await w.pass(1000);
+  assert.equal(w.status().kind, 'login');
+});
+
+test('retry now asks at once, and only once', async () => {
+  const w = new World();
+  w.link.start();
+  await w.pass(0);
+  assert.equal(w.status().kind, 'lost');
+  w.sessions.push({ kind: 'held' });
+  w.link.retryNow();
+  await w.pass(0);
+  assert.equal(w.sockets.length, 1);
+  await w.pass(1000);
+  assert.equal(w.sockets.length, 1, 'the cancelled retry did not fire');
+});
+
+test('logging out closes the feed', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.send(HELLO);
+  w.link.loggedOut();
+  assert.ok(w.socket.closed);
+  assert.equal(w.status().kind, 'login');
+  await w.pass(60_000);
+  assert.equal(w.status().kind, 'login', 'the silence timer was cancelled');
+});

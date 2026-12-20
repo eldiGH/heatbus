@@ -6,9 +6,9 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after a release in one command (`updates.md`) and the admin page's decisions (`admin-page.md`).
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-20, after the admin page's first step (`admin-page.md`).
 
-1. **The admin page** ("The network", [`admin-page.md`](admin-page.md)): the server side is built (20.12.2026); next the Svelte app with the login view and the live connection, then the views; an upload goes through the same signature check as the bus.
+1. **The admin page's views** ("The network", [`admin-page.md`](admin-page.md)): the server side and the app's first step are built (20.12.2026: the login, the live connection, the root's card); next node-sim serving the feed, then the tree and readings, updates, the configuration; an upload goes through the same signature check as the bus.
 2. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 3. **Protocol 1.1 released** ("Before anything is installed"): the provisional registers and open proposals once more, then the `update` block never moves.
 
@@ -42,7 +42,7 @@ Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' 
 
 ### The network
 
-- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work, and since 20.12.2026 its server side ([`admin-page.md`](admin-page.md), "The server as built"): the login with its limit, the signed session in a cookie, `Origin` checked, the WebSocket with its first messages. Missing: the app (zones, schedules, ports, devices, updates) in place of the placeholder, a certificate of the owner's own uploaded, backups through it, the feed's other messages, node-sim serving the feed, and the first password through the recovery AP.
+- **The admin page itself (§4.9).** Its HTTPS server, certificate and redirect work, and since 20.12.2026 its server side ([`admin-page.md`](admin-page.md), "The server as built"): the login with its limit, the signed session in a cookie, `Origin` checked, the WebSocket with its first messages. The app's first step too ([`admin-page.md`](admin-page.md), "The app as built"): the login, the live connection, the root's card. Missing: its views (zones, schedules, ports, devices, updates), a certificate of the owner's own uploaded, backups through it, the feed's other messages, node-sim serving the feed, and the first password through the recovery AP.
   - **K1 has a bench password** (20.12.2026, owner: temporary, for the bench only), kept outside the repo.
 - **The admin page over plain HTTP, as an option** (owner, 20.12.2026): HTTPS stays the default, as now, but a setting turns TLS off and serves the page over plain HTTP on port 80, for a network where the certificate's warning or a proxy that ends TLS itself makes HTTPS a nuisance. To decide when it is built: where the switch lives (a `network` register, `heatbus network --plain-http`), that the session cookie then drops `Secure` and the `__Host-` prefix (a browser refuses both over HTTP), that `same_origin` takes `http://`, and that the page says it is unencrypted. Until then port 80 only redirects.
 - **The admin panel: devices and updates in view** (owner, 2026-12-15): a status page with every device (path, type, firmware version, link health and counters, errors, age), and during a firmware update what exactly happens and what the rollout waits for: which device is being updated, the transfer's progress, the trial and its outcome, the coordinator's healthy minutes still to go (`Rollout::stable_in_ms`), a device that failed the image and why, and the health period between devices once there is more than one. The data is in the registers (the inventory, the `update` block, error and link counters, and the rollout page at 0x0800, built 2026-12-15).

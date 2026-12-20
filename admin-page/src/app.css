@@ -1,0 +1,97 @@
+/* The page's tokens and base. Inter, cut down to Latin with the Polish
+   letters (src/fonts, under the OFL beside it); its figures are of one width
+   where `.figures` asks, for readings that tick. */
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/inter-latin-pl.woff2') format('woff2');
+}
+
+:root {
+  --font: 'Inter', system-ui, sans-serif;
+
+  --bg: #f5f3ef;
+  --bg-glow: #fde8dc;
+  --surface: #ffffff;
+  --surface-2: #faf8f5;
+  --text: #1d1b18;
+  --muted: #6e6860;
+  --faint: #a7a097;
+  --line: rgb(29 27 24 / 9%);
+  --shadow: 0 1px 2px rgb(29 27 24 / 5%), 0 8px 28px -8px rgb(29 27 24 / 12%);
+
+  --warm: #e5562b;
+  --warm-2: #ff9156;
+  --cool: #3a83c4;
+  --ok: #2b9a68;
+  --wait: #d18a1b;
+  --bad: #cf3b3b;
+
+  --radius: 18px;
+  --radius-small: 10px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12110f;
+    --bg-glow: #2a1a12;
+    --surface: #1c1a18;
+    --surface-2: #22201d;
+    --text: #f3f0ea;
+    --muted: #a59e94;
+    --faint: #6d675f;
+    --line: rgb(243 240 234 / 9%);
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -10px rgb(0 0 0 / 60%);
+    --warm: #ff6a3d;
+    --cool: #5ba3e6;
+    --ok: #3cc38a;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+  background: radial-gradient(1200px 600px at 85% -10%, var(--bg-glow), transparent 60%), var(--bg);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.figures {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

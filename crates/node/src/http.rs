@@ -166,8 +166,10 @@ fn valid_target(target: &str) -> bool {
 /// by CRLF, written with `Display`:
 /// - `Content-Security-Policy`: everything from the page's own origin (its
 ///   inline styles too), framed only by `frame_ancestors`;
-/// - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-///   `Cache-Control: no-store`: what the page shows is the house's state.
+/// - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`;
+/// - `Cache-Control` as [`Security::cache`] says: `no-store` for
+///   everything but the page's named assets, since what the page shows is
+///   the house's state.
 ///
 /// No `Strict-Transport-Security`: under a self-signed certificate a
 /// browser would then refuse the page for good instead of asking; a proxy
@@ -177,6 +179,30 @@ fn valid_target(target: &str) -> bool {
 pub struct Security<'a> {
     /// CSP's `frame-ancestors`, valid as the setting is checked.
     pub frame_ancestors: &'a str,
+    /// How long a browser may keep the response.
+    pub cache: Cache,
+}
+
+/// How long a browser may keep a response: its `Cache-Control`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Cache {
+    /// `no-store`: what the root answers, and the page's own entry.
+    NoStore,
+    /// A year, never asked again: a file whose name holds a hash of its
+    /// bytes, so that other bytes come under another name
+    /// (`crate::admin::page`).
+    Immutable,
+}
+
+impl Cache {
+    /// Its `Cache-Control` value.
+    pub const fn value(self) -> &'static str {
+        match self {
+            Cache::NoStore => "no-store",
+            Cache::Immutable => "public, max-age=31536000, immutable",
+        }
+    }
 }
 
 impl Display for Security<'_> {
@@ -187,8 +213,9 @@ impl Display for Security<'_> {
              form-action 'self'; frame-ancestors {}\r\n\
              X-Content-Type-Options: nosniff\r\n\
              Referrer-Policy: no-referrer\r\n\
-             Cache-Control: no-store\r\n",
-            self.frame_ancestors
+             Cache-Control: {}\r\n",
+            self.frame_ancestors,
+            self.cache.value()
         )
     }
 }
@@ -290,7 +317,7 @@ mod tests {
 
     #[test]
     fn every_response_says_who_may_frame_it_and_keeps_nothing() {
-        let headers = Security { frame_ancestors: "'self' https://ha.example.com" }.to_string();
+        let headers = Security { frame_ancestors: "'self' https://ha.example.com", cache: Cache::NoStore }.to_string();
         assert!(headers.contains("frame-ancestors 'self' https://ha.example.com\r\n"), "{headers}");
         assert!(headers.contains("Cache-Control: no-store\r\n"));
         assert!(!headers.contains("Strict-Transport-Security"), "a self-signed certificate must stay accepted");

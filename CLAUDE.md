@@ -13,7 +13,7 @@
   Choices made in code stay proposals there until the owner confirms them. Never commit in the owner's repository unless asked.
 - **Keep house-specific facts out of the repo**: street address, people's names, host names, network addresses, the location's altitude. Anything like that becomes configuration, supplied at run time or in NVM.
 - **The design decides, and the code follows.** Where the code needs something the design leaves open, make the smallest reasonable choice, mark it `provisional = true` in `spec/registers.toml` (or say so in a doc comment), and tell the owner. Do not fill gaps silently: add it to its topic's file in `docs/notes/` and to the design document as a proposal, and drop the mark once it is confirmed. The owner does not review registers and proposals one by one, and trusts Claude's choice until something gets in the way (17.12.2026): choose, record it, go on, and ask only where a wrong choice would block work or be hard to undo.
-- Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names. The one exception is `crates/sensors/src/gas_index.rs`, a port of Sensirion's gas index algorithm, which keeps Sensirion's BSD-3-Clause notice; that crate's licence is therefore `(MIT OR Apache-2.0) AND BSD-3-Clause`. The Pico 2 W's Wi-Fi chip's firmware in `firmware/cyw43-firmware/` is Infineon's, committed as embassy distributes it, under the Permissive Binary License in its `LICENSE` (owner, 16.12.2026: commit it); it is data, not our code. `third-party/embedded-tls/` is a patched copy of that crate, Apache-2.0 (17.12.2026, a proposal).
+- Licence: **MIT OR Apache-2.0** (owner's decision, 2026-12-04; closes the `[TODO]` in §12.2). It is set once per workspace (`[workspace.package] license`), and every crate inherits it with `license.workspace = true`, new crates included. The copyright holder is "The heatbus authors", with no personal names. The one exception is `crates/sensors/src/gas_index.rs`, a port of Sensirion's gas index algorithm, which keeps Sensirion's BSD-3-Clause notice; that crate's licence is therefore `(MIT OR Apache-2.0) AND BSD-3-Clause`. The Pico 2 W's Wi-Fi chip's firmware in `firmware/cyw43-firmware/` is Infineon's, committed as embassy distributes it, under the Permissive Binary License in its `LICENSE` (owner, 16.12.2026: commit it); it is data, not our code. `third-party/embedded-tls/` is a patched copy of that crate, Apache-2.0 (17.12.2026, a proposal). The admin page's font, `admin-page/src/fonts/`, is Inter cut down, under the SIL Open Font License beside it (20.12.2026, a proposal).
 
 - Git: keep the history clean. Commit at meaningful milestones, each commit building and passing `cargo test`, with a message saying what and why.
 
@@ -90,6 +90,7 @@ heatbus/
 ├── docs/registers.md        # GENERATED register reference (do not edit)
 ├── docs/notes/              # design notes by topic (the table above)
 ├── home-assistant/          # the thermostat card for Home Assistant: one JavaScript file, no dependencies, and its tests
+├── admin-page/              # the root's admin page: Svelte 5, Vite, TypeScript; the coordinator's build.rs embeds it (needs Node.js)
 └── firmware/
     ├── room-unit/           # heatbus-room-unit: the bench's Pico 2 room unit, no screen: RS-485 on UART1, sensors on I²C0, a bench knob
     ├── coordinator/         # heatbus-coordinator: RP2350 coordinator: ports 1 (PIO UART) and 2 (UART0) master, port 3 (PIO UART)
@@ -154,6 +155,7 @@ cargo run -p heatbus-regen                   # regenerate after editing spec/reg
 cd firmware && cargo build --release         # RP2350 firmware
 cd firmware && cargo run --release -p heatbus-room-unit   # flash and stream defmt over the Debug Probe (probe-rs, chip RP235x)
 python3 tools/bench/test_b1_timing.py        # the timing script against synthetic captures (not part of cargo test)
+cd admin-page && npm ci && npm run all       # the admin page: Prettier, ESLint, svelte-check, its tests, its build
 ```
 
 - The host tools, flashing the AMOLED board and the bench consoles: `docs/notes/commands.md`.
@@ -209,6 +211,7 @@ The bar: idiomatic Rust, nothing duplicated, nothing a reader has to guess. Befo
 - They show zero warnings under `cargo clippy` (host: `--workspace --all-targets`; firmware: `--release`).
 - `cargo test` passes on the host, and `cargo build --release` in `firmware/`.
 - `python3 tools/bench/test_b1_timing.py` passes when the bench scripts change, and `node --test` in `home-assistant/` when the card does.
+- `npm run all` passes in `admin-page/` when the page changes (owner, 20.12.2026: clean TypeScript under strict static checking): Prettier, ESLint with typescript-eslint's strict type-checked rules, `svelte-check`, the tests, the build, each with no warning. The page's logic lives in plain TypeScript modules with tests beside them; the components hold only the view.
 - The docs that describe the change are updated in the same commit: this file, its topic's notes in `docs/notes/`, the README, the bench READMEs, and the design document where the owner decided something.
 
 The lint list in both workspace manifests enforces part of this:

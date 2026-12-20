@@ -1,0 +1,243 @@
+// The page's link to the root: the session checked, the feed opened, kept and
+// opened again (docs/notes/admin-page.md). One WebSocket carries everything,
+// since the root serves two connections at once and a TLS handshake costs it.
+//
+// - A session is checked with `GET /session` before the feed opens, since a
+//   browser hides why a WebSocket was refused.
+// - The feed closing with 4001 means the session ended: the login is shown.
+// - Any other end (the root restarting into new firmware, Wi-Fi gone) keeps
+//   what was shown, marked stale, and tries again after a growing wait.
+// - The root sends its clock each second, so a feed silent for `SILENT_MS`
+//   is taken as dead: a root that restarted never closes the old socket.
+//
+// It is plain TypeScript, with its effects passed in, so `node --test` runs it.
+// It is a Svelte store: `$link` in a component is its current `View`.
+
+import type { SessionState } from './api.ts';
+import { type Clock, type Hello, parse } from './messages.ts';
+
+/** The close code the root ends the feed with when the session ends. */
+export const SESSION_ENDED = 4001;
+/** A feed with no message for this long is taken as dead. */
+export const SILENT_MS = 5000;
+/** The first wait before trying again, doubled each time up to `MAX_WAIT_MS`. */
+export const FIRST_WAIT_MS = 1000;
+/** The longest wait between two tries. */
+export const MAX_WAIT_MS = 30_000;
+
+/** The wait before try `attempt` (0 for the first after a loss). */
+export function waitMs(attempt: number): number {
+  return Math.min(FIRST_WAIT_MS * 2 ** Math.min(attempt, 16), MAX_WAIT_MS);
+}
+
+/** Where the link is. */
+export type Status =
+  /** The session is being checked, before anything is shown. */
+  | { kind: 'checking' }
+  /** No session: the login is shown. */
+  | { kind: 'login' }
+  /** The feed is opening. */
+  | { kind: 'connecting' }
+  /** The feed is open and its messages coming. */
+  | { kind: 'live' }
+  /** The root cannot be reached, since `since`; the next try at `retryAt` (both ms on the page's clock). */
+  | { kind: 'lost'; since: number; retryAt: number }
+  /** The root answers but cannot take a session yet (503); its `reason`; the next try at `retryAt`. */
+  | { kind: 'unavailable'; reason: string; retryAt: number };
+
+/** What the page shows: the link's status and what the feed last said. */
+export interface View {
+  status: Status;
+  /** The feed's first message, once one came; kept while the link is lost. */
+  hello: Hello | null;
+  /** The root's clock as last sent, and when it came on the page's clock. */
+  clock: { utc: number | null; at: number } | null;
+}
+
+/** What an open feed's socket tells the link. */
+export interface Handlers {
+  /** A message came, `data` as the socket gives it. */
+  message(data: unknown): void;
+  /** The socket closed with `code`. */
+  close(code: number): void;
+}
+
+/** An open feed's socket, as the link holds it. */
+export interface Socket {
+  /** Close it; it tells nothing more after. */
+  close(): void;
+}
+
+/** What the link does in the world. */
+export interface Effects {
+  /** Ask whether the session holds. */
+  session(): Promise<SessionState>;
+  /** Open the feed's socket, which tells `handlers` what comes. */
+  open(handlers: Handlers): Socket;
+  /** Now, in ms. */
+  now(): number;
+  /** Run `f` in `ms`; the returned function cancels it. */
+  after(ms: number, f: () => void): () => void;
+}
+
+/** The link: a Svelte store of its `View`. */
+export class Link {
+  #effects: Effects;
+  #view: View = { status: { kind: 'checking' }, hello: null, clock: null };
+  #listeners = new Set<(view: View) => void>();
+  #socket: Socket | null = null;
+  #attempt = 0;
+  #lostSince: number | null = null;
+  #cancelRetry: (() => void) | null = null;
+  #cancelSilence: (() => void) | null = null;
+
+  constructor(effects: Effects) {
+    this.#effects = effects;
+  }
+
+  /** The current view. */
+  get view(): View {
+    return this.#view;
+  }
+
+  /** Svelte's store contract: `run` now and at every change. */
+  subscribe(run: (view: View) => void): () => void {
+    this.#listeners.add(run);
+    run(this.#view);
+    return () => this.#listeners.delete(run);
+  }
+
+  /** Begin: check the session, then open the feed or show the login. */
+  start(): void {
+    void this.#check();
+  }
+
+  /** The login succeeded: open the feed. */
+  loggedIn(): void {
+    this.#attempt = 0;
+    this.#lostSince = null;
+    this.#openFeed();
+  }
+
+  /** The page logged out: close the feed and show the login. */
+  loggedOut(): void {
+    this.#drop();
+    this.#set({ status: { kind: 'login' }, hello: null, clock: null });
+  }
+
+  /** Try now rather than at the next retry: a button, or the page shown again. */
+  retryNow(): void {
+    const kind = this.#view.status.kind;
+    if (kind === 'lost' || kind === 'unavailable') {
+      this.#cancelRetry?.();
+      void this.#check();
+    }
+  }
+
+  #set(change: Partial<View>): void {
+    this.#view = { ...this.#view, ...change };
+    for (const run of this.#listeners) run(this.#view);
+  }
+
+  async #check(): Promise<void> {
+    this.#cancelRetry = null;
+    const state = await this.#effects.session();
+    switch (state.kind) {
+      case 'held':
+        this.#openFeed();
+        break;
+      case 'none':
+        this.loggedOut();
+        break;
+      case 'unavailable':
+        this.#retry({ kind: 'unavailable', reason: state.reason });
+        break;
+      case 'unreachable':
+        this.#retry(null);
+        break;
+    }
+  }
+
+  /** Try again after the next wait, showing `status`, or the loss where `null`. */
+  #retry(status: { kind: 'unavailable'; reason: string } | null): void {
+    const now = this.#effects.now();
+    const wait = waitMs(this.#attempt);
+    this.#attempt += 1;
+    const retryAt = now + wait;
+    if (status) {
+      this.#set({ status: { ...status, retryAt } });
+    } else {
+      this.#lostSince ??= now;
+      this.#set({ status: { kind: 'lost', since: this.#lostSince, retryAt } });
+    }
+    this.#cancelRetry = this.#effects.after(wait, () => void this.#check());
+  }
+
+  #openFeed(): void {
+    this.#drop();
+    if (this.#view.status.kind !== 'lost') this.#set({ status: { kind: 'connecting' } });
+    // What a socket dropped since says comes too late, and changes nothing.
+    const socket: Socket = this.#effects.open({
+      message: (data) => {
+        if (this.#socket === socket) this.#message(data);
+      },
+      close: (code) => {
+        if (this.#socket === socket) this.#closed(code);
+      },
+    });
+    this.#socket = socket;
+    this.#watch();
+  }
+
+  /** (Re)start the timer that takes a silent feed as dead. */
+  #watch(): void {
+    this.#cancelSilence?.();
+    this.#cancelSilence = this.#effects.after(SILENT_MS, () => {
+      this.#closed(null);
+    });
+  }
+
+  #message(data: unknown): void {
+    if (typeof data !== 'string') return;
+    const message = parse(data);
+    if (!message) return;
+    this.#watch();
+    switch (message.type) {
+      case 'hello':
+        this.#attempt = 0;
+        this.#lostSince = null;
+        this.#set({ status: { kind: 'live' }, hello: message });
+        break;
+      case 'clock':
+        this.#clock(message);
+        break;
+      case 'unknown':
+        break;
+    }
+  }
+
+  #clock(message: Clock): void {
+    this.#set({ clock: { utc: message.utc, at: this.#effects.now() } });
+  }
+
+  /** The feed ended with `code`, or went silent where `null`. */
+  #closed(code: number | null): void {
+    this.#drop();
+    if (code === SESSION_ENDED) {
+      this.loggedOut();
+    } else {
+      this.#retry(null);
+    }
+  }
+
+  /** Forget the socket, its timers and any retry; close it if still open. */
+  #drop(): void {
+    this.#cancelSilence?.();
+    this.#cancelSilence = null;
+    this.#cancelRetry?.();
+    this.#cancelRetry = null;
+    const socket = this.#socket;
+    this.#socket = null;
+    socket?.close();
+  }
+}

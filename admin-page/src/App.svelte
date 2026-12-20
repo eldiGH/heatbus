@@ -1,0 +1,154 @@
+<!-- The admin page (docs/notes/admin-page.md): the login without a session, the page with one,
+     and between them the link to the root (`lib/link.ts`), which keeps the one feed open. -->
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { fade } from 'svelte/transition';
+
+  import { session } from './lib/api.ts';
+  import { Link } from './lib/link.ts';
+  import Home from './views/Home.svelte';
+  import Login from './views/Login.svelte';
+  import Mark from './views/Mark.svelte';
+  import { span } from './lib/time.ts';
+
+  const feed = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/feed`;
+  const link = new Link({
+    session,
+    open: (on) => {
+      const socket = new WebSocket(feed);
+      socket.onmessage = (event) => {
+        on.message(event.data);
+      };
+      socket.onclose = (event) => {
+        on.close(event.code);
+      };
+      return socket;
+    },
+    now: () => Date.now(),
+    after: (ms, f) => {
+      const id = setTimeout(f, ms);
+      return () => {
+        clearTimeout(id);
+      };
+    },
+  });
+  link.start();
+
+  /** The page's clock, for what ticks: the root's time, waits, ages. */
+  let now = $state(Date.now());
+  const timer = setInterval(() => (now = Date.now()), 250);
+  onDestroy(() => {
+    clearInterval(timer);
+  });
+
+  // Back in view after a laptop slept: try at once rather than at the next retry.
+  function shown() {
+    if (document.visibilityState === 'visible') link.retryNow();
+  }
+
+  let kind = $derived($link.status.kind);
+  let screen = $derived.by(() => {
+    if (kind === 'checking') return 'splash';
+    if (kind === 'login') return 'login';
+    // Before the feed ever opened there is nothing of the root to show.
+    if ((kind === 'lost' || kind === 'unavailable') && !$link.hello) return 'waiting';
+    return 'home';
+  });
+  let retryIn = $derived(
+    $link.status.kind === 'lost' || $link.status.kind === 'unavailable'
+      ? Math.max(0, Math.ceil(($link.status.retryAt - now) / 1000))
+      : 0,
+  );
+</script>
+
+<svelte:document onvisibilitychange={shown} />
+
+{#key screen}
+  <div class="screen" in:fade={{ duration: 250 }}>
+    {#if screen === 'splash'}
+      <div class="center"><Mark size={52} draw /></div>
+    {:else if screen === 'login'}
+      <Login
+        onlogin={() => {
+          link.loggedIn();
+        }}
+      />
+    {:else if screen === 'waiting'}
+      <div class="center">
+        <div class="card">
+          <Mark size={44} />
+          {#if $link.status.kind === 'unavailable'}
+            <h1>The coordinator is not ready</h1>
+            <p>{$link.status.reason}</p>
+          {:else if $link.status.kind === 'lost'}
+            <h1>The coordinator does not answer</h1>
+            <p>For {span(now - $link.status.since)} now.</p>
+          {/if}
+          <button
+            type="button"
+            onclick={() => {
+              link.retryNow();
+            }}
+          >
+            {retryIn > 0 ? `Trying again in ${retryIn} s` : 'Trying…'}
+          </button>
+        </div>
+      </div>
+    {:else}
+      <Home
+        view={$link}
+        {now}
+        onretry={() => {
+          link.retryNow();
+        }}
+        onloggedout={() => {
+          link.loggedOut();
+        }}
+      />
+    {/if}
+  </div>
+{/key}
+
+<style>
+  .screen {
+    min-height: 100vh;
+  }
+  .center {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+  .card {
+    width: min(400px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 36px 32px 28px;
+    text-align: center;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  h1 {
+    margin: 16px 0 0;
+    font-size: 20px;
+    font-weight: 650;
+  }
+  p {
+    margin: 0;
+    color: var(--muted);
+  }
+  button {
+    margin-top: 18px;
+    padding: 9px 16px;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+</style>

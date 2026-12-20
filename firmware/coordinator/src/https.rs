@@ -1,8 +1,8 @@
 //! The admin page's HTTPS server, on core 1 (§4.9; owner, 16.12.2026): TLS
 //! 1.3 by rustls (`heatbus_tls::server`) on a heap of its own, answering as
 //! `heatbus_node::admin` says: the login, the session's cookie, and the
-//! live feed's WebSocket ([`feed`]). The page's files are still a test page
-//! that shows the heap and the last handshake's time; the app comes after.
+//! live feed's WebSocket ([`feed`]), and the page's files, the app's bundle
+//! that `build.rs` embeds ([`PAGE`], `heatbus_node::admin::page`).
 //!
 //! Its keys are this core's to make ([`keys`]): the certificate's, the
 //! session key, and the password's hash, which takes 0.59 s
@@ -38,6 +38,7 @@ use embassy_sync::semaphore::Semaphore as _;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
 use embedded_io_async::{Read, ReadReady, Write};
+use heatbus_node::admin::page;
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{self, Session, Signer};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
@@ -184,9 +185,6 @@ Close it there, or try again in a moment.</p>\n";
 /// uses every byte of it.
 #[repr(align(16))]
 struct Area([u8; HEAP_BYTES]);
-
-/// The last handshake's time, in ms.
-static HANDSHAKE_MS: AtomicUsize = AtomicUsize::new(0);
 
 /// The TCP sockets' buffers, two a task.
 static BUFFERS: ConstStaticCell<[[u8; SOCKET_BYTES]; 2 * ACCEPTORS]> =
@@ -499,7 +497,6 @@ async fn connection(
         Ok(Ok(())) => {}
     }
     let ms = usize::try_from(started.elapsed().as_millis()).unwrap_or(usize::MAX);
-    HANDSHAKE_MS.store(ms, Ordering::Relaxed);
     info!("https: handshake in {=usize} ms", ms);
     if busy {
         // Answered at once, its request never read: what it sends after
@@ -536,6 +533,8 @@ async fn connection(
             Ok(n) => answer(shared, &head, &request[head_end..head_end + n]),
             Err(e) => Answer::Error(e),
         };
+        // Found while the head is there: the buffer is the answer's after.
+        let file = page::find(PAGE, head.target);
         // What came of the next request goes to the front; the rest is the
         // answer's.
         let used = body.map_or(len, |n| head_end + n);
@@ -550,7 +549,7 @@ async fn connection(
         carried = len - used;
         let scratch = &mut request[carried..];
         match answer {
-            Answer::Page => page_test(&mut tls, scratch, frame, close, page).await?,
+            Answer::Page => serve_page(&mut tls, scratch, frame, file, close, page).await?,
             Answer::Feed { session, .. } => {
                 let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
                 write_answer(&mut tls, scratch, frame, &answer, false).await?;
@@ -575,30 +574,31 @@ async fn connection(
     }
 }
 
-/// The test page, the app's placeholder: its head written in `scratch`, its
-/// body only where `page` (not for `HEAD`).
-async fn page_test<T: Read + Write>(
+/// The page's files, built from `admin-page/` by `build.rs`.
+static PAGE: &[page::File] = include!(concat!(env!("OUT_DIR"), "/admin_page.rs"));
+
+/// Serve the page's `file`, or 404 where the request named none: its head
+/// written in `scratch`, its body only where `page` (not for `HEAD`).
+async fn serve_page<T: Read + Write>(
     tls: &mut TlsStream<T>,
     scratch: &mut [u8],
     frame: &str,
+    file: Option<&page::File>,
     close: bool,
     page: bool,
 ) -> Result<(), Ended> {
-    let mut body = heapless::String::<160>::new();
-    let _ = core::fmt::write(
-        &mut body,
-        format_args!(
-            "<!doctype html><title>heatbus</title><h1>heatbus</h1><p>handshake {} ms; heap {} B in use, {} B peak, {} B reserved</p>\n",
-            HANDSHAKE_MS.load(Ordering::Relaxed),
-            HEAP.used.load(Ordering::Relaxed),
-            HEAP.peak.load(Ordering::Relaxed),
-            RESERVED.load(Ordering::Relaxed)
-        ),
-    );
-    let extra = if close { "Connection: close\r\n" } else { "" };
-    let body = if page { body.as_str() } else { "" };
+    let Some(file) = file else {
+        return write_answer(tls, scratch, frame, &Answer::Error(admin::Error::NotFound), close).await;
+    };
+    let mut head = Scratch::new(scratch.get_mut(..ANSWER_BYTES).ok_or(Ended::Request)?);
+    page::write_head(&mut head, file, frame, close).map_err(|_| Ended::Request)?;
+    let body = if page { file.body } else { &[] };
     // And a client that does not take its response.
-    with_timeout(TIMEOUT, respond(tls, scratch, frame, "200 OK", extra, body)).await.map_err(|_| Ended::Timeout)?
+    let send = async {
+        tls.write_all(head.written()).await?;
+        tls.write_all(body).await
+    };
+    with_timeout(TIMEOUT, send).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
 /// Text written into a buffer: the answers' heads, in what the request
@@ -675,7 +675,9 @@ async fn write_answer<T: Read + Write>(
     close: bool,
 ) -> Result<(), Ended> {
     let mut out = Scratch::new(scratch.get_mut(..ANSWER_BYTES).ok_or(Ended::Request)?);
-    answer.write(&mut out, &http::Security { frame_ancestors: frame }, close).map_err(|_| Ended::Request)?;
+    answer
+        .write(&mut out, &http::Security { frame_ancestors: frame, cache: http::Cache::NoStore }, close)
+        .map_err(|_| Ended::Request)?;
     with_timeout(TIMEOUT, tls.write_all(out.written())).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
@@ -866,7 +868,7 @@ async fn respond<T: Read + Write>(
     write!(
         head,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n{}{extra}Content-Length: {}\r\n\r\n",
-        http::Security { frame_ancestors: frame },
+        http::Security { frame_ancestors: frame, cache: http::Cache::NoStore },
         body.len()
     )
     .map_err(|_| Ended::Request)?;

@@ -86,6 +86,7 @@ firmware/
   display-bench/      the round AMOLED and its touch on that board (bench step 2)
   room-unit-amoled/   the room unit on that board: screens, touch, ring, link, settings, updates
 home-assistant/       a dashboard card for Home Assistant: a zone's temperature now, its normal one, and the hold running
+admin-page/           the root's admin page: Svelte 5, Vite, TypeScript under ESLint and Prettier; the coordinator's build embeds it
 ```
 
 The `crates/*` libraries are `no_std`, contain no I/O, and are tested on the host. There are two Cargo workspaces:
