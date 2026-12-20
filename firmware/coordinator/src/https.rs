@@ -1,7 +1,12 @@
 //! The admin page's HTTPS server, on core 1 (§4.9; owner, 16.12.2026): TLS
-//! 1.3 by rustls (`heatbus_tls::server`) on a heap of its own. For now a
-//! test page that shows the heap and the last handshake's time; the admin
-//! page comes after.
+//! 1.3 by rustls (`heatbus_tls::server`) on a heap of its own, answering as
+//! `heatbus_node::admin` says: the login, the session's cookie, and the
+//! live feed's WebSocket ([`feed`]). The page's files are still a test page
+//! that shows the heap and the last handshake's time; the app comes after.
+//!
+//! Its keys are this core's to make ([`keys`]): the certificate's, the
+//! session key, and the password's hash, which takes a quarter of a second
+//! of PBKDF2 that the bus's core must not spend.
 //!
 //! On the root only. Its certificate is the board's own, self-signed
 //! (`heatbus_tls::server::cert`), made from a key the configuration keeps
@@ -20,7 +25,7 @@
 //! ([`BUSY_PAGE`]), whatever the clients send.
 
 use alloc::sync::Arc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -32,9 +37,14 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::semaphore::Semaphore as _;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
-use embedded_io_async::{Read, Write};
+use embedded_io_async::{Read, ReadReady, Write};
+use heatbus_node::admin::password::{self, PasswordHash};
+use heatbus_node::admin::session::{self, Session, Signer};
+use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
+use heatbus_node::admin::{self, Answer, Context, Server, feed as messages};
 use heatbus_node::http;
 use heatbus_node::network::{self, KEY_BYTES};
+use heatbus_registers::PROTOCOL_VERSION;
 use heatbus_registers::enums::HttpsState;
 use heatbus_tls::server::cert;
 use heatbus_tls::server::crypto::{P256Signing, Secp256r1};
@@ -194,7 +204,7 @@ pub fn start(spawner: embassy_executor::Spawner, stack: Stack<'static>, shared: 
     unsafe {
         HEAP.heap.init(area.as_mut_ptr() as usize, HEAP_BYTES);
     }
-    spawner.spawn(certificate(shared).expect("spawned once"));
+    spawner.spawn(keys(shared).expect("spawned once"));
     let mut buffers = BUFFERS.take().iter_mut();
     while let (Some(rx), Some(tx)) = (buffers.next(), buffers.next()) {
         spawner.spawn(serve(stack, shared, rx, tx).expect("one task a socket"));
@@ -215,19 +225,41 @@ fn config() -> Option<Arc<ServerConfig>> {
     CONFIG.lock(|c| c.borrow().clone())
 }
 
-/// Keep the server's certificate (§4.9): on the root, make a key where the
-/// configuration holds none (stored by core 0 with the network's settings),
-/// and the self-signed certificate of the key the configuration holds,
-/// again whenever it changes (`https_renew`); off the root, serve nothing.
+/// Keep the server's keys (§4.9): on the root, make a key for the
+/// certificate where the configuration holds none (stored by core 0 with
+/// the network's settings), and the self-signed certificate of the key the
+/// configuration holds, again whenever it changes (`https_renew`); make a
+/// session key where it holds none (none at all, or dropped by a logout
+/// everywhere); hash a password written over the bus. Off the root, serve
+/// nothing.
 #[embassy_executor::task]
-async fn certificate(shared: &'static SharedCell) -> ! {
+async fn keys(shared: &'static SharedCell) -> ! {
     let mut served: Option<[u8; KEY_BYTES]> = None;
     loop {
-        let (root, key) = shared.lock(|s| {
+        let (root, key, session_key, pending) = shared.lock(|s| {
             let s = s.borrow();
             let network = &s.coordinator.config().network;
-            (network.root, network.https_key().copied())
+            (
+                network.root,
+                network.https_key().copied(),
+                network.session_key().is_some(),
+                network.admin_password_pending().copied(),
+            )
         });
+        if root && !session_key {
+            let mut key = [0; session::KEY_BYTES];
+            Random.fill_bytes(&mut key);
+            info!("admin: a new session key");
+            shared.lock(|s| s.borrow_mut().coordinator.set_session_key(Some(key)));
+        }
+        if let Some(pending) = pending {
+            let mut salt = [0; password::SALT_BYTES];
+            Random.fill_bytes(&mut salt);
+            let started = Instant::now();
+            let hash = PasswordHash::new(pending.as_str().as_bytes(), salt, password::ITERATIONS);
+            info!("admin: the password hashed in {=u64} ms", started.elapsed().as_millis());
+            shared.lock(|s| s.borrow_mut().coordinator.set_admin_hash(&pending, hash));
+        }
         match (root, key) {
             (false, _) if served.is_some() || config().is_some() => {
                 CONFIG.lock(|c| c.replace(None));
@@ -460,16 +492,57 @@ async fn connection(
         with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)??;
         return end(tls).await;
     }
-    let mut request = [0; 2048];
+    let mut request = [0; REQUEST_BYTES];
+    // Bytes of the next request that came with the last.
+    let mut carried = 0;
     loop {
         // The whole request within the limit, not each piece of it: a client
         // sending a byte now and then would hold the slot for hours.
-        let close = match with_timeout(TIMEOUT, request_head(&mut tls, &mut request)).await {
+        let (head_end, body, len) = match with_timeout(TIMEOUT, request_whole(&mut tls, &mut request, carried)).await {
             Err(_) => return Err(Ended::Timeout),
+            Ok(Err(Ended::Request)) => {
+                let answer = Answer::Error(admin::Error::BadRequest);
+                write_answer(&mut tls, frame, &answer, true).await?;
+                return end(tls).await;
+            }
             Ok(Err(e)) => return Err(e),
             Ok(Ok(None)) => return Ok(()),
-            Ok(Ok(Some(n))) => http::Head::parse(&request[..n]).is_none_or(|head| head.close),
+            Ok(Ok(Some(lengths))) => lengths,
         };
+        let head = http::Head::parse(&request[..head_end]).ok_or(Ended::Request)?;
+        let close = head.close;
+        let answer = match body {
+            Ok(n) => answer(shared, &head, &request[head_end..head_end + n]),
+            Err(e) => Answer::Error(e),
+        };
+        let page = head.method != "HEAD";
+        match answer {
+            Answer::Page => page_test(&mut tls, frame, close, page).await?,
+            Answer::Feed { session, .. } => {
+                let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
+                write_answer(&mut tls, frame, &answer, false).await?;
+                return feed(tls, shared, session, key).await;
+            }
+            Answer::LoggedOutEverywhere => {
+                shared.lock(|s| s.borrow_mut().coordinator.set_session_key(None));
+                info!("admin: everyone logged out");
+                write_answer(&mut tls, frame, &answer, close).await?;
+            }
+            answer => write_answer(&mut tls, frame, &answer, close).await?,
+        }
+        if close || body.is_err() {
+            return end(tls).await;
+        }
+        let used = head_end + body.unwrap_or(0);
+        request.copy_within(used..len, 0);
+        carried = len - used;
+    }
+}
+
+/// The test page, the app's placeholder: its body only where `page` (not
+/// for `HEAD`).
+async fn page_test<T: Read + Write>(tls: &mut TlsStream<T>, frame: &str, close: bool, page: bool) -> Result<(), Ended> {
+    {
         let mut body = heapless::String::<512>::new();
         let _ = core::fmt::write(
             &mut body,
@@ -482,12 +555,146 @@ async fn connection(
             ),
         );
         let extra = if close { "Connection: close\r\n" } else { "" };
+        let body = if page { body.as_str() } else { "" };
         // And a client that does not take its response.
-        with_timeout(TIMEOUT, respond(&mut tls, frame, "200 OK", extra, &body)).await.map_err(|_| Ended::Timeout)??;
-        if close {
-            return end(tls).await;
-        }
+        with_timeout(TIMEOUT, respond(tls, frame, "200 OK", extra, body)).await.map_err(|_| Ended::Timeout)?
     }
+}
+
+/// A request's head and body at most: a browser's head with its cookie,
+/// and a login's form.
+const REQUEST_BYTES: usize = 2048 + admin::MAX_BODY;
+
+/// What the server answers `head` with its `body`: in the coordinator's
+/// time, under its session key and password. A login checks the password
+/// here, a quarter of a second of this core's.
+fn answer(shared: &'static SharedCell, head: &http::Head<'_>, body: &[u8]) -> Answer {
+    let now_ms = Instant::now().as_millis();
+    let (unix_s, key, hash) = shared.lock(|s| {
+        let s = s.borrow();
+        let network = &s.coordinator.config().network;
+        (s.coordinator.clock().unix_s(now_ms), network.session_key().copied(), network.admin_hash().copied())
+    });
+    let signer = key.map(|key| Signer::new(&key));
+    let cx = Context { now_ms, now_s: unix_s, signer: signer.as_ref(), password: hash.as_ref() };
+    // Taken out and put back with no `await` between: the other
+    // connection's task cannot come in between on this core.
+    let mut server = SERVER.lock(Cell::get);
+    let answer = server.answer(head, body, &cx);
+    SERVER.lock(|s| s.set(server));
+    if let Answer::Error(e) = answer {
+        info!("admin: {=str} {=str}: {}", head.method, head.target, e);
+    }
+    answer
+}
+
+/// What the server keeps between requests: the count of wrong passwords.
+static SERVER: Mutex<CriticalSectionRawMutex, Cell<Server>> = Mutex::new(Cell::new(Server::NEW));
+
+/// Write `answer`: its head, and an error's body.
+async fn write_answer<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    frame: &str,
+    answer: &Answer,
+    close: bool,
+) -> Result<(), Ended> {
+    let mut out = heapless::String::<1536>::new();
+    answer.write(&mut out, &http::Security { frame_ancestors: frame }, close).map_err(|_| Ended::Request)?;
+    with_timeout(TIMEOUT, tls.write_all(out.as_bytes())).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
+}
+
+/// How often the feed looks for what the page sent, and sends the clock.
+const FEED_POLL: Duration = Duration::from_millis(50);
+/// How often the feed sends the clock, and checks the session still holds.
+const FEED_TICK: Duration = Duration::from_secs(1);
+
+/// The live feed (`heatbus_node::admin::feed`), for `session`, opened under
+/// the session key `key`: hello, then the clock each second, until the page
+/// closes it, the connection fails, or the session ends (a logout
+/// everywhere, a new password: the key is no longer `key`).
+async fn feed(
+    mut tls: TlsStream<&mut TcpSocket<'_>>,
+    shared: &'static SharedCell,
+    session: Session,
+    key: Option<[u8; session::KEY_BYTES]>,
+) -> Result<(), Ended> {
+    let mut out = [0; messages::MAX_MESSAGE];
+    let hello = messages::hello(&mut out, crate::FW_VERSION, PROTOCOL_VERSION, &session).ok_or(Ended::Request)?;
+    send(&mut tls, Opcode::Text, hello).await?;
+    info!("admin: the feed is open");
+    let mut buf = [0; messages::MAX_MESSAGE];
+    let mut filled = 0;
+    let mut tick = Instant::now() + FEED_TICK;
+    loop {
+        // A read is not cancel-safe, so the feed reads only once the page
+        // has sent something.
+        while tls.read_ready().map_err(|_| Ended::Tls)? {
+            let n = tls.read(&mut buf[filled..]).await.map_err(|_| Ended::Tls)?;
+            if n == 0 {
+                return Ok(());
+            }
+            filled += n;
+            loop {
+                let frame = match Frame::parse(&mut buf, filled) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(code) => return close_feed(tls, code).await,
+                };
+                match messages::incoming(&frame, &buf) {
+                    messages::Incoming::Nothing => {}
+                    messages::Incoming::Pong => {
+                        let (from, to) = frame.payload;
+                        let mut payload = [0; 125];
+                        let ping = &buf[from..to];
+                        payload[..ping.len()].copy_from_slice(ping);
+                        send(&mut tls, Opcode::Pong, &payload[..ping.len()]).await?;
+                    }
+                    messages::Incoming::Close(code) => return close_feed(tls, code).await,
+                }
+                buf.copy_within(frame.len..filled, 0);
+                filled -= frame.len;
+            }
+        }
+        if Instant::now() >= tick {
+            tick += FEED_TICK;
+            let now_ms = Instant::now().as_millis();
+            let (utc_ms, unix_s, same_key) = shared.lock(|s| {
+                let s = s.borrow();
+                let clock = s.coordinator.clock();
+                (
+                    clock.utc_ms(now_ms),
+                    clock.unix_s(now_ms),
+                    s.coordinator.config().network.session_key().copied() == key,
+                )
+            });
+            if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
+                info!("admin: the session ended, the feed with it");
+                return close_feed(tls, Close::SessionEnded).await;
+            }
+            let clock = messages::clock(&mut out, utc_ms).ok_or(Ended::Request)?;
+            send(&mut tls, Opcode::Text, clock).await?;
+        }
+        Timer::after(FEED_POLL).await;
+    }
+}
+
+/// Close the feed with `code`, and the connection.
+async fn close_feed(mut tls: TlsStream<&mut TcpSocket<'_>>, code: Close) -> Result<(), Ended> {
+    info!("admin: the feed closes: {}", code);
+    send(&mut tls, Opcode::Close, &code.payload()).await?;
+    end(tls).await
+}
+
+/// Send a frame of `opcode` with `payload` (at most a message), in one
+/// record.
+async fn send<T: Read + Write>(tls: &mut TlsStream<T>, opcode: Opcode, payload: &[u8]) -> Result<(), Ended> {
+    let mut frame = [0; 4 + messages::MAX_MESSAGE];
+    let mut head = [0; 4];
+    let n = websocket::header(opcode, payload.len(), &mut head);
+    let whole = frame.get_mut(..n + payload.len()).ok_or(Ended::Request)?;
+    whole[..n].copy_from_slice(&head[..n]);
+    whole[n..].copy_from_slice(payload);
+    with_timeout(TIMEOUT, tls.write_all(whole)).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
 /// End the connection after its last response: say so, and take in what
@@ -507,23 +714,44 @@ async fn end(mut tls: TlsStream<&mut TcpSocket<'_>>) -> Result<(), Ended> {
     Ok(())
 }
 
-/// Read a request's head into `request`: its length, or `None` where the
-/// client closed instead.
-async fn request_head<T: Read + Write>(tls: &mut TlsStream<T>, request: &mut [u8]) -> Result<Option<usize>, Ended> {
-    let mut len = 0;
-    loop {
+/// Read a request into `request`, whose first `carried` bytes came with the
+/// last: where its head ends, its body's length (or why it is not taken,
+/// unread), and the bytes read in all; `None` where the client closed
+/// instead. A head that is no request, or too long, is `Ended::Request`.
+async fn request_whole<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    request: &mut [u8],
+    carried: usize,
+) -> Result<Option<(usize, Result<usize, admin::Error>, usize)>, Ended> {
+    let mut len = carried;
+    let end = loop {
+        if let Some(end) = http::end_of_head(&request[..len]) {
+            break end;
+        }
+        if len == request.len() {
+            return Err(Ended::Request);
+        }
         let n = tls.read(&mut request[len..]).await.map_err(|_| Ended::Tls)?;
         if n == 0 {
             return Ok(None);
         }
         len += n;
-        if let Some(end) = http::end_of_head(&request[..len]) {
-            return Ok(Some(end));
-        }
-        if len == request.len() {
+    };
+    let head = http::Head::parse(&request[..end]).ok_or(Ended::Request)?;
+    let body = Server::body(&head);
+    if let Ok(body) = body {
+        if end + body > request.len() {
             return Err(Ended::Request);
         }
+        while len < end + body {
+            let n = tls.read(&mut request[len..end + body]).await.map_err(|_| Ended::Tls)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            len += n;
+        }
     }
+    Ok(Some((end, body, len)))
 }
 
 /// Send a response: `status`, the security headers with `frame` as who may

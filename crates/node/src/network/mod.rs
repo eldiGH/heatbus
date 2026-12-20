@@ -19,7 +19,13 @@
 //! stored with the network's: the origins that may frame the page, a text
 //! at [`ADMIN_FRAME`], and the key of the HTTPS server's certificate, which
 //! the firmware makes once and sets with [`Network::with_https_key`]; it is
-//! never read over the bus, and `https_renew` drops it.
+//! never read over the bus, and `https_renew` drops it. The page's
+//! password is a write-only text at [`ADMIN_PASSWORD`], held here only
+//! until the firmware has hashed it ([`Network::admin_password_pending`],
+//! [`Network::with_admin_hash`]), which is what is stored; the key that
+//! signs its sessions is the firmware's to make, as the HTTPS key is
+//! ([`Network::with_session_key`]), and `admin_logout` or a new password
+//! drops it.
 //!
 //! The firmware reads [`Network::wifi`] to know what to join, and reports
 //! where it stands with [`Status`].
@@ -31,6 +37,8 @@ use heatbus_registers::enums::{HttpsState, MqttState, NtpSource, WifiState};
 use heatbus_registers::na;
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::admin::password::{self, PasswordHash};
+use crate::admin::session;
 use crate::stored::{self, OWN, Set};
 
 pub mod ca;
@@ -83,6 +91,8 @@ pub const MQTT_PREFIX: u16 = MQTT_PASSWORD + words(MQTT_BYTES);
 pub const FINGERPRINT: u16 = co::RANGE_ADMIN.first + 0x10;
 /// Where the origins that may frame the admin page start.
 pub const ADMIN_FRAME: u16 = co::RANGE_ADMIN.first + 0x20;
+/// Where the admin page's password starts.
+pub const ADMIN_PASSWORD: u16 = co::RANGE_ADMIN.first + 0x60;
 
 /// The registers `bytes` of text take.
 #[expect(clippy::cast_possible_truncation, reason = "a text of at most 128 bytes")]
@@ -98,13 +108,14 @@ const _: () = assert!(
         && MQTT_PREFIX + words(PREFIX_BYTES) <= co::RANGE_NETWORK.last + 1
         && co::HTTPS_RENEW.addr < FINGERPRINT
         && FINGERPRINT + 16 <= ADMIN_FRAME
-        && ADMIN_FRAME + words(FRAME_BYTES) <= co::RANGE_ADMIN.last + 1,
+        && ADMIN_FRAME + words(FRAME_BYTES) <= ADMIN_PASSWORD
+        && ADMIN_PASSWORD + words(password::MAX_BYTES) <= co::RANGE_ADMIN.last + 1,
     "the texts lie past the registers of their part of the page, within it"
 );
 
 /// The texts on the network page: where each starts, its length in
 /// registers, and its bit in `network_set`.
-const TEXTS: [(u16, u16, u16); 8] = [
+const TEXTS: [(u16, u16, u16); 9] = [
     (SSID, words(SSID_BYTES), network_set::WIFI_SSID),
     (PASSWORD, words(PASSWORD_BYTES), network_set::WIFI_PASSWORD),
     (NTP_SERVER, words(NTP_BYTES), network_set::NTP_SERVER),
@@ -113,6 +124,7 @@ const TEXTS: [(u16, u16, u16); 8] = [
     (MQTT_PASSWORD, words(MQTT_BYTES), network_set::MQTT_PASSWORD),
     (MQTT_PREFIX, words(PREFIX_BYTES), network_set::MQTT_PREFIX),
     (ADMIN_FRAME, words(FRAME_BYTES), network_set::ADMIN_FRAME),
+    (ADMIN_PASSWORD, words(password::MAX_BYTES), network_set::ADMIN_PASSWORD),
 ];
 
 /// The root's network settings. Its `Debug` and `defmt::Format` never show
@@ -150,6 +162,14 @@ pub struct Network {
     /// The HTTPS server's key, once the firmware made one. Never read over
     /// the bus.
     https_key: Option<[u8; KEY_BYTES]>,
+    /// The admin page's password as written, until the firmware has hashed
+    /// it: never stored, never read over the bus.
+    admin_password: Text<{ password::MAX_BYTES }>,
+    /// The admin page's password, hashed. Never read over the bus.
+    admin_hash: Option<PasswordHash>,
+    /// The key that signs the admin page's sessions, once the firmware made
+    /// one. Never read over the bus.
+    session_key: Option<[u8; session::KEY_BYTES]>,
     /// Which were set, as `network_set`'s bits.
     pub set: Set,
 }
@@ -207,6 +227,9 @@ impl core::fmt::Debug for Network {
             .field("mqtt_prefix", &self.mqtt_prefix.as_str())
             .field("admin_frame", &self.admin_frame.as_str())
             .field("https_key", &if self.https_key.is_none() { "none" } else { "set" })
+            .field("admin_password", &self.admin_password_shown())
+            .field("admin_hash", &self.admin_hash)
+            .field("session_key", &if self.session_key.is_none() { "none" } else { "set" })
             .field("set", &self.set)
             .finish()
     }
@@ -217,7 +240,7 @@ impl defmt::Format for Network {
     fn format(&self, f: defmt::Formatter<'_>) {
         defmt::write!(
             f,
-            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}, MQTT {=str}:{=u16}{=str}{=str} (user {=str}, password {=str}, prefix {=str}), admin page framed by {=str}, HTTPS key {=str}",
+            "root {=bool}, Wi-Fi {=str} (password {=str}), NTP {=str}, MQTT {=str}:{=u16}{=str}{=str} (user {=str}, password {=str}, prefix {=str}), admin page framed by {=str}, HTTPS key {=str}, password {=str}, session key {=str}",
             self.root,
             self.ssid.as_str(),
             if self.password.is_empty() { "none" } else { "set" },
@@ -234,7 +257,9 @@ impl defmt::Format for Network {
             if self.mqtt_password.is_empty() { "none" } else { "set" },
             self.prefix(),
             self.frame_ancestors(),
-            if self.https_key.is_none() { "none" } else { "set" }
+            if self.https_key.is_none() { "none" } else { "set" },
+            self.admin_password_shown(),
+            if self.session_key.is_none() { "none" } else { "set" }
         );
     }
 }
@@ -271,8 +296,58 @@ impl Network {
         mqtt_prefix: Text::EMPTY,
         admin_frame: Text::EMPTY,
         https_key: None,
+        admin_password: Text::EMPTY,
+        admin_hash: None,
+        session_key: None,
         set: Set::NONE,
     };
+
+    /// What the log shows of the admin page's password: whether it is set,
+    /// or waits to be hashed.
+    const fn admin_password_shown(&self) -> &'static str {
+        match (self.admin_password.is_empty(), self.admin_hash.is_some()) {
+            (false, _) => "pending",
+            (true, true) => "set",
+            (true, false) => "none",
+        }
+    }
+
+    /// The admin page's password as written, while the firmware has not
+    /// hashed it yet ([`Network::with_admin_hash`]).
+    pub const fn admin_password_pending(&self) -> Option<&Text<{ password::MAX_BYTES }>> {
+        if self.admin_password.is_empty() { None } else { Some(&self.admin_password) }
+    }
+
+    /// The admin page's password, hashed, once one is set.
+    pub const fn admin_hash(&self) -> Option<&PasswordHash> {
+        self.admin_hash.as_ref()
+    }
+
+    /// With `hash` as the admin page's password, the firmware's hash of
+    /// `password`, where that is still the password waiting: one written
+    /// meanwhile waits on. A new password drops the session key, which
+    /// logs everyone out.
+    #[must_use]
+    pub fn with_admin_hash(self, password: &Text<{ password::MAX_BYTES }>, hash: PasswordHash) -> Network {
+        if self.admin_password_pending() != Some(password) {
+            return self;
+        }
+        Network { admin_password: Text::EMPTY, admin_hash: Some(hash), session_key: None, ..self }
+    }
+
+    /// The key that signs the admin page's sessions, once the firmware made
+    /// one.
+    pub const fn session_key(&self) -> Option<&[u8; session::KEY_BYTES]> {
+        self.session_key.as_ref()
+    }
+
+    /// With the session key `key`, or none, which has the firmware make a
+    /// new one and ends every session. It is no setting: `network_set`
+    /// does not show it.
+    #[must_use]
+    pub const fn with_session_key(self, key: Option<[u8; session::KEY_BYTES]>) -> Network {
+        Network { session_key: key, ..self }
+    }
 
     /// The origins that may frame the admin page, as CSP's `frame-ancestors`
     /// takes them: the setting, or [`DEFAULT_FRAME`].
@@ -443,9 +518,15 @@ impl Network {
             MQTT_USER => written(&mut network.mqtt_user, n, values, |_| true),
             MQTT_PASSWORD => written(&mut network.mqtt_password, n, values, |_| true),
             MQTT_PREFIX => written(&mut network.mqtt_prefix, n, values, valid_prefix),
-            _ => written(&mut network.admin_frame, n, values, valid_frame),
+            ADMIN_FRAME => written(&mut network.admin_frame, n, values, valid_frame),
+            _ => written(&mut network.admin_password, n, values, |p| p.is_empty() || password::valid(p)),
         };
         let Some(empty) = empty else { return Some(Err(Exception::IllegalDataValue)) };
+        if first == ADMIN_PASSWORD && empty {
+            // None: nobody can log in, and nobody stays logged in.
+            network.admin_hash = None;
+            network.session_key = None;
+        }
         network.set = if empty { network.set.without(self::bit(bit)) } else { network.set.union(self::bit(bit)) };
         Some(Ok(network))
     }
@@ -524,6 +605,12 @@ impl Settings for Network {
         }
         if let Some(key) = &self.https_key {
             w.put(stored::HTTPS_KEY, key)?;
+        }
+        if let Some(hash) = &self.admin_hash {
+            w.put(stored::ADMIN_HASH, &hash.to_bytes())?;
+        }
+        if let Some(key) = &self.session_key {
+            w.put(stored::SESSION_KEY, key)?;
         }
         let texts: [(u16, &[u8]); 8] = [
             (stored::WIFI_SSID, self.ssid.bytes()),
@@ -604,6 +691,11 @@ impl Settings for Network {
             network.set = network.set.union(bit(network_set::ADMIN_FRAME));
         }
         network.https_key = entries.get(stored::HTTPS_KEY).and_then(|key| key.try_into().ok());
+        if let Some(hash) = entries.get(stored::ADMIN_HASH).and_then(PasswordHash::from_bytes) {
+            network.admin_hash = Some(hash);
+            network.set = network.set.union(bit(network_set::ADMIN_PASSWORD));
+        }
+        network.session_key = entries.get(stored::SESSION_KEY).and_then(|key| key.try_into().ok());
         network
     }
 
@@ -623,7 +715,9 @@ impl Settings for Network {
         let frame = tag == stored::ADMIN_FRAME
             && Text::<FRAME_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_frame(t.as_str()));
         let key = tag == stored::HTTPS_KEY && value.len() == KEY_BYTES;
-        root || ssid || password || ntp || port || ca || mqtt || prefix || frame || key
+        let admin = tag == stored::ADMIN_HASH && PasswordHash::from_bytes(value).is_some();
+        let session = tag == stored::SESSION_KEY && value.len() == session::KEY_BYTES;
+        root || ssid || password || ntp || port || ca || mqtt || prefix || frame || key || admin || session
     }
 }
 
@@ -778,6 +872,62 @@ mod tests {
         assert!(Network::takes(stored::HTTPS_KEY, &[7; KEY_BYTES]));
         assert!(!Network::takes(stored::HTTPS_KEY, &[7; 31]), "not a key");
         assert_eq!(Network::from_payload(&[]).https_key(), None);
+    }
+
+    #[test]
+    fn the_admin_password_waits_to_be_hashed_and_only_its_hash_is_stored() {
+        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "correct horse", 32).unwrap();
+        assert_eq!(n.word(co::NETWORK_SET.addr), Some(network_set::ADMIN_PASSWORD));
+        assert!((ADMIN_PASSWORD..ADMIN_PASSWORD + 32).all(|a| n.word(a) == Some(0)), "write-only");
+        let pending = *n.admin_password_pending().unwrap();
+        assert_eq!(pending.as_str(), "correct horse");
+        assert!(format!("{n:?}").contains("admin_password: \"pending\""), "{n:?}");
+        assert!(!format!("{n:?}").contains("horse"), "{n:?}");
+        let mut buf = [0; 512];
+        let mut w = Writer::new(&mut buf).unwrap();
+        n.encode(&mut w).unwrap();
+        let payload = w.finish();
+        assert!(!payload.windows(5).any(|w| w == b"horse"), "never stored as written");
+        assert_eq!(Network::from_payload(payload).admin_hash(), None, "lost with a restart before its hash");
+
+        let n = n.with_session_key(Some([4; session::KEY_BYTES]));
+        let hash = PasswordHash::new(b"correct horse", [1; password::SALT_BYTES], 10);
+        let hashed = n.with_admin_hash(&pending, hash);
+        assert_eq!((hashed.admin_password_pending(), hashed.admin_hash()), (None, Some(&hash)));
+        assert_eq!(hashed.session_key(), None, "a new password logs everyone out");
+        let mut w = Writer::new(&mut buf).unwrap();
+        hashed.with_session_key(Some([4; session::KEY_BYTES])).encode(&mut w).unwrap();
+        let payload = w.finish();
+        let back = Network::from_payload(payload);
+        assert_eq!(back.admin_hash(), Some(&hash));
+        assert_eq!(back.session_key(), Some(&[4; session::KEY_BYTES]));
+        assert_eq!(back.word(co::NETWORK_SET.addr), Some(network_set::ADMIN_PASSWORD));
+        for e in read(payload).entries().unwrap() {
+            assert!(Network::takes(e.tag, e.value), "it takes what it wrote: 0x{:04X}", e.tag);
+        }
+        assert!(!Network::takes(stored::ADMIN_HASH, &[0; 10]), "no hash");
+    }
+
+    #[test]
+    fn a_password_written_meanwhile_waits_on() {
+        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "first password", 32).unwrap();
+        let first = *n.admin_password_pending().unwrap();
+        let n = write(&n, ADMIN_PASSWORD, "second password", 32).unwrap();
+        let hash = PasswordHash::new(b"first password", [1; password::SALT_BYTES], 10);
+        let n = n.with_admin_hash(&first, hash);
+        assert_eq!(n.admin_password_pending().map(Text::as_str), Some("second password"));
+        assert_eq!(n.admin_hash(), None);
+    }
+
+    #[test]
+    fn an_admin_password_has_8_to_64_bytes_and_none_ends_every_session() {
+        assert_eq!(write(&Network::DEFAULT, ADMIN_PASSWORD, "short", 32), Err(Exception::IllegalDataValue));
+        let n = write(&Network::DEFAULT, ADMIN_PASSWORD, "correct horse", 32).unwrap();
+        let pending = *n.admin_password_pending().unwrap();
+        let n = n.with_admin_hash(&pending, PasswordHash::new(b"correct horse", [1; password::SALT_BYTES], 10));
+        let n = write(&n.with_session_key(Some([4; session::KEY_BYTES])), ADMIN_PASSWORD, "", 32).unwrap();
+        assert_eq!((n.admin_hash(), n.session_key(), n.admin_password_pending()), (None, None, None));
+        assert_eq!(n.word(co::NETWORK_SET.addr), Some(0));
     }
 
     #[test]

@@ -95,8 +95,9 @@ pub struct NetworkBackup {
     /// The MQTT topics' prefix.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mqtt_prefix: String,
-    /// The origins that may frame the admin page. The admin page's key is
-    /// never in a backup: a restored root makes its own.
+    /// The origins that may frame the admin page. The admin page's keys
+    /// and its password are never in a backup: a restored root makes its
+    /// own keys, and keeps its password, as with the Wi-Fi's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub admin_frame: String,
 }

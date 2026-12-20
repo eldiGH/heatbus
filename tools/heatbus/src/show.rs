@@ -274,6 +274,12 @@ fn admin(page: &NetworkPage, out: &mut String) {
         }
         let frame = if page.admin_frame.is_empty() { "only the page itself" } else { &page.admin_frame };
         let _ = writeln!(out, "          may be framed by {frame}");
+        let login = if page.has_admin_password() {
+            "password set"
+        } else {
+            "no password: nobody can log in (heatbus network --admin-password)"
+        };
+        let _ = writeln!(out, "          {login}");
     }
 }
 

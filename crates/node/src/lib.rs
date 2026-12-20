@@ -40,8 +40,12 @@
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
 //!   and the parent's, the rollout down a coordinator's ports, and [`baud`]: the line's speed while one is sent
 //!   (§5.5).
+//! - [`admin`]: the root's admin page (§4.9): the login, the session, the
+//!   live feed's WebSocket; [`http`]: the requests' heads and the headers
+//!   every answer carries.
 #![cfg_attr(not(test), no_std)]
 
+pub mod admin;
 pub mod baseline;
 pub mod baud;
 pub mod clock;

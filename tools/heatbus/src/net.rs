@@ -607,6 +607,12 @@ impl Network {
         write_words(&mut self.master, co::HTTPS_RENEW.addr, &[1]).context("writing https_renew")
     }
 
+    /// Drop the key the admin page's sessions are signed with: everyone is
+    /// logged out, and the root makes a new key.
+    pub fn log_out_everywhere(&mut self) -> Result<()> {
+        write_words(&mut self.master, co::ADMIN_LOGOUT.addr, &[1]).context("writing admin_logout")
+    }
+
     /// Hold the rollout, or let it go on.
     pub fn pause_rollout(&mut self, pause: bool) -> Result<()> {
         write_words(&mut self.master, co::ROLLOUT_PAUSE.addr, &[u16::from(pause)])
@@ -696,6 +702,11 @@ impl NetworkPage {
     /// Whether an MQTT password is set.
     pub const fn has_mqtt_password(&self) -> bool {
         self.set & network_set::MQTT_PASSWORD != 0
+    }
+
+    /// Whether the admin page has a password.
+    pub const fn has_admin_password(&self) -> bool {
+        self.set & network_set::ADMIN_PASSWORD != 0
     }
 
     /// Whether the MQTT port was set.

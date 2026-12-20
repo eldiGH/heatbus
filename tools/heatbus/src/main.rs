@@ -105,28 +105,7 @@ enum Command {
     /// DHCP and the time by NTP. It creates no network of its own. Show
     /// it, or change it as KEY=VALUE (`heatbus network --help` lists them).
     #[command(after_help = network_help())]
-    Network {
-        #[arg(value_name = "KEY=VALUE")]
-        changes: Vec<String>,
-        /// Ask for the Wi-Fi's password, without echo (or read stdin's
-        /// first line where stdin is no terminal). It is never an argument,
-        /// which a shell would keep in its history.
-        #[arg(long, conflicts_with = "no_password")]
-        password: bool,
-        /// Clear the Wi-Fi's password, for an open network.
-        #[arg(long)]
-        no_password: bool,
-        /// Ask for the MQTT broker's password, as --password does.
-        #[arg(long, conflicts_with = "no_mqtt_password")]
-        mqtt_password: bool,
-        /// Clear the MQTT password.
-        #[arg(long)]
-        no_mqtt_password: bool,
-        /// Give the admin page a new key and self-signed certificate;
-        /// browsers that accepted the old one ask once more.
-        #[arg(long)]
-        renew_certificate: bool,
-    },
+    Network(NetworkArgs),
     /// Updates of the devices below: show, `pause`, `resume`, `retry`
     /// after a device failed the image and halted the rollout, or `wait`
     /// until the devices on this coordinator's ports run its release
@@ -272,11 +251,7 @@ fn main() -> Result<()> {
         }
         Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
-        Command::Network { changes, password, no_password, mqtt_password, no_mqtt_password, renew_certificate } => {
-            let passwords =
-                Passwords { wifi: change(password, no_password), mqtt: change(mqtt_password, no_mqtt_password) };
-            network(&mut net, &changes, passwords, renew_certificate)
-        }
+        Command::Network(args) => network(&mut net, &args),
         Command::Rollout { action } => {
             match action {
                 Some(RolloutAction::Retry) => net.retry_rollout()?,
@@ -302,12 +277,55 @@ fn main() -> Result<()> {
     }
 }
 
-/// Change the root's network as `changes` and `passwords` say, renew the
-/// admin page's certificate where `renew`, then show it.
-fn network(net: &mut Network, changes: &[String], passwords: Passwords, renew: bool) -> Result<()> {
-    set_network(net, changes, passwords)?;
-    if renew {
+/// `heatbus network`'s arguments.
+#[derive(clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "clap's flags, each a switch of its own")]
+struct NetworkArgs {
+    #[arg(value_name = "KEY=VALUE")]
+    changes: Vec<String>,
+    /// Ask for the Wi-Fi's password, without echo (or read stdin's
+    /// first line where stdin is no terminal). It is never an argument,
+    /// which a shell would keep in its history.
+    #[arg(long, conflicts_with = "no_password")]
+    password: bool,
+    /// Clear the Wi-Fi's password, for an open network.
+    #[arg(long)]
+    no_password: bool,
+    /// Ask for the MQTT broker's password, as --password does.
+    #[arg(long, conflicts_with = "no_mqtt_password")]
+    mqtt_password: bool,
+    /// Clear the MQTT password.
+    #[arg(long)]
+    no_mqtt_password: bool,
+    /// Give the admin page a new key and self-signed certificate;
+    /// browsers that accepted the old one ask once more.
+    #[arg(long)]
+    renew_certificate: bool,
+    /// Ask for the admin page's password, as --password does: 8 to 64
+    /// bytes. A new one logs everyone out of the page.
+    #[arg(long, conflicts_with = "no_admin_password")]
+    admin_password: bool,
+    /// Clear the admin page's password: nobody can log in.
+    #[arg(long)]
+    no_admin_password: bool,
+    /// Log everyone out of the admin page, in every browser.
+    #[arg(long)]
+    log_out_everywhere: bool,
+}
+
+/// Change the root's network as `args` say, then show it.
+fn network(net: &mut Network, args: &NetworkArgs) -> Result<()> {
+    let passwords = Passwords {
+        wifi: change(args.password, args.no_password),
+        mqtt: change(args.mqtt_password, args.no_mqtt_password),
+        admin: change(args.admin_password, args.no_admin_password),
+    };
+    set_network(net, &args.changes, passwords)?;
+    if args.renew_certificate {
         net.renew_certificate()?;
+    }
+    if args.log_out_everywhere {
+        net.log_out_everywhere()?;
     }
     print!("{}", show::network(&net.network()?));
     Ok(())
@@ -319,6 +337,7 @@ fn network(net: &mut Network, changes: &[String], passwords: Passwords, renew: b
 struct Passwords {
     wifi: Option<bool>,
     mqtt: Option<bool>,
+    admin: Option<bool>,
 }
 
 /// A password's flags as [`Passwords`] takes them: ask for it, clear it,
@@ -387,9 +406,10 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
                     "who may frame the admin page",
                 )
                 .context("origins separated by spaces, printable ASCII without ; or ,")?,
-            "password" | "mqtt-password" => {
-                bail!("a password is never an argument, which a shell would keep: use --password or --mqtt-password")
-            }
+            "password" | "mqtt-password" | "admin-password" => bail!(
+                "a password is never an argument, which a shell would keep: use --password, --mqtt-password or \
+                 --admin-password"
+            ),
             other => bail!("{other:?}: the network's settings are {}", NETWORK_KEYS.join(", ")),
         }
     }
@@ -401,6 +421,16 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
     if let Some(ask) = passwords.mqtt {
         let text = if ask { ask_password("the MQTT password")? } else { String::new() };
         net.set_network_text(node_network::MQTT_PASSWORD, node_network::MQTT_BYTES, &text, "the MQTT password")?;
+    }
+    if let Some(ask) = passwords.admin {
+        let text = if ask { ask_password("the admin page's password")? } else { String::new() };
+        net.set_network_text(
+            node_network::ADMIN_PASSWORD,
+            heatbus_node::admin::password::MAX_BYTES,
+            &text,
+            "the admin page's password",
+        )
+        .context("a password is 8 to 64 bytes")?;
     }
     Ok(())
 }
@@ -707,7 +737,9 @@ fn network_help() -> String {
          heatbus network admin-frame=https://ha.example.com    \
          let Home Assistant show the admin page in a frame\n  \
          heatbus network --renew-certificate                   \
-         a new key and certificate for the admin page",
+         a new key and certificate for the admin page\n  \
+         heatbus network --admin-password                      \
+         the admin page's password; asks for it",
         setting::help(SETTINGS, &rows(&NETWORK_HELP))
     )
 }

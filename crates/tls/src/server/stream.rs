@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
-use embedded_io_async::{ErrorKind, ErrorType, Read, Write};
+use embedded_io_async::{ErrorKind, ErrorType, Read, ReadReady, Write};
 use rustls::server::UnbufferedServerConnection;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
 use rustls::{Error as TlsError, ServerConfig};
@@ -312,6 +312,21 @@ impl<T: Read + Write> Read for TlsStream<T> {
     }
 }
 
+/// Whether a read would not wait on the transport: plaintext is waiting,
+/// part of a record has come, the peer has closed, or the transport has
+/// bytes. A read is not cancel-safe (it may be sending what rustls owes the
+/// peer), so whoever waits for the peer while doing something else, as the
+/// admin page's feed does, asks this rather than drop a read. A read after
+/// `true` may still wait for the rest of a record.
+impl<T: Read + Write + ReadReady> ReadReady for TlsStream<T> {
+    fn read_ready(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.taken < self.plain.len()
+            || self.received > 0
+            || self.peer_closed
+            || self.io.read_ready().map_err(Error::Io)?)
+    }
+}
+
 impl<T: Read + Write> Write for TlsStream<T> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let n = buf.len().min(OUTGOING - OVERHEAD);
@@ -345,6 +360,19 @@ mod tests {
     impl Read for Blocking {
         async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ErrorKind> {
             self.0.read(buf).map_err(|_| ErrorKind::Other)
+        }
+    }
+
+    impl ReadReady for Blocking {
+        fn read_ready(&mut self) -> Result<bool, ErrorKind> {
+            self.0.set_nonblocking(true).map_err(|_| ErrorKind::Other)?;
+            let ready = match self.0.peek(&mut [0]) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+                Err(_) => return Err(ErrorKind::Other),
+            };
+            self.0.set_nonblocking(false).map_err(|_| ErrorKind::Other)?;
+            Ok(ready)
         }
     }
 
@@ -406,6 +434,47 @@ mod tests {
         c.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty());
         server.join().unwrap();
+    }
+
+    /// The stream says when a read would not wait: not while the client is
+    /// quiet, and once it has sent.
+    #[test]
+    fn the_stream_says_when_the_peer_has_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (quiet_tx, quiet_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = TlsStream::new(Arc::new(server_config()), Blocking(socket), INCOMING).unwrap();
+            embassy_futures::block_on(async {
+                tls.handshake().await.unwrap();
+                // The client's Finished may still be on its way: read it in.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let quiet = !tls.read_ready().unwrap();
+                quiet_tx.send(quiet).unwrap();
+                while !tls.read_ready().unwrap() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let mut buf = [0; 16];
+                let n = tls.read(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], b"ping");
+                tls.close().await.unwrap();
+            });
+        });
+        let name = ServerName::try_from("heatbus.example.test").unwrap();
+        let conn = rustls::ClientConnection::new(Arc::new(client_config()), name).unwrap();
+        let mut c = rustls::StreamOwned::new(conn, TcpStream::connect(addr).unwrap());
+        c.flush().unwrap();
+        while c.conn.is_handshaking() {
+            c.conn.complete_io(&mut c.sock).unwrap();
+        }
+        let quiet = quiet_rx.recv().unwrap();
+        c.write_all(b"ping").unwrap();
+        c.flush().unwrap();
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest);
+        server.join().unwrap();
+        assert!(quiet, "nothing sent yet, yet ready");
     }
 
     /// A transport that gives `input`, at most 1000 bytes at a time, and

@@ -86,6 +86,14 @@ pub const ADMIN_FRAME: u16 = ITEMS + 18;
 /// (§10.5), i16 in 0.1 °C as `condensation_max`. A coordinator's zone
 /// region.
 pub const CONDENSATION_MAX: u16 = ITEMS + 19;
+/// The admin page's password as PBKDF2 of it ([`crate::admin::password`]:
+/// its rounds, salt and key), in the network's region. Never the password
+/// itself; never read over the bus, nor kept in a backup.
+pub const ADMIN_HASH: u16 = ITEMS + 20;
+/// The key that signs the admin page's sessions, 32 bytes, in the
+/// network's region ([`crate::admin::session`]). Never read over the bus,
+/// nor kept in a backup.
+pub const SESSION_KEY: u16 = ITEMS + 21;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

@@ -1,6 +1,7 @@
 //! The admin page's HTTP, sans-I/O (§4.9; a proposal, 16.12.2026): the
 //! head of a request, the redirect from plain HTTP to HTTPS, and the
-//! headers every response carries.
+//! headers every response carries. What the page answers is
+//! [`crate::admin`]'s.
 //!
 //! The root serves the admin page over HTTPS only; plain HTTP on port 80
 //! only redirects there ([`redirect`]). The page must work behind a reverse
@@ -33,11 +34,30 @@ pub struct Head<'a> {
     /// The connection ends with this request's response: the client asked
     /// for that (`Connection: close`), or speaks HTTP/1.0.
     pub close: bool,
+    /// The `Origin` header's value, if there is one.
+    pub origin: Option<&'a str>,
+    /// The first host of `X-Forwarded-Host`, if there is one: the host a
+    /// reverse proxy was asked for, where it passes on another.
+    pub forwarded_host: Option<&'a str>,
+    /// The `Cookie` header's value, if there is one.
+    pub cookie: Option<&'a str>,
+    /// The body's bytes (`Content-Length`); 0 where none is given.
+    pub content_length: usize,
+    /// The client asks to turn the connection into a WebSocket (`Upgrade:
+    /// websocket`, `Connection: Upgrade`).
+    pub websocket: bool,
+    /// `Sec-WebSocket-Key`, if there is one.
+    pub websocket_key: Option<&'a str>,
+    /// `Sec-WebSocket-Version`, if there is one.
+    pub websocket_version: Option<&'a str>,
 }
 
 impl<'a> Head<'a> {
     /// Parse `bytes`, a request's head up to its blank line; `None` for
-    /// one that is not HTTP/1.
+    /// one that is not HTTP/1, and for one whose body's length cannot be
+    /// told: a `Transfer-Encoding`, or a `Content-Length` that is no
+    /// number or comes twice, which a proxy and the root could read
+    /// differently.
     pub fn parse(bytes: &'a [u8]) -> Option<Head<'a>> {
         let head = core::str::from_utf8(bytes).ok()?;
         let mut lines = head.split("\r\n");
@@ -46,16 +66,52 @@ impl<'a> Head<'a> {
         if request.next().is_some() || !version.starts_with("HTTP/1.") || method.is_empty() || target.is_empty() {
             return None;
         }
-        let mut host = None;
-        let mut close = version == "HTTP/1.0";
+        let mut head = Head {
+            method,
+            target,
+            host: None,
+            close: version == "HTTP/1.0",
+            origin: None,
+            forwarded_host: None,
+            cookie: None,
+            content_length: 0,
+            websocket: false,
+            websocket_key: None,
+            websocket_version: None,
+        };
+        let (mut length, mut upgrade, mut connection_upgrade) = (None, false, false);
         for (name, value) in lines.take_while(|l| !l.is_empty()).filter_map(|line| line.split_once(':')) {
-            if name.eq_ignore_ascii_case("host") {
-                host = host.or_else(|| Some(value.trim_matches([' ', '\t'])));
-            } else if name.eq_ignore_ascii_case("connection") {
-                close |= value.split(',').any(|option| option.trim().eq_ignore_ascii_case("close"));
+            let value = value.trim_matches([' ', '\t']);
+            let first = |field: &mut Option<&'a str>| *field = field.or(Some(value));
+            let is = |n: &str| name.eq_ignore_ascii_case(n);
+            if is("host") {
+                first(&mut head.host);
+            } else if is("connection") {
+                let mut options = value.split(',').map(str::trim);
+                head.close |= options.clone().any(|o| o.eq_ignore_ascii_case("close"));
+                connection_upgrade |= options.any(|o| o.eq_ignore_ascii_case("upgrade"));
+            } else if is("origin") {
+                first(&mut head.origin);
+            } else if is("x-forwarded-host") {
+                head.forwarded_host = head.forwarded_host.or_else(|| value.split(',').next().map(str::trim));
+            } else if is("cookie") {
+                first(&mut head.cookie);
+            } else if is("content-length") {
+                let n = value.bytes().all(|b| b.is_ascii_digit()).then(|| value.parse().ok()).flatten()?;
+                length.replace(n).is_none().then_some(())?;
+            } else if is("transfer-encoding") {
+                return None;
+            } else if is("upgrade") {
+                upgrade |= value.split(',').any(|p| p.trim().eq_ignore_ascii_case("websocket"));
+            } else if is("sec-websocket-key") {
+                first(&mut head.websocket_key);
+            } else if is("sec-websocket-version") {
+                first(&mut head.websocket_version);
             }
         }
-        Some(Head { method, target, host, close })
+        head.content_length = length.unwrap_or(0);
+        head.websocket = upgrade && connection_upgrade;
+        Some(head)
     }
 }
 
@@ -164,11 +220,36 @@ mod tests {
     #[test]
     fn a_head_gives_its_method_target_and_host() {
         let h = head("GET /zones?x=1 HTTP/1.1\r\nUser-Agent: t\r\nhOsT:  heatbus.local:80 \r\n\r\n");
-        assert_eq!(h, Head { method: "GET", target: "/zones?x=1", host: Some("heatbus.local:80"), close: false });
+        assert_eq!((h.method, h.target, h.host, h.close), ("GET", "/zones?x=1", Some("heatbus.local:80"), false));
         assert_eq!(head("GET / HTTP/1.0\r\n\r\n").host, None);
         assert_eq!(Head::parse(b"GET /\r\n\r\n"), None, "HTTP/0.9");
         assert_eq!(Head::parse(b"\x16\x03\x01\x00\xa5"), None, "a TLS hello on port 80");
         assert_eq!(Head::parse(b"GET / SPDY/3\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn a_head_gives_what_the_login_and_the_feed_need() {
+        let h = head(
+            "GET /feed HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\nX-Forwarded-Host: a.example, b\r\n\
+             Cookie: x=1; __Host-heatbus=t\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\
+             Sec-WebSocket-Key: k==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        );
+        assert_eq!(h.origin, Some("https://heatbus"));
+        assert_eq!(h.forwarded_host, Some("a.example"));
+        assert_eq!(h.cookie, Some("x=1; __Host-heatbus=t"));
+        assert!(h.websocket && !h.close);
+        assert_eq!((h.websocket_key, h.websocket_version), (Some("k=="), Some("13")));
+        assert!(!head("GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").websocket, "no Connection: Upgrade");
+        assert_eq!(head("POST /login HTTP/1.1\r\nContent-Length: 17\r\n\r\n").content_length, 17);
+        assert_eq!(head("POST /login HTTP/1.1\r\n\r\n").content_length, 0);
+    }
+
+    #[test]
+    fn a_body_of_a_length_that_cannot_be_told_is_refused() {
+        assert_eq!(Head::parse(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"), None);
+        assert_eq!(Head::parse(b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n"), None);
+        assert_eq!(Head::parse(b"POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\n"), None);
+        assert_eq!(Head::parse(b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n"), None);
     }
 
     #[test]

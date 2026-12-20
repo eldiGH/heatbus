@@ -37,7 +37,7 @@ pub const RESYNC_MS: u64 = 10 * 60 * 1_000;
 pub const TICK_WAIT_MS: u64 = 1_100;
 
 /// Seconds between 1970-01-01 and 2000-01-01, UTC.
-const UNIX_2000_S: i64 = 946_684_800;
+pub const UNIX_2000_S: i64 = 946_684_800;
 
 /// Milliseconds a day.
 const DAY_MS: u64 = 86_400_000;

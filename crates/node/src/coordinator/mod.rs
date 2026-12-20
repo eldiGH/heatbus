@@ -336,6 +336,40 @@ impl Coordinator {
         self.set_network(&self.config.network.with_https_key(Some(key)));
     }
 
+    /// Keep `hash` as the admin page's password, the firmware's hash of
+    /// `password`, the one that waited to be hashed; stored with the
+    /// network's settings. A password written meanwhile waits on.
+    pub fn set_admin_hash(
+        &mut self,
+        password: &crate::text::Text<{ crate::admin::password::MAX_BYTES }>,
+        hash: crate::admin::password::PasswordHash,
+    ) {
+        self.set_network(&self.config.network.with_admin_hash(password, hash));
+    }
+
+    /// Keep `key` as the one that signs the admin page's sessions, which
+    /// the firmware made because the configuration held none; or drop it
+    /// with `None` (a logout everywhere): every session ends.
+    pub fn set_session_key(&mut self, key: Option<[u8; crate::admin::session::KEY_BYTES]>) {
+        self.set_network(&self.config.network.with_session_key(key));
+    }
+
+    /// Drop the HTTPS server's key where `https` (`https_renew`), and the
+    /// session key where `session` (`admin_logout`): the firmware makes
+    /// new ones.
+    fn drop_keys(&mut self, https: bool, session: bool) {
+        let mut network = self.config.network;
+        if https {
+            network = network.with_https_key(None);
+        }
+        if session {
+            network = network.with_session_key(None);
+        }
+        if https || session {
+            self.set_network(&network);
+        }
+    }
+
     /// Where the network stands, as last reported.
     pub const fn network_status(&self) -> &network::Status {
         &self.network
@@ -989,7 +1023,7 @@ impl RegisterBank for Bank<'_> {
         let mut mqtt_port = None;
         let mut mqtt_tls = None;
         let mut mqtt_tls_insecure = None;
-        let mut https_renew = false;
+        let (mut https_renew, mut admin_logout) = (false, false);
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
         let mut zone_command = [None; 4];
@@ -1031,8 +1065,9 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
                 a if a == co::MQTT_TLS.addr => mqtt_tls = Some(bits),
                 a if a == co::MQTT_TLS_INSECURE.addr => mqtt_tls_insecure = Some(bits),
-                // Within its range: 1.
+                // Within their ranges: 1.
                 a if a == co::HTTPS_RENEW.addr => https_renew = true,
+                a if a == co::ADMIN_LOGOUT.addr => admin_logout = true,
                 // A writable register in the spec that this model does not know.
                 _ => return Err(Exception::ServerDeviceFailure),
             }
@@ -1070,9 +1105,7 @@ impl RegisterBank for Bank<'_> {
         if let Some(bits) = mqtt_tls_insecure {
             c.set_network(&c.config.network.with_mqtt_tls_insecure(bits));
         }
-        if https_renew {
-            c.set_network(&c.config.network.with_https_key(None));
-        }
+        c.drop_keys(https_renew, admin_logout);
         if let Some((z, command)) = zone_command
             && let Some(slot) = c.zone_commands.get_mut(z)
         {
@@ -3647,6 +3680,32 @@ pub(crate) mod tests {
         write(&mut bank, co::HTTPS_RENEW.addr, &[1]).unwrap();
         assert_eq!(c.config().network.https_key(), None);
         assert!(c.take_changes().network(), "the key's entry goes");
+    }
+
+    #[test]
+    fn the_admin_password_is_written_hashed_by_the_firmware_and_a_logout_drops_the_session_key() {
+        use crate::admin::password::{PasswordHash, SALT_BYTES};
+        let mut c = Coordinator::new(&BOARD, mapped());
+        c.set_session_key(Some([4; crate::admin::session::KEY_BYTES]));
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, network::ADMIN_PASSWORD, &text_words("correct horse", 32)).unwrap();
+        assert_eq!(read(&mut bank, network::ADMIN_PASSWORD, 32).unwrap(), [0; 32], "write-only");
+        let set = read(&mut bank, co::NETWORK_SET.addr, 1).unwrap()[0];
+        assert_eq!(set & network_set::ADMIN_PASSWORD, network_set::ADMIN_PASSWORD);
+        let short = text_words("short", 32);
+        assert_eq!(exception(write(&mut bank, network::ADMIN_PASSWORD, &short)), Exception::IllegalDataValue);
+        let pending = *c.config().network.admin_password_pending().unwrap();
+        c.set_admin_hash(&pending, PasswordHash::new(pending.as_str().as_bytes(), [1; SALT_BYTES], 10));
+        assert!(c.config().network.admin_hash().unwrap().verify(b"correct horse"));
+        assert_eq!(c.config().network.session_key(), None, "a new password logs everyone out");
+        assert!(c.take_changes().network(), "the hash is stored");
+
+        c.set_session_key(Some([5; crate::admin::session::KEY_BYTES]));
+        let mut bank = c.bank(&[], 0);
+        assert_eq!(exception(write(&mut bank, co::ADMIN_LOGOUT.addr, &[2])), Exception::IllegalDataValue);
+        write(&mut bank, co::ADMIN_LOGOUT.addr, &[1]).unwrap();
+        assert_eq!(c.config().network.session_key(), None);
+        assert!(c.config().network.admin_hash().is_some(), "the password stays");
     }
 
     #[test]

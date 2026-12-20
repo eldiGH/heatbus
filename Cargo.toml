@@ -43,9 +43,13 @@ heatbus-modbus-cli = { path = "tools/modbus-cli" }
 
 defmt = "1.2"
 libm = "0.2.16"
-base64 = "0.22"
+# The admin page's tokens and WebSocket keys (heatbus-node), PEM in the tools,
+# which take its `std` too.
+base64 = { version = "0.22", default-features = false }
 # SHA-256 of a firmware image (§12.7); no_std, without its `alloc` and `oid` defaults.
 sha2 = { version = "0.11", default-features = false }
+# SHA-1, which RFC 6455's WebSocket handshake takes; for nothing else.
+sha1 = { version = "0.11", default-features = false }
 
 # TLS for the root's broker (heatbus-tls): embedded-tls's client (TLS 1.3, no
 # heap), rustls-webpki to check certificates, without their std and alloc;

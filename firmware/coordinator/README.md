@@ -508,6 +508,19 @@ heatbus -d PATH network --renew-certificate                      # a new key and
 
 Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heatbus`, trusting `heatbus.pem` (or skipping the check), and set `admin-frame` to the origin Home Assistant is reached at.
 
+The login, the session and the feed (`docs/notes/admin-page.md`, "The server as built"), from a PC on the root's network, trusting `heatbus.pem` as above:
+
+```bash
+heatbus -d PATH network --admin-password                         # asks for it; the log: "admin: the password hashed in N ms"
+H=(--cacert heatbus.pem --resolve heatbus:443:ADDRESS -H 'Origin: https://heatbus')
+curl "${H[@]}" -i -c jar -d 'password=…' https://heatbus/login  # 204 and Set-Cookie: __Host-heatbus=…; a wrong one 401, the sixth 429
+curl "${H[@]}" -i -b jar https://heatbus/session                 # 204; without the cookie 401
+curl "${H[@]}" -i -b jar -X POST https://heatbus/logout-everywhere   # 204; the old cookie then 401
+heatbus -d PATH network --log-out-everywhere                     # the same over the bus
+```
+
+The feed is a WebSocket at `wss://heatbus/feed`, which needs the cookie and the `Origin`; `curl` cannot speak it, a browser's console or a short script can. It sends `{"type":"hello",…}`, then `{"type":"clock",…}` each second.
+
 **On the bench (16.12.2026, releases 0.44–0.50, K1 on Wi-Fi):**
 
 - A handshake takes 180 ms at the median, 256 ms at the 95th percentile, at most 0.9 s, in which core 1 works and core 0 keeps the bus; a client offering only X25519 takes about 0.47 s, its HelloRetryRequest included.

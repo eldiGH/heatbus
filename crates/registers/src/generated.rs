@@ -2174,6 +2174,8 @@ pub mod bits {
         pub const MQTT_CA: u16 = 0x0800; // bit 11
         /// The origins that may show the admin page in a frame, 0x0C20–0x0C5F.
         pub const ADMIN_FRAME: u16 = 0x1000; // bit 12
+        /// The admin page's password, 0x0C60–0x0C7F.
+        pub const ADMIN_PASSWORD: u16 = 0x2000; // bit 13
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2194,6 +2196,7 @@ pub mod bits {
                 crate::Bit { name: "mqtt_tls_insecure", bit: 10, doc: "`mqtt_tls_insecure`." },
                 crate::Bit { name: "mqtt_ca", bit: 11, doc: "The owner's root certificate for the broker, 0x0A00–0x0BFF." },
                 crate::Bit { name: "admin_frame", bit: 12, doc: "The origins that may show the admin page in a frame, 0x0C20–0x0C5F." },
+                crate::Bit { name: "admin_password", bit: 13, doc: "The admin page's password, 0x0C60–0x0C7F." },
             ],
         };
     }
@@ -6798,6 +6801,27 @@ pub mod coordinator {
         doc: "Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. Browsers that took the old certificate then warn once more. Reads 0.",
     };
 
+    /// `0x0c02` `admin_logout`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// Writing 1 logs everyone out of the admin page: the root drops the key that signs its sessions and makes another within seconds, so no session started before holds. Reads 0.
+    pub const ADMIN_LOGOUT: crate::Reg = crate::Reg {
+        name: "admin_logout",
+        addr: 0x0c02,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((1, 1)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Writing 1 logs everyone out of the admin page: the root drops the key that signs its sessions and makes another within seconds, so no session started before holds. Reads 0.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -6937,6 +6961,7 @@ pub mod coordinator {
         MQTT_TLS_INSECURE,
         HTTPS_STATE,
         HTTPS_RENEW,
+        ADMIN_LOGOUT,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
@@ -7011,12 +7036,12 @@ pub mod coordinator {
         doc: "The owner's root certificate for the MQTT broker (§13.12; a proposal, 16.12.2026), trusted beside ISRG Root X2: up to 1024 bytes of DER (X.509, an ECDSA P-256 or P-384 key), two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 for none. Written in as many requests as it takes, each within the range; taken as the certificate its first bytes say (a DER SEQUENCE), and one that is no certificate trusts nothing. Readable, as a root certificate is public. Stored in region 2 with the network's settings, where set.",
     };
 
-    /// `0x0c00–0x0cff`: The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then a text, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it). Stored in region 2, where set, as `network_set` bit 12.
+    /// `0x0c00–0x0cff`: The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then two texts, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it), stored in region 2 where set, as `network_set` bit 12; and the admin page's password at 0x0C60–0x0C7F (20.12.2026: 8 to 64 bytes, write-only, reading 0; all 0 sets none, and nobody can log in), never stored as written: the root keeps PBKDF2-HMAC-SHA-256 of it with a salt of its own, made on its network's core within a second of the write, and a new password logs everyone out. `network_set` bit 13 shows one is set. `admin_logout` 0x0C02. The key that signs the page's sessions is the root's own, from its TRNG, in region 2 beside the password's hash, neither read over the bus nor kept in a backup.
     pub const RANGE_ADMIN: crate::RangeDef = crate::RangeDef {
         name: "admin",
         first: 0x0c00,
         last: 0x0cff,
-        doc: "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then a text, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it). Stored in region 2, where set, as `network_set` bit 12.",
+        doc: "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then two texts, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it), stored in region 2 where set, as `network_set` bit 12; and the admin page's password at 0x0C60–0x0C7F (20.12.2026: 8 to 64 bytes, write-only, reading 0; all 0 sets none, and nobody can log in), never stored as written: the root keeps PBKDF2-HMAC-SHA-256 of it with a salt of its own, made on its network's core within a second of the write, and a new password logs everyone out. `network_set` bit 13 shows one is set. `admin_logout` 0x0C02. The key that signs the page's sessions is the root's own, from its TRNG, in region 2 beside the password's hash, neither read over the bus nor kept in a backup.",
     };
 
     /// Every named range of the block, by address.
