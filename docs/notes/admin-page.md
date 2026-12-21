@@ -256,6 +256,7 @@ Step 6's first half: groups of the owner's own in Settings, and Rooms laid out b
 - **Texts go up in base64,** as names do: the root's JSON reader is flat and knows no escapes.
 - **node-sim's networks** (`tools/node-sim/src/wifi.rs`): `Home`, where it starts, `Garden`, reached too, and `Far`, joined but reached by no page; the password of each is `simulated`. While the root is on none a page reaches, its server drops every connection.
 - **Tried 21.12.2026** in Chrome against node-sim's house: a change kept, the same network refused, a wrong password, a network that is not there, the time server set, the form in a narrow page.
+- **On the bench (21.12.2026, releases 0.135 and 0.136):** from K1's page in the owner's Chrome, a wrong password for the present Wi-Fi: with 0.135 K1 panicked in the Wi-Fi driver on the second try and came back on the old Wi-Fi by its restart (`firmware/CLAUDE.md`, fixed); with 0.136 it was back 3 s after the second refusal, and the page said why 52 s after the ask. A network that is not there: back after 40 s. A time server set was asked within seconds, and the network's own again once cleared. The configuration unchanged (backup compared), core 0's stack 16.6 of 52.5 KB never used. **Not tried:** a move to a network that works, which needs a second one, and a network joined that no page reaches.
 
 ## node-sim's house (20.12.2026)
 
