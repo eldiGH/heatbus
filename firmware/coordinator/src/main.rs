@@ -1400,8 +1400,11 @@ fn log_child(child: &child::ChildPoller, request: child::Request, event: Option<
     }
 }
 
-/// The DS3231's I²C bus at 100 kHz: SCL GP5, SDA GP4.
-fn rtc_bus(i2c: Peri<'static, I2C0>, scl: Peri<'static, PIN_5>, sda: Peri<'static, PIN_4>) -> rtc::Bus {
+/// The DS3231's I²C bus at 100 kHz: SCL GP5, SDA GP4. Cleared first: a
+/// reset that caught the RTC in a read left it holding SDA, and every start
+/// after it without a clock (bench, 21.12.2026).
+fn rtc_bus(i2c: Peri<'static, I2C0>, mut scl: Peri<'static, PIN_5>, mut sda: Peri<'static, PIN_4>) -> rtc::Bus {
+    heatbus_rp::i2c::clear("I2C0", scl.reborrow(), sda.reborrow());
     let mut config = i2c::Config::default();
     config.frequency = 100_000;
     I2c::new_async(i2c, scl, sda, Irqs, config)
