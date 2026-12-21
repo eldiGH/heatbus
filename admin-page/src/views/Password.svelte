@@ -6,6 +6,7 @@
   import type { PasswordResult } from '../lib/api.ts';
   import { passwordError } from '../lib/password.ts';
   import { countdown } from '../lib/time.ts';
+  import { fold } from './moves.ts';
 
   let {
     now,
@@ -104,7 +105,7 @@
 <section class="card">
   <div class="label">Password</div>
   {#if open}
-    <form onsubmit={submit}>
+    <form transition:fold onsubmit={submit}>
       <!-- For password managers: the page has one user. -->
       <input
         class="unseen"
@@ -144,7 +145,7 @@
         />
       </label>
       {#if wrongNext}
-        <p class="wrong">{wrongNext}</p>
+        <p class="wrong" transition:fold>{wrongNext}</p>
       {/if}
       <label class="setting">
         <span>New password again</span>
@@ -161,7 +162,7 @@
         />
       </label>
       {#if wrongAgain}
-        <p class="wrong">{wrongAgain}</p>
+        <p class="wrong" transition:fold>{wrongAgain}</p>
       {/if}
       <label class="setting">
         <span>Show passwords</span>
@@ -169,12 +170,12 @@
       </label>
       <p class="hint">Every other browser logged in to this page will have to log in again.</p>
       {#if error}
-        <p class="failed" role="alert">{error}</p>
+        <p class="failed" transition:fold role="alert">{error}</p>
       {/if}
       <div class="buttons">
         <button type="submit" class="button primary" disabled={!ready || busy || waiting || !live}>
           {#if busy}
-            Changing…
+            <span class="spinner" aria-hidden="true"></span> Changing…
           {:else if waiting}
             <span class="figures">Wait {countdown(seconds)}</span>
           {:else}
@@ -185,11 +186,13 @@
       </div>
     </form>
   {:else}
-    {#if changed}
-      <p class="done" role="status">The password is changed. Every other browser is logged out.</p>
-    {/if}
-    <div class="buttons">
-      <button type="button" class="button" onclick={begin}>Change password…</button>
+    <div class="part" transition:fold>
+      {#if changed}
+        <p class="done" transition:fold role="status">The password is changed. Every other browser is logged out.</p>
+      {/if}
+      <div class="buttons">
+        <button type="button" class="button" onclick={begin}>Change password…</button>
+      </div>
     </div>
   {/if}
 </section>

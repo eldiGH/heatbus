@@ -190,8 +190,8 @@
     border-radius: var(--radius-small);
     outline: none;
     transition:
-      border-color 0.2s,
-      box-shadow 0.2s;
+      border-color var(--quick) var(--ease),
+      box-shadow var(--quick) var(--ease);
   }
   /* Out of sight but not `hidden`, which some password managers skip. */
   .unseen {
@@ -227,9 +227,9 @@
     border-radius: var(--radius-small);
     cursor: pointer;
     transition:
-      transform 0.15s var(--ease),
-      opacity 0.2s,
-      filter 0.2s;
+      transform var(--quick) var(--ease),
+      opacity var(--quick) var(--ease),
+      filter var(--quick) var(--ease);
   }
   button:hover:not(:disabled) {
     filter: brightness(1.05);

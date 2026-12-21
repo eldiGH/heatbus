@@ -17,6 +17,7 @@ import {
   moved,
   newValue,
   painted,
+  keyed,
   periods,
   roomFor,
   sameWeek,
@@ -73,6 +74,17 @@ test('a day’s periods are its stretches at one temperature', () => {
   const across = painted(painted(BLANK, 0, 40, 48, 18), 1, 0, 12, 18);
   assert.deepEqual(periods(across, 0), [{ from: 40, to: 48, value: 18 }]);
   assert.deepEqual(periods(across, 1), [{ from: 0, to: 12, value: 18 }]);
+});
+
+test('a period keeps its key while it is edited', () => {
+  const day = (...all: [from: number, to: number][]) => all.map(([from, to]) => ({ from, to, value: 18 }));
+  const keys = (list: readonly { key: number }[]) => list.map(({ key }) => key);
+  const first = keyed([], day([0, 12], [20, 24]));
+  assert.deepEqual(keys(first), [0, 1]);
+  assert.deepEqual(keys(keyed(first, day([0, 10], [18, 24]))), [0, 1], 'an end moved, and a start');
+  assert.deepEqual(keys(keyed(first, day([20, 24]))), [1], 'the first removed');
+  assert.deepEqual(keys(keyed(first, day([0, 12], [14, 16], [20, 24]))), [0, 2, 1], 'one added between');
+  assert.deepEqual(keys(keyed(first, day([0, 5], [6, 12], [20, 24]))), [0, 2, 1], 'one cut in two');
 });
 
 test('painting stays within its day', () => {

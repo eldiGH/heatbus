@@ -32,7 +32,12 @@
 
   --radius: 18px;
   --radius-small: 10px;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* The one curve, Svelte's `cubicOut`, and the durations: what answers a press, what moves, what changes by itself.
+     The first two are also in `lib/motion.ts`. */
+  --ease: cubic-bezier(0.33, 1, 0.68, 1);
+  --quick: 160ms;
+  --move: 280ms;
+  --slow: 700ms;
 
   color-scheme: light dark;
 }
@@ -86,6 +91,46 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+/* What can be pressed looks it. */
+button,
+select,
+summary,
+input:is([type='checkbox'], [type='file']),
+label:has(input[type='checkbox']) {
+  cursor: pointer;
+}
+
+:is(button, select, input):disabled,
+label:has(input[type='checkbox']:disabled) {
+  cursor: default;
+}
+
+button,
+select,
+input {
+  transition:
+    color var(--quick) var(--ease),
+    background-color var(--quick) var(--ease),
+    border-color var(--quick) var(--ease),
+    opacity var(--quick) var(--ease);
+}
+
+select:hover:not(:disabled),
+input:not([type]):hover:not(:disabled),
+input:is([type='text'], [type='password'], [type='time']):hover:not(:disabled, :focus) {
+  border-color: var(--faint);
+}
+
+summary:hover {
+  color: var(--text);
+}
+
+/* What unfolds as one (`fold` in `views/moves.ts`): its children's margins count in its height. */
+.part {
+  display: flow-root;
+}
+
+/* Only what CSS moves; `views/moves.ts` asks for itself. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -168,7 +213,7 @@ a {
   height: 9px;
   border-radius: 50%;
   background: var(--faint);
-  transition: background 0.5s;
+  transition: background var(--slow) var(--ease);
 }
 
 .dot.ok {
@@ -218,10 +263,14 @@ a {
   margin: 0 -10px;
   padding: 10px;
   border-radius: var(--radius-small);
-  transition: background 0.2s;
+  transition: background var(--quick) var(--ease);
 }
 
-.row-link:hover {
+.row-link:active {
+  background: var(--line);
+}
+
+.row-link:hover:not(:active) {
   background: var(--surface-2);
 }
 
@@ -349,7 +398,7 @@ a {
   background: var(--faint);
   border-radius: 999px;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background var(--quick) var(--ease);
 }
 
 [role='switch']::before {
@@ -360,7 +409,7 @@ a {
   height: 20px;
   background: #fff;
   border-radius: 50%;
-  transition: translate 0.2s var(--ease);
+  transition: translate var(--quick) var(--ease);
 }
 
 [role='switch']:checked {

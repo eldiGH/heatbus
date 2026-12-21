@@ -1,7 +1,7 @@
 <!-- Under what is edited as a draft (a room's week, the rooms' groups): that it is not saved yet, why the last save
      failed, and the buttons that save it or drop it. -->
 <script lang="ts">
-  import { slide } from 'svelte/transition';
+  import { fold } from './moves.ts';
 
   let {
     what,
@@ -25,19 +25,19 @@
   } = $props();
 </script>
 
-<div class="bar" transition:slide={{ duration: 200 }}>
+<div class="bar" transition:fold>
   <div class="said">
     <strong>Not saved yet.</strong>
     {#if overtaken}
-      <span class="warn">{what} changed elsewhere meanwhile: saving replaces that.</span>
+      <span class="warn" transition:fold>{what} changed elsewhere meanwhile: saving replaces that.</span>
     {/if}
     {#if error}
-      <span class="failed" role="alert">{error}</span>
+      <span class="failed" role="alert" transition:fold>{error}</span>
     {/if}
   </div>
   <button type="button" class="button" disabled={saving} onclick={ondiscard}>Discard</button>
   <button type="button" class="button primary" disabled={locked} onclick={onsave}>
-    {saving ? 'Saving…' : 'Save'}
+    {#if saving}<span class="spinner" aria-hidden="true"></span> Saving…{:else}Save{/if}
   </button>
 </div>
 

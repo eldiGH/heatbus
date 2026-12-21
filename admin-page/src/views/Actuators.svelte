@@ -1,13 +1,12 @@
 <!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those a room sets to the other
      type (`Place.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round. -->
 <script lang="ts">
-  import { fade } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { ActuatorType } from '../lib/messages.ts';
   import { TYPES } from '../lib/place.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear } from './moves.ts';
 
   let {
     type,
@@ -43,7 +42,7 @@
         <p class="hint">What the valves do without power. A channel set apart in its room is always the other type.</p>
       </div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 

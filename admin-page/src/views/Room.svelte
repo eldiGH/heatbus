@@ -4,7 +4,6 @@
      settings (`RoomSettings.svelte`), then its room unit and its loops (`Place.svelte`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { fade } from 'svelte/transition';
 
   import { HEALTH_WORDS, health, zoneTrouble } from '../lib/attention.ts';
   import { type Command, HOLDS, type Outcome, Wish, after, outcomeWords } from '../lib/control.ts';
@@ -29,6 +28,7 @@
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
+  import { fold } from './moves.ts';
 
   let {
     zone,
@@ -151,11 +151,11 @@
     </div>
   </div>
   {#if $mode.error}
-    <p class="failed" role="alert">{$mode.error}</p>
+    <p class="failed" transition:fold role="alert">{$mode.error}</p>
   {/if}
 
   {#if trouble}
-    <p class="trouble {trouble.severity}" role="status" transition:fade={{ duration: 200 }}>{trouble.text}</p>
+    <p class="trouble {trouble.severity}" role="status" transition:fold>{trouble.text}</p>
   {/if}
 
   <div class="columns">
@@ -180,7 +180,7 @@
       </div>
 
       {#if zone.unit !== null && set !== null}
-        <div class="control">
+        <div class="control" transition:fold>
           <div class="set">
             <span class="label">Heat to</span>
             <Stepper
@@ -222,13 +222,13 @@
             </span>
           </div>
           {#if failed}
-            <p class="failed" role="alert">{failed}</p>
+            <p class="failed" transition:fold role="alert">{failed}</p>
           {/if}
         </div>
       {/if}
 
       {#if graph && since !== null}
-        <div class="graph figures">
+        <div class="graph figures" transition:fold>
           {#each graph.ticks as tick (tick.value)}
             <span class="tick" style:top="{(tick.y / H) * 100}%">{degrees(tick.value)}</span>
           {/each}
@@ -290,7 +290,7 @@
                   }}
                 />
                 {#if $normal.error}
-                  <p class="failed" role="alert">{$normal.error}</p>
+                  <p class="failed" transition:fold role="alert">{$normal.error}</p>
                 {/if}
               </dd>
             {/if}
@@ -300,13 +300,13 @@
             <dd class="figures">{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</dd>
           </div>
           {#if zone.next && !zone.hold}
-            <div class="wide">
+            <div class="wide" transition:fold>
               <dt>Next change</dt>
               <dd>{degrees(zone.next.setpoint)} at {clock.format(zone.next.at)}</dd>
             </div>
           {/if}
           {#if zone.condensationFloor !== null}
-            <div class="wide">
+            <div class="wide" transition:fold>
               <dt>Condensation guard</dt>
               <dd>not below {degrees(zone.condensationFloor)}</dd>
             </div>
@@ -341,9 +341,9 @@
             <span class="chevron" aria-hidden="true">›</span>
           </a>
         {:else if zone.unit !== null}
-          <p class="empty">On {pathWords(zone.unit)}: not found there.</p>
+          <p class="empty" transition:fold>On {pathWords(zone.unit)}: not found there.</p>
         {:else}
-          <p class="empty">None yet.</p>
+          <p class="empty" transition:fold>None yet.</p>
         {/if}
       </section>
     </div>
@@ -382,8 +382,8 @@
     border-radius: 999px;
     cursor: pointer;
     transition:
-      background 0.25s var(--ease),
-      color 0.25s;
+      background var(--move) var(--ease),
+      color var(--move) var(--ease);
   }
   .mode button[aria-pressed='true'] {
     color: var(--text);
@@ -474,7 +474,7 @@
   .now {
     position: relative;
     overflow: hidden;
-    transition: border-color 0.8s var(--ease);
+    transition: border-color var(--slow) var(--ease);
   }
   .now::before {
     content: '';
@@ -482,7 +482,7 @@
     inset: 0;
     background: radial-gradient(120% 70% at 50% -20%, color-mix(in srgb, var(--warm) 14%, transparent), transparent);
     opacity: 0;
-    transition: opacity 0.8s var(--ease);
+    transition: opacity var(--slow) var(--ease);
     pointer-events: none;
   }
   .now.heating::before {
@@ -512,7 +512,7 @@
     gap: 8px;
     font-weight: 600;
     color: var(--muted);
-    transition: color 0.6s;
+    transition: color var(--slow) var(--ease);
   }
   .state.on {
     color: var(--warm);
@@ -522,7 +522,7 @@
     height: 8px;
     border-radius: 50%;
     background: var(--faint);
-    transition: background 0.6s;
+    transition: background var(--slow) var(--ease);
   }
   .on .pulse {
     background: var(--warm);

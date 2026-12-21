@@ -3,8 +3,6 @@
      mouse and the keyboard all have. Changes are a draft until saved, and the whole is then sent at once. -->
 <script lang="ts">
   import { tick } from 'svelte';
-  import { flip } from 'svelte/animate';
-  import { fade, slide } from 'svelte/transition';
 
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { zoneName } from '../lib/format.ts';
@@ -25,6 +23,8 @@
   import type { Zone } from '../lib/messages.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear, fold } from './moves.ts';
+  import Rows from './Rows.svelte';
 
   let {
     house,
@@ -127,12 +127,12 @@
         </p>
       </div>
       {#if $editor.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
     {#each layout as group, g (g)}
-      <div class="group" role="group" aria-label={group.name || `Group ${g + 1}`} transition:slide={{ duration: 200 }}>
+      <div class="group" role="group" aria-label={group.name || `Group ${g + 1}`} transition:fold>
         <div class="head">
           <input
             type="text"
@@ -162,35 +162,36 @@
           </button>
         </div>
         {#if nameError(group.name)}
-          <p class="wrong">{nameError(group.name)}</p>
+          <p class="wrong" transition:fold>{nameError(group.name)}</p>
         {/if}
-        <ul>
-          {#each rooms(group) as zone, i (zone.zone)}
-            <li animate:flip={{ duration: 200 }}>
+        <Rows items={rooms(group)} key={({ zone }: Zone) => String(zone)}>
+          {#snippet row(zone: Zone)}
+            <div class="row">
               <span class="room">{zoneName(zone)}</span>
               {@render choice(zone, g)}
-              {@render move(zoneName(zone), i === 0, i === rooms(group).length - 1, (by) => {
+              {@render move(zoneName(zone), rooms(group)[0] === zone, rooms(group).at(-1) === zone, (by) => {
                 editor.edit(zoneMoved(layout, zone.zone, by));
               })}
-            </li>
-          {:else}
-            <li class="hint">No rooms yet: choose this group beside a room.</li>
-          {/each}
-        </ul>
+            </div>
+          {/snippet}
+        </Rows>
+        {#if rooms(group).length === 0}
+          <p class="hint" transition:fold>No rooms yet: choose this group beside a room.</p>
+        {/if}
       </div>
     {/each}
 
     {#if layout.length > 0 && rest.length > 0}
-      <div class="group" role="group" aria-label="Not in a group">
+      <div class="group" transition:fold role="group" aria-label="Not in a group">
         <div class="name">Not in a group</div>
-        <ul>
-          {#each rest as zone (zone.zone)}
-            <li>
+        <Rows items={rest} key={({ zone }: Zone) => String(zone)}>
+          {#snippet row(zone: Zone)}
+            <div class="row">
               <span class="room">{zoneName(zone)}</span>
               {@render choice(zone, -1)}
-            </li>
-          {/each}
-        </ul>
+            </div>
+          {/snippet}
+        </Rows>
       </div>
     {/if}
 
@@ -231,7 +232,7 @@
     border-radius: var(--radius-small);
   }
   .head,
-  li {
+  .row {
     display: flex;
     align-items: center;
     gap: 4px;
@@ -251,16 +252,11 @@
     font-size: 13px;
     color: var(--wait);
   }
-  ul {
-    margin: 8px 0 0;
-    padding: 0;
-    list-style: none;
+  .group > :global(.rows) {
+    margin-top: 8px;
   }
-  li {
+  .row {
     min-height: 40px;
-  }
-  li + li {
-    border-top: 1px solid var(--line);
   }
   .room {
     flex: 1;
@@ -314,7 +310,7 @@
   /* Beside the buttons a phone leaves a name no room: it takes a line of its own. */
   @media (width < 560px) {
     .head,
-    li:has(.tool) {
+    .row:has(.tool) {
       flex-wrap: wrap;
       justify-content: flex-end;
       padding: 6px 0;
@@ -323,11 +319,11 @@
       padding-top: 0;
     }
     .head input,
-    li:has(.tool) .room {
+    .row:has(.tool) .room {
       flex-basis: 100%;
       margin-right: 0;
     }
-    li:has(.tool) select {
+    .row:has(.tool) select {
       flex: 1;
       max-width: none;
     }

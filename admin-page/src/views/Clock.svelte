@@ -1,8 +1,6 @@
 <!-- The house's time zone, in the settings (`lib/timezone.ts`): one by name, or any other by its offset and when its
      summer time starts and ends. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { TimeZone } from '../lib/messages.ts';
@@ -20,6 +18,7 @@
     savings,
   } from '../lib/timezone.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     timeZone,
@@ -151,7 +150,7 @@
         <p class="hint">The rooms’ weeks and the clocks on the units follow it.</p>
       </div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -171,7 +170,7 @@
     </label>
 
     {#if name === null}
-      <div transition:slide={{ duration: 200 }}>
+      <div class="part" transition:fold>
         <label class="setting">
           <span>Standard time</span>
           <select
@@ -204,7 +203,7 @@
           </select>
         </label>
         {#if form.dst_save > 0}
-          <div transition:slide={{ duration: 200 }}>
+          <div class="part" transition:fold>
             {@render transition('Starts', 'dst_start', 'dst_start_time', form)}
             {@render transition('Ends', 'dst_end', 'dst_end_time', form)}
           </div>

@@ -2,11 +2,10 @@
      from its files and put back to the root's. Once it changed, this tab's exception for the old one, or its name, no
      longer holds, and its feed may not open again: so the card says where the page goes on. -->
 <script lang="ts">
-  import { slide } from 'svelte/transition';
-
   import type { CertificateResult } from '../lib/api.ts';
   import { address, bundle, certificateTrouble, fingerprintWords, namesWords } from '../lib/certificate.ts';
   import type { Certificate } from '../lib/messages.ts';
+  import { fold } from './moves.ts';
 
   let {
     certificate,
@@ -26,7 +25,6 @@
     onloggedout: () => void;
   } = $props();
 
-  const motion = { duration: 200 };
   const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
 
   let input = $state<HTMLInputElement>();
@@ -90,7 +88,7 @@
     </p>
 
     {#if certificate.own}
-      <dl>
+      <dl transition:fold>
         <dt>In use</dt>
         <dd>Your own</dd>
         <dt>For</dt>
@@ -101,7 +99,7 @@
         {/if}
       </dl>
     {:else}
-      <dl>
+      <dl transition:fold>
         <dt>In use</dt>
         <dd>The coordinator’s own, self-signed</dd>
       </dl>
@@ -113,7 +111,7 @@
       </details>
     {/if}
     {#if trouble}
-      <p class="note">{trouble.text}.</p>
+      <p class="note" transition:fold>{trouble.text}.</p>
     {/if}
 
     <input
@@ -129,26 +127,26 @@
 
     <div aria-live="polite">
       {#if changed}
-        <div transition:slide={motion}>
+        <div class="part" transition:fold>
           {#if changed === 'taken'}
-            <p class="done">Your certificate is in use.</p>
+            <p class="done" transition:fold>Your certificate is in use.</p>
             <p>
               Open this page again at a name it is for{#if certificate.own && opens}: <a href={opens}>{opens}</a>{/if}.
               At any other address the browser warns, and this tab may lose its connection.
             </p>
           {:else}
-            <p class="done">The coordinator’s own certificate is in use again.</p>
+            <p class="done" transition:fold>The coordinator’s own certificate is in use again.</p>
             <p>Load this page again: the browser warns once more.</p>
           {/if}
         </div>
       {:else if confirming}
-        <p transition:slide={motion}>
+        <p transition:fold>
           Your certificate and its key are deleted from the coordinator. Browsers warn again until they are told to go
           on.
         </p>
       {/if}
       {#if error}
-        <p class="failed" role="alert">{error}</p>
+        <p class="failed" transition:fold role="alert">{error}</p>
       {/if}
     </div>
 

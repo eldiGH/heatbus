@@ -19,6 +19,7 @@
   import Mqtt from './Mqtt.svelte';
   import Network from './Network.svelte';
   import Password from './Password.svelte';
+  import { fold } from './moves.ts';
 
   let {
     hello,
@@ -96,19 +97,21 @@
   <div class="label">This session</div>
   <p>Logged in {span(Math.max(0, now - hello.login))} ago, on {when.format(hello.login)}.</p>
   {#if confirming}
-    <p class="warning">Every browser logged in to this page will have to log in again.</p>
-    <div class="buttons">
-      <button type="button" class="danger" disabled={leaving} onclick={() => out(true)}>Log out everywhere</button>
-      <button type="button" disabled={leaving} onclick={() => (confirming = false)}>Cancel</button>
+    <div class="part" transition:fold>
+      <p class="warning">Every browser logged in to this page will have to log in again.</p>
+      <div class="buttons">
+        <button type="button" class="danger" disabled={leaving} onclick={() => out(true)}>Log out everywhere</button>
+        <button type="button" disabled={leaving} onclick={() => (confirming = false)}>Cancel</button>
+      </div>
     </div>
   {:else}
-    <div class="buttons">
+    <div class="buttons" transition:fold>
       <button type="button" disabled={leaving} onclick={() => out(false)}>Log out</button>
       <button type="button" disabled={leaving} onclick={() => (confirming = true)}>Log out everywhere…</button>
     </div>
   {/if}
   {#if failed}
-    <p class="failed" role="alert">{failed}</p>
+    <p class="failed" transition:fold role="alert">{failed}</p>
   {/if}
 </section>
 

@@ -74,8 +74,8 @@
     cursor: pointer;
     touch-action: manipulation;
     transition:
-      border-color 0.2s,
-      transform 0.1s;
+      border-color var(--quick) var(--ease),
+      transform var(--quick) var(--ease);
   }
   button:hover:not(:disabled) {
     border-color: var(--faint);
@@ -93,7 +93,7 @@
     font-size: 26px;
     font-weight: 550;
     letter-spacing: -0.02em;
-    transition: color 0.3s;
+    transition: color var(--move) var(--ease);
   }
   output.pending {
     color: var(--warm);

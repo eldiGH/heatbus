@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { href, parse, sectionOf, type Route } from './route.ts';
+import { direction, href, parse, sectionOf, type Route } from './route.ts';
 
 test('every view has a fragment that names it again', () => {
   const routes: Route[] = [
@@ -30,4 +30,15 @@ test('a room belongs to the rooms and a device to the devices', () => {
   assert.equal(sectionOf({ view: 'room', zone: 3 }), 'rooms');
   assert.equal(sectionOf({ view: 'device', path: '1' }), 'devices');
   assert.equal(sectionOf({ view: 'updates' }), 'updates');
+});
+
+test('into a room or on to the next section is to the right, and the way back always the other way', () => {
+  // The one order of the views.
+  const order = ['rooms', 'rooms/1', 'rooms/2', 'devices', 'devices/root', 'devices/1', 'devices/5', 'devices/5-3'];
+  const routes = [...order, 'updates', 'settings'].map((hash) => parse(`#/${hash}`));
+  routes.forEach((from, i) => {
+    routes.forEach((to, j) => {
+      assert.equal(direction(from, to), Math.sign(j - i), `${href(from)} to ${href(to)}`);
+    });
+  });
 });

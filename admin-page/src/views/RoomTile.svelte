@@ -48,9 +48,9 @@
     box-shadow: var(--shadow);
     overflow: hidden;
     transition:
-      border-color 0.8s var(--ease),
-      transform 0.2s var(--ease),
-      opacity 0.6s;
+      border-color var(--slow) var(--ease),
+      transform var(--quick) var(--ease),
+      opacity var(--slow) var(--ease);
   }
   .tile:hover {
     transform: translateY(-2px);
@@ -62,7 +62,7 @@
     inset: 0;
     background: radial-gradient(120% 80% at 50% -20%, color-mix(in srgb, var(--warm) 18%, transparent), transparent);
     opacity: 0;
-    transition: opacity 0.8s var(--ease);
+    transition: opacity var(--slow) var(--ease);
     pointer-events: none;
   }
   .tile.heating::before {
@@ -109,7 +109,7 @@
     align-items: center;
     gap: 6px;
     font-weight: 600;
-    transition: color 0.6s;
+    transition: color var(--slow) var(--ease);
   }
   .state.on {
     color: var(--warm);
@@ -119,7 +119,7 @@
     height: 7px;
     border-radius: 50%;
     background: var(--faint);
-    transition: background 0.6s;
+    transition: background var(--slow) var(--ease);
   }
   .on .pulse {
     background: var(--warm);

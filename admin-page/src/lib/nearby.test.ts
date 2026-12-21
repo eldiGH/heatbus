@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { Outcome } from './control.ts';
 import type { Network } from './messages.ts';
-import { type Nearby, Search, type SearchState, bars, shifts, signalWords } from './nearby.ts';
+import { type Nearby, Search, type SearchState, bars, signalWords } from './nearby.ts';
 
 function network(scans: number): Network {
   return {
@@ -102,19 +102,6 @@ test('a view that went hears no more of its search', async () => {
   r.search.drop();
   await settle();
   assert.deepEqual([r.state.searching, r.state.found], [false, null]);
-});
-
-test('only networks in both lists that changed places shift', () => {
-  const list = (names: string) => names.split(' ').map((ssid) => ({ ssid, rssi: -50, open: false }));
-  const height = (ssid: string) => (ssid === 'b' ? 60 : 40);
-  const of = (before: string, now: string) => [...shifts(list(before), list(now), height)];
-  assert.deepEqual(of('x', 'a b c'), [], 'all new');
-  assert.deepEqual(of('a c', 'a b c'), [], 'one grows in between');
-  assert.deepEqual(of('a b c', 'c'), [], 'two gone');
-  assert.deepEqual(of('a b c', 'x b a c'), [
-    ['b', 40],
-    ['a', -60],
-  ]);
 });
 
 test('a signal in bars and words', () => {

@@ -2,8 +2,6 @@
      loops its manifold keeps open. A draft until saved (`lib/draft.ts`), and saved once the board itself shows it;
      what a port set to something else cuts off is said first. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import {
     type BoardForm,
     Holds,
@@ -23,6 +21,7 @@
   import { loopsError } from '../lib/place.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     board,
@@ -75,7 +74,7 @@
         {#if stale}<p class="hint">As it last told them: they can be set once it answers.</p>{/if}
       </div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -121,11 +120,11 @@
       />
     </label>
     {#if noLength}
-      <p class="wrong" role="alert">{noLength}</p>
+      <p class="wrong" transition:fold role="alert">{noLength}</p>
     {/if}
 
     {#each lost as words (words)}
-      <p class="wrong" transition:slide={{ duration: 200 }}>{words}</p>
+      <p class="wrong" transition:fold>{words}</p>
     {/each}
     {#if $draft.changed}
       <DraftBar

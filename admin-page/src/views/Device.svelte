@@ -2,8 +2,6 @@
      and readings, each with when it last changed; a coordinator's actuator channels, its ports and the rooms it
      regulates, and its own settings; the root's clock. -->
 <script lang="ts">
-  import { fade } from 'svelte/transition';
-
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import {
@@ -19,6 +17,7 @@
   } from '../lib/format.ts';
   import { ageWords, measuredWords, silentWords } from '../lib/fresh.ts';
   import type { View } from '../lib/link.ts';
+  import type { Device as Shown, Zone } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
@@ -28,6 +27,8 @@
   import Channels from './Channels.svelte';
   import NewRoom from './NewRoom.svelte';
   import Progress from './Progress.svelte';
+  import { fold } from './moves.ts';
+  import Rows from './Rows.svelte';
 
   let {
     path,
@@ -111,12 +112,12 @@
           <dd class="figures">{device.firmware ?? NONE}</dd>
         </div>
         {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
-          <div class="wide">
+          <div class="wide" transition:fold>
             <dt>Update</dt>
             <dd class={{ errors: isFailure(update) }}>
               {standingWords(update, release(view.house))}
               {#if bar !== null}
-                <Progress value={bar} />
+                <span class="part" transition:fold><Progress value={bar} /></span>
               {/if}
             </dd>
           </div>
@@ -137,7 +138,7 @@
           <div class="time figures">{time.format(rootTime)}</div>
           <div class="sub">{date.format(rootTime)}</div>
           {#if off}
-            <p class="note" transition:fade>Its clock is {off}.</p>
+            <p class="note" transition:fold>Its clock is {off}.</p>
           {/if}
         {:else}
           <div class="time unset">--:--:--</div>
@@ -179,38 +180,44 @@
       {/if}
       <section class="card list">
         <div class="label">On its ports</div>
-        {#each ports as other (other.path)}
-          <a class="row-link" href={href({ view: 'device', path: other.path })}>
-            <span class="dot {health(other)}" title={HEALTH_WORDS[health(other)]}></span>
-            <span class="what">
-              <span class="name">{deviceName(other, zoneOf(view.house.zones, other.path))}</span>
-              <span class="sub">
-                port {hops(other.path)?.at(-1) ?? NONE}{other.firmware ? ` · ${other.firmware}` : ''}
+        <Rows items={ports} key={(other: Shown) => other.path}>
+          {#snippet row(other: Shown)}
+            <a class="row-link" href={href({ view: 'device', path: other.path })}>
+              <span class="dot {health(other)}" title={HEALTH_WORDS[health(other)]}></span>
+              <span class="what">
+                <span class="name">{deviceName(other, zoneOf(view.house.zones, other.path))}</span>
+                <span class="sub">
+                  port {hops(other.path)?.at(-1) ?? NONE}{other.firmware ? ` · ${other.firmware}` : ''}
+                </span>
               </span>
-            </span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a>
-        {:else}
-          <p class="empty">Nothing found.</p>
-        {/each}
+              <span class="chevron" aria-hidden="true">›</span>
+            </a>
+          {/snippet}
+        </Rows>
+        {#if ports.length === 0}
+          <p class="empty" transition:fold>Nothing found.</p>
+        {/if}
       </section>
 
       <section class="card list">
         <div class="label">Rooms it regulates</div>
-        {#each rooms as room (room.zone)}
-          <a class="row-link" href={href({ view: 'room', zone: room.zone })}>
-            <span class="what">
-              <span class="name">{zoneName(room)}</span>
-              <span class="sub">
-                {degrees(room.current)}{room.target === null ? '' : `, to ${degrees(room.target)}`}
-                · {heats(room) ? 'heating' : 'idle'}
+        <Rows items={rooms} key={(room: Zone) => String(room.zone)}>
+          {#snippet row(room: Zone)}
+            <a class="row-link" href={href({ view: 'room', zone: room.zone })}>
+              <span class="what">
+                <span class="name">{zoneName(room)}</span>
+                <span class="sub">
+                  {degrees(room.current)}{room.target === null ? '' : `, to ${degrees(room.target)}`}
+                  · {heats(room) ? 'heating' : 'idle'}
+                </span>
               </span>
-            </span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a>
-        {:else}
-          <p class="empty">None.</p>
-        {/each}
+              <span class="chevron" aria-hidden="true">›</span>
+            </a>
+          {/snippet}
+        </Rows>
+        {#if rooms.length === 0}
+          <p class="empty" transition:fold>None.</p>
+        {/if}
       </section>
 
       {#if board && board.minOpen !== null}
@@ -267,7 +274,7 @@
   .list .label {
     margin-bottom: 6px;
   }
-  .list .row-link:last-child,
+  .list > :global(.rows),
   .card > .row-link:last-child {
     margin-bottom: -10px;
   }

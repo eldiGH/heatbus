@@ -1,13 +1,12 @@
 <!-- What every room unit's glass shows, in the settings: its language, the clock and the date, its colour
      (`lib/settings.ts`). Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { fade } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { Glass } from '../lib/messages.ts';
   import { glassChoices } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear } from './moves.ts';
 
   let {
     glass,
@@ -52,7 +51,7 @@
         <p class="hint">On every unit in the house.</p>
       </div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 

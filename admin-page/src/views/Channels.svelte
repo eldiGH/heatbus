@@ -5,6 +5,7 @@
   import { zoneName } from '../lib/format.ts';
   import type { Channel, Zone } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
+  import { fold } from './moves.ts';
 
   let {
     channels,
@@ -33,7 +34,7 @@
     {#if summary}<span class="sub figures">{summary}</span>{/if}
   </div>
   {#if stale}
-    <p class="sub">As it last told them: it does not answer.</p>
+    <p class="sub" transition:fold>As it last told them: it does not answer.</p>
   {/if}
   <ul class="rows">
     {#each rows as { number, zone, name, words } (number)}
@@ -97,7 +98,7 @@
     flex: none;
     font-weight: 600;
     color: var(--muted);
-    transition: color 0.6s;
+    transition: color var(--slow) var(--ease);
   }
   .valve.open {
     color: var(--warm);

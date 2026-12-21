@@ -1,9 +1,9 @@
 <!-- The house's configuration kept as a file, and a file restored (`lib/restore.ts`): what a file would change is shown
      before anything is. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import type { Backups, Preview } from '../lib/restore.ts';
+  import Progress from './Progress.svelte';
+  import { fold } from './moves.ts';
 
   let {
     backups,
@@ -13,8 +13,6 @@
     /** Whether the feed is open. */
     live: boolean;
   } = $props();
-
-  const motion = { duration: 200 };
 
   let input = $state<HTMLInputElement>();
   let busy = $derived($backups.kind === 'reading' || $backups.kind === 'restoring');
@@ -38,17 +36,17 @@
 {/snippet}
 
 {#snippet chosen({ file, rooms, cleared, notes: known, changes }: Preview)}
-  <div transition:slide={motion}>
+  <div class="part" transition:fold>
     <p><strong>{file}</strong></p>
     {#if changes === 0}
-      <p>The house is set as this file says already.</p>
+      <p transition:fold>The house is set as this file says already.</p>
     {:else}
-      <p>
+      <p transition:fold>
         {rooms.length === 0 ? 'It has no rooms.' : `Its rooms: ${rooms.join(', ')}.`}
         Everything set now becomes what the file says, and goes back to the default where it says nothing.
       </p>
       {#if cleared.length > 0}
-        <p class="note">Not in the file, so cleared: {cleared.join(', ')}.</p>
+        <p class="note" transition:fold>Not in the file, so cleared: {cleared.join(', ')}.</p>
       {/if}
     {/if}
     {@render notes(known)}
@@ -73,7 +71,7 @@
 
   <div aria-live="polite">
     {#if $backups.kind === 'saved'}
-      <div transition:slide={motion}>
+      <div class="part" transition:fold>
         <!-- The browser does not tell a page whether it kept the file: it may ask first, or refuse a second one. -->
         <p><strong>{$backups.file}</strong> was given to your browser: look in its downloads.</p>
         {@render notes($backups.notes)}
@@ -81,17 +79,17 @@
     {:else if $backups.kind === 'chosen'}
       {@render chosen($backups.preview)}
     {:else if $backups.kind === 'restoring'}
-      <div transition:slide={motion}>
+      <div class="part" transition:fold>
         <p>Restoring. Keep this page open.</p>
-        <progress max={$backups.all} value={$backups.done} aria-label="Restored"></progress>
+        <Progress label="Restored" value={($backups.done / Math.max(1, $backups.all)) * 100} />
       </div>
     {:else if $backups.kind === 'restored'}
-      <div transition:slide={motion}>
+      <div class="part" transition:fold>
         <p class="done">Restored.</p>
         {@render notes($backups.notes)}
       </div>
     {:else if $backups.kind === 'failed'}
-      <p class="failed" role="alert" in:fade={motion}>{$backups.reason}</p>
+      <p class="failed" role="alert" transition:fold>{$backups.reason}</p>
     {/if}
   </div>
 
@@ -142,11 +140,6 @@
   }
   .failed {
     color: var(--bad);
-  }
-  progress {
-    margin-top: 10px;
-    width: 100%;
-    accent-color: var(--warm);
   }
   .buttons {
     margin-top: 16px;

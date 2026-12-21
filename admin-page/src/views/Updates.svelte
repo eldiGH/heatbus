@@ -3,9 +3,6 @@
      its update stands. A device's version and state are also on its row under Devices and on its page; here is
      only what is still to happen. Below the release, another one is chosen and sent (`Upload.svelte`). -->
 <script lang="ts">
-  import { flip } from 'svelte/animate';
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, outcomeWords } from '../lib/control.ts';
   import { deviceName, pathWords } from '../lib/format.ts';
   import { href } from '../lib/route.ts';
@@ -23,7 +20,9 @@
   } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import Progress from './Progress.svelte';
+  import Rows from './Rows.svelte';
   import UploadCard from './Upload.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     house,
@@ -44,6 +43,7 @@
   } = $props();
 
   let o = $derived(overview(live ? house : whileLost(house)));
+  type Row = (typeof o.rows)[number];
   /** The devices with something still to happen; what the root did not take is said above them. */
   let pending = $derived(
     o.rows.filter(({ standing: { kind } }) => kind !== 'current' && kind !== 'refused' && kind !== 'back'),
@@ -87,23 +87,23 @@
 <div class="page-heading">
   <h1 class="page-title">Updates</h1>
   {#if o.release !== null && o.rows.length > 0}
-    <span class="summary figures" in:fade>{o.current} of {o.rows.length} run {o.release}</span>
+    <span class="summary figures" in:appear>{o.current} of {o.rows.length} run {o.release}</span>
   {/if}
 </div>
 
 <section class="card release">
   <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
   {#if failure !== null && o.phase !== 'refused'}
-    <p class="phase bad" transition:slide={{ duration: 200 }}>{failure}</p>
+    <p class="phase bad" transition:fold>{failure}</p>
   {/if}
   <p class="phase {TONE[o.phase]}">{phaseWords(o, live)}</p>
   {#if root && (root.kind === 'receiving' || root.kind === 'trying') && bar(root, 'root') !== null}
-    <div transition:slide={{ duration: 200 }}>
+    <div class="part" transition:fold>
       <Progress value={bar(root, 'root') ?? 0} />
     </div>
   {/if}
   {#if o.phase !== 'done' || o.paused}
-    <div class="buttons" transition:slide={{ duration: 200 }}>
+    <div class="buttons" transition:fold>
       {#if o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off')}
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_retry' })}>
           Try again
@@ -126,7 +126,7 @@
     </div>
   {/if}
   {#if error !== null}
-    <p class="failed" role="alert" in:fade>{error}</p>
+    <p class="failed" role="alert" transition:fold>{error}</p>
   {/if}
 </section>
 
@@ -135,29 +135,27 @@
 {/if}
 
 {#if pending.length > 0}
-  <section class="card list" transition:fade={{ duration: 200 }}>
+  <section class="card list" transition:fold>
     <span class="label">Still to happen</span>
-    <ul class="rows">
-      {#each pending as { device, standing } (device.path)}
-        <li animate:flip={{ duration: 300 }} in:fade={{ duration: 250 }} out:fade={{ duration: 200 }}>
-          <a class="row-link" href={href({ view: 'device', path: device.path })}>
-            <span class="what">
-              <span class="name">{deviceName(device, zoneOf(house.zones, device.path))}</span>
-              <span class="sub">
-                {pathWords(device.path)}{device.firmware ? ` · ${device.firmware}` : ''}
-              </span>
-              <span class={{ standing: true, bad: isFailure(standing) }}>
-                {standingWords(standing, o.release)}
-              </span>
-              {#if bar(standing, device.path) !== null}
-                <Progress value={bar(standing, device.path) ?? 0} />
-              {/if}
+    <Rows items={pending} key={({ device }: Row) => device.path}>
+      {#snippet row({ device, standing }: Row)}
+        <a class="row-link" href={href({ view: 'device', path: device.path })}>
+          <span class="what">
+            <span class="name">{deviceName(device, zoneOf(house.zones, device.path))}</span>
+            <span class="sub">
+              {pathWords(device.path)}{device.firmware ? ` · ${device.firmware}` : ''}
             </span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a>
-        </li>
-      {/each}
-    </ul>
+            <span class={{ standing: true, bad: isFailure(standing) }}>
+              {standingWords(standing, o.release)}
+            </span>
+            {#if bar(standing, device.path) !== null}
+              <span class="part" transition:fold><Progress value={bar(standing, device.path) ?? 0} /></span>
+            {/if}
+          </span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </a>
+      {/snippet}
+    </Rows>
   </section>
 {/if}
 
@@ -208,6 +206,7 @@
     padding: 16px 20px 8px;
   }
   .standing {
+    display: block;
     margin-top: 2px;
     font-size: 13.5px;
   }

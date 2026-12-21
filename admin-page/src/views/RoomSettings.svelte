@@ -1,14 +1,13 @@
 <!-- A room's settings on its page (`lib/settings.ts`): its name, how low and how high it can be set, what a
      change at its wall does, and its condensation guard. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { Zone } from '../lib/messages.ts';
   import { type RoomForm, roomForm, roomNameError, roomTaken, wallChoices, zoneSettings } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
   import Stepper from './Stepper.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     zone,
@@ -69,7 +68,7 @@
     <div class="card-top">
       <div class="label">Room settings</div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -89,7 +88,7 @@
       />
     </label>
     {#if wrong}
-      <p class="wrong" role="alert">{wrong}</p>
+      <p class="wrong" transition:fold role="alert">{wrong}</p>
     {/if}
 
     {@render temperature('Lowest setpoint', 'min', form.min, LOWEST, form.max)}
@@ -111,7 +110,7 @@
       </select>
     </label>
     {#if form.wallHold > 0}
-      <div class="more" transition:slide={{ duration: 200 }}>
+      <div class="more" transition:fold>
         <label class="setting">
           <span>
             Can also be kept for good
@@ -146,11 +145,11 @@
       />
     </label>
     {#if form.guard}
-      <div class="more" transition:slide={{ duration: 200 }}>
+      <div class="more" transition:fold>
         {@render temperature('Above the dew point by', 'guardMargin', form.guardMargin, 0, MOST_MARGIN)}
         {@render temperature('Heat for this up to', 'guardMax', form.guardMax, LOWEST, HIGHEST)}
         {#if form.guardMax > form.max}
-          <p class="hint">Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
+          <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
         {/if}
       </div>
     {/if}

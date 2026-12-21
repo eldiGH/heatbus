@@ -2,7 +2,6 @@
      time server. -->
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { fade } from 'svelte/transition';
 
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
@@ -22,6 +21,7 @@
   import { countdown } from '../lib/time.ts';
   import DraftBar from './DraftBar.svelte';
   import Nearby from './Nearby.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     network,
@@ -115,7 +115,7 @@
     <div class="card-top">
       <div class="label">Network</div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -129,7 +129,7 @@
     </div>
 
     {#if trying}
-      <div class="trying" role="status">
+      <div class="trying" transition:fold role="status">
         <strong>The coordinator is trying “{trying.wifi}”.</strong>
         <p>
           To keep it, open this page over that Wi-Fi and log in if asked. If this device is on another network, join “{trying.wifi}”
@@ -146,7 +146,7 @@
         </p>
       </div>
     {:else if changing}
-      <form onsubmit={submit}>
+      <form transition:fold onsubmit={submit}>
         <div class="setting">
           <span role="status">
             {#if $search.error}
@@ -172,7 +172,9 @@
           </button>
         </div>
         {#if $search.found?.length}
-          <Nearby found={$search.found} chosen={ssid} current={network.wifi} disabled={$wifi.asking} onpick={pick} />
+          <div class="part" transition:fold>
+            <Nearby found={$search.found} chosen={ssid} current={network.wifi} disabled={$wifi.asking} onpick={pick} />
+          </div>
         {/if}
         <label class="setting">
           <span>Name, picked or typed</span>
@@ -188,63 +190,67 @@
           />
         </label>
         {#if wrongName}
-          <p class="wrong">{wrongName}</p>
+          <p class="wrong" transition:fold>{wrongName}</p>
         {/if}
         <label class="setting">
           <span>No password</span>
           <input type="checkbox" bind:checked={open} disabled={$wifi.asking} />
         </label>
         {#if !open}
-          <!-- Hidden by its style, not its type: a password manager would take a password field for the page's own,
+          <div class="part" transition:fold>
+            <!-- Hidden by its style, not its type: a password manager would take a password field for the page's own,
                and may save it over that. -->
-          <label class="setting">
-            <span>Its password</span>
-            <input
-              bind:this={secret}
-              bind:value={password}
-              class={['input', { dotted: !shown }]}
-              type="text"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              data-1p-ignore
-              data-lpignore="true"
-              aria-invalid={wrongPassword !== null}
-              disabled={$wifi.asking}
-            />
-          </label>
-          {#if wrongPassword}
-            <p class="wrong">{wrongPassword}</p>
-          {/if}
-          <label class="setting">
-            <span>Show password</span>
-            <input type="checkbox" bind:checked={shown} disabled={$wifi.asking} />
-          </label>
+            <label class="setting">
+              <span>Its password</span>
+              <input
+                bind:this={secret}
+                bind:value={password}
+                class={['input', { dotted: !shown }]}
+                type="text"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-1p-ignore
+                data-lpignore="true"
+                aria-invalid={wrongPassword !== null}
+                disabled={$wifi.asking}
+              />
+            </label>
+            {#if wrongPassword}
+              <p class="wrong" transition:fold>{wrongPassword}</p>
+            {/if}
+            <label class="setting">
+              <span>Show password</span>
+              <input type="checkbox" bind:checked={shown} disabled={$wifi.asking} />
+            </label>
+          </div>
         {/if}
         <p class="hint">
           The coordinator leaves “{network.wifi ?? ''}” and tries this one, on 2.4 GHz. It keeps it only once this page
           is opened over it, within 5 minutes; otherwise it goes back. Heating goes on meanwhile.
         </p>
         {#if $wifi.error}
-          <p class="failed" role="alert">{$wifi.error}</p>
+          <p class="failed" transition:fold role="alert">{$wifi.error}</p>
         {/if}
         <div class="buttons">
           <button type="submit" class="button primary" disabled={!ready || !live || $wifi.asking}>
-            {$wifi.asking ? 'Asking…' : 'Try this Wi-Fi'}
+            {#if $wifi.asking}<span class="spinner" aria-hidden="true"></span> Asking…{:else}Try this Wi-Fi{/if}
           </button>
           <button type="button" class="button" disabled={$wifi.asking} onclick={cancel}>Cancel</button>
         </div>
       </form>
     {:else}
-      {#if $wifi.error}
-        <p class="failed" role="alert">{$wifi.error}</p>
-      {:else if network.tried}
-        <p class={network.tried.outcome === 'kept' ? 'hint' : 'failed'} role="status">
-          {triedWords(network.tried, network.wifi)}
-        </p>
-      {/if}
-      <div class="buttons">
-        <button type="button" class="button" disabled={!live} onclick={begin}>Change Wi-Fi…</button>
+      <div class="part" transition:fold>
+        {#if $wifi.error}
+          <p class="failed" transition:fold role="alert">{$wifi.error}</p>
+        {:else if network.tried}
+          <p class={network.tried.outcome === 'kept' ? 'hint' : 'failed'} transition:fold role="status">
+            {triedWords(network.tried, network.wifi)}
+          </p>
+        {/if}
+        <div class="buttons">
+          <button type="button" class="button" disabled={!live} onclick={begin}>Change Wi-Fi…</button>
+        </div>
       </div>
     {/if}
 
@@ -266,7 +272,7 @@
       />
     </label>
     {#if wrongNtp}
-      <p class="wrong">{wrongNtp}</p>
+      <p class="wrong" transition:fold>{wrongNtp}</p>
     {/if}
     <p class="hint">{ntpWords(network)}</p>
     {#if $draft.changed}

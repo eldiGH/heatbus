@@ -8,6 +8,7 @@
   import { freeZone, roomsWithoutUnit } from '../lib/place.ts';
   import { zoneSettings } from '../lib/settings.ts';
   import type { House } from '../lib/tree.ts';
+  import { fold } from './moves.ts';
 
   let {
     unit,
@@ -52,7 +53,7 @@
 <p class="empty">In no room yet: nothing heats by it.</p>
 <form onsubmit={save}>
   {#if rooms.length > 0}
-    <label class="setting">
+    <label class="setting" transition:fold>
       <span>Room</span>
       <select
         class="input"
@@ -69,7 +70,7 @@
     </label>
   {/if}
   {#if !room}
-    <label class="setting">
+    <label class="setting" transition:fold>
       <span>Its name</span>
       <input
         class="input"
@@ -83,10 +84,12 @@
     </label>
   {/if}
   {#if wrong ?? error}
-    <p class="failed" role="alert">{wrong ?? error}</p>
+    <p class="failed" transition:fold role="alert">{wrong ?? error}</p>
   {/if}
   <button type="submit" class="button primary" disabled={locked || wrong !== null || (!room && free === null)}>
-    {saving ? 'Saving…' : room ? 'Give it to this room' : 'Make it a room'}
+    {#if saving}<span class="spinner" aria-hidden="true"></span> Saving…{:else}{room
+        ? 'Give it to this room'
+        : 'Make it a room'}{/if}
   </button>
 </form>
 

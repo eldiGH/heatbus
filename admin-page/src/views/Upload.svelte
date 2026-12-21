@@ -1,9 +1,8 @@
 <!-- A release chosen from this computer and sent to the root (`lib/upload.ts`): the file, what installing it means,
      and once it is sent only a way to stop it, as the release's card above it says how far it is. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Upload, installWords } from '../lib/upload.ts';
+  import { fold } from './moves.ts';
 
   let {
     upload,
@@ -27,25 +26,29 @@
   }
 </script>
 
-<section class="card upload" transition:fade={{ duration: 200 }}>
+<section class="card upload" transition:fold>
   <span class="label">Install a release</span>
   <input bind:this={input} type="file" accept=".release" aria-label="Release file" hidden onchange={picked} />
 
   {#if $upload.kind === 'idle' || $upload.kind === 'reading'}
-    <p>A signed release file, named like <code>heatbus-0.128.release</code>. The root takes it, then every device.</p>
+    <p transition:fold>
+      A signed release file, named like <code>heatbus-0.128.release</code>. The root takes it, then every device.
+    </p>
   {:else if $upload.kind === 'failed'}
-    <p class="failed" role="alert" in:fade>{$upload.reason}</p>
+    <p class="failed" role="alert" transition:fold>{$upload.reason}</p>
   {:else if $upload.kind === 'sending' || $upload.kind === 'stopping'}
-    <p>Sending {$upload.release.version}. Keep this page open until the root has it.</p>
+    <p transition:fold>Sending {$upload.release.version}. Keep this page open until the root has it.</p>
   {:else}
-    <p class="chosen">Release {$upload.release.version}</p>
-    <p>{installWords($upload.release.version, running)} The heating goes on meanwhile.</p>
+    <div class="part" transition:fold>
+      <p class="chosen">Release {$upload.release.version}</p>
+      <p>{installWords($upload.release.version, running)} The heating goes on meanwhile.</p>
+    </div>
   {/if}
 
-  <div class="buttons" in:slide={{ duration: 200 }}>
+  <div class="buttons" in:fold>
     {#if $upload.kind === 'sending' || $upload.kind === 'stopping'}
       <button type="button" disabled={$upload.kind === 'stopping'} onclick={() => void upload.stop()}>
-        {$upload.kind === 'stopping' ? 'Stopping…' : 'Stop'}
+        {#if $upload.kind === 'stopping'}<span class="spinner" aria-hidden="true"></span> Stopping…{:else}Stop{/if}
       </button>
     {:else if $upload.kind === 'chosen' || $upload.kind === 'checking'}
       <button
@@ -54,7 +57,8 @@
         disabled={!live || $upload.kind === 'checking'}
         onclick={() => upload.install()}
       >
-        {$upload.kind === 'checking' ? 'Checking…' : `Install ${$upload.release.version}`}
+        {#if $upload.kind === 'checking'}<span class="spinner" aria-hidden="true"></span> Checking…{:else}Install {$upload
+            .release.version}{/if}
       </button>
       <button
         type="button"
@@ -71,7 +75,7 @@
         </button>
       {/if}
       <button type="button" disabled={!live || $upload.kind === 'reading'} onclick={() => input?.click()}>
-        {$upload.kind === 'reading' ? 'Reading…' : 'Choose a file'}
+        {#if $upload.kind === 'reading'}<span class="spinner" aria-hidden="true"></span> Reading…{:else}Choose a file{/if}
       </button>
     {/if}
   </div>

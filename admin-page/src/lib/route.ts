@@ -72,3 +72,33 @@ export function sectionOf(route: Route): Section {
       return route.view;
   }
 }
+
+/** Where a view stands among all: its section, then the section's own view, then each room or device in its order. */
+function place(route: Route): readonly number[] {
+  const section = SECTIONS.indexOf(sectionOf(route));
+  switch (route.view) {
+    case 'room':
+      return [section, route.zone];
+    case 'device':
+      // The root, whose path has no ports, first.
+      return [section, 0, ...(hops(route.path) ?? [])];
+    case 'rooms':
+    case 'devices':
+    case 'updates':
+    case 'settings':
+      return [section];
+  }
+}
+
+/**
+ * Which way going from one view to another is: 1 to the right, as into a room or on to the next section, -1 to the
+ * left, 0 where it is the same view. The views stand in one order, so the way back is always the other way.
+ */
+export function direction(from: Route, to: Route): -1 | 0 | 1 {
+  const [a, b] = [place(from), place(to)];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const by = (b[i] ?? -1) - (a[i] ?? -1);
+    if (by !== 0) return by > 0 ? 1 : -1;
+  }
+  return 0;
+}

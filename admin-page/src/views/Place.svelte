@@ -2,8 +2,6 @@
      channels they are on, which way each one's actuators work, and their length. Changes are a draft until saved
      (`lib/draft.ts`), and what they take from another room is said first. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { Zone } from '../lib/messages.ts';
@@ -26,6 +24,7 @@
   } from '../lib/place.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     zone,
@@ -65,7 +64,7 @@
     <div class="card-top">
       <div class="label">Room unit and loops</div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -83,7 +82,7 @@
       </select>
     </label>
     {#if noUnit}
-      <p class="wrong" role="alert">{noUnit}</p>
+      <p class="wrong" transition:fold role="alert">{noUnit}</p>
     {/if}
 
     <label class="setting">
@@ -115,12 +114,12 @@
           <span class="whose">{taken ?? (chosen ? 'This room' : 'Free')}</span>
         </button>
       {:else}
-        <p class="hint">This coordinator has no actuator channels.</p>
+        <p class="hint" transition:fold>This coordinator has no actuator channels.</p>
       {/each}
     </div>
 
     {#each channels.filter(({ chosen }) => chosen) as { channel } (channel)}
-      <label class="setting" transition:slide={{ duration: 200 }}>
+      <label class="setting" transition:fold>
         <span>Actuators on channel {channel + 1}</span>
         <select
           class="input"
@@ -156,11 +155,11 @@
       />
     </label>
     {#if noLength}
-      <p class="wrong" role="alert">{noLength}</p>
+      <p class="wrong" transition:fold role="alert">{noLength}</p>
     {/if}
 
     {#each lost as words (words)}
-      <p class="wrong" transition:slide={{ duration: 200 }}>{words}</p>
+      <p class="wrong" transition:fold>{words}</p>
     {/each}
     {#if $draft.changed}
       <DraftBar
@@ -208,8 +207,8 @@
     cursor: pointer;
     touch-action: manipulation;
     transition:
-      background 0.2s,
-      border-color 0.2s;
+      background var(--quick) var(--ease),
+      border-color var(--quick) var(--ease);
   }
   .channels button:hover:not(:disabled) {
     border-color: var(--faint);

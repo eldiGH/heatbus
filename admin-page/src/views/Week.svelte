@@ -3,8 +3,6 @@
      can be copied to other days; with a mouse, dragging across a day's bar adds a period. Changes are a draft
      until saved, and the whole week is then sent at once. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
@@ -12,10 +10,12 @@
     DAYS,
     DAY_CELLS,
     DAY_NAMES,
+    type KeyedPeriod,
     type Period,
     WeekEditor,
     clockOf,
     copied,
+    keyed,
     moved,
     newValue,
     painted,
@@ -24,6 +24,7 @@
   } from '../lib/week.ts';
   import DraftBar from './DraftBar.svelte';
   import Stepper from './Stepper.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     zone,
@@ -48,7 +49,13 @@
 
   /** The week shown: as edited, else as the root holds it. */
   let week = $derived($editor.draft ?? $editor.saved);
-  let days = $derived(week ? DAY_NAMES.map((name, day) => ({ name, day, periods: periods(week, day) })) : []);
+  /** The periods last shown, by day, for each to keep its key (`keyed`). */
+  let last: KeyedPeriod[][] = [];
+  let days = $derived.by(() => {
+    if (!week) return [];
+    last = DAY_NAMES.map((_, day) => keyed(last[day] ?? [], periods(week, day)));
+    return last.map((periods, day) => ({ name: DAY_NAMES[day] ?? '', day, periods }));
+  });
   let locked = $derived(!live || $editor.busy === 'saving');
 
   /** The day whose periods are open. */
@@ -125,8 +132,7 @@
 
   /** Whether `other` holds what `day` does. */
   function alike(day: number, other: number): boolean {
-    const [a, b] = [days[day]?.periods, days[other]?.periods];
-    return JSON.stringify(a) === JSON.stringify(b);
+    return week !== null && JSON.stringify(periods(week, day)) === JSON.stringify(periods(week, other));
   }
 
   /** Where a period lies along its day's bar, in percent. */
@@ -165,7 +171,7 @@
       </p>
     </div>
     {#if $editor.justSaved}
-      <span class="saved" role="status" transition:fade={{ duration: 200 }}>Saved</span>
+      <span class="saved" role="status" transition:appear>Saved</span>
     {/if}
   </div>
 
@@ -202,12 +208,13 @@
                 drag = null;
               }}
             >
-              {#each day.periods as period (period.from)}
+              {#each day.periods as period (period.key)}
                 <span
                   class="period {tone(period.value).kind}"
                   style:left={left(period.from)}
                   style:width={left(period.to - period.from)}
                   style:--strength={tone(period.value).strength}
+                  transition:appear
                 >
                   <span class="figures">{degrees(period.value)}</span>
                 </span>
@@ -223,9 +230,9 @@
           </div>
 
           {#if open === day.day}
-            <div class="editor" transition:slide={{ duration: 200 }}>
-              {#each day.periods as period (period.from)}
-                <div class="line">
+            <div class="editor" transition:fold>
+              {#each day.periods as period (period.key)}
+                <div class="line" transition:fold>
                   <span class="times">
                     <select
                       aria-label="From"
@@ -280,7 +287,7 @@
                   </button>
                 </div>
               {:else}
-                <p class="hint">The normal temperature all day.</p>
+                <p class="hint" transition:fold>The normal temperature all day.</p>
               {/each}
               <div class="tools">
                 <button
@@ -341,7 +348,7 @@
     </div>
     <p class="hint mouse">Drag across a day to add a period; press a day to change it.</p>
   {:else if $editor.error}
-    <p class="failed" role="alert">{$editor.error}</p>
+    <p class="failed" transition:fold role="alert">{$editor.error}</p>
     <button
       type="button"
       class="button"
@@ -353,7 +360,10 @@
       Try again
     </button>
   {:else}
-    <p class="hint">{live ? 'Reading the week…' : 'The week is read once the root answers again.'}</p>
+    <p class="hint" transition:fold>
+      {#if live}<span class="spinner" aria-hidden="true"></span> Reading the week…{:else}The week is read once the root
+        answers again.{/if}
+    </p>
   {/if}
 
   {#if $editor.draft}
@@ -417,7 +427,7 @@
     border-radius: 8px;
     cursor: pointer;
     user-select: none;
-    transition: border-color 0.2s;
+    transition: border-color var(--quick) var(--ease);
   }
   .bar:hover,
   .bar.open {
@@ -439,9 +449,9 @@
     pointer-events: none;
     container-type: inline-size;
     transition:
-      left 0.25s var(--ease),
-      width 0.25s var(--ease),
-      background 0.25s;
+      left var(--move) var(--ease),
+      width var(--move) var(--ease),
+      background var(--move) var(--ease);
   }
   /* A period too short for its temperature shows its colour alone. */
   @container (width < 36px) {

@@ -84,6 +84,28 @@ export function periods(week: Week, day: number): Period[] {
   return found;
 }
 
+/** A period with a key that stays its own while it is edited, for the view to move it rather than draw another. */
+export interface KeyedPeriod extends Period {
+  key: number;
+}
+
+/**
+ * `now`, a day's periods, each with the key it had in `before`: that of the one that began where it does, else of the
+ * one that ended there. One that is new takes a key none has.
+ */
+export function keyed(before: readonly KeyedPeriod[], now: readonly Period[]): KeyedPeriod[] {
+  const left = new Set(before);
+  const take = (same: (other: KeyedPeriod) => boolean) => {
+    const found = [...left].find(same);
+    if (found) left.delete(found);
+    return found?.key;
+  };
+  const begun = now.map(({ from }) => take((other) => other.from === from));
+  const keys = now.map(({ to }, i) => begun[i] ?? take((other) => other.to === to));
+  let free = Math.max(-1, ...before.map(({ key }) => key));
+  return now.map((period, i) => ({ ...period, key: keys[i] ?? (free += 1) }));
+}
+
 /** `week` with `day`'s cells from `from` up to `to` set to `value`. */
 export function painted(week: Week, day: number, from: number, to: number, value: Cell): Week {
   const first = day * DAY_CELLS + Math.max(0, from);

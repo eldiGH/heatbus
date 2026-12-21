@@ -2,8 +2,7 @@
      (`lib/route.ts`): the rooms, the devices, updates, the settings, or one room's or device's own page. On a
      narrow screen the navigation is a bar along the bottom, under the thumb. -->
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { fade } from 'svelte/transition';
+  import { onMount, tick } from 'svelte';
 
   import { attention, worst } from '../lib/attention.ts';
   import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
@@ -14,7 +13,7 @@
   import type { Backups } from '../lib/restore.ts';
   import { updateTroubles } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
-  import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
+  import { SECTIONS, type Section, direction, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
   import Devices from './Devices.svelte';
   import Icon from './Icon.svelte';
@@ -24,6 +23,7 @@
   import Settings from './Settings.svelte';
   import Status from './Status.svelte';
   import Updates from './Updates.svelte';
+  import { appear, enter, leave } from './moves.ts';
 
   let {
     view,
@@ -84,17 +84,47 @@
 
   const places = new Places();
 
-  function moved() {
-    places.leave(route, window.scrollY);
-    route = parse(location.hash);
-    const top = places.arrive(route);
-    void tick().then(() => {
-      window.scrollTo({ top });
-    });
+  let main = $state<HTMLElement>();
+  /** Which way the last change of view went (`direction`). */
+  let way = $state(0);
+  /** Whether the browser itself showed the change of view, as a phone does under a swipe back: not once more then. */
+  let swiped = false;
+
+  // The browser would put the old view's scroll where the next is to stand, before the page knows of the change.
+  onMount(() => {
+    history.scrollRestoration = 'manual';
+  });
+
+  async function moved() {
+    const scrolled = window.scrollY;
+    const to = parse(location.hash);
+    // Every other view in it is on its way out, and so inert.
+    const left = [...(main?.children ?? [])].find(
+      (view): view is HTMLElement => view instanceof HTMLElement && !view.inert,
+    );
+    const { offsetTop: top, offsetLeft, offsetWidth } = left ?? { offsetTop: 0, offsetLeft: 0, offsetWidth: 0 };
+    places.leave(route, scrolled);
+    way = swiped ? 0 : direction(route, to);
+    swiped = false;
+    route = to;
+    await tick();
+    const leaving = left?.isConnected && left.inert ? left : null;
+    if (leaving) {
+      // Out of the new view's way, which alone says how tall the page is.
+      Object.assign(leaving.style, { position: 'absolute', left: `${offsetLeft}px`, width: `${offsetWidth}px` });
+    }
+    window.scrollTo({ top: places.arrive(to) });
+    // Where it was on the screen, however the page scrolled under it.
+    if (leaving) leaving.style.top = `${top + window.scrollY - scrolled}px`;
   }
 </script>
 
-<svelte:window onhashchange={moved} />
+<svelte:window
+  onpopstate={(event: PopStateEvent) => {
+    swiped = event.hasUAVisualTransition;
+  }}
+  onhashchange={() => void moved()}
+/>
 
 {#snippet tabs()}
   {#each SECTIONS as name (name)}
@@ -102,9 +132,9 @@
       <span class="icon">
         <Icon {name} />
         {#if name === 'rooms' && alarm}
-          <span class="dot {alarm}" transition:fade></span>
+          <span class="dot {alarm}" transition:appear></span>
         {:else if name === 'updates' && updateAlarm}
-          <span class="dot {updateAlarm}" transition:fade></span>
+          <span class="dot {updateAlarm}" transition:appear></span>
         {/if}
       </span>
       {NAMES[name]}
@@ -121,10 +151,10 @@
   <Status status={view.status} {now} {onretry} />
 </header>
 
-<main class={{ stale: !live }}>
+<main bind:this={main} class={{ stale: !live }}>
   {#if view.hello}
     {#key href(route)}
-      <div class="view" in:fade={{ duration: 200 }}>
+      <div class="view" in:enter={way} out:leave={way}>
         {#if route.view === 'rooms'}
           <Rooms {view} />
         {:else if route.view === 'room'}
@@ -165,7 +195,7 @@
       </div>
     {/key}
   {:else}
-    <section class="card waiting" in:fade>
+    <section class="card waiting" transition:appear>
       <span class="spinner" aria-hidden="true"></span>
       Opening the live feed…
     </section>
@@ -202,8 +232,8 @@
     color: var(--muted);
     font-weight: 550;
     transition:
-      color 0.2s,
-      background 0.2s;
+      color var(--quick) var(--ease),
+      background var(--quick) var(--ease);
   }
   nav a:hover,
   nav a[aria-current] {
@@ -241,12 +271,17 @@
   }
 
   main {
+    position: relative;
+    flex: 1;
+    width: 100%;
     max-width: 1180px;
     margin: 0 auto;
+    /* A view slides in and out at its edges. */
+    overflow: clip;
     padding: clamp(18px, 4vw, 36px) clamp(16px, 4vw, 40px);
     transition:
-      opacity 0.6s,
-      filter 0.6s;
+      opacity var(--slow) var(--ease),
+      filter var(--slow) var(--ease);
   }
   main.stale {
     opacity: 0.6;

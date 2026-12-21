@@ -1,10 +1,8 @@
 <!-- The Wi-Fi networks the root hears, to pick one from (`lib/nearby.ts`): the strongest first, each with its signal.
      Between two searches the list moves rather than jumps: a new network grows in at its place, one gone closes up. -->
 <script lang="ts">
-  import { prefersReducedMotion } from 'svelte/motion';
-  import { slide } from 'svelte/transition';
-
-  import { type Nearby, bars, shifts, signalWords } from '../lib/nearby.ts';
+  import { type Nearby, bars, signalWords } from '../lib/nearby.ts';
+  import Rows from './Rows.svelte';
 
   let {
     found,
@@ -21,25 +19,11 @@
     disabled: boolean;
     onpick: (network: Nearby) => void;
   } = $props();
-
-  const motion = $derived({ duration: prefersReducedMotion.current ? 0 : 300 });
-
-  let list: HTMLUListElement | undefined = $state();
-  let before: readonly Nearby[] = [];
-  // A row that changed places glides there. Not Svelte's `flip`: it also undoes the push of a row growing in above,
-  // and takes one closing up out of the list at once.
-  $effect(() => {
-    const rows = new Map([...(list?.children ?? [])].map((row) => [row.getAttribute('data-ssid'), row]));
-    for (const [ssid, by] of shifts(before, found, (name) => rows.get(name)?.clientHeight ?? 0)) {
-      rows.get(ssid)?.animate([{ translate: `0 ${by}px` }, { translate: '0' }], { ...motion, easing: 'ease-out' });
-    }
-    before = found;
-  });
 </script>
 
-<ul bind:this={list} aria-label="Networks nearby">
-  {#each found as network (network.ssid)}
-    <li data-ssid={network.ssid} in:slide|global={motion} out:slide={motion}>
+<div class="nearby">
+  <Rows items={found} key={({ ssid }: Nearby) => ssid} label="Networks nearby">
+    {#snippet row(network: Nearby)}
       <button
         type="button"
         aria-pressed={network.ssid === chosen}
@@ -67,22 +51,17 @@
           {signalWords(network.rssi)}, <span class="figures">{network.rssi} dBm</span>
         </span>
       </button>
-    </li>
-  {/each}
-</ul>
+    {/snippet}
+  </Rows>
+</div>
 
 <style>
-  ul {
+  .nearby {
     margin: 8px 0;
-    padding: 0;
-    list-style: none;
     max-height: 290px;
     overflow-y: auto;
     border: 1px solid var(--line);
     border-radius: 12px;
-  }
-  li + li {
-    border-top: 1px solid var(--line);
   }
   button {
     width: 100%;

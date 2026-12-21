@@ -46,7 +46,7 @@
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 999px;
-    transition: color 0.3s;
+    transition: color var(--move) var(--ease);
     white-space: nowrap;
   }
   .dot {
@@ -55,7 +55,7 @@
     height: 8px;
     border-radius: 50%;
     background: var(--faint);
-    transition: background 0.4s;
+    transition: background var(--slow) var(--ease);
   }
   .live .dot {
     background: var(--ok);

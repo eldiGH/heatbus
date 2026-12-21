@@ -1,8 +1,6 @@
 <!-- The root's MQTT broker, in the settings (`lib/mqtt.ts`): how the link to it stands, its settings as a draft until
      saved (`lib/draft.ts`), and the owner's own root certificate, set at once. -->
 <script lang="ts">
-  import { fade, slide } from 'svelte/transition';
-
   import { type Command, type Outcome, after, outcomeWords } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { Mqtt } from '../lib/messages.ts';
@@ -20,6 +18,7 @@
     takenMqtt,
   } from '../lib/mqtt.ts';
   import DraftBar from './DraftBar.svelte';
+  import { appear, fold } from './moves.ts';
 
   let {
     mqtt,
@@ -33,8 +32,6 @@
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
   } = $props();
-
-  const motion = { duration: 200 };
 
   const draft = new Draft<MqttForm>({
     after,
@@ -118,7 +115,7 @@
     />
   </label>
   {#if errors?.[key]}
-    <p class="wrong">{errors[key]}</p>
+    <p class="wrong" transition:fold>{errors[key]}</p>
   {/if}
 {/snippet}
 
@@ -130,7 +127,7 @@
         <p class="hint">Shows and controls the rooms in Home Assistant, for one. The heating does not need it.</p>
       </div>
       {#if $draft.justSaved}
-        <span class="saved" role="status" transition:fade={motion}>Saved</span>
+        <span class="saved" role="status" transition:appear>Saved</span>
       {/if}
     </div>
 
@@ -139,14 +136,14 @@
       <strong>{standing.words}</strong>
     </div>
     {#if why}
-      <p class="hint why" transition:slide={motion}>{why}</p>
+      <p class="hint why" transition:fold>{why}</p>
     {/if}
 
     {@render field('Broker', 'host', 'None: MQTT is off')}
 
     <!-- With no broker the rest says nothing, but what cannot be saved is not hidden. -->
     {#if form.host.trim() !== '' || wrong}
-      <div transition:slide={motion}>
+      <div class="part" transition:fold>
         {@render field('Port', 'port', String(defaultPort(form.tls)))}
 
         <label class="setting">
@@ -162,7 +159,7 @@
           />
         </label>
         {#if form.tls}
-          <div transition:slide={motion}>
+          <div class="part" transition:fold>
             <label class="setting">
               <span>Check the broker’s certificate</span>
               <input
@@ -176,7 +173,7 @@
               />
             </label>
             {#if form.check}
-              <div class="setting" transition:slide={motion}>
+              <div class="setting" transition:fold>
                 <span>
                   Your own root certificate
                   <span class="hint">
@@ -203,17 +200,17 @@
                 </span>
               </div>
               {#if refused}
-                <p class="failed" role="alert">{refused}</p>
+                <p class="failed" transition:fold role="alert">{refused}</p>
               {/if}
             {:else}
-              <p class="wrong" transition:slide={motion}>
+              <p class="wrong" transition:fold>
                 The connection is encrypted, but a server that pretends to be the broker is not told apart, and gets the
                 password.
               </p>
             {/if}
           </div>
         {:else}
-          <p class="hint" transition:slide={motion}>
+          <p class="hint" transition:fold>
             Without it, the password and the rooms’ readings cross your network in the clear.
           </p>
         {/if}
@@ -260,20 +257,22 @@
           {/if}
         </div>
         {#if form.password !== null}
-          {#if errors?.password}
-            <p class="wrong">{errors.password}</p>
-          {:else if form.password === '' && mqtt.password}
-            <p class="hint">Left empty, the password set now is taken out.</p>
-          {/if}
-          <label class="setting">
-            <span>Show password</span>
-            <input type="checkbox" bind:checked={shown} />
-          </label>
+          <div class="part" transition:fold>
+            {#if errors?.password}
+              <p class="wrong" transition:fold>{errors.password}</p>
+            {:else if form.password === '' && mqtt.password}
+              <p class="hint" transition:fold>Left empty, the password set now is taken out.</p>
+            {/if}
+            <label class="setting">
+              <span>Show password</span>
+              <input type="checkbox" bind:checked={shown} />
+            </label>
+          </div>
         {/if}
 
         {@render field('Topics start with', 'prefix', DEFAULT_PREFIX)}
         {#if takenMqtt(form).prefix !== mqtt.prefix}
-          <p class="hint" transition:slide={motion}>
+          <p class="hint" transition:fold>
             Home Assistant takes the rooms under another name for new devices, and keeps the old ones until you remove
             them.
           </p>

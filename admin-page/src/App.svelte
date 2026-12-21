@@ -2,7 +2,6 @@
      and between them the link to the root (`lib/link.ts`), which keeps the one feed open. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { fade } from 'svelte/transition';
 
   import {
     changePassword,
@@ -18,6 +17,7 @@
   import { Backups } from './lib/restore.ts';
   import { Upload } from './lib/upload.ts';
   import Shell from './views/Shell.svelte';
+  import { appear } from './views/moves.ts';
   import Login from './views/Login.svelte';
   import Mark from './views/Mark.svelte';
   import { span } from './lib/time.ts';
@@ -135,7 +135,7 @@
 <svelte:document onvisibilitychange={shown} />
 
 {#key screen}
-  <div class="screen" in:fade={{ duration: 250 }}>
+  <div class="screen" in:appear>
     {#if screen === 'splash'}
       <div class="center"><Mark size={52} draw /></div>
     {:else if screen === 'login'}
@@ -193,6 +193,8 @@
 <style>
   .screen {
     min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
   }
   .center {
     min-height: 100dvh;
