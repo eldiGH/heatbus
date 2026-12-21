@@ -167,7 +167,23 @@ test('a device given up on that runs the release after all is current, and the h
   assert.deepEqual(of(h, '3'), { kind: 'current' });
   const o = overview(h);
   assert.deepEqual([o.phase, o.current], ['halted', 4]);
-  assert.match(phaseWords(o), /^A device did not take 0.2/);
+  assert.match(phaseWords(o), /^Every device runs 0.2, but one was given up on/);
+  assert.equal(updateTrouble(h)?.severity, 'note');
+});
+
+// Bench, 21.12.2026: a unit was lost in its trial of 0.156, its last reading from it, and the page read "4 of 4 run
+// 0.156" above "A device did not take 0.156".
+test('a device lost in its trial does not run the release, whatever it said last', () => {
+  const h = house(
+    {},
+    rollout('root', [port('halted'), null, failed('silent')]),
+    device('3', { kind: 'coordinator', firmware: '0.2', stale: true }),
+  );
+  assert.deepEqual(of(h, '3'), { kind: 'failed', error: 'silent', version: '0.2' });
+  const o = overview(h);
+  assert.equal(o.current, 3);
+  assert.match(phaseWords(o), /^The coordinator on port 3 did not take 0.2/);
+  assert.match(standingWords(of(h, '3'), '0.2') ?? '', /Check its power and its cable$/);
 });
 
 // A child coordinator holds its own rollout for a halt above it, and tells that as a pause.
@@ -216,6 +232,14 @@ test('a halt of the release before says nothing of the one the root takes', () =
   assert.deepEqual(o.failed, []);
   assert.equal(updateTrouble(next), null);
   assert.equal(standingWords(of(next, '3-1'), o.release), 'Not on 0.3');
+  // The root runs it and sends it to the coordinator, whose own rollout is still the halted one.
+  const sent = house(
+    { root: '0.3', '3': '0.2', '3-1': '0.1' },
+    ...[...h.rollouts.values()].filter((r) => r.path !== 'root'),
+    rollout('root', [null, null, port('sending', 13)], { version: '0.3' }),
+  );
+  assert.equal(overview(sent).phase, 'rolling');
+  assert.equal(standingWords(of(sent, '3-1'), '0.3'), 'Not on 0.3');
 });
 
 // Bench, 21.12.2026: a unit still trying 0.151 as 0.153 came read "Stopped answering".

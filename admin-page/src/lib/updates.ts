@@ -94,15 +94,13 @@ function portOf(house: House, device: Device): { port: PortRollout | null; versi
   return { port, version: rollout?.version ?? null };
 }
 
-/** Whether the root takes an image, or restarts into it: what a rollout says then is of the release before it. */
-function taking(house: House): boolean {
-  return house.update?.state === 'receiving' || house.update?.state === 'ready';
-}
-
-/** Whether the house's rollout is halted: a failure anywhere halts the root's, and that every other. */
+/**
+ * Whether the release is halted: a failure of it anywhere halts the root's rollout, and that every other. A halt of the
+ * release before does not count, which the root's rollout still tells while the root takes the next one.
+ */
 function halted(house: House): boolean {
-  if (taking(house)) return false;
-  return house.rollouts.get('root')?.ports.some((port) => port?.state === 'halted') ?? false;
+  const root = house.rollouts.get('root');
+  return root?.version === release(house) && root.ports.some((port) => port?.state === 'halted');
 }
 
 /** Where `device`'s update stands. */
@@ -110,12 +108,14 @@ export function standing(house: House, device: Device): Standing {
   const to = release(house);
   if (device.path === 'root') return ownStanding(house.update, device.firmware, to);
   const { port, version } = portOf(house, device);
-  const current = device.firmware !== null && device.firmware === to;
-  // One that was given up on may have come to run the release after all.
+  // One that was given up on may have come to run the release after all; but while it does not answer, its version is
+  // only what it said last, on the trial it was lost in.
+  const lost = port?.failed === true && device.stale;
+  const current = device.firmware !== null && device.firmware === to && !lost;
   const failed = port?.failed === true && !current;
   const heldBack = port?.state === 'halted' || (port?.state === 'paused' && !house.rollouts.get('root')?.paused);
-  // A failure and a halt end with the next image: nobody has offered that one yet.
-  if (taking(house) && version !== to && (failed || heldBack)) return { kind: current ? 'current' : 'behind' };
+  // A failure and a halt end with the next release, which nobody has offered the device yet.
+  if (version !== to && !halted(house) && (failed || heldBack)) return { kind: current ? 'current' : 'behind' };
   if (failed) return { kind: 'failed', error: port.error, version };
   switch (port?.state) {
     case 'sending':
@@ -331,6 +331,11 @@ export function whileLost(house: House): House {
   return { ...house, update: { ...update, state: 'ready' } };
 }
 
+/** Whether a halt is left of a device that was given up on and runs the release after all. */
+function lateOnly(o: Overview): boolean {
+  return o.current === o.rows.length;
+}
+
 /** The rollout as a whole, in a sentence; `live` is whether the feed is open. */
 export function phaseWords(o: Overview, live = true): string {
   const name = o.release ?? 'the release';
@@ -360,6 +365,9 @@ export function phaseWords(o: Overview, live = true): string {
       return `The root did not take ${root.version ?? 'a release'}: ${errorWords(root.error)}. ${stays}`;
     }
     case 'halted': {
+      if (lateOnly(o)) {
+        return `Every device runs ${name}, but one was given up on before it answered, so the rollout still counts as halted. "Try again" ends that.`;
+      }
       const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
       return `${who} did not take ${o.failedVersion ?? name}, so the rollout is halted: the other devices keep the version they run. Try again, or install another release.`;
     }
@@ -382,6 +390,9 @@ export function updateTrouble(house: House): Trouble | null {
   const o = overview(house);
   const name = o.release ?? 'the release';
   const root = o.rows.find((row) => row.device.path === 'root')?.standing;
+  if (o.phase === 'halted' && lateOnly(o)) {
+    return { severity: 'note', text: `Every device runs ${name}, but the rollout still counts as halted` };
+  }
   if (o.phase === 'halted') {
     const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
     return { severity: 'wait', text: `${who} did not take ${o.failedVersion ?? name}: the rollout is halted` };
