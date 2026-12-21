@@ -84,7 +84,7 @@ use crate::request;
 use crate::update::rollout;
 use crate::uplink::Uplink;
 use crate::valves::{self, Above, Told};
-use settings::Staged;
+use settings::{Checked, Staged};
 
 mod settings;
 mod subtree;
@@ -510,6 +510,17 @@ impl Coordinator {
         self.set_network(&self.config.network.with_mqtt_ca(ca));
     }
 
+    /// Set the origins that may frame the admin page, none for the default,
+    /// from the page: whether it was, as CSP must be able to take them.
+    #[must_use]
+    pub fn set_admin_frame(&mut self, frame: crate::text::Text<{ network::FRAME_BYTES }>) -> bool {
+        let network = self.config.network.with_admin_frame(frame);
+        if let Some(network) = &network {
+            self.set_network(network);
+        }
+        network.is_some()
+    }
+
     /// A frame addressed to this coordinator came in on `port`, numbered
     /// from 1, at `now_ms`: whether to serve it there (§4.8,
     /// [`Uplink::heard`]).
@@ -727,6 +738,26 @@ impl Coordinator {
         board: Path,
         settings: impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + Clone,
     ) -> Result<(), Exception> {
+        self.check_board(ports, board, settings.clone())?;
+        if board.is_here() {
+            return self.configure(self.zone, None, settings);
+        }
+        for (reg, bits) in settings.flatten() {
+            if let Some(setting) = BoardSetting::of(board, reg.addr, request::low(bits)) {
+                self.pass_board(setting);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether [`Coordinator::set_board`] would take `settings`, and why not
+    /// where it would not; nothing is changed.
+    pub fn check_board(
+        &self,
+        ports: &[Port],
+        board: Path,
+        settings: impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + Clone,
+    ) -> Result<(), Exception> {
         let of = |(reg, bits): (&'static Reg, u32)| {
             BoardSetting::of(board, reg.addr, request::low(bits)).ok_or(Exception::IllegalDataValue)
         };
@@ -736,18 +767,15 @@ impl Coordinator {
             for setting in settings.clone() {
                 shown.allows(&of(setting?)?, 0).then_some(()).ok_or(Exception::IllegalDataValue)?;
             }
-            return self.configure(self.zone, None, settings);
+            return self.check_settings(self.zone, settings);
         }
         let mut count = 0;
-        for setting in settings.clone() {
+        for setting in settings {
             passes(ports, of(setting?)?)?;
             count += 1;
         }
         if count > self.boards.room() {
             return Err(Exception::ServerDeviceBusy);
-        }
-        for setting in settings.flatten() {
-            self.pass_board(of(setting)?);
         }
         Ok(())
     }
@@ -770,17 +798,7 @@ impl Coordinator {
         name: Option<Name>,
         settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
     ) -> Result<(), Exception> {
-        let mut staged = Staged::of(&self.config, k, self.channel);
-        for setting in settings {
-            let (reg, bits) = setting?;
-            if !reg.accepts(bits) || !staged.take(&self.config, self.board, reg, bits)? {
-                return Err(Exception::IllegalDataValue);
-            }
-        }
-        let checked = staged.check(&self.config, self.board)?;
-        if k >= ZONES {
-            return Err(Exception::IllegalDataValue);
-        }
+        let checked = self.checked(k, settings)?;
         let (mut changes, ..) = checked.keep(&mut self.config);
         if let Some(name) = name
             && let Some(zone) = self.config.zones.get_mut(k)
@@ -794,6 +812,34 @@ impl Coordinator {
             self.record(changes);
         }
         Ok(())
+    }
+
+    /// `settings`, zone `k`'s among them, checked as a whole against the
+    /// configuration held.
+    fn checked(
+        &self,
+        k: usize,
+        settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+    ) -> Result<Checked, Exception> {
+        let mut staged = Staged::of(&self.config, k, self.channel);
+        for setting in settings {
+            let (reg, bits) = setting?;
+            if !reg.accepts(bits) || !staged.take(&self.config, self.board, reg, bits)? {
+                return Err(Exception::IllegalDataValue);
+            }
+        }
+        let checked = staged.check(&self.config, self.board)?;
+        if k < ZONES { Ok(checked) } else { Err(Exception::IllegalDataValue) }
+    }
+
+    /// Whether [`Coordinator::set_house`], or [`Coordinator::set_zone`] for
+    /// zone `k`, would take `settings`; nothing is changed.
+    pub fn check_settings(
+        &self,
+        k: usize,
+        settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+    ) -> Result<(), Exception> {
+        self.checked(k, settings).map(|_| ())
     }
 
     /// Change zone `k`'s settings by `change`; whether there is such a zone.

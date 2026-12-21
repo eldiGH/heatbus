@@ -99,6 +99,35 @@
 //! - `release_stop`: drops the release being uploaded
 //!   (`crate::update::upload`), `no_upload` where there is none to drop.
 //!
+//! For a backup and its restore (`docs/notes/admin-page.md`), what was set
+//! and what is at its default told apart:
+//!
+//! - `read_house`: the result's `set` has the house's settings that were
+//!   set, under `house_settings`' names;
+//! - `read_zone`: the first zone from `zone` on of which anything is set:
+//!   its number as `zone`, `null` where there is none; its `name`; whether
+//!   it has a `week`; and in `set`, under `zone_settings`' names, what was
+//!   set;
+//! - `read_network`: `root`, whether it was set to be the root, `null`
+//!   where that was not set, `wifi`, `ntp` and `frame`, the origins that may
+//!   frame this page, empty where not set;
+//! - `read_mqtt`: `host`, `user` and `prefix`, empty where not set, `port`,
+//!   `tls` and `check`, `null` where not set. No password is ever told;
+//! - `read_ca`: the bytes of the owner's root certificate for the broker
+//!   from `place` on, as many as fit ([`CA_PAGE`]), in `ca` in base64; none
+//!   past its end.
+//!
+//! What takes a setting back to its default: `"default"` for any value of
+//! `zone_settings`, `house_settings` and `board_settings` (`unit` and
+//! `board` too, which are then taken from the coordinator below that has
+//! them; for `loops` it is `null`), `null` for `mqtt_settings`' `tls` and `check`, and an empty
+//! text. `admin_frame` sets `frame`, its bytes in base64, as the others.
+//!
+//! What sets something may carry `"dry":true`: the root then answers
+//! whether it would take the message, and changes nothing, so a restore can
+//! have the whole file checked before the first change. Any other ask is
+//! refused with it.
+//!
 //! The answer is [`carry_out`]'s `{"type":"result","id":…,"error":…}`,
 //! `error` `null` where it was done, else why not, a
 //! [`Refused`]'s name (`unknown_topic` for a type the root does not
@@ -115,13 +144,14 @@ use base64::engine::general_purpose::STANDARD;
 use heatbus_control::schedule::{self, Grid};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_HOPS, Path};
+use heatbus_registers::bits::network_set;
 use heatbus_registers::enums::{NtpSource, ZoneMode};
-use heatbus_registers::{Reg, coordinator as co, na};
+use heatbus_registers::{Kind, Reg, coordinator as co, na};
 
 use crate::baseline::ZoneCommand;
 use crate::board;
 use crate::clock::UNIX_2000_S;
-use crate::config::{House, Ports, ZONES};
+use crate::config::{House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
@@ -129,12 +159,14 @@ use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::name::{NAME_BYTES, Name};
 use crate::network::ca::{CA_BYTES, Ca};
-use crate::network::nearby::{Found, Nearby};
+use crate::network::nearby::Nearby;
 use crate::network::trial::Trial;
 use crate::network::{
-    MQTT_BYTES, MqttChange, NTP_BYTES, Network, PASSWORD_BYTES, PREFIX_BYTES, SSID_BYTES, Status, Wifi,
+    FRAME_BYTES, MQTT_BYTES, MqttChange, NTP_BYTES, Network, PASSWORD_BYTES, PREFIX_BYTES, SSID_BYTES, Status, Switch,
+    Wifi,
 };
 use crate::poll::Port;
+use crate::stored::Set;
 use crate::text::Text;
 use crate::update::Receiver;
 
@@ -176,7 +208,7 @@ type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`; the others, which are no plain number, are
 /// [`places_in`]'s.
-const ZONE_SETTINGS: [Setting; 9] = [
+const ZONE_SETTINGS: [Setting; 11] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
@@ -184,6 +216,8 @@ const ZONE_SETTINGS: [Setting; 9] = [
     ("guard_max", &co::CONDENSATION_MAX),
     ("wall_hold", &co::OVERRIDE_DURATION),
     ("wall_forever", &co::OVERRIDE_PERMANENT),
+    ("mode", &co::ZONE_MODE),
+    ("normal", &co::MANUAL_SETPOINT),
     ("channels", &co::ZONE_CHANNELS),
     ("channels_other", &co::ZONE_CHANNELS_OTHER),
 ];
@@ -369,6 +403,8 @@ pub struct Ask {
     pub id: u32,
     /// What it asks for, or why that cannot be.
     pub asked: Result<Asked, Refused>,
+    /// Whether only to say if it would be taken.
+    pub dry: bool,
 }
 
 /// What a message asks for.
@@ -407,13 +443,31 @@ pub enum Asked {
     ScanWifi,
     /// Those found, from this place on, in the result.
     Nearby(usize),
+    /// The origins that may frame the page set to the message's `frame`.
+    AdminFrame,
+    /// What was set of the house's settings, in the result.
+    ReadHouse,
+    /// What was set of the first zone from this one on that has anything
+    /// set, in the result.
+    ReadZone(usize),
+    /// What was set of the root's network, in the result.
+    ReadNetwork,
+    /// What was set of the MQTT broker, in the result.
+    ReadMqtt,
+    /// The owner's root certificate for it from this byte on, in the result.
+    ReadCa(usize),
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
 fn ask(text: &str) -> Option<Ask> {
     let text = text.trim();
     let id = field(text, "id")?.parse().ok()?;
-    Some(Ask { id, asked: asked(text) })
+    let (asked, dry) = match field(text, "dry") {
+        None | Some("false") => (asked(text), false),
+        Some("true") => (asked(text), true),
+        Some(_) => (Err(Refused::Payload), false),
+    };
+    Some(Ask { id, asked, dry })
 }
 
 /// The string member `key` of the flat JSON object `text`.
@@ -454,10 +508,14 @@ const BOARD_SETTINGS: [Setting; board::SETTINGS] = {
     all
 };
 
+/// A value that takes a setting back to its default.
+const DEFAULT: &str = "\"default\"";
+
 /// The registers that the message `text` sets of `settings`, each with its
 /// raw bits; an error for one whose value its register has not. A value is
 /// read as `Reg::parse` reads it, so an enum's number is taken as its name is,
-/// and `true` and `false` are 1 and 0 for any register.
+/// `true` and `false` are 1 and 0 for any register, and `"default"` is the
+/// "not available" value, which takes the setting back to its default.
 fn settings_in<'a>(
     text: &'a str,
     settings: &'a [Setting],
@@ -468,9 +526,10 @@ fn settings_in<'a>(
         let bits = match value {
             "true" => Some(1),
             "false" => Some(0),
+            DEFAULT => return Some(reg.na.map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue)),
             _ => reg.parse(value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)).ok(),
         };
-        // "Not available" would reset the setting: the page has no word for that.
+        // "Not available" would reset the setting, which only `DEFAULT` asks for.
         Some(bits.filter(|&bits| reg.na != Some(bits)).map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue))
     })
 }
@@ -499,19 +558,23 @@ fn path_of(value: &str) -> Option<Path> {
 /// settings: its `unit`, its `board` and its `loops`.
 fn places_in(text: &str) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> {
     let text = text.trim();
+    // A path of eight hops 15 is `zone_unit`'s and `zone_board`'s "not available" value, a reset.
+    let raw = |path: Path| Some(path.raw()).filter(|&bits| bits != na::U32);
     // `None` for a member the message has not; its bits where they are valid.
     let unit = field(text, "unit").map(|value| match value {
+        DEFAULT => Some(na::U32),
         "null" => Some(Path::HERE.raw()),
-        _ => path_of(value).filter(|unit| !unit.is_here()).map(Path::raw),
+        _ => path_of(value).filter(|unit| !unit.is_here()).and_then(raw),
     });
-    let board = field(text, "board").map(|value| path_of(value).map(Path::raw));
+    let board = field(text, "board").map(|value| match value {
+        DEFAULT => Some(na::U32),
+        _ => path_of(value).and_then(raw),
+    });
     let loops = field(text, "loops").map(|value| match value {
         "null" => Some(u32::from(na::U16)),
         _ => co::ZONE_LOOP_LENGTH.parse(value).ok().filter(|&bits| bits != u32::from(na::U16)),
     });
-    // A path of eight hops 15 is `zone_unit`'s and `zone_board`'s "not available" value, a reset.
-    let path = |bits: Option<u32>| bits.filter(|&bits| bits != na::U32);
-    [(&co::ZONE_UNIT, unit.map(path)), (&co::ZONE_BOARD, board.map(path)), (&co::ZONE_LOOP_LENGTH, loops)]
+    [(&co::ZONE_UNIT, unit), (&co::ZONE_BOARD, board), (&co::ZONE_LOOP_LENGTH, loops)]
         .into_iter()
         .filter_map(|(reg, bits)| Some(bits?.map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue)))
 }
@@ -539,17 +602,130 @@ fn text_in<const N: usize>(message: &[u8], key: &str) -> Option<Text<N>> {
 const NEARBY_PAGE: usize = 6;
 
 /// What a result carries where the ask was done.
-enum Answer<'a> {
+enum Answer {
     /// Nothing more.
     Done,
-    /// A zone's week.
-    Week(&'a Grid),
-    /// Networks around the root.
-    Nearby(&'a [Found]),
+    /// Zone `k`'s week.
+    Week(usize),
+    /// Networks around the root, from this place on.
+    Nearby(usize),
+    /// What was set of the house's settings.
+    House,
+    /// What was set of the first zone from this one on that has any.
+    Zone(usize),
+    /// What was set of the root's network.
+    Network,
+    /// What was set of the MQTT broker.
+    Mqtt,
+    /// The certificate for it, from this byte on.
+    Ca(usize),
+}
+
+/// The most bytes of a certificate one result carries, a whole number of
+/// base64's groups: with the rest of the result they fit [`MAX_MESSAGE`].
+const CA_PAGE: usize = 480;
+const _: () = assert!(CA_PAGE.is_multiple_of(3) && CA_PAGE / 3 * 4 + 64 <= MAX_MESSAGE, "a page of a certificate fits");
+
+/// Those of `settings` that `set` has, each under its name in the page's
+/// messages with its value in `words`: a number in its unit, an enum's
+/// value by its name. `regs` are the registers `words` are of and `set`
+/// counts.
+fn what_was_set(json: &mut Json<'_>, settings: &[Setting], regs: &[&Reg], words: &[u16], set: Set) {
+    for &(key, reg) in settings {
+        let place = regs.iter().position(|r| r.addr == reg.addr).filter(|&i| set.contains(i));
+        let Some(&word) = place.and_then(|i| words.get(i)) else { continue };
+        json.key(key);
+        match reg.kind {
+            Kind::Enum(def) if let Some(name) = def.name_of(word) => json.string(name),
+            _ => json.register(reg, [Some(word), None]),
+        };
+    }
+}
+
+/// What was set of `zone`, zone `k`, as members of an object open in
+/// `json`.
+fn zone_set(json: &mut Json<'_>, k: usize, zone: &Zone) -> Option<()> {
+    json.key("zone").int(i64::try_from(k).ok()?).key("name").string(zone.name.as_str());
+    json.key("week").bool(zone.grid != Grid::EMPTY).key("set").open();
+    what_was_set(json, &ZONE_SETTINGS, &Zone::SETTINGS, &zone.words(), zone.set);
+    if zone.unit_set() {
+        json.key("unit");
+        if zone.unit.is_here() {
+            json.null();
+        } else {
+            json.string(publish::path_text(zone.unit).as_str()?);
+        }
+    }
+    if zone.actuators_set() {
+        let loops = &zone.actuators;
+        json.key("board").string(publish::path_text(loops.board).as_str()?);
+        json.key("channels").int(loops.channels.into()).key("channels_other").int(loops.other.into());
+    }
+    if let Some(length) = zone.loop_length_dm {
+        json.key("loops").fixed(length.into(), 1);
+    }
+    json.close();
+    Some(())
+}
+
+/// What `answer` carries of `c`, as members of the result open in `json`.
+fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()> {
+    let network = &c.config().network;
+    let was_set = |mask: u16| network.set.bits() & u32::from(mask) != 0;
+    match *answer {
+        Answer::Done => {}
+        Answer::Week(k) => {
+            let mut text = [0; WEEK_CHARS];
+            let n = STANDARD.encode_slice(c.config().zones.get(k)?.grid.0, &mut text).ok()?;
+            json.key("cells").string(core::str::from_utf8(text.get(..n)?).ok()?);
+        }
+        Answer::Nearby(place) => {
+            json.key("networks").open_array();
+            for f in c.wifi_nearby().list().iter().skip(place).take(NEARBY_PAGE) {
+                json.open_array().string(f.ssid.as_str()).int(f.rssi_dbm.into()).bool(f.open).close_array();
+            }
+            json.close_array();
+        }
+        Answer::House => {
+            let house = &c.config().house;
+            json.key("set").open();
+            what_was_set(json, &HOUSE_SETTINGS, &House::SETTINGS, &house.words(), house.set);
+            json.close();
+        }
+        Answer::Zone(from) => {
+            let held = c.config().zones.iter().enumerate().skip(from).find(|(_, zone)| **zone != Zone::DEFAULT);
+            match held {
+                Some((k, zone)) => zone_set(json, k, zone)?,
+                None => {
+                    json.key("zone").null();
+                }
+            }
+        }
+        Answer::Network => {
+            json.key("root").bool_or_null(was_set(network_set::ROOT).then_some(network.root));
+            json.key("wifi").string(network.ssid.as_str()).key("ntp").string(network.ntp_server.as_str());
+            json.key("frame").string(network.admin_frame.as_str());
+        }
+        Answer::Mqtt => {
+            json.key("host").string(network.mqtt_host.as_str()).key("user").string(network.mqtt_user.as_str());
+            json.key("prefix").string(network.mqtt_prefix.as_str());
+            json.key("port").fixed_or_null((network.mqtt_port != 0).then(|| network.mqtt_port.into()), 0);
+            json.key("tls").bool_or_null(was_set(network_set::MQTT_TLS).then_some(network.mqtt_tls));
+            let check = was_set(network_set::MQTT_TLS_INSECURE).then_some(!network.mqtt_tls_insecure);
+            json.key("check").bool_or_null(check);
+        }
+        Answer::Ca(place) => {
+            let rest = network.mqtt_ca.der().and_then(|der| der.get(place..)).unwrap_or_default();
+            let mut text = [0; CA_PAGE / 3 * 4];
+            let n = STANDARD.encode_slice(rest.get(..CA_PAGE).unwrap_or(rest), &mut text).ok()?;
+            json.key("ca").string(core::str::from_utf8(text.get(..n)?).ok()?);
+        }
+    }
+    Some(())
 }
 
 /// The longest text taken in base64 by [`text_in`].
-const TEXT_BYTES: usize = 64;
+const TEXT_BYTES: usize = FRAME_BYTES;
 const _: () = assert!(SSID_BYTES <= TEXT_BYTES && PASSWORD_BYTES <= TEXT_BYTES && NTP_BYTES <= TEXT_BYTES);
 const _: () = assert!(MQTT_BYTES <= TEXT_BYTES && PREFIX_BYTES <= TEXT_BYTES);
 
@@ -563,8 +739,9 @@ fn mqtt_change(message: &[u8]) -> Result<MqttChange, Refused> {
     let json = core::str::from_utf8(message).map_err(|_| Refused::Payload)?.trim();
     let switch = |key| match field(json, key) {
         None => Ok(None),
-        Some("true") => Ok(Some(true)),
-        Some("false") => Ok(Some(false)),
+        Some("null") => Ok(Some(Switch::Default)),
+        Some("true") => Ok(Some(Switch::On)),
+        Some("false") => Ok(Some(Switch::Off)),
         Some(_) => Err(Refused::Payload),
     };
     let port = match field(json, "port") {
@@ -576,7 +753,7 @@ fn mqtt_change(message: &[u8]) -> Result<MqttChange, Refused> {
         host: text(json, "host")?,
         port,
         tls: switch("tls")?,
-        insecure: switch("check")?.map(|check: bool| !check),
+        insecure: switch("check")?.map(Switch::inverted),
         user: text(json, "user")?,
         password: text(json, "password")?,
         prefix: text(json, "prefix")?,
@@ -595,37 +772,66 @@ fn ca_in(message: &[u8]) -> Option<Ca> {
     Ca::of(der.get(..n)?)
 }
 
-/// Set what `message` has of zone `k`'s settings on `c`.
-fn set_zone(c: &mut Coordinator, k: usize, message: &[u8]) -> Option<()> {
+/// Set what `message` has of zone `k`'s settings on `c`, or, `dry`, only
+/// check it.
+fn set_zone(c: &mut Coordinator, k: usize, message: &[u8], dry: bool) -> Option<()> {
     let text = core::str::from_utf8(message).ok()?;
     let name = match field(text.trim(), "name") {
         Some(chars) => Some(name_of(chars)?),
         None => None,
     };
-    c.set_zone(k, name, settings_in(text, &ZONE_SETTINGS).chain(places_in(text))).ok()
+    let settings = settings_in(text, &ZONE_SETTINGS).chain(places_in(text));
+    if dry { c.check_settings(k, settings) } else { c.set_zone(k, name, settings) }.ok()
 }
 
-/// Set what `message` has of the house's settings on `c`.
-fn set_house(c: &mut Coordinator, message: &[u8]) -> Option<()> {
+/// Set what `message` has of the house's settings on `c`, or, `dry`, only
+/// check it.
+fn set_house(c: &mut Coordinator, message: &[u8], dry: bool) -> Option<()> {
     let text = core::str::from_utf8(message).ok()?;
-    c.set_house(settings_in(text, &HOUSE_SETTINGS)).ok()
+    let settings = settings_in(text, &HOUSE_SETTINGS);
+    if dry { c.check_settings(0, settings) } else { c.set_house(settings) }.ok()
 }
 
-/// Set what `message` has of one board's own settings, through `c`.
-fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Refused> {
+/// Set what `message` has of one board's own settings, through `c`, or,
+/// `dry`, only check it.
+fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8], dry: bool) -> Result<(), Refused> {
     let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?;
     let path = field(text.trim(), "path").and_then(path_of).ok_or(Refused::Payload)?;
-    c.set_board(ports, path, settings_in(text, &BOARD_SETTINGS)).map_err(|why| match why {
+    let settings = settings_in(text, &BOARD_SETTINGS);
+    let done = if dry { c.check_board(ports, path, settings) } else { c.set_board(ports, path, settings) };
+    done.map_err(|why| match why {
         Exception::GatewayPathUnavailable => Refused::Unreachable,
         Exception::ServerDeviceBusy => Refused::Busy,
         _ => Refused::Payload,
     })
 }
 
+/// Whether `message`, which asks for `asked`, would be taken; `c` is not
+/// changed. [`Refused::Payload`] for an ask that sets nothing a restore
+/// does.
+fn check(asked: Asked, message: &[u8], c: &mut Coordinator, ports: &[Port]) -> Result<Answer, Refused> {
+    let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?;
+    let network = |c: &Coordinator| c.config().network;
+    let taken = match asked {
+        Asked::ZoneSettings(k) => set_zone(c, k, message, true).is_some(),
+        Asked::HouseSettings => set_house(c, message, true).is_some(),
+        Asked::BoardSettings => return set_board(c, ports, message, true).map(|()| Answer::Done),
+        Asked::Week(_) => week(text).is_some(),
+        Asked::Layout => layout_in(text).is_some(),
+        Asked::Ntp => text_in::<NTP_BYTES>(message, "server").is_some(),
+        Asked::AdminFrame => text_in(message, "frame").and_then(|frame| network(c).with_admin_frame(frame)).is_some(),
+        Asked::MqttSettings => network(c).with_mqtt(&mqtt_change(message)?).is_some(),
+        Asked::MqttCa => ca_in(message).is_some(),
+        _ => false,
+    };
+    if taken { Ok(Answer::Done) } else { Err(Refused::Payload) }
+}
+
 /// What the message `text` asks for.
 fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
+    let place = || field(text, "place").and_then(|place| place.parse().ok()).ok_or(Refused::Payload);
     match kind {
         "layout" => return Ok(Asked::Layout),
         "house_settings" => return Ok(Asked::HouseSettings),
@@ -633,12 +839,14 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "ntp" => return Ok(Asked::Ntp),
         "mqtt_settings" => return Ok(Asked::MqttSettings),
         "mqtt_ca" => return Ok(Asked::MqttCa),
+        "admin_frame" => return Ok(Asked::AdminFrame),
+        "read_house" => return Ok(Asked::ReadHouse),
+        "read_network" => return Ok(Asked::ReadNetwork),
+        "read_mqtt" => return Ok(Asked::ReadMqtt),
+        "read_ca" => return place().map(Asked::ReadCa),
         "try_wifi" => return Ok(Asked::TryWifi),
         "wifi_scan" => return Ok(Asked::ScanWifi),
-        "wifi_nearby" => {
-            let place = field(text, "place").and_then(|place| place.parse().ok());
-            return place.map(Asked::Nearby).ok_or(Refused::Payload);
-        }
+        "wifi_nearby" => return place().map(Asked::Nearby),
         "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
@@ -648,7 +856,8 @@ fn asked(text: &str) -> Result<Asked, Refused> {
                 _ => Err(Refused::Payload),
             };
         }
-        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" | "zone_settings" => {}
+        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" | "read_zone" | "zone_settings" => {
+        }
         _ => return Err(Refused::Topic),
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
@@ -656,6 +865,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     Ok(Asked::Command(match kind {
         "read_week" => return Ok(Asked::ReadWeek(k)),
         "week" => return Ok(Asked::Week(k)),
+        "read_zone" => return Ok(Asked::ReadZone(k)),
         "zone_settings" => return Ok(Asked::ZoneSettings(k)),
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
         "hold" => {
@@ -691,8 +901,14 @@ pub fn carry_out<'a>(
 ) -> Option<&'a [u8]> {
     let done = |done: bool, why| if done { Ok(Answer::Done) } else { Err(why) };
     let answer = ask.asked.and_then(|asked| match asked {
+        asked if ask.dry => check(asked, message, c, ports),
         Asked::Command(command) => publish::carry_out(c, ports, command).map(|()| Answer::Done),
-        Asked::ReadWeek(k) => c.config().zones.get(k).map(|zone| Answer::Week(&zone.grid)).ok_or(Refused::Zone),
+        Asked::ReadWeek(k) => Ok(Answer::Week(k)),
+        Asked::ReadHouse => Ok(Answer::House),
+        Asked::ReadZone(k) => Ok(Answer::Zone(k)),
+        Asked::ReadNetwork => Ok(Answer::Network),
+        Asked::ReadMqtt => Ok(Answer::Mqtt),
+        Asked::ReadCa(place) => Ok(Answer::Ca(place)),
         Asked::Week(k) => {
             let grid = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
             done(c.set_week(k, &grid), Refused::Zone)
@@ -710,12 +926,15 @@ pub fn carry_out<'a>(
             c.set_layout(&layout);
             Ok(Answer::Done)
         }
-        Asked::ZoneSettings(k) => done(set_zone(c, k, message).is_some(), Refused::Payload),
-        Asked::BoardSettings => set_board(c, ports, message).map(|()| Answer::Done),
-        Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
+        Asked::ZoneSettings(k) => done(set_zone(c, k, message, false).is_some(), Refused::Payload),
+        Asked::BoardSettings => set_board(c, ports, message, false).map(|()| Answer::Done),
+        Asked::HouseSettings => done(set_house(c, message, false).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
             Ok(Answer::Done)
+        }
+        Asked::AdminFrame => {
+            done(c.set_admin_frame(text_in(message, "frame").ok_or(Refused::Payload)?), Refused::Payload)
         }
         Asked::MqttSettings => done(c.set_mqtt(&mqtt_change(message)?), Refused::Payload),
         Asked::MqttCa => {
@@ -731,10 +950,7 @@ pub fn carry_out<'a>(
             c.wifi_nearby_mut().ask();
             Ok(Answer::Done)
         }
-        Asked::Nearby(place) => {
-            let rest = c.wifi_nearby().list().get(place..).unwrap_or_default();
-            Ok(Answer::Nearby(rest.get(..NEARBY_PAGE).unwrap_or(rest)))
-        }
+        Asked::Nearby(place) => Ok(Answer::Nearby(place)),
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
     });
     let mut json = Json::new(out);
@@ -743,20 +959,9 @@ pub fn carry_out<'a>(
         Err(why) => {
             json.string(why.name());
         }
-        Ok(Answer::Done) => {
+        Ok(answer) => {
             json.null();
-        }
-        Ok(Answer::Week(grid)) => {
-            let mut text = [0; WEEK_CHARS];
-            let n = STANDARD.encode_slice(grid.0, &mut text).ok()?;
-            json.null().key("cells").string(core::str::from_utf8(text.get(..n)?).ok()?);
-        }
-        Ok(Answer::Nearby(found)) => {
-            json.null().key("networks").open_array();
-            for f in found {
-                json.open_array().string(f.ssid.as_str()).int(f.rssi_dbm.into()).bool(f.open).close_array();
-            }
-            json.close_array();
+            answered(&mut json, &answer, c)?;
         }
     }
     json.close();
@@ -1445,8 +1650,230 @@ mod tests {
         use crate::coordinator::tests::BOARD;
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
-        let ask = Ask { id: u32::MAX, asked: Ok(Asked::ReadWeek(47)) };
+        let ask = Ask { id: u32::MAX, asked: Ok(Asked::ReadWeek(47)), dry: false };
         let text = carry_out(&ask, b"", &mut c, &[], &mut Receiver::new(), 0, &mut out).expect("it fits");
         assert!(text.len() <= MAX_MESSAGE && text.len() > WEEK_CHARS);
+    }
+
+    /// The root's answer to the message `text`, which is one the page may send.
+    fn told(c: &mut Coordinator, text: &str) -> serde_json::Value {
+        let mut out = [0; MAX_MESSAGE];
+        assert!(text.len() <= MAX_ASK, "{} bytes", text.len());
+        let ask = ask(text).unwrap();
+        let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).expect("it fits");
+        serde_json::from_slice(result).unwrap()
+    }
+
+    /// [`told`], where it only sets something: its error.
+    fn sent(c: &mut Coordinator, text: &str) -> serde_json::Value {
+        told(c, text)["error"].clone()
+    }
+
+    #[test]
+    fn what_was_set_is_told_apart_from_the_defaults() {
+        use serde_json::{Value, json};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
+        let read = |c: &mut Coordinator, kind: &str| told(c, &format!(r#"{{"type":"{kind}","id":1}}"#));
+        let zone = |c: &mut Coordinator, k: usize| told(c, &format!(r#"{{"type":"read_zone","zone":{k},"id":1}}"#));
+        assert_eq!(read(&mut c, "read_house"), json!({ "type": "result", "id": 1, "error": null, "set": {} }));
+        assert_eq!(zone(&mut c, 0), json!({ "type": "result", "id": 1, "error": null, "zone": null }));
+        // At the default's value too: it was set.
+        let house = r#"{"type":"house_settings","accent":"amber","tz_offset":-210,"id":1}"#;
+        assert_eq!(sent(&mut c, house), Value::Null);
+        assert_eq!(read(&mut c, "read_house")["set"], json!({ "accent": "amber", "tz_offset": -210 }));
+        let settings = format!(
+            r#"{{"type":"zone_settings","zone":5,"name":"{}","min":16.5,"guard":false,"mode":"manual","normal":21,"unit":null,"board":"1","channels":3,"channels_other":2,"loops":42.5,"id":1}}"#,
+            base64_of(Name::of("Dół \"A\"").unwrap().bytes())
+        );
+        assert_eq!(sent(&mut c, &settings), Value::Null);
+        let first = zone(&mut c, 0);
+        let set = json!({
+            "min": 16.5, "guard": 0, "mode": "manual", "normal": 21, "unit": null, "board": "1", "channels": 3,
+            "channels_other": 2, "loops": 42.5,
+        });
+        assert_eq!(
+            (&first["zone"], &first["name"], &first["week"], &first["set"]),
+            (&json!(5), &json!("Dół \"A\""), &json!(false), &set)
+        );
+        // A week alone counts too.
+        let mut grid = Grid::EMPTY;
+        grid.0[3] = 100;
+        assert!(c.set_week(9, &grid));
+        let next = zone(&mut c, 6);
+        assert_eq!((&next["zone"], &next["week"], &next["set"]), (&json!(9), &json!(true), &json!({})));
+        assert_eq!(zone(&mut c, 10)["zone"], Value::Null);
+        assert_eq!(told(&mut c, r#"{"type":"read_zone","zone":48,"id":1}"#)["error"], "unknown_zone");
+
+        let none =
+            json!({ "type": "result", "id": 1, "error": null, "root": null, "wifi": "", "ntp": "", "frame": "" });
+        assert_eq!(read(&mut c, "read_network"), none);
+        let mqtt = json!({
+            "type": "result", "id": 1, "error": null, "host": "", "user": "", "prefix": "", "port": null, "tls": null,
+            "check": null,
+        });
+        assert_eq!(read(&mut c, "read_mqtt"), mqtt);
+        let frame = |frame: &str| format!(r#"{{"type":"admin_frame","frame":"{}","id":1}}"#, base64(frame));
+        assert_eq!(sent(&mut c, &frame("https://ha.example")), Value::Null);
+        assert_eq!(sent(&mut c, &frame("a; script-src *")), "invalid_payload", "it would end the directive");
+        assert_eq!(read(&mut c, "read_network")["frame"], "https://ha.example");
+        assert_eq!(sent(&mut c, &frame("")), Value::Null);
+        assert_eq!(read(&mut c, "read_network"), none);
+        let broker = format!(
+            r#"{{"type":"mqtt_settings","host":"{}","password":"{}","tls":false,"check":true,"id":1}}"#,
+            base64("broker.lan"),
+            base64("secret")
+        );
+        assert_eq!(sent(&mut c, &broker), Value::Null);
+        let told = read(&mut c, "read_mqtt");
+        assert_eq!((&told["host"], &told["tls"], &told["check"]), (&json!("broker.lan"), &json!(false), &json!(true)));
+        assert!(!told.to_string().contains("secret"));
+        assert_eq!(sent(&mut c, r#"{"type":"mqtt_settings","tls":null,"check":null,"id":1}"#), Value::Null);
+        let told = read(&mut c, "read_mqtt");
+        assert_eq!((&told["tls"], &told["check"]), (&Value::Null, &Value::Null));
+    }
+
+    #[test]
+    fn default_takes_a_setting_back() {
+        use crate::config::{Config, House};
+        use serde_json::Value;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let set = [
+            r#"{"type":"house_settings","accent":"blue","tz_offset":-300,"id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":16,"guard":false,"mode":"manual","normal":21,"unit":"1","board":"root","channels":1,"loops":10,"id":1}"#,
+            r#"{"type":"board_settings","path":"root","min_open":30,"id":1}"#,
+        ];
+        for text in set {
+            assert_eq!(sent(&mut c, text), Value::Null, "{text}");
+        }
+        assert!(c.config().house != House::DEFAULT && c.config().manifold.min_open_dm == 300);
+        let back = [
+            r#"{"type":"house_settings","accent":"default","tz_offset":"default","id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":"default","guard":"default","mode":"default","normal":"default","unit":"default","board":"default","loops":null,"id":1}"#,
+            r#"{"type":"board_settings","path":"root","min_open":"default","id":1}"#,
+        ];
+        for text in back {
+            assert_eq!(sent(&mut c, text), Value::Null, "{text}");
+        }
+        assert_eq!((c.config().house, c.config().zones[2]), (House::DEFAULT, Zone::DEFAULT));
+        assert_eq!(c.config().manifold, crate::config::Manifold::DEFAULT);
+        // A port's mode has no default but `unconfigured`.
+        let port = r#"{"type":"board_settings","path":"root","port_1":"default","id":1}"#;
+        assert_eq!(sent(&mut c, port), "invalid_payload");
+    }
+
+    #[test]
+    fn a_dry_ask_is_answered_as_it_would_be_and_changes_nothing() {
+        use crate::config::Config;
+        use serde_json::Value;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let (server, name) = (base64("ntp.example"), base64(&"\0".repeat(NAME_BYTES)));
+        let (week, layout) = (
+            cells(&Grid([100; schedule::CELLS])),
+            STANDARD.encode_slice(Layout::DEFAULT.bytes(), &mut [0; LAYOUT_CHARS]),
+        );
+        assert_eq!(layout, Ok(LAYOUT_CHARS));
+        let taken = [
+            r#""type":"house_settings","accent":"blue""#.to_owned(),
+            format!(r#""type":"zone_settings","zone":2,"min":16,"unit":"1","name":"{name}""#),
+            r#""type":"board_settings","path":"root","min_open":30,"port_1":"room_unit""#.to_owned(),
+            format!(r#""type":"week","zone":2,"cells":"{week}""#),
+            format!(r#""type":"ntp","server":"{server}""#),
+            format!(r#""type":"admin_frame","frame":"{server}""#),
+            format!(r#""type":"mqtt_settings","host":"{server}","tls":true"#),
+            format!(r#""type":"mqtt_ca","ca":"{}""#, base64_of(&[0x30, 1, 0])),
+        ];
+        for members in &taken {
+            let ask = format!(r#"{{{members},"dry":true,"id":1}}"#);
+            assert_eq!(
+                told(&mut c, &ask),
+                serde_json::json!({ "type": "result", "id": 1, "error": null }),
+                "{members}"
+            );
+        }
+        assert!(*c.config() == Config::DEFAULT && c.take_changes().is_empty() && !c.has_news());
+        for (members, why) in [
+            (r#""type":"house_settings","accent":"mauve""#, "invalid_payload"),
+            (r#""type":"zone_settings","zone":2,"min":20,"max":18"#, "invalid_payload"),
+            (r#""type":"zone_settings","zone":2,"name":"x""#, "invalid_payload"),
+            (r#""type":"board_settings","path":"root","port_1":"actuator_out""#, "invalid_payload"),
+            (r#""type":"board_settings","path":"2","min_open":30"#, "unreachable"),
+            (r#""type":"week","zone":2,"cells":"AAAA""#, "invalid_payload"),
+            (r#""type":"mqtt_ca","ca":"AAAA""#, "invalid_payload"),
+            // What no restore sends is never carried out by mistake.
+            (r#""type":"rollout_pause","pause":true"#, "invalid_payload"),
+            (r#""type":"normal","zone":2,"value":20"#, "invalid_payload"),
+        ] {
+            assert_eq!(sent(&mut c, &format!(r#"{{{members},"dry":true,"id":1}}"#)), why, "{members}");
+        }
+        assert!(!c.rollout_paused() && *c.config() == Config::DEFAULT);
+        let odd = r#"{"type":"house_settings","accent":"blue","dry":1,"id":1}"#;
+        assert_eq!(sent(&mut c, odd), "invalid_payload");
+        assert_eq!(sent(&mut c, r#"{"type":"house_settings","accent":"blue","dry":false,"id":1}"#), Value::Null);
+        assert_eq!(c.config().house.set.bits().count_ones(), 1);
+    }
+
+    #[test]
+    fn a_certificate_is_read_back_in_pages() {
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
+        let mut der = [0xAA; CA_BYTES];
+        der[..4].copy_from_slice(&[0x30, 0x82, 0x03, 0xFC]);
+        assert!(sent(&mut c, &format!(r#"{{"type":"mqtt_ca","ca":"{}","id":1}}"#, base64_of(&der))).is_null());
+        let mut read = Vec::new();
+        loop {
+            let text = format!(r#"{{"type":"read_ca","place":{},"id":4294967295}}"#, read.len());
+            let mut page = [0; CA_PAGE];
+            let n = STANDARD.decode_slice(told(&mut c, &text)["ca"].as_str().unwrap(), &mut page).unwrap();
+            if n == 0 {
+                break;
+            }
+            read.extend_from_slice(&page[..n]);
+        }
+        assert_eq!(read, der);
+        assert_eq!(sent(&mut c, r#"{"type":"read_ca","id":1}"#), "invalid_payload");
+    }
+
+    /// Every text at its longest, and each byte a quote, which JSON writes
+    /// as two.
+    #[test]
+    fn the_longest_of_what_was_set_fits() {
+        use crate::config::{Actuators, Config};
+        let mut config = Config::DEFAULT;
+        let quotes = |n: usize| "\"".repeat(n);
+        let far = Path::from_hops(&[15, 15, 15, 15, 15, 15, 15, 14]).unwrap();
+        let zone = &mut config.zones[47];
+        zone.name = Name::of(&quotes(NAME_BYTES)).unwrap();
+        zone.grid.0[0] = 1;
+        zone.set = Set::first(Zone::SETTINGS.len());
+        zone.set_unit(far);
+        zone.set_actuators(Actuators { board: far, channels: u32::MAX, other: u32::MAX });
+        zone.set_loop_length(Some(9_999));
+        zone.policy.override_duration_s = 65_534;
+        zone.mode = ZoneMode::Manual;
+        config.house.set = Set::first(House::SETTINGS.len());
+        let change = MqttChange {
+            host: Text::of(&quotes(MQTT_BYTES)),
+            user: Text::of(&quotes(MQTT_BYTES)),
+            prefix: Text::of(&quotes(PREFIX_BYTES)),
+            port: Some(65_534),
+            tls: Some(Switch::Off),
+            insecure: Some(Switch::On),
+            ..MqttChange::default()
+        };
+        let wifi = Wifi::of(Text::of(&quotes(SSID_BYTES)).unwrap(), Text::EMPTY).unwrap();
+        config.network = Network::DEFAULT.with_root(1).with_wifi(wifi).with_mqtt(&change).unwrap();
+        config.network = config.network.with_ntp_server(Text::of(&quotes(NTP_BYTES)).unwrap());
+        config.network = config.network.with_admin_frame(Text::of(&quotes(FRAME_BYTES)).unwrap()).unwrap();
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
+        let room = |told: serde_json::Value| MAX_MESSAGE - told.to_string().len();
+        let zone = told(&mut c, r#"{"type":"read_zone","zone":0,"id":4294967295}"#);
+        assert_eq!(zone["set"].as_object().unwrap().len(), Zone::SETTINGS.len() + 5);
+        // Its six numbers at their defaults here may each be two characters longer, `30.5` for `30`.
+        assert!(room(zone) >= 6 * 2);
+        let house = told(&mut c, r#"{"type":"read_house","id":4294967295}"#);
+        assert_eq!(house["set"].as_object().unwrap().len(), House::SETTINGS.len());
+        assert!(room(house) >= 200, "the longest names are longer than the defaults'");
+        for kind in ["read_network", "read_mqtt"] {
+            told(&mut c, &format!(r#"{{"type":"{kind}","id":4294967295}}"#));
+        }
     }
 }

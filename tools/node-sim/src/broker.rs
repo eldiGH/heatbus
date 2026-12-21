@@ -92,6 +92,7 @@ impl Link {
 mod tests {
     use super::*;
     use crate::house::House;
+    use heatbus_node::network::Switch;
 
     /// Where the house's link stands 3 s after `change`.
     fn after(house: &mut House, now_ms: &mut u64, change: &MqttChange) -> (MqttState, Option<MqttState>) {
@@ -112,9 +113,9 @@ mod tests {
         let failed = |why| (why, Some(why));
         let wrong = MqttChange { password: Text::of("wrong"), ..none };
         assert_eq!(after(&mut house, &mut now, &wrong), failed(MqttState::Refused));
-        let right = MqttChange { password: Text::of(PASSWORD), tls: Some(true), ..none };
+        let right = MqttChange { password: Text::of(PASSWORD), tls: Some(Switch::On), ..none };
         assert_eq!(after(&mut house, &mut now, &right), failed(MqttState::TlsFailed));
-        let unchecked = MqttChange { insecure: Some(true), ..none };
+        let unchecked = MqttChange { insecure: Some(Switch::On), ..none };
         assert_eq!(after(&mut house, &mut now, &unchecked), (MqttState::Online, None));
         let elsewhere = MqttChange { host: Text::of("192.0.2.9"), ..none };
         assert_eq!(after(&mut house, &mut now, &elsewhere), failed(MqttState::Unreachable));

@@ -121,6 +121,14 @@ impl<'a> Json<'a> {
         self.raw(if v { b"true" } else { b"false" })
     }
 
+    /// `true`, `false` or `null`.
+    pub fn bool_or_null(&mut self, v: Option<bool>) -> &mut Self {
+        match v {
+            Some(v) => self.bool(v),
+            None => self.null(),
+        }
+    }
+
     /// An integer.
     pub fn int(&mut self, v: i64) -> &mut Self {
         self.separate();

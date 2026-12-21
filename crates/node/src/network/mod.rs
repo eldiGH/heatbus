@@ -490,10 +490,10 @@ impl Network {
             n = n.with_mqtt_port(u32::from(if port == 0 { na::U16 } else { port }));
         }
         if let Some(tls) = change.tls {
-            n = n.with_mqtt_tls(tls.into());
+            n = n.with_mqtt_tls(tls.bits());
         }
         if let Some(insecure) = change.insecure {
-            n = n.with_mqtt_tls_insecure(insecure.into());
+            n = n.with_mqtt_tls_insecure(insecure.bits());
         }
         n.put(|n| &mut n.mqtt_host, change.host, network_set::MQTT_HOST);
         n.put(|n| &mut n.mqtt_user, change.user, network_set::MQTT_USER);
@@ -509,6 +509,15 @@ impl Network {
             *field(self) = text;
             self.set = if text.is_empty() { self.set.without(bit(mask)) } else { self.set.union(bit(mask)) };
         }
+    }
+
+    /// With `frame` as the origins that may frame the admin page, none for
+    /// the default; `None` where CSP could not take it as it stands.
+    #[must_use]
+    pub fn with_admin_frame(self, frame: Text<FRAME_BYTES>) -> Option<Network> {
+        let mut n = self;
+        n.put(|n| &mut n.admin_frame, Some(frame), network_set::ADMIN_FRAME);
+        valid_frame(frame.as_str()).then_some(n)
     }
 
     /// With `ca` as the owner's root certificate for the broker, or none.
@@ -805,6 +814,44 @@ impl Settings for Network {
     }
 }
 
+/// What a change does to a switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// Sets it off.
+    Off,
+    /// Sets it on.
+    On,
+    /// Takes it back to its default: no longer set.
+    Default,
+}
+
+impl Switch {
+    /// What a write of its register would be.
+    const fn bits(self) -> u32 {
+        match self {
+            Switch::Off => 0,
+            Switch::On => 1,
+            Switch::Default => na::U16 as u32,
+        }
+    }
+
+    /// The other way round; the default stays one.
+    #[must_use]
+    pub const fn inverted(self) -> Switch {
+        match self {
+            Switch::Off => Switch::On,
+            Switch::On => Switch::Off,
+            Switch::Default => Switch::Default,
+        }
+    }
+}
+
+impl From<bool> for Switch {
+    fn from(on: bool) -> Switch {
+        if on { Switch::On } else { Switch::Off }
+    }
+}
+
 /// What a change of the MQTT broker's settings sets, as the admin page asks
 /// for one: `None` leaves a setting as it is, an empty text or port 0 takes
 /// it back to its default.
@@ -815,9 +862,9 @@ pub struct MqttChange {
     /// Its port.
     pub port: Option<u16>,
     /// Whether to talk TLS to it.
-    pub tls: Option<bool>,
+    pub tls: Option<Switch>,
     /// Whether to take a broker whose certificate does not check.
-    pub insecure: Option<bool>,
+    pub insecure: Option<Switch>,
     /// The user; empty connects without one.
     pub user: Option<Text<MQTT_BYTES>>,
     /// Its password.
@@ -1176,8 +1223,8 @@ mod tests {
         let change = MqttChange {
             host: text("broker.lan"),
             port: Some(9883),
-            tls: Some(true),
-            insecure: Some(true),
+            tls: Some(Switch::On),
+            insecure: Some(Switch::On),
             user: text("heatbus"),
             password: text("s3cret"),
             prefix: text("home/heating"),
