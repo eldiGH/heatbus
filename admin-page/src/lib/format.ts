@@ -74,7 +74,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   nvm_fault: 'Cannot keep its settings: runs on defaults',
   supply_low: 'Its supply voltage is low',
   bus_errors: 'Garbled data on its line in the last minute',
-  port_link: 'Nothing answers on one of its ports',
+  port_link: 'Nothing answers on a port set up for a device',
   port_incompatible: 'A device on one of its ports has firmware it cannot work with',
   update_failed: 'A firmware update failed at or below it',
   safe_mode: 'Kept restarting: in safe mode, on defaults',

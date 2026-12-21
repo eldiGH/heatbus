@@ -43,7 +43,7 @@ test('words for sources, devices and paths', () => {
   assert.equal(deviceName(unit, undefined), 'Room unit');
   assert.equal(deviceName({ ...unit, path: 'root', kind: 'coordinator' }, undefined), 'Root coordinator');
   assert.equal(pathWords('2-1'), 'port 2 › 1');
-  assert.equal(errorWords(['port_link']), 'Nothing answers on one of its ports');
+  assert.equal(errorWords(['port_link']), 'Nothing answers on a port set up for a device');
   assert.equal(errorWords(['sensor_fault', 'supply_low']), 'A sensor of its own is faulty. Its supply voltage is low');
   assert.equal(errorWords(['later_flag']), 'later flag', 'one this page does not know');
 });
