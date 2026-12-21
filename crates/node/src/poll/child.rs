@@ -1765,11 +1765,11 @@ impl ChildPoller {
         }
     }
 
-    /// Whether a command, or a look that is due, waits for the line: the
+    /// Whether a command or a board's setting, or a look that is due, waits for the line: the
     /// sweep then goes on in the next cycle, which always takes it a step
     /// further.
     fn waits(&self, now_ms: u64) -> bool {
-        self.next_command().is_some() || (self.looking && now_ms >= self.next_look_ms)
+        self.passed_on().is_some() || (self.looking && now_ms >= self.next_look_ms)
     }
 
     /// Start the next cycle now, where none is under way and the polls do
@@ -2182,6 +2182,15 @@ pub(crate) mod tests {
         run(&mut child, &mut k2, &ports, (0, 2_500), |_| false);
         assert_eq!(child.devices().count(), 1);
         (child, k2, ports)
+    }
+
+    /// Review, 21.12.2026: it waited for the slice of the sweep to end.
+    #[test]
+    fn a_boards_setting_cuts_into_a_sweep_as_a_command_does() {
+        let (mut child, _, _) = online();
+        assert!(!child.waits(0));
+        assert!(child.set_board(BoardSetting::of(Path::HERE, co::MIN_OPEN_LENGTH.addr, 100).unwrap()));
+        assert!(child.waits(0));
     }
 
     #[test]

@@ -710,12 +710,17 @@ impl Coordinator {
         board: Path,
         settings: impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + Clone,
     ) -> Result<(), Exception> {
-        if board.is_here() {
-            return self.configure(self.zone, None, settings);
-        }
         let of = |(reg, bits): (&'static Reg, u32)| {
             BoardSetting::of(board, reg.addr, request::low(bits)).ok_or(Exception::IllegalDataValue)
         };
+        if board.is_here() {
+            // No uplink to keep: the page does not come by the root's ports.
+            let shown = self.board_shown();
+            for setting in settings.clone() {
+                shown.allows(&of(setting?)?, 0).then_some(()).ok_or(Exception::IllegalDataValue)?;
+            }
+            return self.configure(self.zone, None, settings);
+        }
         let mut count = 0;
         for setting in settings.clone() {
             passes(ports, of(setting?)?)?;
@@ -1651,7 +1656,7 @@ impl Bank<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::{Actuators, House, Manifold};
+    use crate::config::{Actuators, House, Manifold, Ports};
     use crate::name::Name;
     use crate::poll::RoomUnitPoller;
     use crate::poll::child::{self, ChildPoller};
@@ -2695,6 +2700,12 @@ pub(crate) mod tests {
         assert_eq!(root.set_board(ports, Path::from_hops(&[1]).unwrap(), two.into_iter()), Err(value));
         assert_eq!(root.set_board(ports, Path::HERE, two.into_iter()), Err(value));
         assert_eq!((root.down_pending(ports, 30_000), root.config().manifold), (0, Manifold::DEFAULT));
+        // Review, 21.12.2026: a port the root's board does not have was taken and marked as set.
+        let missing = [Ok((&co::PORT_9_MODE, 0))];
+        assert_eq!(root.set_board(ports, Path::HERE, missing.into_iter()), Err(value));
+        assert_eq!(root.config().ports, Ports::DEFAULT);
+        // Its own ports have no uplink to keep: the page does not come by them.
+        root.set_board(ports, Path::HERE, [Ok((&co::PORT_3_MODE, 2))].into_iter()).unwrap();
     }
 
     /// A mode that came down hours after it was asked for would be a
