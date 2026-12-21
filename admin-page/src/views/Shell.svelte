@@ -91,7 +91,8 @@
   });
 
   function moved() {
-    const [from, to] = [next, parse(location.hash)];
+    // From the view shown: one asked for and overtaken before that was never seen.
+    const [from, to] = [route, parse(location.hash)];
     next = to;
     go({
       way: swiped ? 0 : direction(from, to),

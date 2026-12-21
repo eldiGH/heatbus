@@ -52,6 +52,8 @@ function pageTop(): number {
 export function go({ way, item, change }: Travel): void {
   const root = document.documentElement;
   if (way === 0 || prefersReducedMotion.current || !('startViewTransition' in document)) {
+    // One under way would go on moving over what is changed at once.
+    current?.skipTransition();
     void change();
     return;
   }
@@ -62,6 +64,8 @@ export function go({ way, item, change }: Travel): void {
   const top = pageTop();
   const transition = document.startViewTransition(async () => {
     await change();
+    // Overtaken before the browser had its picture: the names are the next one's by now.
+    if (current !== transition) return;
     // The page may have scrolled: its old view stays where it stood on the screen (`app.css`).
     root.style.setProperty('--old-top', `${top - pageTop()}px`);
     // Its card is not on the next view after all: that slides in, then.
