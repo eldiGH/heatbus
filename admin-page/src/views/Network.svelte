@@ -4,11 +4,10 @@
   import { onDestroy, tick } from 'svelte';
 
   import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Network } from '../lib/messages.ts';
   import {
     type WifiTrial,
-    ntpCommand,
     ntpError,
     ntpWords,
     oldWords,
@@ -20,8 +19,9 @@
   import { type Nearby as Found, Search } from '../lib/nearby.ts';
   import { countdown } from '../lib/time.ts';
   import DraftBar from './DraftBar.svelte';
+  import Said from './Said.svelte';
   import Nearby from './Nearby.svelte';
-  import { appear, fold } from './moves.ts';
+  import { fold } from './moves.ts';
 
   let {
     network,
@@ -29,6 +29,7 @@
     now,
     live,
     ask,
+    drafts,
   }: {
     /** As the root tells it; `null` before it did. */
     network: Network | null;
@@ -39,6 +40,8 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   let changing = $state(false);
@@ -61,14 +64,8 @@
   let trying = $derived($wifi.trying);
   let left = $derived(trying ? Math.max(0, Math.ceil((trying.until - now) / 1000)) : 0);
 
-  const draft = new Draft<{ ntp: string }>({
-    after,
-    taken: ({ ntp }) => ({ ntp: ntp.trim() }),
-    write: ({ ntp }) => ask(ntpCommand(ntp ?? '')),
-  });
-  $effect(() => {
-    if (network) draft.feed({ ntp: network.ntp ?? '' });
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.ntp();
   let ntp = $derived($draft.shown?.ntp ?? '');
   let wrongNtp = $derived(ntpError(ntp));
 
@@ -114,9 +111,7 @@
   <section class="card">
     <div class="card-top">
       <div class="label">Network</div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <div class="setting">

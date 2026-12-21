@@ -3,7 +3,9 @@
      its update stands. A device's version and state are also on its row under Devices and on its page; here is
      only what is still to happen. Below the release, another one is chosen and sent (`Upload.svelte`). -->
 <script lang="ts">
-  import { type Command, type Outcome, outcomeWords } from '../lib/control.ts';
+  import { onDestroy } from 'svelte';
+
+  import { Act, type Command, type Outcome, type Seen, after } from '../lib/control.ts';
   import { deviceName, pathWords } from '../lib/format.ts';
   import { href } from '../lib/route.ts';
   import { type House, zoneOf } from '../lib/tree.ts';
@@ -54,8 +56,15 @@
   const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
   /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
   let open = $derived(o.rows.length > 0 && !UNDER_WAY.includes(o.phase));
-  let asking = $state(false);
-  let error = $state<string | null>(null);
+  /** What was pressed, until the feed shows it done. */
+  const act = new Act<Command['type']>(after);
+  $effect(() => {
+    if (o.rows.length > 0) act.told();
+  });
+  onDestroy(() => {
+    act.drop();
+  });
+  let asking = $derived($act.busy !== null);
 
   const TONE: Record<Phase, string> = {
     refused: 'bad',
@@ -75,14 +84,32 @@
     return progress(standing, house.trials.get(path), now);
   }
 
-  async function send(command: Command): Promise<void> {
-    asking = true;
-    error = null;
-    const outcome = await ask(command);
-    asking = false;
-    if (outcome.kind !== 'done') error = outcomeWords(outcome);
+  function pause(pause: boolean) {
+    void act.do(
+      'rollout_pause',
+      () => ask({ type: 'rollout_pause', pause }),
+      () => (o.paused === pause ? 'yes' : 'no'),
+    );
+  }
+  /** Whether something waits for "Try again". */
+  let stuck = $derived(o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off'));
+  /** Try again: what failed before may fail again before the page saw it going. */
+  function retry() {
+    const look = (): Seen => (stuck ? 'maybe' : 'yes');
+    void act.do('rollout_retry', () => ask({ type: 'rollout_retry' }), look);
+  }
+  function dismiss() {
+    void act.do(
+      'release_seen',
+      () => ask({ type: 'release_seen' }),
+      () => (failure === null ? 'yes' : 'no'),
+    );
   }
 </script>
+
+{#snippet spinner(of: Command['type'])}
+  {#if $act.busy === of}<span class="spinner" aria-hidden="true"></span>{/if}
+{/snippet}
 
 <div class="page-heading">
   <h1 class="page-title">Updates</h1>
@@ -104,29 +131,45 @@
   {/if}
   {#if o.phase !== 'done' || o.paused}
     <div class="buttons" transition:fold>
-      {#if o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off')}
-        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_retry' })}>
+      {#if stuck}
+        <button type="button" disabled={!live || asking} onclick={retry}>
+          {@render spinner('rollout_retry')}
           Try again
         </button>
       {/if}
       {#if o.paused}
-        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: false })}>
+        <button
+          type="button"
+          disabled={!live || asking}
+          onclick={() => {
+            pause(false);
+          }}
+        >
+          {@render spinner('rollout_pause')}
           Resume
         </button>
       {:else if o.phase !== 'halted' && o.phase !== 'refused'}
-        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: true })}>
+        <button
+          type="button"
+          disabled={!live || asking}
+          onclick={() => {
+            pause(true);
+          }}
+        >
+          {@render spinner('rollout_pause')}
           Pause
         </button>
       {/if}
       {#if failure !== null}
-        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'release_seen' })}>
+        <button type="button" disabled={!live || asking} onclick={dismiss}>
+          {@render spinner('release_seen')}
           Dismiss
         </button>
       {/if}
     </div>
   {/if}
-  {#if error !== null}
-    <p class="failed" role="alert" transition:fold>{error}</p>
+  {#if $act.error !== null}
+    <p class="failed" role="alert" transition:fold>{$act.error}</p>
   {/if}
 </section>
 

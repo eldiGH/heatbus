@@ -11,7 +11,7 @@ function run(house: House, at: number, ...messages: Message[]): House {
 }
 
 const hello: Message = { type: 'hello', firmware: [0, 1], protocol: [1, 1], login: 0 };
-const clock: Message = { type: 'clock', utc: 0 };
+const clock: Message = { type: 'clock', utc: 0, down: false };
 
 test('zones and devices are kept by number and path, and gone removes them', () => {
   let h = run(EMPTY, 0, zone(), device('1'), device('root', { kind: 'coordinator' }));

@@ -9,6 +9,7 @@
 
 import { type Outcome, outcomeWords } from './control.ts';
 import { NAME_BYTES, nameBytes, nameFault } from './name.ts';
+import { type Sign, type SignEffects, Signs } from './said.ts';
 
 /** The most groups the root holds. */
 export const GROUPS = 8;
@@ -125,9 +126,6 @@ export function zonePut(layout: Layout, zone: number, g: number | null): Layout 
   });
 }
 
-/** How long "Saved" is said, ms. */
-export const SAID_MS = 4000;
-
 /** What the layout's editor shows. */
 export interface LayoutState {
   /** The layout as the root holds it; `null` until the feed told it. */
@@ -138,18 +136,16 @@ export interface LayoutState {
   saving: boolean;
   /** Why the last save failed, until the next change. */
   error: string | null;
-  /** The draft was just saved: said for `SAID_MS`. */
-  justSaved: boolean;
+  /** What became of the last save, until the next change. */
+  said: Sign;
   /** The root's layout changed while this draft was edited: saving replaces what came. */
   overtaken: boolean;
 }
 
 /** What the layout's editor does in the world. */
-export interface LayoutEffects {
+export interface LayoutEffects extends SignEffects {
   /** Ask the root to take `layout`, as `encodeLayout` writes it. */
   write(layout: string): Promise<Outcome>;
-  /** Run `f` in `ms`; the returned function cancels it. */
-  after(ms: number, f: () => void): () => void;
 }
 
 /** Whether two layouts are the same, a space at a name's end included: one is typed before the next word. */
@@ -171,7 +167,7 @@ export class LayoutEditor {
     draft: null,
     saving: false,
     error: null,
-    justSaved: false,
+    said: null,
     overtaken: false,
   };
   /** The layout being sent; the feed tells it back as the root's, perhaps before the result comes. */
@@ -180,11 +176,14 @@ export class LayoutEditor {
   #told: Layout | null = null;
   /** The zones in use. */
   #known: ReadonlySet<number> = new Set();
-  #cancelSaid: (() => void) | null = null;
+  readonly #signs: Signs;
   readonly #listeners = new Set<(state: LayoutState) => void>();
 
   constructor(effects: LayoutEffects) {
     this.#effects = effects;
+    this.#signs = new Signs(effects, (said) => {
+      this.#set({ said });
+    });
   }
 
   /** Svelte's store contract: `run` now and at every change. */
@@ -216,7 +215,7 @@ export class LayoutEditor {
     const { saved, overtaken } = this.#state;
     if (saved === null) return;
     const back = same(layout, saved);
-    this.#said(false);
+    this.#signs.clear();
     this.#set({ draft: back ? null : layout, error: null, overtaken: !back && overtaken });
   }
 
@@ -246,19 +245,7 @@ export class LayoutEditor {
       saving: false,
       overtaken: false,
     });
-    this.#said(true);
-  }
-
-  /** Say "Saved" for a while, or stop saying it. */
-  #said(saved: boolean): void {
-    this.#cancelSaid?.();
-    this.#cancelSaid = saved
-      ? this.#effects.after(SAID_MS, () => {
-          this.#cancelSaid = null;
-          this.#set({ justSaved: false });
-        })
-      : null;
-    if (this.#state.justSaved !== saved) this.#set({ justSaved: saved });
+    void this.#signs.taken();
   }
 
   #set(change: Partial<LayoutState>): void {

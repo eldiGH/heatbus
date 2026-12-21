@@ -6,7 +6,6 @@ import {
   BLANK,
   CELLS,
   DAY_CELLS,
-  SAID_MS,
   type Week,
   WeekEditor,
   type WeekState,
@@ -22,6 +21,7 @@ import {
   roomFor,
   sameWeek,
 } from './week.ts';
+import { SAID_MS } from './said.ts';
 
 // As `heatbus_node::admin::feed`'s tests and the simulated house's send them.
 const EMPTY_CELLS = '/'.repeat(448);
@@ -289,13 +289,13 @@ test('a save sends the whole week, and is said for a while', async () => {
   assert.equal(w.state.busy, 'saving');
   await saving;
   assert.deepEqual(w.written, [encodeWeek(NIGHT)]);
-  assert.deepEqual([w.state.saved, w.state.draft, w.state.busy, w.state.justSaved], [NIGHT, null, null, true]);
+  assert.deepEqual([w.state.saved, w.state.draft, w.state.busy, w.state.said], [NIGHT, null, null, { kind: 'there' }]);
   // The zone's number moves with it: read again, the same.
   w.editor.feed(1, true);
   await w.settle();
-  assert.deepEqual([w.state.saved, w.state.overtaken, w.state.justSaved], [NIGHT, false, true]);
+  assert.deepEqual([w.state.saved, w.state.overtaken, w.state.said], [NIGHT, false, { kind: 'there' }]);
   await w.pass(SAID_MS);
-  assert.equal(w.state.justSaved, false);
+  assert.equal(w.state.said, null);
   await w.editor.save();
   assert.equal(w.written.length, 1, 'nothing to save');
 });
@@ -307,7 +307,7 @@ test('a save refused or unanswered keeps the draft and says why', async () => {
   w.editor.edit(NIGHT);
   w.outcome = { kind: 'refused', reason: 'invalid_payload' };
   await w.editor.save();
-  assert.deepEqual([w.state.draft, w.state.saved, w.state.justSaved], [NIGHT, BLANK, false]);
+  assert.deepEqual([w.state.draft, w.state.saved, w.state.said], [NIGHT, BLANK, null]);
   assert.match(w.state.error ?? '', /does not take/);
   w.outcome = { kind: 'lost' };
   await w.editor.save();

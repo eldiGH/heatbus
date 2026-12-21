@@ -1,24 +1,24 @@
 <!-- A room's settings on its page (`lib/settings.ts`): its name, how low and how high it can be set, what a
      change at its wall does, and its condensation guard. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Zone } from '../lib/messages.ts';
-  import { type RoomForm, roomForm, roomNameError, roomTaken, wallChoices, zoneSettings } from '../lib/settings.ts';
+  import { roomNameError, wallChoices } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
+  import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
-  import { appear, fold } from './moves.ts';
+  import { fold } from './moves.ts';
 
   let {
     zone,
     live,
-    ask,
+    drafts,
   }: {
     zone: Zone;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   /** What any zone's limits lie within, °C (§9.3), and the most the guard's margin can be, K. */
@@ -26,14 +26,8 @@
   const HIGHEST = 30;
   const MOST_MARGIN = 10;
 
-  const draft = new Draft<RoomForm>({
-    after,
-    taken: roomTaken,
-    write: (change) => ask(zoneSettings(zone.zone, change)),
-  });
-  $effect(() => {
-    draft.feed(roomForm(zone));
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.room(zone.zone);
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
@@ -67,9 +61,7 @@
   <section class="card">
     <div class="card-top">
       <div class="label">Room settings</div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <label class="setting">

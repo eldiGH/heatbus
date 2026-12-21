@@ -399,7 +399,7 @@ test('a root back on its old image names the one it tried, and runs the release'
 
 test('a coordinator’s rollout goes with it, and a feed opened again drops those it did not send', () => {
   const hello: Message = { type: 'hello', firmware: [0, 2], protocol: [1, 1], login: 0 };
-  const clock: Message = { type: 'clock', utc: 0 };
+  const clock: Message = { type: 'clock', utc: 0, down: false };
   let h = house({}, rollout('root', []), rollout('3', []));
   h = apply(h, { type: 'gone', what: { path: '3' } }, 1);
   assert.deepEqual([...h.rollouts.keys()], ['root']);

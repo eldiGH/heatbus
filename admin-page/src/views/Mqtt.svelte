@@ -1,29 +1,28 @@
 <!-- The root's MQTT broker, in the settings (`lib/mqtt.ts`): how the link to it stands, its settings as a draft until
      saved (`lib/draft.ts`), and the owner's own root certificate, set at once. -->
 <script lang="ts">
-  import { type Command, type Outcome, after, outcomeWords } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import { type Command, type Outcome, outcomeWords } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Mqtt } from '../lib/messages.ts';
   import {
     DEFAULT_PREFIX,
-    type MqttForm,
     caCommand,
     certificate,
     defaultPort,
     mqttErrors,
-    mqttForm,
-    mqttSettings,
     mqttStanding,
     mqttWhy,
     takenMqtt,
   } from '../lib/mqtt.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear, fold } from './moves.ts';
+  import Said from './Said.svelte';
+  import { fold } from './moves.ts';
 
   let {
     mqtt,
     live,
     ask,
+    drafts,
   }: {
     /** As the root tells it; `null` before it did. */
     mqtt: Mqtt | null;
@@ -31,16 +30,12 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const draft = new Draft<MqttForm>({
-    after,
-    taken: takenMqtt,
-    write: (change) => ask(mqttSettings(change)),
-  });
-  $effect(() => {
-    if (mqtt) draft.feed(mqttForm(mqtt));
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.mqtt();
 
   let standing = $derived(mqtt && mqttStanding(mqtt));
   let why = $derived(mqtt && mqttWhy(mqtt));
@@ -126,9 +121,7 @@
         <div class="label">MQTT</div>
         <p class="hint">Shows and controls the rooms in Home Assistant, for one. The heating does not need it.</p>
       </div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <div class="standing" role="status">

@@ -1,24 +1,20 @@
 <!-- What every room unit's glass shows, in the settings: its language, the clock and the date, its colour
      (`lib/settings.ts`). Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Glass } from '../lib/messages.ts';
   import { glassChoices } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear } from './moves.ts';
+  import Said from './Said.svelte';
 
   let {
-    glass,
     live,
-    ask,
+    drafts,
   }: {
-    /** As the root tells it; `null` before it did. */
-    glass: Glass | null;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   const NAMES: readonly (readonly [keyof Glass, string])[] = [
@@ -29,14 +25,8 @@
     ['accent', 'Accent colour'],
   ];
 
-  const draft = new Draft<Glass>({
-    after,
-    taken: (form) => form,
-    write: (change) => ask({ type: 'house_settings', ...change }),
-  });
-  $effect(() => {
-    if (glass) draft.feed(glass);
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.glass();
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
@@ -50,9 +40,7 @@
         <div class="label">Room units’ screens</div>
         <p class="hint">On every unit in the house.</p>
       </div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     {#each NAMES as [setting, name] (setting)}

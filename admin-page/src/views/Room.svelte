@@ -6,7 +6,8 @@
   import { onDestroy } from 'svelte';
 
   import { HEALTH_WORDS, health, zoneTrouble } from '../lib/attention.ts';
-  import { type Command, HOLDS, type Outcome, Wish, after, outcomeWords } from '../lib/control.ts';
+  import { Act, type Command, HOLDS, type Outcome, Wish, after, wishSign } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import {
     NONE,
     degrees,
@@ -25,10 +26,11 @@
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
   import Place from './Place.svelte';
   import RoomSettings from './RoomSettings.svelte';
+  import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
-  import { fold } from './moves.ts';
+  import { appear, fold } from './moves.ts';
 
   let {
     zone,
@@ -40,6 +42,7 @@
     now,
     live,
     ask,
+    drafts,
   }: {
     zone: Zone | undefined;
     unit: Device | undefined;
@@ -53,6 +56,8 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   /** Ask for this room's `command`, made from its zone's number. */
@@ -74,6 +79,7 @@
     setpoint.flush();
     normal.flush();
     mode.flush();
+    holding.drop();
   });
 
   /** What the room is set to heat to: as asked for, else as its unit applies it. */
@@ -81,23 +87,34 @@
   /** Where the buttons above set the normal temperature itself, so it needs none of its own. */
   let setsNormal = $derived(zone !== undefined && zone.unit !== null && zone.source === 'manual');
 
-  /** Why a hold was not started or ended, until the next try. */
-  let holdError = $state<string | null>(null);
-  /** Ask for a hold's `command`; whether it was taken. */
-  async function hold(command: (zone: number) => Command): Promise<boolean> {
-    holdError = null;
-    const outcome = await asks(command);
-    holdError = outcome.kind === 'done' ? null : outcomeWords(outcome);
-    return outcome.kind === 'done';
+  /** A hold being started, by its minutes, or ended, 0, until the room shows it. */
+  const holding = new Act<number>(after);
+  $effect(() => {
+    if (zone) holding.told();
+  });
+  async function endHold() {
+    await holding.do(
+      0,
+      () => asks((zone) => ({ type: 'end_hold', zone })),
+      () => (zone?.hold ? 'no' : 'yes'),
+    );
   }
   /** Hold the temperature shown for `minutes`. The hold carries it, so a press still resting is not sent behind it. */
   async function holdFor(minutes: number) {
     if (set === null) return;
     const value = set;
-    setpoint.asked(value);
-    if (!(await hold((zone) => ({ type: 'hold', zone, value, minutes })))) setpoint.drop();
+    // At the temperature the room has, the feed has nothing to show of it.
+    const changed = $setpoint.wanted !== null || value !== zone?.setpoint;
+    if (changed) setpoint.asked(value);
+    const before = zone?.hold?.until;
+    const taken = await holding.do(
+      minutes,
+      () => asks((zone) => ({ type: 'hold', zone, value, minutes })),
+      () => (zone?.hold ? (zone.hold.until === before ? 'maybe' : 'yes') : 'no'),
+    );
+    if (!taken && changed) setpoint.drop();
   }
-  let failed = $derived($setpoint.error ?? holdError);
+  let failed = $derived($setpoint.error ?? $holding.error);
 
   const W = 600;
   const H = 150;
@@ -147,6 +164,11 @@
             mode.set(value);
           }}
         >
+          {#if $mode.wanted === value}
+            <span class="spinner" aria-hidden="true"></span>
+          {:else if $mode.came && zone.mode === value}
+            <span class="came" aria-hidden="true" in:appear>✓</span>
+          {/if}
           {name}
         </button>
       {/each}
@@ -184,7 +206,10 @@
       {#if zone.unit !== null && set !== null}
         <div class="control" transition:fold>
           <div class="set">
-            <span class="label">Heat to</span>
+            <span class="what-set">
+              <span class="label">Heat to</span>
+              <Said plain sign={wishSign($setpoint)} way="Setting…" there="Set" />
+            </span>
             <Stepper
               label="Temperature"
               value={set}
@@ -204,7 +229,8 @@
                   ? ''
                   : `, then ${degrees(zone.hold.then)}`}
               </span>
-              <button type="button" disabled={!live} onclick={() => hold((zone) => ({ type: 'end_hold', zone }))}>
+              <button type="button" disabled={!live || $holding.busy !== null} onclick={endHold}>
+                {#if $holding.busy === 0}<span class="spinner" aria-hidden="true"></span>{/if}
                 End hold
               </button>
             {:else}
@@ -214,10 +240,11 @@
               {#each HOLDS as minutes (minutes)}
                 <button
                   type="button"
-                  disabled={!live}
+                  disabled={!live || $holding.busy !== null}
                   aria-label="Hold for {minutes / 60} hours"
                   onclick={() => holdFor(minutes)}
                 >
+                  {#if $holding.busy === minutes}<span class="spinner" aria-hidden="true"></span>{/if}
                   {minutes / 60} h
                 </button>
               {/each}
@@ -291,6 +318,7 @@
                     normal.set(value);
                   }}
                 />
+                <Said plain sign={wishSign($normal)} way="Setting…" there="Set" />
                 {#if $normal.error}
                   <p class="failed" transition:fold role="alert">{$normal.error}</p>
                 {/if}
@@ -351,9 +379,9 @@
     </div>
   </div>
 
-  <Week {zone} {live} {ask} />
-  <RoomSettings {zone} {live} {ask} />
-  <Place {zone} {house} {live} {ask} />
+  <Week {zone} {live} {drafts} />
+  <RoomSettings {zone} {live} {drafts} />
+  <Place {zone} {house} {live} {drafts} />
 {:else}
   <h1 class="page-title">No such room</h1>
   <p class="empty">This zone is not in use.</p>
@@ -396,6 +424,21 @@
   .hold button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  .mode .spinner,
+  .hold .spinner {
+    width: 11px;
+    height: 11px;
+    vertical-align: -1px;
+  }
+  .came {
+    color: var(--ok);
+  }
+  .what-set {
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
   }
   .failed {
     margin: 0;

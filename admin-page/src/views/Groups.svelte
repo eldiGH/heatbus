@@ -4,12 +4,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
 
-  import { type Command, type Outcome, after } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import { zoneName } from '../lib/format.ts';
   import { ungrouped } from '../lib/groups.ts';
   import {
     GROUPS,
-    LayoutEditor,
     type RoomGroup,
     groupMoved,
     nameError,
@@ -23,27 +22,27 @@
   import type { Zone } from '../lib/messages.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear, fold } from './moves.ts';
+  import Said from './Said.svelte';
+  import { fold } from './moves.ts';
   import Rows from './Rows.svelte';
 
   let {
     house,
     live,
-    ask,
+    drafts,
   }: {
     house: House;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const editor = new LayoutEditor({ after, write: (layout) => ask({ type: 'layout', layout }) });
-  // Until the feed's first pass is over, not every room is told: a group would seem to lose the others.
+  // svelte-ignore state_referenced_locally
+  const editor = drafts.groups();
+
+  /** Until the feed's first pass is over, not every room is told. */
   let told = $derived(house.confirming === null);
-  $effect(() => {
-    if (told && house.layout) editor.feed(house.layout, new Set(house.zones.keys()));
-  });
 
   /** The layout shown: as edited, else as the root holds it. */
   let layout = $derived($editor.draft ?? $editor.saved);
@@ -126,9 +125,7 @@
           {/if}
         </p>
       </div>
-      {#if $editor.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$editor.said} />
     </div>
 
     {#each layout as group, g (g)}

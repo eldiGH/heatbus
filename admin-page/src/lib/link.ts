@@ -32,6 +32,9 @@ export const SESSION_ENDED = 4001;
 export const SILENT_MS = 5000;
 /** How long an ask waits for its result. */
 export const ASK_MS = 5000;
+/** How long something set may take to the bottom of the tree before the page stops waiting for it: a coordinator two
+ * levels down is asked every 10 s. */
+export const DOWN_MS = 30_000;
 /** The first wait before trying again, doubled each time up to `MAX_WAIT_MS`. */
 export const FIRST_WAIT_MS = 1000;
 /** The longest wait between two tries. */
@@ -114,6 +117,8 @@ export class Link {
   /** The asks waiting for their results, by id, each with how to end it. */
   #asks = new Map<number, (outcome: Outcome) => void>();
   #nextAsk = 1;
+  /** Those waiting for the bottom of the tree to have what was set, each with how to end its wait. */
+  #downs = new Set<(there: boolean) => void>();
 
   constructor(effects: Effects) {
     this.#effects = effects;
@@ -207,6 +212,26 @@ export class Link {
         this.#asks.get(id)?.({ kind: 'lost' });
         this.#asks.delete(id);
       }
+    });
+  }
+
+  /**
+   * Wait until nothing that was set is on its way down the tree any more: `true` once a clock says so, `false` where
+   * none does in `DOWN_MS` or the feed ends. Called on an ask's result, it speaks of that ask too: the root knows of
+   * it from before it answered, and its next clock comes after. A device that does not answer is not waited for.
+   */
+  reached(): Promise<boolean> {
+    if (this.#view.status.kind !== 'live') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const end = (there: boolean) => {
+        cancel();
+        this.#downs.delete(end);
+        resolve(there);
+      };
+      const cancel = this.#effects.after(DOWN_MS, () => {
+        end(false);
+      });
+      this.#downs.add(end);
     });
   }
 
@@ -329,6 +354,7 @@ export class Link {
 
   #clock(message: Clock, at: number, house: House): void {
     this.#set({ clock: { utc: message.utc, at }, house });
+    if (!message.down) for (const end of [...this.#downs]) end(true);
   }
 
   /** The feed ended with `code`, or went silent where `null`. */
@@ -355,5 +381,6 @@ export class Link {
     const asks = [...this.#asks.values()];
     this.#asks.clear();
     for (const end of asks) end({ kind: 'lost' });
+    for (const end of [...this.#downs]) end(false);
   }
 }

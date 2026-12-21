@@ -4,9 +4,7 @@
 // store: `$draft` is its `DraftState`.
 
 import { type Outcome, outcomeWords } from './control.ts';
-
-/** How long "Saved" is said, ms. */
-export const SAID_MS = 4000;
+import { type Sign, type SignEffects, Signs } from './said.ts';
 
 /** What a draft's form shows. */
 export interface DraftState<T> {
@@ -18,20 +16,18 @@ export interface DraftState<T> {
   saving: boolean;
   /** Why the last save failed, until the next change. */
   error: string | null;
-  /** The changes were just saved: said for `SAID_MS`. */
-  justSaved: boolean;
+  /** What became of the last save, until the next change. */
+  said: Sign;
   /** A field changed here was changed elsewhere since: saving replaces that. */
   overtaken: boolean;
 }
 
 /** What a draft does in the world. */
-export interface DraftEffects<T> {
+export interface DraftEffects<T> extends SignEffects {
   /** Ask the root to set the fields of `change`. */
   write(change: Partial<T>): Promise<Outcome>;
   /** The form as the root holds it once it took it: a name trimmed. */
   taken(form: T): T;
-  /** Run `f` in `ms`; the returned function cancels it. */
-  after(ms: number, f: () => void): () => void;
 }
 
 /** The names of a form's fields. */
@@ -60,14 +56,17 @@ export class Draft<T extends object> {
     changed: false,
     saving: false,
     error: null,
-    justSaved: false,
+    said: null,
     overtaken: false,
   };
-  #cancelSaid: (() => void) | null = null;
+  readonly #signs: Signs;
   readonly #listeners = new Set<(state: DraftState<T>) => void>();
 
   constructor(effects: DraftEffects<T>) {
     this.#effects = effects;
+    this.#signs = new Signs(effects, (said) => {
+      this.#set({ said });
+    });
   }
 
   /** Svelte's store contract: `run` now and at every change. */
@@ -93,7 +92,7 @@ export class Draft<T extends object> {
   edit(change: Partial<T>): void {
     if (this.#saved === null) return;
     this.#change = difference({ ...this.#saved, ...this.#change, ...change }, this.#saved);
-    this.#said(false);
+    this.#signs.clear();
     this.#set({ error: null, overtaken: this.#state.overtaken && fields(this.#change).length > 0 });
   }
 
@@ -128,19 +127,7 @@ export class Draft<T extends object> {
     this.#saved = saved;
     this.#change = difference({ ...saved, ...later }, saved);
     this.#set({ saving: false, overtaken: false });
-    this.#said(true);
-  }
-
-  /** Say "Saved" for a while, or stop saying it. */
-  #said(saved: boolean): void {
-    this.#cancelSaid?.();
-    this.#cancelSaid = saved
-      ? this.#effects.after(SAID_MS, () => {
-          this.#cancelSaid = null;
-          this.#set({ justSaved: false });
-        })
-      : null;
-    if (this.#state.justSaved !== saved) this.#set({ justSaved: saved });
+    void this.#signs.taken();
   }
 
   #set(state: Partial<DraftState<T>>): void {

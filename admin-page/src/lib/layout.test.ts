@@ -7,7 +7,6 @@ import {
   type Layout,
   LayoutEditor,
   type LayoutState,
-  SAID_MS,
   decodeLayout,
   encodeLayout,
   groupMoved,
@@ -20,6 +19,7 @@ import {
   zoneMoved,
   zonePut,
 } from './layout.ts';
+import { SAID_MS } from './said.ts';
 import { parse } from './messages.ts';
 
 const HOUSE: Layout = [
@@ -130,12 +130,12 @@ test('a draft is sent whole, and shown as saved whether the feed or the result c
       draft: null,
       saving: false,
       error: null,
-      justSaved: true,
+      said: { kind: 'there' },
       overtaken: false,
     });
     assert.equal(b.timers[0]?.ms, SAID_MS);
     b.timers[0].f();
-    assert.equal(b.state().justSaved, false);
+    assert.equal(b.state().said, null);
   }
 });
 

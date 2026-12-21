@@ -4,6 +4,7 @@
 <script lang="ts">
   import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { View } from '../lib/link.ts';
   import type { Hello } from '../lib/messages.ts';
   import { rootNow, span } from '../lib/time.ts';
@@ -28,6 +29,7 @@
     now,
     live,
     ask,
+    drafts,
     trial,
     backups,
     logOut,
@@ -45,6 +47,8 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
     /** The page's one trial of another Wi-Fi. */
     trial: WifiTrial;
     /** The page's backups. */
@@ -83,12 +87,12 @@
 
 <h1 class="page-title">Settings</h1>
 
-<Groups {house} {live} {ask} />
-<Glass glass={house.glass} {live} {ask} />
-<Actuators type={house.actuators} {live} {ask} />
-<Clock timeZone={house.timeZone} {live} {ask} />
-<Network network={house.network} {trial} {now} {live} {ask} />
-<Mqtt mqtt={house.mqtt} {live} {ask} />
+<Groups {house} {live} {drafts} />
+<Glass {live} {drafts} />
+<Actuators {live} {drafts} />
+<Clock {live} {drafts} />
+<Network network={house.network} {trial} {now} {live} {ask} {drafts} />
+<Mqtt mqtt={house.mqtt} {live} {ask} {drafts} />
 <Certificate certificate={house.certificate} rootNow={rootNow(clock, now)} {live} {setCertificate} {onloggedout} />
 <Backup {backups} {live} />
 <Password {now} {setPassword} {live} onchanged={onpasswordchanged} {onloggedout} />

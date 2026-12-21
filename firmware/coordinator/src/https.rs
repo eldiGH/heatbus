@@ -1199,10 +1199,11 @@ async fn feed<T: Read + Write + ReadReady>(
         if Instant::now() >= tick {
             tick += FEED_TICK;
             let now_ms = Instant::now().as_millis();
-            let (utc_ms, holds, moved) = shared.lock(|s| {
+            let (utc_ms, down, holds, moved) = shared.lock(|s| {
                 let s = s.borrow();
                 let moved = s.coordinator.wifi_trial().moved_since(accepted_ms);
-                (s.coordinator.clock().utc_ms(now_ms), holds(&s, &session, key.as_ref(), now_ms), moved)
+                let down = s.coordinator.down_pending(&s.ports[..], now_ms) != 0;
+                (s.coordinator.clock().utc_ms(now_ms), down, holds(&s, &session, key.as_ref(), now_ms), moved)
             });
             if moved {
                 info!("admin: the feed ends: another Wi-Fi");
@@ -1212,7 +1213,7 @@ async fn feed<T: Read + Write + ReadReady>(
                 info!("admin: the session ended, the feed with it");
                 return close_feed(tls, out, Close::SessionEnded).await;
             }
-            let n = messages::clock(&mut out[4..], utc_ms).ok_or(Ended::Request)?.len();
+            let n = messages::clock(&mut out[4..], utc_ms, down).ok_or(Ended::Request)?.len();
             send(tls, out, Opcode::Text, n).await?;
             // The coordinator is held for one step at a time, so the bus's
             // core waits for no more than one message's writing.

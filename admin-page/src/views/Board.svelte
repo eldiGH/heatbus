@@ -2,33 +2,21 @@
      loops its manifold keeps open. A draft until saved (`lib/draft.ts`), and saved once the board itself shows it;
      what a port set to something else cuts off is said first. -->
 <script lang="ts">
-  import {
-    type BoardForm,
-    Holds,
-    boardForm,
-    boardSettings,
-    boardTaken,
-    cutOff,
-    field,
-    isUplink,
-    modeChoices,
-    modeOf,
-    onPort,
-  } from '../lib/board.ts';
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import { cutOff, field, isUplink, modeChoices, modeOf, onPort } from '../lib/board.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Board } from '../lib/messages.ts';
   import { loopsError } from '../lib/place.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear, fold } from './moves.ts';
+  import Said from './Said.svelte';
+  import { fold } from './moves.ts';
 
   let {
     board,
     house,
     stale,
     live,
-    ask,
+    drafts,
   }: {
     board: Board;
     house: House;
@@ -36,21 +24,12 @@
     stale: boolean;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const holds = new Holds({ after });
-  const draft = new Draft<BoardForm>({
-    after,
-    taken: boardTaken,
-    write: async (change) => holds.seen(change, await ask(boardSettings(board.path, change))),
-  });
-  $effect(() => {
-    const form = boardForm(board);
-    holds.feed(form);
-    draft.feed(form);
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.board(board.path);
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || stale || $draft.saving);
@@ -73,9 +52,7 @@
         <div class="label">Ports and manifold</div>
         {#if stale}<p class="hint">As it last told them: they can be set once it answers.</p>{/if}
       </div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     {#each ports as { port, mode, uplink, answers } (port)}

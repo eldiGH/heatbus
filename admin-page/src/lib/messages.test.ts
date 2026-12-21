@@ -73,8 +73,12 @@ test('the root’s hello and clock', () => {
     protocol: [1, 1],
     login: Date.parse('2027-01-15T08:00:00Z'),
   });
-  assert.deepEqual(parse('{"type":"clock","utc":null}'), { type: 'clock', utc: null });
-  assert.deepEqual(parse('{"type":"clock","utc":"2000-01-01T00:00:00Z"}'), { type: 'clock', utc: 946_684_800_000 });
+  assert.deepEqual(parse('{"type":"clock","utc":null,"down":true}'), { type: 'clock', utc: null, down: true });
+  assert.deepEqual(parse('{"type":"clock","utc":"2000-01-01T00:00:00Z","down":false}'), {
+    type: 'clock',
+    utc: 946_684_800_000,
+    down: false,
+  });
 });
 
 test('a type it does not know is kept by name', () => {
@@ -88,8 +92,9 @@ test('what the root never sends is refused', () => {
     '[]',
     '{}',
     '{"type":7}',
-    '{"type":"clock"}',
-    '{"type":"clock","utc":"yesterday"}',
+    '{"type":"clock","down":false}',
+    '{"type":"clock","utc":null}',
+    '{"type":"clock","utc":"yesterday","down":false}',
     '{"type":"hello","firmware":[0],"protocol":[1,1],"login":"2027-01-15T08:00:00Z"}',
     '{"type":"hello","firmware":[0,1.5],"protocol":[1,1],"login":"2027-01-15T08:00:00Z"}',
     '{"type":"hello","firmware":[0,1],"protocol":[1,1]}',

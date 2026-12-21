@@ -3,7 +3,7 @@
      can be copied to other days; with a mouse, dragging across a day's bar adds a period. Changes are a draft
      until saved, and the whole week is then sent at once. -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import { degrees } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import {
@@ -12,7 +12,6 @@
     DAY_NAMES,
     type KeyedPeriod,
     type Period,
-    WeekEditor,
     clockOf,
     copied,
     keyed,
@@ -23,29 +22,24 @@
     roomFor,
   } from '../lib/week.ts';
   import DraftBar from './DraftBar.svelte';
+  import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
   import { appear, fold } from './moves.ts';
 
   let {
     zone,
     live,
-    ask,
+    drafts,
   }: {
     zone: Zone;
     /** Whether the feed is open: nothing can be read or saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const editor = new WeekEditor({
-    after,
-    read: () => ask({ type: 'read_week', zone: zone.zone }),
-    write: (cells) => ask({ type: 'week', zone: zone.zone, cells }),
-  });
-  $effect(() => {
-    editor.feed(zone.week, live);
-  });
+  // svelte-ignore state_referenced_locally
+  const editor = drafts.week(zone.zone);
 
   /** The week shown: as edited, else as the root holds it. */
   let week = $derived($editor.draft ?? $editor.saved);
@@ -170,9 +164,7 @@
         {/if}
       </p>
     </div>
-    {#if $editor.justSaved}
-      <span class="saved" role="status" transition:appear>Saved</span>
-    {/if}
+    <Said sign={$editor.said} />
   </div>
 
   {#if week}

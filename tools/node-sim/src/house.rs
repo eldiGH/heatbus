@@ -716,6 +716,8 @@ mod tests {
             let House { root, root_ports, .. } = &mut house;
             let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
             assert!(result.unwrap().ends_with(br#""error":null}"#), "{text}");
+            // The page takes the next clock without it for the change's arrival.
+            assert_ne!(house.root.down_pending(&house.root_ports, 30_000), 0, "on its way at once: {text}");
         }
         for step in 1..=3_000 {
             house.step(30_000 + step * STEP_MS as u64);

@@ -1,8 +1,7 @@
 <!-- The house's time zone, in the settings (`lib/timezone.ts`): one by name, or any other by its offset and when its
      summer time starts and ends. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { TimeZone } from '../lib/messages.ts';
   import {
     type Day,
@@ -18,19 +17,17 @@
     savings,
   } from '../lib/timezone.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear, fold } from './moves.ts';
+  import Said from './Said.svelte';
+  import { fold } from './moves.ts';
 
   let {
-    timeZone,
     live,
-    ask,
+    drafts,
   }: {
-    /** As the root tells it; `null` before it did. */
-    timeZone: TimeZone | null;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   const WEEKS = ['first', 'second', 'third', 'fourth', 'last'];
@@ -50,14 +47,8 @@
     'December',
   ];
 
-  const draft = new Draft<TimeZone>({
-    after,
-    taken: (form) => form,
-    write: (change) => ask({ type: 'house_settings', ...change }),
-  });
-  $effect(() => {
-    if (timeZone) draft.feed(timeZone);
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.timeZone();
 
   /** "Another" was chosen: its fields are shown even where they are a named one's. */
   let another = $state(false);
@@ -149,9 +140,7 @@
         <div class="label">Time zone</div>
         <p class="hint">The rooms’ weeks and the clocks on the units follow it.</p>
       </div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <label class="setting">

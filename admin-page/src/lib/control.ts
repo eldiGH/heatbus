@@ -12,6 +12,7 @@ import type { ActuatorType, Glass, TimeZone } from './messages.ts';
 import type { MqttSettings } from './mqtt.ts';
 import type { Nearby } from './nearby.ts';
 import type { BackupCommand } from './restore.ts';
+import { SAID_MS, type Sign } from './said.ts';
 import type { ZoneSettings } from './settings.ts';
 
 /** What the page asks for. */
@@ -133,6 +134,14 @@ export interface WishState<T> {
   wanted: T | null;
   /** Why the last wish did not come true, until the next. */
   error: string | null;
+  /** The last wish just came true: said for `SAID_MS`. */
+  came: boolean;
+}
+
+/** What is said of a wish. */
+export function wishSign({ wanted, came }: WishState<unknown>): Sign {
+  if (wanted !== null) return { kind: 'way' };
+  return came ? { kind: 'there' } : null;
 }
 
 /** What a wish does in the world. */
@@ -147,7 +156,7 @@ export interface WishEffects<T> {
 export class Wish<T> {
   readonly #effects: WishEffects<T>;
   readonly #restMs: number;
-  #state: WishState<T> = { wanted: null, error: null };
+  #state: WishState<T> = { wanted: null, error: null, came: false };
   /** The value as the feed last told it. */
   #actual: T | null = null;
   /**
@@ -160,6 +169,7 @@ export class Wish<T> {
   /** Whether the wanted value is with the root and waits to be seen on the feed. */
   #waiting = false;
   #cancel: (() => void) | null = null;
+  #cancelCame: (() => void) | null = null;
   /** Counts the wishes: an answer counts only for the last. */
   #generation = 0;
   readonly #listeners = new Set<(state: WishState<T>) => void>();
@@ -185,7 +195,7 @@ export class Wish<T> {
     if (value === this.#actual) return;
     this.#actual = value;
     if (this.#root !== null && this.#root !== 'unknown' && this.#root.value === value) this.#root = null;
-    if (this.#waiting && this.#state.wanted !== null && this.#state.wanted === value) this.#end(null);
+    if (this.#waiting && this.#state.wanted !== null && this.#state.wanted === value) this.#end(null, true);
   }
 
   /** The user chose `value`. */
@@ -194,7 +204,7 @@ export class Wish<T> {
     this.#generation += 1;
     this.#waiting = false;
     this.#resting = { value };
-    this.#set({ wanted: value, error: null });
+    this.#set({ wanted: value, error: null, came: false });
     this.#cancel = this.#effects.after(this.#restMs, () => {
       this.#cancel = null;
       this.#resting = null;
@@ -211,7 +221,7 @@ export class Wish<T> {
     this.#generation += 1;
     this.#resting = null;
     this.#root = { value };
-    this.#set({ wanted: value, error: null });
+    this.#set({ wanted: value, error: null, came: false });
     this.#wait(value);
   }
 
@@ -259,26 +269,113 @@ export class Wish<T> {
    */
   #wait(value: T): void {
     if (this.#root === null && value === this.#actual) {
-      this.#end(null);
+      this.#end(null, true);
       return;
     }
     this.#waiting = true;
     this.#cancel = this.#effects.after(SEEN_MS, () => {
       const seen = value === this.#actual;
       this.#root = seen ? null : 'unknown';
-      this.#end(seen ? null : 'Taken by the root, but not seen in the room yet.');
+      this.#end(seen ? null : 'Taken by the root, but not seen in the room yet.', seen);
     });
+  }
+
+  /** The wish is over, for `error`, or because it `came` true. */
+  #end(error: string | null, came = false): void {
+    this.#cancel?.();
+    this.#cancel = null;
+    this.#waiting = false;
+    this.#resting = null;
+    this.#set({ wanted: null, error, came });
+    if (!came) return;
+    this.#cancelCame = this.#effects.after(SAID_MS, () => {
+      this.#cancelCame = null;
+      this.#set({ ...this.#state, came: false });
+    });
+  }
+
+  #set(state: WishState<T>): void {
+    this.#cancelCame?.();
+    this.#cancelCame = null;
+    this.#state = state;
+    for (const run of this.#listeners) run(state);
+  }
+}
+
+/** What an act shows. */
+export interface ActState<K> {
+  /** Which was asked for and is not yet seen on the feed; `null` for none. */
+  busy: K | null;
+  /** Why the last did not happen, until the next. */
+  error: string | null;
+}
+
+/**
+ * Whether the feed shows an act done: `maybe` where it cannot tell it from what was before, which ends the wait
+ * for it without a word and not at once.
+ */
+export type Seen = 'yes' | 'no' | 'maybe';
+
+/** Things done by a press (a hold, the rollout's pause): each asked for once, then waited for on the feed. */
+export class Act<K> {
+  readonly #after: (ms: number, f: () => void) => () => void;
+  #state: ActState<K> = { busy: null, error: null };
+  /** How to tell that the one with the root was done. */
+  #look: (() => Seen) | null = null;
+  #cancel: (() => void) | null = null;
+  readonly #listeners = new Set<(state: ActState<K>) => void>();
+
+  constructor(after: (ms: number, f: () => void) => () => void) {
+    this.#after = after;
+  }
+
+  /** Svelte's store contract: `run` now and at every change. */
+  subscribe(run: (state: ActState<K>) => void): () => void {
+    this.#listeners.add(run);
+    run(this.#state);
+    return () => this.#listeners.delete(run);
+  }
+
+  /**
+   * Do `key` by `send`, and wait for the feed to show it, as `look` says; whether the root took it. Nothing while
+   * another is under way.
+   */
+  async do(key: K, send: () => Promise<Outcome>, look: () => Seen): Promise<boolean> {
+    if (this.#state.busy !== null) return false;
+    this.#set({ busy: key, error: null });
+    const outcome = await send();
+    if (outcome.kind !== 'done') {
+      this.#set({ busy: null, error: outcomeWords(outcome) });
+      return false;
+    }
+    this.#look = look;
+    this.#cancel = this.#after(SEEN_MS, () => {
+      this.#end(look() === 'no' ? 'Taken by the root, but not seen yet.' : null);
+    });
+    this.told();
+    return true;
+  }
+
+  /** The feed told something: look whether it shows the act done. */
+  told(): void {
+    if (this.#look?.() === 'yes') this.#end(null);
+  }
+
+  /** The view is going: tell nobody how it ends. */
+  drop(): void {
+    this.#listeners.clear();
+    this.#cancel?.();
+    this.#look = null;
   }
 
   #end(error: string | null): void {
     this.#cancel?.();
     this.#cancel = null;
-    this.#waiting = false;
-    this.#resting = null;
-    this.#set({ wanted: null, error });
+    this.#look = null;
+    this.#set({ busy: null, error });
   }
 
-  #set(state: WishState<T>): void {
+  #set(state: ActState<K>): void {
     this.#state = state;
     for (const run of this.#listeners) run(state);
   }

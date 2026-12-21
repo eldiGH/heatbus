@@ -8,6 +8,7 @@
 // TypeScript with its effects passed in, and a Svelte store: `$editor` is its `WeekState`.
 
 import { type Outcome, outcomeWords } from './control.ts';
+import { type Sign, type SignEffects, Signs } from './said.ts';
 
 /** Cells a day: half hours. */
 export const DAY_CELLS = 48;
@@ -163,9 +164,6 @@ export function newValue(week: Week, normal: number, min: number, max: number): 
   return last ?? Math.min(max, Math.max(min, Math.round((normal - 2) * 2) / 2));
 }
 
-/** How long "Saved" is said, ms. */
-export const SAID_MS = 4000;
-
 /** What a week's editor shows. */
 export interface WeekState {
   /** The week as the root holds it; `null` until it was read. */
@@ -176,26 +174,24 @@ export interface WeekState {
   busy: 'reading' | 'saving' | null;
   /** Why the last read or save failed, until the next. */
   error: string | null;
-  /** The draft was just saved: said for `SAID_MS`. */
-  justSaved: boolean;
+  /** What became of the last save, until the next change. */
+  said: Sign;
   /** The root's week changed while this draft was edited: saving replaces what came. */
   overtaken: boolean;
 }
 
 /** What a week's editor does in the world. */
-export interface WeekEffects {
+export interface WeekEffects extends SignEffects {
   /** Ask the root for the zone's week. */
   read(): Promise<Outcome>;
   /** Ask the root to take `cells` as the zone's week. */
   write(cells: string): Promise<Outcome>;
-  /** Run `f` in `ms`; the returned function cancels it. */
-  after(ms: number, f: () => void): () => void;
 }
 
 /** One zone's week being edited. */
 export class WeekEditor {
   readonly #effects: WeekEffects;
-  #state: WeekState = { saved: null, draft: null, busy: null, error: null, justSaved: false, overtaken: false };
+  #state: WeekState = { saved: null, draft: null, busy: null, error: null, said: null, overtaken: false };
   /** The zone's `week` number the saved week was read under; `null` for none. */
   #version: number | null = null;
   /** The number the feed last told. */
@@ -206,11 +202,14 @@ export class WeekEditor {
   #reads = 0;
   /** The number a read under way was started for; `null` with none under way. */
   #reading: number | null = null;
-  #cancelSaid: (() => void) | null = null;
+  readonly #signs: Signs;
   readonly #listeners = new Set<(state: WeekState) => void>();
 
   constructor(effects: WeekEffects) {
     this.#effects = effects;
+    this.#signs = new Signs(effects, (said) => {
+      this.#set({ said });
+    });
   }
 
   /** Svelte's store contract: `run` now and at every change. */
@@ -248,7 +247,7 @@ export class WeekEditor {
     const { saved } = this.#state;
     if (saved === null) return;
     const same = sameWeek(week, saved);
-    this.#said(false);
+    this.#signs.clear();
     this.#set({ draft: same ? null : week, error: null, overtaken: same ? false : this.#state.overtaken });
   }
 
@@ -275,7 +274,7 @@ export class WeekEditor {
       busy: null,
       overtaken: false,
     });
-    this.#said(true);
+    void this.#signs.taken();
   }
 
   async #read(version: number): Promise<void> {
@@ -309,18 +308,6 @@ export class WeekEditor {
     });
     // The feed moved on while this was read: read what it tells now.
     if (this.#told !== null && this.#told !== version) void this.#read(this.#told);
-  }
-
-  /** Say "Saved" for a while, or stop saying it. */
-  #said(saved: boolean): void {
-    this.#cancelSaid?.();
-    this.#cancelSaid = saved
-      ? this.#effects.after(SAID_MS, () => {
-          this.#cancelSaid = null;
-          this.#set({ justSaved: false });
-        })
-      : null;
-    if (this.#state.justSaved !== saved) this.#set({ justSaved: saved });
   }
 
   #set(change: Partial<WeekState>): void {

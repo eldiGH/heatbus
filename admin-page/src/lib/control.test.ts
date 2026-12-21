@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { type Outcome, REST_MS, SEEN_MS, Wish, type WishState, encode, outcomeWords, stepped } from './control.ts';
+import {
+  Act,
+  type ActState,
+  type Outcome,
+  REST_MS,
+  SEEN_MS,
+  type Seen,
+  Wish,
+  type WishState,
+  encode,
+  outcomeWords,
+  stepped,
+  wishSign,
+} from './control.ts';
+import { SAID_MS } from './said.ts';
 
 test('a command is one flat object the root reads, its value in tenths', () => {
   assert.deepEqual(JSON.parse(encode(7, { type: 'setpoint', zone: 3, value: 21.5 })), {
@@ -48,7 +62,7 @@ class World {
   outcome: Outcome = { kind: 'done' };
   hold: ((outcome: Outcome) => void)[] | null = null;
   timers: { at: number; f: () => void; live: boolean }[] = [];
-  state: WishState<number> = { wanted: null, error: null };
+  state: WishState<number> = { wanted: null, error: null, came: false };
   wish = new Wish<number>({
     send: (value) => {
       this.sent.push(value);
@@ -95,12 +109,12 @@ test('a hand stepping through values sends only the last, once it rests', async 
   w.wish.set(22);
   await w.pass(REST_MS - 1);
   assert.deepEqual(w.sent, []);
-  assert.deepEqual(w.state, { wanted: 22, error: null });
+  assert.deepEqual(w.state, { wanted: 22, error: null, came: false });
   await w.pass(1);
   assert.deepEqual(w.sent, [22]);
   assert.equal(w.state.wanted, 22, 'shown until the feed has it');
   w.wish.actual(22);
-  assert.deepEqual(w.state, { wanted: null, error: null });
+  assert.deepEqual(w.state, { wanted: null, error: null, came: true });
 });
 
 test('a value stepped back to where it was is not sent', async () => {
@@ -110,7 +124,7 @@ test('a value stepped back to where it was is not sent', async () => {
   w.wish.set(21);
   await w.pass(REST_MS);
   assert.deepEqual(w.sent, []);
-  assert.deepEqual(w.state, { wanted: null, error: null });
+  assert.deepEqual(w.state, { wanted: null, error: null, came: false });
 });
 
 test('the feed passing through the wanted value before it was sent does not end the wish', async () => {
@@ -134,7 +148,7 @@ test('a refusal ends the wish and says why, until the next', async () => {
   assert.match(w.state.error ?? '', /no unit/);
   w.outcome = { kind: 'done' };
   w.wish.set(22.5);
-  assert.deepEqual(w.state, { wanted: 22.5, error: null });
+  assert.deepEqual(w.state, { wanted: 22.5, error: null, came: false });
 });
 
 test('a wish the room never shows gives up and says so', async () => {
@@ -157,7 +171,7 @@ test('an answer to a wish since changed counts for nothing', async () => {
   w.wish.set(23);
   w.hold.shift()?.({ kind: 'refused', reason: 'no_unit' });
   await w.pass(0);
-  assert.deepEqual(w.state, { wanted: 23, error: null });
+  assert.deepEqual(w.state, { wanted: 23, error: null, came: false });
   await w.pass(REST_MS);
   assert.deepEqual(w.sent, [22, 23]);
 });
@@ -183,7 +197,7 @@ test('a step back while the first is taken but not yet seen is sent', async () =
   w.wish.actual(21.5);
   assert.equal(w.state.wanted, 21, 'the first value passing by does not end the second wish');
   w.wish.actual(21);
-  assert.deepEqual(w.state, { wanted: null, error: null });
+  assert.deepEqual(w.state, { wanted: null, error: null, came: true });
 });
 
 test('a step back to a value the root is still answering for is sent', async () => {
@@ -232,7 +246,7 @@ test('a wish flushed is sent at once, and one already sent is not sent again', a
   assert.deepEqual(w.sent, [22]);
   await w.pass(REST_MS + SEEN_MS);
   assert.deepEqual(w.sent, [22]);
-  assert.deepEqual(w.state, { wanted: null, error: null }, 'nobody is left to tell');
+  assert.deepEqual(w.state, { wanted: null, error: null, came: false }, 'nobody is left to tell');
   w.wish.set(23);
   await w.pass(REST_MS);
   w.wish.flush();
@@ -259,7 +273,7 @@ test('a wish back at the value the feed last told ends quietly where the feed sa
   w.wish.set(21);
   await w.pass(REST_MS + SEEN_MS);
   assert.deepEqual(w.sent, [21.5, 21]);
-  assert.deepEqual(w.state, { wanted: null, error: null });
+  assert.deepEqual(w.state, { wanted: null, error: null, came: true });
 });
 
 test('after a wish dropped, as where its hold was refused, the same value is sent when next chosen', async () => {
@@ -285,4 +299,63 @@ test('the feed repeating its old value is no word on what was asked since', asyn
   w.wish.set(21.5);
   await w.pass(REST_MS);
   assert.deepEqual(w.sent, [21.5, 21, 21.5], 'the root holds 21, so 21.5 is asked for again');
+});
+
+test('a wish that came true is said for a while, and no longer once the next is made', async () => {
+  const w = new World();
+  w.wish.actual(21);
+  w.wish.set(22);
+  assert.deepEqual(wishSign(w.state), { kind: 'way' });
+  await w.pass(REST_MS);
+  w.wish.actual(22);
+  assert.deepEqual(wishSign(w.state), { kind: 'there' });
+  await w.pass(SAID_MS);
+  assert.equal(wishSign(w.state), null);
+  w.wish.set(23);
+  await w.pass(REST_MS);
+  w.wish.actual(23);
+  w.wish.set(24);
+  assert.deepEqual(wishSign(w.state), { kind: 'way' });
+  await w.pass(REST_MS);
+  w.wish.actual(24);
+  await w.pass(SAID_MS - 1);
+  assert.deepEqual(wishSign(w.state), { kind: 'there' }, 'its own while, not the one before’s');
+});
+
+test('an act is under way until the feed shows it, and one at a time', async () => {
+  const timers: { ms: number; f: () => void; live: boolean }[] = [];
+  const act = new Act<string>((ms, f) => {
+    const timer = { ms, f, live: true };
+    timers.push(timer);
+    return () => {
+      timer.live = false;
+    };
+  });
+  const states: ActState<string>[] = [];
+  act.subscribe((state) => states.push(state));
+  const state = () => states.at(-1);
+  let seen: Seen = 'no';
+  const done = () => Promise.resolve<Outcome>({ kind: 'done' });
+  const look = () => seen;
+  assert.equal(await act.do('hold', done, look), true);
+  assert.equal(await act.do('end', done, look), false, 'the first is under way');
+  act.told();
+  assert.deepEqual(state(), { busy: 'hold', error: null });
+  seen = 'yes';
+  act.told();
+  assert.deepEqual(state(), { busy: null, error: null });
+  assert.equal(timers[0]?.live, false);
+  // Not seen in time: said, but for one that may have been.
+  for (const [last, error] of [
+    ['no', 'Taken by the root, but not seen yet.'],
+    ['maybe', null],
+  ] as const) {
+    seen = last;
+    await act.do('hold', done, look);
+    assert.equal(timers.at(-1)?.ms, SEEN_MS);
+    timers.at(-1)?.f();
+    assert.deepEqual(state(), { busy: null, error });
+  }
+  assert.equal(await act.do('hold', () => Promise.resolve({ kind: 'refused', reason: 'no_unit' }), look), false);
+  assert.match(state()?.error ?? '', /no unit/);
 });

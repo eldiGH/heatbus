@@ -22,6 +22,8 @@ export interface Clock {
   type: 'clock';
   /** Its time, in ms since the Unix epoch; `null` while it is not set. */
   utc: number | null;
+  /** Whether something set is still on its way down the tree (`down_pending`). */
+  down: boolean;
 }
 
 /** What a zone is to be, as MQTT's state names it: its loop held by a room unit, `null` where none regulates it. */
@@ -713,9 +715,11 @@ export function parse(text: string): Message | null {
       return firmware && protocol && login !== null ? { type: 'hello', firmware, protocol, login } : null;
     }
     case 'clock': {
-      if (m.utc === null) return { type: 'clock', utc: null };
+      const down = m.down;
+      if (typeof down !== 'boolean') return null;
+      if (m.utc === null) return { type: 'clock', utc: null, down };
       const utc = time(m.utc);
-      return utc === null ? null : { type: 'clock', utc };
+      return utc === null ? null : { type: 'clock', utc, down };
     }
     case 'zone': {
       const k = m.zone;

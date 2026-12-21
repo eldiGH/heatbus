@@ -473,15 +473,6 @@ a {
   border-color: transparent;
 }
 
-.saved {
-  padding: 3px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, transparent);
-  border-radius: 999px;
-}
-
 /* A form of settings: its heading with "Saved" at the right, then a row a setting, its name and its control. */
 
 .card-top {
@@ -489,6 +480,10 @@ a {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.card-top .label {
+  white-space: nowrap;
 }
 
 .setting {

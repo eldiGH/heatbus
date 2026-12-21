@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Outcome } from './control.ts';
-import { Draft, type DraftState, SAID_MS } from './draft.ts';
+import { Draft, type DraftState } from './draft.ts';
+import { SAID_MS } from './said.ts';
 
 interface Form {
   name: string;
@@ -58,13 +59,16 @@ test('only the fields changed are sent, and what was saved is shown until the fe
   void b.draft.save();
   assert.deepEqual(b.sent, [{ name: 'Hall 2', min: 16 }], 'once');
   await b.answer({ kind: 'done' });
-  const { shown, changed, saving, justSaved } = b.state();
-  assert.deepEqual([shown, changed, saving, justSaved], [{ name: 'Hall 2', min: 16, max: 30 }, false, false, true]);
+  const { shown, changed, saving, said } = b.state();
+  assert.deepEqual(
+    [shown, changed, saving, said],
+    [{ name: 'Hall 2', min: 16, max: 30 }, false, false, { kind: 'there' }],
+  );
   b.draft.feed({ name: 'Hall 2', min: 16, max: 30 });
-  assert.equal(b.state().justSaved, true);
+  assert.deepEqual(b.state().said, { kind: 'there' });
   assert.equal(b.timers[0]?.ms, SAID_MS);
   b.timers[0].f();
-  assert.equal(b.state().justSaved, false);
+  assert.equal(b.state().said, null);
 });
 
 test('a field put back is no change, nor is a space at a name’s end', async () => {

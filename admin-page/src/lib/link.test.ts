@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { SessionState } from './api.ts';
 import {
   ASK_MS,
+  DOWN_MS,
   type Handlers,
   Link,
   MAX_WAIT_MS,
@@ -132,7 +133,7 @@ test('with a session the feed opens and is live at its hello', async () => {
   assert.equal(w.status().kind, 'live');
   assert.deepEqual(w.link.view.hello?.firmware, [0, 111]);
   w.now = 1234;
-  w.socket.tell({ type: 'clock', utc: '2026-12-20T10:00:01Z' });
+  w.socket.tell({ type: 'clock', utc: '2026-12-20T10:00:01Z', down: false });
   assert.deepEqual(w.link.view.clock, { utc: Date.parse('2026-12-20T10:00:01Z'), at: 1234 });
 });
 
@@ -260,7 +261,7 @@ test('a silent feed is taken as dead and closed', async () => {
   w.socket.tell(HELLO);
   for (let i = 0; i < 10; i++) {
     await w.pass(1000);
-    w.socket.tell({ type: 'clock', utc: null });
+    w.socket.tell({ type: 'clock', utc: null, down: false });
   }
   assert.equal(w.status().kind, 'live', 'a clock each second keeps it');
   const first = w.socket;
@@ -369,7 +370,7 @@ test('a retry asked for while a check waits starts no second chain of checks', a
   assert.equal(w.status().kind, 'live');
   for (let i = 0; i < 40; i++) {
     await w.pass(1000);
-    w.socket.tell({ type: 'clock', utc: null });
+    w.socket.tell({ type: 'clock', utc: null, down: false });
   }
   assert.equal(w.sockets.length, 1, 'no stray check reopened the feed');
   assert.equal(w.status().kind, 'live');
@@ -433,7 +434,7 @@ test('an ask with no result is lost: after its wait, when the feed ends, or with
   // The root goes on sending its clock, so the feed itself is not taken as dead.
   for (let ms = 0; ms < ASK_MS; ms += 1000) {
     await w.pass(1000);
-    w.socket.tell({ type: 'clock', utc: null });
+    w.socket.tell({ type: 'clock', utc: null, down: false });
   }
   assert.deepEqual(await silent, { kind: 'lost' });
   const cut = w.link.ask({ type: 'mode', zone: 0, mode: 'auto' });
@@ -444,4 +445,31 @@ test('an ask with no result is lost: after its wait, when the feed ends, or with
   assert.deepEqual(await w.link.ask({ type: 'end_hold', zone: 0 }), { kind: 'lost' });
   assert.equal(w.sockets.length, sockets);
   assert.equal(w.socket.asked.length, 2, 'nothing was sent');
+});
+
+test('what was set is at the bottom of the tree once a clock says that nothing is on its way', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  assert.equal(await w.link.reached(), false, 'no feed');
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  const ends: boolean[] = [];
+  const wait = () => void w.link.reached().then((there) => ends.push(there));
+  const clock = async (down: boolean) => {
+    w.socket.tell({ type: 'clock', utc: null, down });
+    await w.pass(1000);
+  };
+  wait();
+  await clock(true);
+  assert.deepEqual(ends, []);
+  await clock(false);
+  assert.deepEqual(ends, [true]);
+  wait();
+  for (let ms = 0; ms < DOWN_MS; ms += 1000) await clock(true);
+  assert.deepEqual(ends, [true, false], 'not for ever');
+  wait();
+  w.socket.on.close(1006);
+  await w.pass(0);
+  assert.deepEqual(ends, [true, false, false], 'the feed ended first');
 });

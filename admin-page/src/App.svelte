@@ -12,6 +12,7 @@
     setCertificate as sendCertificate,
   } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
+  import { Drafts } from './lib/drafts.ts';
   import { Link, MAX_WAIT_MS } from './lib/link.ts';
   import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
   import { Backups } from './lib/restore.ts';
@@ -57,6 +58,13 @@
       () => sendCertificate(pem),
       ({ kind }) => kind !== 'ended',
     );
+  const drafts = new Drafts({ ask, reached: () => link.reached(), after });
+  onDestroy(
+    link.subscribe(({ status, house }) => {
+      if (status.kind === 'login') drafts.clear();
+      else drafts.feed(house, status.kind === 'live');
+    }),
+  );
   const upload = new Upload({
     check: checkRelease,
     send: sendRelease,
@@ -111,9 +119,9 @@
     if (document.visibilityState === 'visible') link.retryNow();
   }
 
-  // The browser asks before it leaves a page that is sending a release or restoring a backup.
+  // The browser asks before it leaves a page that is sending a release, restoring a backup, or holds something unsaved.
   function leaving(event: BeforeUnloadEvent) {
-    if ($upload.kind === 'sending' || $backups.kind === 'restoring') event.preventDefault();
+    if ($upload.kind === 'sending' || $backups.kind === 'restoring' || $drafts.length > 0) event.preventDefault();
   }
 
   let kind = $derived($link.status.kind);
@@ -170,6 +178,7 @@
         view={$link}
         {now}
         {ask}
+        {drafts}
         {upload}
         {backups}
         {trial}

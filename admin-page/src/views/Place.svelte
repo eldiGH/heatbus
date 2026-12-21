@@ -2,11 +2,9 @@
      channels they are on, which way each one's actuators work, and their length. Changes are a draft until saved
      (`lib/draft.ts`), and what they take from another room is said first. -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import type { Zone } from '../lib/messages.ts';
   import {
-    type PlaceForm,
     TYPES,
     boardChoices,
     channelChoices,
@@ -15,39 +13,31 @@
     chooseType,
     loopsError,
     losses,
-    placeForm,
-    placeSettings,
-    placeTaken,
     typeOf,
     unitChoices,
     unitError,
   } from '../lib/place.ts';
   import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear, fold } from './moves.ts';
+  import Said from './Said.svelte';
+  import { fold } from './moves.ts';
 
   let {
     zone,
     house,
     live,
-    ask,
+    drafts,
   }: {
     zone: Zone;
     house: House;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const draft = new Draft<PlaceForm>({
-    after,
-    taken: placeTaken,
-    write: (change) => ask(placeSettings(zone.zone, change)),
-  });
-  $effect(() => {
-    draft.feed(placeForm(zone));
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.place(zone.zone);
 
   /** Which way the house's actuators work. */
   let type = $derived(house.actuators);
@@ -63,9 +53,7 @@
   <section class="card">
     <div class="card-top">
       <div class="label">Room unit and loops</div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <label class="setting">

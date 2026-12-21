@@ -7,6 +7,7 @@
   import { attention, worst } from '../lib/attention.ts';
   import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
+  import { type Drafts, pageName } from '../lib/drafts.ts';
   import type { View } from '../lib/link.ts';
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
@@ -23,13 +24,14 @@
   import Status from './Status.svelte';
   import Tabs from './Tabs.svelte';
   import Updates from './Updates.svelte';
-  import { appear } from './moves.ts';
+  import { appear, fold } from './moves.ts';
   import { go } from './travel.ts';
 
   let {
     view,
     now,
     ask,
+    drafts,
     upload,
     trial,
     backups,
@@ -44,6 +46,8 @@
     now: number;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept there too. */
+    drafts: Drafts;
     /** The page's one upload of a release, kept above the views. */
     upload: Upload;
     /** The page's one trial of another Wi-Fi, kept there too. */
@@ -76,6 +80,9 @@
     return severity === 'note' ? null : severity;
   });
 
+  /** The other pages with something unsaved on them. */
+  let unsaved = $derived($drafts.filter((page) => href(page) !== href(route)));
+
   let alarms = $derived({ rooms: alarm, updates: updateAlarm });
 
   const places = new Places();
@@ -103,6 +110,7 @@
         places.leave(route, window.scrollY);
         route = to;
         await tick();
+        if (href(from) !== href(to)) drafts.leave(from);
         window.scrollTo({ top: places.arrive(to) });
       },
     });
@@ -128,6 +136,12 @@
 
 <main class={{ stale: !live }}>
   {#if view.hello}
+    {#if unsaved.length > 0}
+      <p class="unsaved" role="status" transition:fold>
+        Not saved yet:
+        {#each unsaved as page (href(page))}<a href={href(page)}>{pageName(view.house, page)}</a>{/each}
+      </p>
+    {/if}
     {#key href(route)}
       <div class="view" data-pieces>
         {#if route.view === 'rooms'}
@@ -143,11 +157,12 @@
             {now}
             {live}
             {ask}
+            {drafts}
           />
         {:else if route.view === 'devices'}
           <Devices house={view.house} {now} />
         {:else if route.view === 'device'}
-          <Device path={route.path} {view} {now} {live} {ask} />
+          <Device path={route.path} {view} {now} {live} {ask} {drafts} />
         {:else if route.view === 'updates'}
           <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
@@ -158,6 +173,7 @@
             {now}
             {live}
             {ask}
+            {drafts}
             {trial}
             {backups}
             {logOut}
@@ -227,6 +243,21 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
+  }
+  .unsaved {
+    margin: 0 0 16px;
+    padding: 9px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    font-size: 13.5px;
+    color: var(--wait);
+    background: color-mix(in srgb, var(--wait) 10%, transparent);
+    border-radius: var(--radius-small);
+  }
+  .unsaved a {
+    font-weight: 600;
+    text-decoration: underline;
   }
   .waiting {
     display: flex;

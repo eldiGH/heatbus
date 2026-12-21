@@ -1,34 +1,23 @@
 <!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those a room sets to the other
      type (`Place.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round. -->
 <script lang="ts">
-  import { type Command, type Outcome, after } from '../lib/control.ts';
-  import { Draft } from '../lib/draft.ts';
-  import type { ActuatorType } from '../lib/messages.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import { TYPES } from '../lib/place.ts';
   import DraftBar from './DraftBar.svelte';
-  import { appear } from './moves.ts';
+  import Said from './Said.svelte';
 
   let {
-    type,
     live,
-    ask,
+    drafts,
   }: {
-    /** As the root tells it; `null` before it did. */
-    type: ActuatorType | null;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
-    /** Ask the root for a command. */
-    ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
-  const draft = new Draft<{ actuator_type: ActuatorType }>({
-    after,
-    taken: (form) => form,
-    write: (change) => ask({ type: 'house_settings', ...change }),
-  });
-  $effect(() => {
-    if (type) draft.feed({ actuator_type: type });
-  });
+  // svelte-ignore state_referenced_locally
+  const draft = drafts.actuators();
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
@@ -41,9 +30,7 @@
         <div class="label">Actuators</div>
         <p class="hint">What the valves do without power. A channel set apart in its room is always the other type.</p>
       </div>
-      {#if $draft.justSaved}
-        <span class="saved" role="status" transition:appear>Saved</span>
-      {/if}
+      <Said sign={$draft.said} />
     </div>
 
     <label class="setting">

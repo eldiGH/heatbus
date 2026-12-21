@@ -551,17 +551,19 @@ fn serve_feed(
             continue;
         }
         tick += Duration::from_secs(1);
-        let (utc_ms, holds) = {
+        let (utc_ms, down, holds) = {
             let root = lock(root);
             if root.house.root.wifi_trial().moved_since(accepted_ms) {
                 return Ok(());
             }
-            (root.house.root.clock().utc_ms(root.now_ms()), root.holds(&session, &key))
+            let now_ms = root.now_ms();
+            let down = root.house.root.down_pending(&root.house.root_ports, now_ms) != 0;
+            (root.house.root.clock().utc_ms(now_ms), down, root.holds(&session, &key))
         };
         if !holds {
             return close(stream, Close::SessionEnded);
         }
-        send(stream, Opcode::Text, feed::clock(&mut out, utc_ms).context("the clock")?)?;
+        send(stream, Opcode::Text, feed::clock(&mut out, utc_ms, down).context("the clock")?)?;
         loop {
             let len = {
                 let root = lock(root);

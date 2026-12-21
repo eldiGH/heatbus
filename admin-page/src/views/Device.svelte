@@ -4,6 +4,7 @@
 <script lang="ts">
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
   import type { Command, Outcome } from '../lib/control.ts';
+  import type { Drafts } from '../lib/drafts.ts';
   import {
     NONE,
     degrees,
@@ -36,6 +37,7 @@
     now,
     live,
     ask,
+    drafts,
   }: {
     path: string;
     view: View;
@@ -44,6 +46,8 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's drafts, kept above the views. */
+    drafts: Drafts;
   } = $props();
 
   const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -228,7 +232,7 @@
 
       {#if board && board.minOpen !== null}
         {#key path}
-          <Board {board} house={view.house} stale={device.stale} {live} {ask} />
+          <Board {board} house={view.house} stale={device.stale} {live} {drafts} />
         {/key}
       {/if}
     {/if}

@@ -395,10 +395,15 @@ pub fn hello<'a>(out: &'a mut [u8], fw_version: u16, protocol_version: u16, sess
 }
 
 /// The coordinator's clock: its time in UTC, `utc_ms` since 2000-01-01
-/// 00:00 as the clock keeps it, `null` while it is not set.
-pub fn clock(out: &mut [u8], utc_ms: Option<u64>) -> Option<&[u8]> {
+/// 00:00 as the clock keeps it, `null` while it is not set; and `down`,
+/// whether something set is still on its way down the tree
+/// ([`Coordinator::down_pending`]). It goes with the clock because that is
+/// sent every second whatever changed: the first one after an ask's result
+/// with `down` false says that the bottom of the tree holds what was asked,
+/// also where that took less than a second.
+pub fn clock(out: &mut [u8], utc_ms: Option<u64>, down: bool) -> Option<&[u8]> {
     let mut json = Json::new(out);
-    json.open().key("type").string("clock").key("utc").time_or_null(utc_ms).close();
+    json.open().key("type").string("clock").key("utc").time_or_null(utc_ms).key("down").bool(down).close();
     json.finish()
 }
 
@@ -1045,10 +1050,10 @@ mod tests {
     #[test]
     fn the_clock_is_null_while_unset() {
         let mut out = [0; MAX_MESSAGE];
-        let value: serde_json::Value = serde_json::from_slice(clock(&mut out, None).unwrap()).unwrap();
-        assert_eq!(value, serde_json::json!({ "type": "clock", "utc": null }));
-        let value: serde_json::Value = serde_json::from_slice(clock(&mut out, Some(0)).unwrap()).unwrap();
-        assert_eq!(value["utc"], "2000-01-01T00:00:00Z");
+        let value: serde_json::Value = serde_json::from_slice(clock(&mut out, None, false).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({ "type": "clock", "utc": null, "down": false }));
+        let value: serde_json::Value = serde_json::from_slice(clock(&mut out, Some(0), true).unwrap()).unwrap();
+        assert_eq!((&value["utc"], &value["down"]), (&"2000-01-01T00:00:00Z".into(), &true.into()));
     }
 
     #[test]
