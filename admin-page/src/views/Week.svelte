@@ -176,189 +176,193 @@
   </div>
 
   {#if week}
-    <ul class="days">
-      {#each days as day (day.day)}
-        <li>
-          <div class="row">
-            <button
-              type="button"
-              class="name"
-              aria-expanded={open === day.day}
-              aria-label={words(day)}
-              onclick={() => {
-                toggle(day.day);
-              }}
-            >
-              <span class="long">{day.name}</span>
-              <span class="short" aria-hidden="true">{day.name.slice(0, 2)}</span>
-            </button>
-            <!-- The bar repeats the day's button for the mouse and a finger; the button is the keyboard's. -->
-            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-            <div
-              class={{ bar: true, open: open === day.day }}
-              onclick={() => {
-                toggle(day.day);
-              }}
-              onpointerdown={(event) => {
-                down(event, day.day);
-              }}
-              onpointermove={move}
-              onpointerup={up}
-              onpointercancel={() => {
-                drag = null;
-              }}
-            >
-              {#each day.periods as period (period.key)}
-                <span
-                  class="period {tone(period.value).kind}"
-                  style:left={left(period.from)}
-                  style:width={left(period.to - period.from)}
-                  style:--strength={tone(period.value).strength}
-                  transition:appear
-                >
-                  <span class="figures">{degrees(period.value)}</span>
-                </span>
-              {/each}
-              {#if drag?.day === day.day}
-                <span
-                  class="period dragging"
-                  style:left={left(Math.min(drag.a, drag.b))}
-                  style:width={left(Math.abs(drag.a - drag.b) + 1)}
-                ></span>
-              {/if}
-            </div>
-          </div>
-
-          {#if open === day.day}
-            <div class="editor" transition:fold>
-              {#each day.periods as period (period.key)}
-                <div class="line" transition:fold>
-                  <span class="times">
-                    <select
-                      aria-label="From"
-                      disabled={locked}
-                      value={period.from}
-                      onchange={(event) => {
-                        const from = value(event);
-                        change(day.day, period, { ...period, from, to: Math.max(period.to, from + 1) });
-                      }}
-                    >
-                      {#each STARTS as cell (cell)}
-                        <option value={cell}>{clockOf(cell)}</option>
-                      {/each}
-                    </select>
-                    <span aria-hidden="true">–</span>
-                    <select
-                      aria-label="To"
-                      disabled={locked}
-                      value={period.to}
-                      onchange={(event) => {
-                        change(day.day, period, { ...period, to: value(event) });
-                      }}
-                    >
-                      {#each STARTS as cell (cell)}
-                        {#if cell >= period.from}
-                          <option value={cell + 1}>{clockOf(cell + 1)}</option>
-                        {/if}
-                      {/each}
-                    </select>
-                  </span>
-                  <Stepper
-                    small
-                    label="Temperature"
-                    value={period.value}
-                    min={zone.min}
-                    max={zone.max}
-                    disabled={locked}
-                    onchange={(to: number) => {
-                      change(day.day, period, { ...period, value: to });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    class="remove"
-                    aria-label="Remove this period"
-                    disabled={locked}
-                    onclick={() => {
-                      remove(day.day, period);
-                    }}
+    <div class="part" transition:fold>
+      <ul class="days">
+        {#each days as day (day.day)}
+          <li>
+            <div class="row">
+              <button
+                type="button"
+                class="name"
+                aria-expanded={open === day.day}
+                aria-label={words(day)}
+                onclick={() => {
+                  toggle(day.day);
+                }}
+              >
+                <span class="long">{day.name}</span>
+                <span class="short" aria-hidden="true">{day.name.slice(0, 2)}</span>
+              </button>
+              <!-- The bar repeats the day's button for the mouse and a finger; the button is the keyboard's. -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div
+                class={{ bar: true, open: open === day.day }}
+                onclick={() => {
+                  toggle(day.day);
+                }}
+                onpointerdown={(event) => {
+                  down(event, day.day);
+                }}
+                onpointermove={move}
+                onpointerup={up}
+                onpointercancel={() => {
+                  drag = null;
+                }}
+              >
+                {#each day.periods as period (period.key)}
+                  <span
+                    class="period {tone(period.value).kind}"
+                    style:left={left(period.from)}
+                    style:width={left(period.to - period.from)}
+                    style:--strength={tone(period.value).strength}
+                    transition:appear
                   >
-                    ×
-                  </button>
-                </div>
-              {:else}
-                <p class="hint" transition:fold>The normal temperature all day.</p>
-              {/each}
-              <div class="tools">
-                <button
-                  type="button"
-                  class="button"
-                  disabled={locked || !roomFor(week, day.day)}
-                  onclick={() => {
-                    add(day.day);
-                  }}
-                >
-                  Add a period
-                </button>
-                <span class="copy" role="group" aria-label="Copy {day.name} to">
-                  <span class="hint">Copy to</span>
-                  {#each days as other (other.day)}
-                    {#if other.day !== day.day}
-                      <button
-                        type="button"
-                        class="button chip"
-                        aria-label={other.name}
-                        aria-pressed={alike(day.day, other.day)}
+                    <span class="figures">{degrees(period.value)}</span>
+                  </span>
+                {/each}
+                {#if drag?.day === day.day}
+                  <span
+                    class="period dragging"
+                    style:left={left(Math.min(drag.a, drag.b))}
+                    style:width={left(Math.abs(drag.a - drag.b) + 1)}
+                  ></span>
+                {/if}
+              </div>
+            </div>
+
+            {#if open === day.day}
+              <div class="editor" transition:fold>
+                {#each day.periods as period (period.key)}
+                  <div class="line" transition:fold>
+                    <span class="times">
+                      <select
+                        aria-label="From"
                         disabled={locked}
-                        onclick={() => {
-                          copy(day.day, [other.day]);
+                        value={period.from}
+                        onchange={(event) => {
+                          const from = value(event);
+                          change(day.day, period, { ...period, from, to: Math.max(period.to, from + 1) });
                         }}
                       >
-                        {other.name.slice(0, 2)}
-                      </button>
-                    {/if}
-                  {/each}
+                        {#each STARTS as cell (cell)}
+                          <option value={cell}>{clockOf(cell)}</option>
+                        {/each}
+                      </select>
+                      <span aria-hidden="true">–</span>
+                      <select
+                        aria-label="To"
+                        disabled={locked}
+                        value={period.to}
+                        onchange={(event) => {
+                          change(day.day, period, { ...period, to: value(event) });
+                        }}
+                      >
+                        {#each STARTS as cell (cell)}
+                          {#if cell >= period.from}
+                            <option value={cell + 1}>{clockOf(cell + 1)}</option>
+                          {/if}
+                        {/each}
+                      </select>
+                    </span>
+                    <Stepper
+                      small
+                      label="Temperature"
+                      value={period.value}
+                      min={zone.min}
+                      max={zone.max}
+                      disabled={locked}
+                      onchange={(to: number) => {
+                        change(day.day, period, { ...period, value: to });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="remove"
+                      aria-label="Remove this period"
+                      disabled={locked}
+                      onclick={() => {
+                        remove(day.day, period);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                {:else}
+                  <p class="hint" transition:fold>The normal temperature all day.</p>
+                {/each}
+                <div class="tools">
                   <button
                     type="button"
                     class="button"
-                    disabled={locked}
+                    disabled={locked || !roomFor(week, day.day)}
                     onclick={() => {
-                      copy(
-                        day.day,
-                        Array.from({ length: DAYS }, (_, d) => d),
-                      );
+                      add(day.day);
                     }}
                   >
-                    All
+                    Add a period
                   </button>
-                </span>
+                  <span class="copy" role="group" aria-label="Copy {day.name} to">
+                    <span class="hint">Copy to</span>
+                    {#each days as other (other.day)}
+                      {#if other.day !== day.day}
+                        <button
+                          type="button"
+                          class="button chip"
+                          aria-label={other.name}
+                          aria-pressed={alike(day.day, other.day)}
+                          disabled={locked}
+                          onclick={() => {
+                            copy(day.day, [other.day]);
+                          }}
+                        >
+                          {other.name.slice(0, 2)}
+                        </button>
+                      {/if}
+                    {/each}
+                    <button
+                      type="button"
+                      class="button"
+                      disabled={locked}
+                      onclick={() => {
+                        copy(
+                          day.day,
+                          Array.from({ length: DAYS }, (_, d) => d),
+                        );
+                      }}
+                    >
+                      All
+                    </button>
+                  </span>
+                </div>
               </div>
-            </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    <div class="row axis figures" aria-hidden="true">
-      <span class="name"></span>
-      <span class="hours">
-        {#each HOURS as hour (hour)}
-          <span style:left={left(hour * 2)}>{hour}</span>
+            {/if}
+          </li>
         {/each}
-      </span>
+      </ul>
+      <div class="row axis figures" aria-hidden="true">
+        <span class="name"></span>
+        <span class="hours">
+          {#each HOURS as hour (hour)}
+            <span style:left={left(hour * 2)}>{hour}</span>
+          {/each}
+        </span>
+      </div>
+      <p class="hint mouse">Drag across a day to add a period; press a day to change it.</p>
     </div>
-    <p class="hint mouse">Drag across a day to add a period; press a day to change it.</p>
   {:else if $editor.error}
-    <p class="failed" transition:fold role="alert">{$editor.error}</p>
-    <button
-      type="button"
-      class="button"
-      disabled={!live}
-      onclick={() => {
-        editor.retry();
-      }}
-    >
-      Try again
-    </button>
+    <div class="part" transition:fold>
+      <p class="failed" role="alert">{$editor.error}</p>
+      <button
+        type="button"
+        class="button"
+        disabled={!live}
+        onclick={() => {
+          editor.retry();
+        }}
+      >
+        Try again
+      </button>
+    </div>
   {:else}
     <p class="hint" transition:fold>
       {#if live}<span class="spinner" aria-hidden="true"></span> Reading the week…{:else}The week is read once the root

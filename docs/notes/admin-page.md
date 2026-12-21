@@ -362,6 +362,7 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **Small signs:** the dropdowns, checkboxes and what folds have the pointer, dropdowns and fields a hover; every button that waits for the root has the spinner. A period of a week keeps its key while its start is changed (`keyed`, `src/lib/week.ts`), so its bar moves and its row stays, where it was drawn anew.
 - **The bundle:** code 0.6 KB more gzipped, CSS 0.2 KB.
 - **Tried 21.12.2026** in a headless Chrome against node-sim's house, frame by frame: a view's way there and back at both widths, five changes of view within 0.3 s, reduced motion; through a rollout no bar stood for more than 67 ms; what unfolds in Settings and on a room's page takes many frames, where it was one; a group's rooms glide; no console message.
+- **On the bench (21.12.2026, release 0.163):** on every device 2 min 33 s after the PC began, no errors, the configuration unchanged (backup compared). K1's page in the owner's Chrome: every view, a day of the week, the Wi-Fi's search and a group's draft, nothing saved; 60 frames a second, no console message. The week's card then still jumped by 309 px as the week came, mended since. After some 9 s with no input, frames stopped once for 0.3 s (1 s in another tab) in the middle of an animation; `main`'s page did the same with its own, so it is not of this change; why is not known, and no long task was seen.
 - **Not tried:** a swipe back on a phone, and how it all looks to the eye on one.
 
 ## node-sim's house (20.12.2026)
