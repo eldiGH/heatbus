@@ -213,10 +213,21 @@ export function standingWords(s: Standing, to: string | null): string | null {
   }
 }
 
-/** How far a device's update is, 0 to 100, where a bar says it; else `null`. */
-export function progress(s: Standing): number | null {
+/**
+ * How long a device tries a release before it confirms it, ms: the page's own copy of the firmware's
+ * (`heatbus_rp::update::CONFIRM_AFTER`); its restart and its coordinator's next look come on top.
+ */
+export const TRIAL_MS = 45_000;
+
+/**
+ * How far a device's update is, 0 to 100, where a bar says it; else `null`. A transfer by its bytes; a trial by its
+ * time, from `since`, when it began on the page's clock, to `now`, full a moment before the device confirms.
+ */
+export function progress(s: Standing, since: number | undefined, now: number): number | null {
   if (s.kind === 'receiving') return s.progress;
-  return s.kind === 'holding' ? 100 : null;
+  if (s.kind === 'holding') return 100;
+  if (s.kind !== 'trying' || since === undefined) return null;
+  return Math.min(100, Math.max(0, Math.floor(((now - since) * 100) / TRIAL_MS)));
 }
 
 /** The rollout as a whole, in a sentence. */

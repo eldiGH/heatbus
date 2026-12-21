@@ -2097,13 +2097,12 @@ doc = "The zones of the last four `zone_changes`, a byte each, the newest lowest
 
 [[block.register]]
 addr = 0x007C
-name = "hot_channels_version"
+name = "hot_own_version"
 type = "u16"
 access = "r"
-alias_of = "channels_version"
 since_minor = 1
 provisional = true
-doc = "Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again."
+doc = "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot."
 
 [[block.register]]
 addr = 0x0100

@@ -5709,11 +5709,11 @@ pub mod coordinator {
         doc: "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none.",
     };
 
-    /// `0x007c` `hot_channels_version`: u16, R, since protocol 1.1, provisional.
+    /// `0x007c` `hot_own_version`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again.
-    pub const HOT_CHANNELS_VERSION: crate::Reg = crate::Reg {
-        name: "hot_channels_version",
+    /// Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.
+    pub const HOT_OWN_VERSION: crate::Reg = crate::Reg {
+        name: "hot_own_version",
         addr: 0x007c,
         ty: crate::Type::U16,
         access: crate::Access::Read,
@@ -5724,10 +5724,10 @@ pub mod coordinator {
         range: None,
         na: None,
         kind: crate::Kind::Plain,
-        alias_of: Some(&CHANNELS_VERSION),
+        alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again.",
+        doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
     };
 
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
@@ -7266,7 +7266,7 @@ pub mod coordinator {
         HOT_ROLLOUT_GO,
         ZONE_CHANGES,
         RECENT_ZONES,
-        HOT_CHANNELS_VERSION,
+        HOT_OWN_VERSION,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,

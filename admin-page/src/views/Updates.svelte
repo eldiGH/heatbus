@@ -10,15 +10,18 @@
   import { deviceName, pathWords } from '../lib/format.ts';
   import { href } from '../lib/route.ts';
   import { type House, zoneOf } from '../lib/tree.ts';
-  import { type Phase, overview, phaseWords, progress, standingWords } from '../lib/updates.ts';
+  import { type Phase, type Standing, overview, phaseWords, progress, standingWords } from '../lib/updates.ts';
   import Progress from './Progress.svelte';
 
   let {
     house,
+    now,
     live,
     ask,
   }: {
     house: House;
+    /** The page's clock, each second: a trial's bar goes by it. */
+    now: number;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
     /** Ask the root for a command (`Link.ask`). */
@@ -44,6 +47,11 @@
     done: 'ok',
   };
 
+  /** How far `standing`, the device's at `path`, is. */
+  function bar(standing: Standing, path: string): number | null {
+    return progress(standing, house.trials.get(path), now);
+  }
+
   async function send(command: Command): Promise<void> {
     asking = true;
     error = null;
@@ -63,9 +71,9 @@
 <section class="card release">
   <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
   <p class="phase {TONE[o.phase]}">{phaseWords(o)}</p>
-  {#if root && progress(root) !== null && root.kind === 'receiving'}
+  {#if root && (root.kind === 'receiving' || root.kind === 'trying') && bar(root, 'root') !== null}
     <div transition:slide={{ duration: 200 }}>
-      <Progress value={root.progress} />
+      <Progress value={bar(root, 'root') ?? 0} />
     </div>
   {/if}
   {#if o.phase !== 'done' || o.paused}
@@ -106,8 +114,8 @@
               <span class={{ standing: true, bad: standing.kind === 'failed' }}>
                 {standingWords(standing, o.release)}
               </span>
-              {#if progress(standing) !== null}
-                <Progress value={progress(standing) ?? 0} />
+              {#if bar(standing, device.path) !== null}
+                <Progress value={bar(standing, device.path) ?? 0} />
               {/if}
             </span>
             <span class="chevron" aria-hidden="true">›</span>

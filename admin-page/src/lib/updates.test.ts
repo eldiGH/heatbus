@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { Message, PortRollout, Rollout, Update } from './messages.ts';
 import { device } from './testing.ts';
 import { EMPTY, type House, apply } from './tree.ts';
-import { failureWords, overview, phaseWords, progress, release, standing, standingWords } from './updates.ts';
+import { TRIAL_MS, failureWords, overview, phaseWords, progress, release, standing, standingWords } from './updates.ts';
 
 /** A house of a root and a child coordinator on its port 3, a unit on the root's port 1 and one on the child's. */
 function house(firmware: Record<string, string | null>, ...messages: Message[]): House {
@@ -27,7 +27,7 @@ function port(state: PortRollout['state'], progress: number | null = null, faile
 }
 
 function update(change: Partial<Update>): Update {
-  return { type: 'update', state: 'idle', error: 'none', version: null, received: 0, size: 0, ...change };
+  return { type: 'update', state: 'idle', error: 'none', version: null, received: 0, size: 0, trial: null, ...change };
 }
 
 /** The standing of the device at `path`. */
@@ -75,7 +75,10 @@ test('while the root tries the release, each device says what its coordinator do
   assert.equal(o.phase, 'trial');
   assert.equal(standingWords(of(h, '1'), o.release), 'Receiving 0.2: 40 %');
   assert.equal(standingWords(of(h, '3'), o.release), 'Has 0.2, waiting for the go');
-  assert.deepEqual([of(h, '1'), of(h, '3'), of(h, '3-1')].map(progress), [40, 100, null]);
+  assert.deepEqual(
+    [of(h, '1'), of(h, '3'), of(h, '3-1')].map((s) => progress(s, undefined, 0)),
+    [40, 100, null],
+  );
 });
 
 test('after the go a device at 100 % tries the release, and one that restarted on it is current', () => {
@@ -85,7 +88,6 @@ test('after the go a device at 100 % tries the release, and one that restarted o
     rollout('3', [port('sending', 12)]),
   );
   assert.deepEqual(of(h, '1'), { kind: 'trying' });
-  assert.equal(progress(of(h, '1')), null, 'nothing to count while it tries');
   assert.deepEqual(of(h, '3'), { kind: 'current' }, 'its coordinator still waits, and the feed already shows it');
   assert.deepEqual(of(h, '3-1'), { kind: 'receiving', progress: 12 });
   assert.equal(overview(h).phase, 'rolling');
@@ -153,4 +155,29 @@ test('a coordinator’s rollout goes with it, and a feed opened again drops thos
     h,
   );
   assert.deepEqual([...h.rollouts.keys()], ['root']);
+});
+
+test('a trial is counted by its time: the root’s from what it says, another device’s from when the page saw it', () => {
+  // The root says at 100 s on the page's clock that it has tried for 9 s.
+  let h = apply(house({ '1': '0.1' }), update({ state: 'trial', trial: 9 }), 100_000);
+  assert.equal(h.trials.get('root'), 91_000);
+  h = apply(h, update({ state: 'trial', trial: 12 }), 102_500);
+  assert.equal(h.trials.get('root'), 91_000, 'fixed by the first telling');
+  assert.equal(progress(of(h, 'root'), h.trials.get('root'), 91_000 + TRIAL_MS / 2), 50);
+  assert.equal(progress(of(h, 'root'), h.trials.get('root'), 91_000 + 2 * TRIAL_MS), 100, 'full until it confirms');
+  assert.equal(progress(of(h, 'root'), undefined, 0), null, 'a root that does not say');
+  // A device is sent the image, then boots it: its trial begins when its port reads 100 %.
+  h = apply(h, rollout('root', [port('sending', 99)]), 110_000);
+  assert.equal(h.trials.get('1'), undefined);
+  h = apply(h, rollout('root', [port('sending', 100)]), 111_000);
+  h = apply(h, rollout('root', [port('sending', 100)], { paused: true }), 115_000);
+  assert.equal(h.trials.get('1'), 111_000);
+  assert.equal(progress(of(h, '1'), h.trials.get('1'), 120_000), 20);
+  // Below a child, by its coordinator's path.
+  h = apply(h, rollout('3', [port('sending', 100)]), 112_000);
+  assert.equal(h.trials.get('3-1'), 112_000);
+  // Over: confirmed, or back on its old image.
+  h = apply(h, rollout('root', [port('settling')]), 160_000);
+  h = apply(h, update({}), 160_000);
+  assert.deepEqual([...h.trials.keys()], ['3-1']);
 });

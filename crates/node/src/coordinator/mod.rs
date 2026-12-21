@@ -97,7 +97,7 @@ const HOT: [&Reg; 10] = [
     &co::HOT_ROLLOUT_PAUSE,
     &co::HOT_ROLLOUT_RETRY,
     &co::HOT_ROLLOUT_GO,
-    &co::HOT_CHANNELS_VERSION,
+    &co::HOT_OWN_VERSION,
 ];
 
 /// What a coordinator's board is and can do.
@@ -174,6 +174,9 @@ pub struct Coordinator {
     rollouts: [rollout::View; MAX_PORTS],
     /// The least finished of `rollouts`: what the rollout page shows.
     rollout: rollout::View,
+    /// How often what its own block shows of the rollout changed since
+    /// boot, wrapping: a part of `hot_own_version`.
+    rollouts_version: u16,
     /// `rollout_pause`.
     rollout_paused: bool,
     /// `rollout_retry`: the parent's retry counter (§12.7).
@@ -323,6 +326,7 @@ impl Coordinator {
             errors: Errors::NONE,
             rollouts: [rollout::View::NONE; MAX_PORTS],
             rollout: rollout::View::NONE,
+            rollouts_version: 0,
             rollout_paused: false,
             rollout_retry: 0,
             rollout_go: 0,
@@ -784,6 +788,8 @@ impl Coordinator {
     /// a page of the last one told would read `done` while another port
     /// still sends. A port past [`MAX_PORT`] is ignored.
     pub fn set_rollout(&mut self, port: usize, view: rollout::View) {
+        let before = (self.rollouts().words(), self.rollout.version, self.rollout.outcome, self.rollout.device);
+        let error = self.rollout.error;
         let Some(slot) = port.checked_sub(1).and_then(|i| self.rollouts.get_mut(i)) else { return };
         *slot = view;
         // The states' values rise from none and done to halted: the
@@ -792,6 +798,11 @@ impl Coordinator {
             .rollouts
             .iter()
             .fold(rollout::View::NONE, |shown, view| if view.state.raw() > shown.state.raw() { *view } else { shown });
+        // What its own block shows of it changed: the parent reads it again.
+        let after = (self.rollouts().words(), self.rollout.version, self.rollout.outcome, self.rollout.device);
+        if before != after || error != self.rollout.error {
+            self.rollouts_version = self.rollouts_version.wrapping_add(1);
+        }
     }
 
     /// What the rollout does on every port at once, as its own block shows
@@ -1046,6 +1057,7 @@ impl Bank<'_> {
             a if a == co::CHANNEL_VALVE.addr => c.outputs.valve(c.channel).raw(),
             a if a == co::CHANNEL_FEED.addr => c.outputs.feed(c.channel).raw(),
             a if co::RANGE_ROLLOUT.contains(a) => c.rollout_word(a),
+            a if a == co::HOT_OWN_VERSION.addr => c.outputs.version().wrapping_add(c.rollouts_version),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_version(c.zone),
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
@@ -2695,6 +2707,7 @@ pub(crate) mod tests {
         // And in its own block, for the coordinator above: every port's.
         let own = read(&mut bank, co::ROLLOUTS_VERSION.addr, 13).unwrap();
         assert_eq!(own, [0x0102, 0, RolloutState::Sending.raw(), 0, 0, 0, 40, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(read(&mut bank, co::HOT_OWN_VERSION.addr, 1).unwrap(), [1], "the parent is told that it changed");
         let last = read(&mut bank, co::ROLLOUTS_OUTCOME.addr, 4).unwrap();
         assert_eq!(last, [RolloutOutcome::Confirmed.raw(), 0, 1, UpdateError::TrialPort.raw()]);
         write(&mut bank, co::ROLLOUT_PAUSE.addr, &[1]).unwrap();
@@ -2848,7 +2861,7 @@ pub(crate) mod tests {
             [1, channels, 0, 0b10, 0, 0, 0, 0b10, 0, 0],
             "its version, the count, then open, kept open, fed and waiting"
         );
-        assert_eq!(read(&mut bank, co::HOT_CHANNELS_VERSION.addr, 1).unwrap(), [1], "and in the hot block");
+        assert_eq!(read(&mut bank, co::HOT_OWN_VERSION.addr, 1).unwrap(), [1], "and in the hot block");
     }
 
     /// The valve of `c`'s channel `ch`.

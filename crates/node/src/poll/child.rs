@@ -314,7 +314,7 @@ const _: () = assert!(
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
         && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
-        && co::HOT_CHANNELS_VERSION.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::HOT_OWN_VERSION.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
         && co::HOT_ROLLOUT_RETRY.addr == co::HOT_ROLLOUT_PAUSE.addr + 1
         && co::HOT_ROLLOUT_GO.addr == co::HOT_ROLLOUT_PAUSE.addr + 2
         && co::ROLLOUT_RETRY.addr == co::ROLLOUT_PAUSE.addr + 1
@@ -331,7 +331,7 @@ const HOT_ERRORS: usize = (co::HOT_ERROR_FLAGS.addr - co::HOT_CONFIG_VERSION.add
 const HOT_CLOCK: usize = (co::HOT_CLOCK_STATUS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PENDING: usize = (co::HOT_DOWN_PENDING.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PAUSE: usize = (co::HOT_ROLLOUT_PAUSE.addr - co::HOT_CONFIG_VERSION.addr) as usize;
-const HOT_CHANNELS: usize = (co::HOT_CHANNELS_VERSION.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const HOT_OWN: usize = (co::HOT_OWN_VERSION.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 
 /// How much of a unit's block [`ChildPoller::read_first`] reads: from its
 /// first register to `change_counter`, its setpoint, hold and policy among
@@ -342,7 +342,7 @@ const CHANGES_LEN: u16 = 3;
 const HOT_CHANGES: usize = (co::ZONE_CHANGES.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const _: () = assert!(
     co::RECENT_ZONES.addr == co::ZONE_CHANGES.addr + 1
-        && co::ZONE_CHANGES.addr + CHANGES_LEN == co::HOT_CHANNELS_VERSION.addr,
+        && co::ZONE_CHANGES.addr + CHANGES_LEN == co::HOT_OWN_VERSION.addr,
     "a look is one read, and the hot block's end but for the channels' version"
 );
 const _: () = assert!(MAX_DEVICES <= u64::BITS as usize, "a device's first read is one bit");
@@ -583,11 +583,14 @@ pub struct ChildPoller {
     house_verify: bool,
     /// The child's `config_version` as the last hot block showed it.
     hot_config_version: Option<u16>,
-    /// The child's `channels_version`, as the hot block last showed it.
-    hot_channels_version: Option<u16>,
+    /// The child's `hot_own_version`, as the hot block last showed it.
+    hot_own_version: Option<u16>,
     /// The child's own block is to be read for what its channels do, the
     /// sweep left as it is.
     own_due: bool,
+    /// Whether the own block just read shows a port's rollout in another
+    /// state than the one before.
+    rollout_moved: bool,
     /// The own block's read on the wire is that one: no sweep follows it.
     own_alone: bool,
     /// The `config_version` the round of zones under way started from.
@@ -702,8 +705,9 @@ impl ChildPoller {
             house_written_ms: None,
             house_verify: false,
             hot_config_version: None,
-            hot_channels_version: None,
+            hot_own_version: None,
             own_due: false,
+            rollout_moved: false,
             own_alone: false,
             round_config_version: None,
             zone_check: 0,
@@ -944,9 +948,12 @@ impl ChildPoller {
                 }
                 bump(&mut self.link.counters.full_reads);
                 let not_held = core::mem::take(&mut self.house_verify) && self.house_differs();
-                // Read for the channels alone, a sweep under way goes on
-                // from where it was.
-                let first = if core::mem::take(&mut self.own_alone) { self.sweep_next } else { Some(0) };
+                // Read for the channels or the rollout's progress alone, a
+                // sweep under way goes on from where it was; where a port's
+                // rollout came to another state, its devices are read now,
+                // so the root sees what they run with it.
+                let moved = core::mem::take(&mut self.rollout_moved);
+                let first = if core::mem::take(&mut self.own_alone) && !moved { self.sweep_next } else { Some(0) };
                 self.step = match first {
                     _ if self.house_due(now_ms) => Step::Send(Request::House),
                     Some(i) => self.next_device(i, now_ms),
@@ -1192,7 +1199,11 @@ impl ChildPoller {
             }
             Request::Own => {
                 let before = self.own_ms.map(|_| restart_marks(&self.own));
+                let states = rollout_states(&self.own);
                 let _ = words.copy_to(&mut self.own);
+                // A device below it began, held, booted or ended an update:
+                // what it runs may have changed with it.
+                self.rollout_moved = self.own_ms.is_some() && states != rollout_states(&self.own);
                 self.own_ms = Some(now_ms);
                 // A child restarted, or running other firmware, may take
                 // what it refused.
@@ -1236,11 +1247,12 @@ impl ChildPoller {
             self.refresh = true;
         }
         self.hot_config_version = Some(word(0));
-        // What its actuator channels do changed: it is in its own block.
-        if self.hot_channels_version.is_some_and(|v| v != word(HOT_CHANNELS)) {
+        // What its actuator channels or its rollout do changed: both are
+        // in its own block.
+        if self.hot_own_version.is_some_and(|v| v != word(HOT_OWN)) {
             self.own_due = true;
         }
-        self.hot_channels_version = Some(word(HOT_CHANNELS));
+        self.hot_own_version = Some(word(HOT_OWN));
         // What it still passes down, as it shows after every write
         // made before this read.
         self.hot_down_pending = word(HOT_PENDING);
@@ -2014,6 +2026,13 @@ const PORTS_U16: u16 = PORTS as u16;
 /// Where the house's settings start.
 const HOUSE_FIRST: u16 = House::SETTINGS[0].addr;
 
+/// The states of a child's ports' rollouts in its own block
+/// (`rollouts_state_1_8`, `rollouts_state_9_15`).
+fn rollout_states(own: &[u16; LEN]) -> [u16; 4] {
+    let first = usize::from(co::ROLLOUTS_STATE_1_8.addr - co::BASE);
+    [0, 1, 2, 3].map(|i| own[first + i])
+}
+
 /// A child's `fw_version` and uptime in its own block, which show whether
 /// it restarted.
 fn restart_marks(own: &[u16; LEN]) -> (u16, u32) {
@@ -2103,6 +2122,36 @@ pub(crate) mod tests {
         // Review, 21.12.2026: the change restarted the sweep, every device's
         // selector, status and window again, for the sake of this one read.
         assert!(sent.iter().all(|(_, request)| !matches!(request, Request::Select(_))), "no sweep for it: {sent:?}");
+    }
+
+    /// Owner, 21.12.2026: on the admin page a child's devices moved in
+    /// steps of a sweep, 10 s, through a rollout.
+    #[test]
+    fn what_a_childs_rollout_does_is_read_as_soon_as_it_changes() {
+        use crate::update::rollout::{Summary, View};
+        use heatbus_registers::enums::RolloutState;
+        let (mut child, mut k2, ports) = online();
+        run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
+        let states = |child: &ChildPoller| child.own().unwrap()[usize::from(Summary::FIRST)..][..2].to_vec();
+        assert_eq!(states(&child), [0, 0], "nothing under way");
+        let view = |state, progress_pct| View { state, version: 0x0102, progress_pct, ..View::NONE };
+        // The child begins to send its port 1's device an image: a port in
+        // another state, so the devices below are read with it.
+        k2.set_rollout(1, view(RolloutState::Sending, Some(3)));
+        let sent = run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
+        let read = sent.iter().find(|(_, request)| *request == Request::Own).expect("its own block is read again");
+        assert!(read.0 < 5_100, "within the cycle, not at the next sweep: {}", read.0);
+        assert_eq!(states(&child), [0, RolloutState::Sending.raw()]);
+        assert!(sent.iter().any(|(_, request)| matches!(request, Request::Window(_))), "its devices too: {sent:?}");
+        // The transfer goes on: its own block alone, no sweep for a percent.
+        k2.set_rollout(1, view(RolloutState::Sending, Some(4)));
+        let sent = run(&mut child, &mut k2, &ports, (6_000, 8_000), |_| false);
+        assert_eq!(sent.iter().filter(|(_, request)| *request == Request::Own).count(), 1, "once, for the change");
+        assert!(sent.iter().all(|(_, request)| !matches!(request, Request::Select(_))), "no sweep for it: {sent:?}");
+        // Told again the same, nothing is read for it.
+        k2.set_rollout(1, view(RolloutState::Sending, Some(4)));
+        let sent = run(&mut child, &mut k2, &ports, (8_000, 10_000), |_| false);
+        assert!(sent.iter().all(|(_, request)| *request != Request::Own), "nothing changed: {sent:?}");
     }
 
     #[test]

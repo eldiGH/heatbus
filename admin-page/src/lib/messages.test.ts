@@ -187,7 +187,12 @@ test('the root’s own update is read', () => {
     version: '0.125',
     received: 4096,
     size: 1_500_000,
+    trial: null,
   });
+  const trying = parse(
+    '{"type":"update","state":"trial","error":"none","version":null,"received":0,"size":0,"trial":12}',
+  );
+  assert.equal(trying?.type === 'update' && trying.trial, 12);
   assert.equal(parse(text.replace('receiving', 'napping')), null);
   assert.equal(
     parse('{"type":"update","state":"idle","error":"none","version":null,"received":0,"size":0}')?.type,

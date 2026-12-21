@@ -106,11 +106,11 @@
             {ask}
           />
         {:else if route.view === 'devices'}
-          <Devices house={view.house} />
+          <Devices house={view.house} {now} />
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} />
         {:else if route.view === 'updates'}
-          <Updates house={view.house} {live} {ask} />
+          <Updates house={view.house} {now} {live} {ask} />
         {:else}
           <Settings hello={view.hello} {now} {onloggedout} />
         {/if}

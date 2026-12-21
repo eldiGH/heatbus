@@ -40,6 +40,7 @@
   let marks = $derived(view.house.marks.get(path));
   /** Where its update stands. */
   let update = $derived(device && standing(view.house, device));
+  let bar = $derived(update ? progress(update, view.house.trials.get(path), now) : null);
   /** Whether it has any reading: a unit with no sensor measures nothing. */
   let measures = $derived(Object.values(device?.readings ?? {}).some((value) => value !== null));
 
@@ -95,8 +96,8 @@
             <dt>Update</dt>
             <dd class={{ errors: update.kind === 'failed' }}>
               {standingWords(update, release(view.house))}
-              {#if progress(update) !== null}
-                <Progress value={progress(update) ?? 0} />
+              {#if bar !== null}
+                <Progress value={bar} />
               {/if}
             </dd>
           </div>

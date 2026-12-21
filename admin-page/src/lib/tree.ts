@@ -29,6 +29,8 @@ export interface House {
   rollouts: ReadonlyMap<string, Rollout>;
   /** Where the root's own update stands; `null` before it was told. */
   update: Update | null;
+  /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
+  trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
   history: ReadonlyMap<number, readonly Sample[]>;
   /** When each reading last changed (`lib/fresh.ts`): a zone's under its number, a device's under its path. */
@@ -43,6 +45,7 @@ export const EMPTY: House = {
   devices: new Map(),
   rollouts: new Map(),
   update: null,
+  trials: new Map(),
   history: new Map(),
   marks: new Map(),
   confirming: null,
@@ -100,7 +103,7 @@ export function apply(house: House, message: Message, at: number): House {
       const marks = new Map(kept.map(([key, of]) => [key, unseen(of, at)]));
       // A coordinator's rollout goes with it; the root's own is sent in every pass.
       const rollouts = new Map([...house.rollouts].filter(([p]) => devices.has(p)));
-      return { zones, devices, rollouts, update: house.update, history, marks, confirming: null };
+      return { ...house, zones, devices, rollouts, history, marks, confirming: null };
     }
     case 'zone': {
       const before = house.zones.get(message.zone);
@@ -138,10 +141,25 @@ export function apply(house: House, message: Message, at: number): House {
         rollouts: without(house.rollouts, message.what.path),
         marks: without(house.marks, message.what.path),
       };
-    case 'rollout':
-      return { ...house, rollouts: set(house.rollouts, message.path, message) };
-    case 'update':
-      return { ...house, update: message };
+    case 'rollout': {
+      // A device sent the whole image and booted into it tries it from when the page first saw that.
+      const trials = new Map(house.trials);
+      for (const [i, port] of message.ports.entries()) {
+        const path = message.path === 'root' ? String(i + 1) : `${message.path}-${i + 1}`;
+        if (port?.state !== 'sending' || (port.progress ?? 0) < 100) trials.delete(path);
+        else if (!trials.has(path)) trials.set(path, at);
+      }
+      return { ...house, rollouts: set(house.rollouts, message.path, message), trials };
+    }
+    case 'update': {
+      // The root says for how long it has tried: the first telling fixes when it began.
+      const trying = message.state === 'trial' && message.trial !== null;
+      if (trying && house.trials.has('root')) return { ...house, update: message };
+      const trials = trying
+        ? set(house.trials, 'root', at - (message.trial ?? 0) * 1000)
+        : without(house.trials, 'root');
+      return { ...house, update: message, trials };
+    }
     case 'result':
     case 'unknown':
       return house;

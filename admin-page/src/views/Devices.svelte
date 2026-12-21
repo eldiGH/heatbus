@@ -12,9 +12,14 @@
   import { progress, release, standing, standingWords } from '../lib/updates.ts';
   import Progress from './Progress.svelte';
 
-  let { house }: { house: House } = $props();
+  let { house, now }: { house: House; now: number } = $props();
 
-  let rows = $derived(ordered(house.devices).map((row) => ({ ...row, update: standing(house, row.device) })));
+  let rows = $derived(
+    ordered(house.devices).map((row) => {
+      const update = standing(house, row.device);
+      return { ...row, update, bar: progress(update, house.trials.get(row.device.path), now) };
+    }),
+  );
   let silent = $derived(rows.filter(({ device }) => device.stale).length);
   let to = $derived(release(house));
 </script>
@@ -33,7 +38,7 @@
     <p class="empty">None yet.</p>
   {:else}
     <ul class="rows">
-      {#each rows as { device, depth, update } (device.path)}
+      {#each rows as { device, depth, update, bar } (device.path)}
         <li
           style:--depth={depth}
           animate:flip={{ duration: 300 }}
@@ -55,8 +60,8 @@
               {/if}
               {#if update.kind !== 'current' && update.kind !== 'unknown'}
                 <span class={{ update: true, bad: update.kind === 'failed' }}>{standingWords(update, to)}</span>
-                {#if progress(update) !== null}
-                  <Progress value={progress(update) ?? 0} />
+                {#if bar !== null}
+                  <Progress value={bar} />
                 {/if}
               {/if}
             </span>

@@ -149,6 +149,8 @@ export interface Update {
   /** How many bytes of its `size` it has. */
   received: number;
   size: number;
+  /** For how many seconds it has tried the image it runs; `null` when it does not, or a root that does not say. */
+  trial: number | null;
 }
 
 /** A zone no longer in use, or a device no longer held. */
@@ -387,7 +389,9 @@ function update(m: Record<string, unknown>): Update | null {
   const version = f.string('version');
   if (!f.ok || typeof state !== 'string' || !UPDATE_STATES.includes(state) || typeof error !== 'string') return null;
   if (typeof received !== 'number' || typeof size !== 'number') return null;
-  return { type: 'update', state: state as Update['state'], error, version, received, size };
+  const trial = m.trial === undefined ? null : numberOrNull(m.trial);
+  if (trial === undefined) return null;
+  return { type: 'update', state: state as Update['state'], error, version, received, size, trial };
 }
 
 /** The message `text` holds, or `null` where it is not one the root sends. */

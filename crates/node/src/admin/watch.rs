@@ -40,8 +40,9 @@
 //!   before the first), the `outcome` and the `error`, as the rollout page
 //!   names them.
 //! - `update`, the root's own (`crate::update::Standing`): `state`,
-//!   `error`, the image's `version` (`null` for none), and how many bytes
-//!   of its `size` are `received`.
+//!   `error`, the image's `version` (`null` for none), how many bytes
+//!   of its `size` are `received`, and `trial`, for how many seconds it
+//!   has tried the image it runs (`null` when it does not).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
 //!
@@ -69,7 +70,7 @@ use crate::update::Standing;
 use crate::update::rollout;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError};
+use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, UpdateState};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
@@ -156,7 +157,7 @@ impl Watcher {
         } else if step == 1 {
             self.root_rollout(&v, out)
         } else if step == 2 {
-            self.update(update, out)
+            self.update(update, now_ms, out)
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
@@ -196,13 +197,16 @@ impl Watcher {
         changed(&mut self.own[0], told.write(Path::HERE, out)?)
     }
 
-    /// The root's own update, where it changed.
-    fn update(&mut self, update: &Standing, out: &mut [u8]) -> Option<usize> {
+    /// The root's own update at `now_ms` since its boot, where it changed.
+    fn update(&mut self, update: &Standing, now_ms: u64, out: &mut [u8]) -> Option<usize> {
         let mut j = Json::new(out);
         j.open().key("type").string("update").key("state").string(update.state.name());
         j.key("error").string(update.error.name()).key("version");
         version(&mut j, update.version);
-        j.key("received").int(update.received.into()).key("size").int(update.size.into()).close();
+        j.key("received").int(update.received.into()).key("size").int(update.size.into());
+        // A trial began with the boot into the image.
+        let trial = (update.state == UpdateState::Trial).then(|| i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+        j.key("trial").fixed_or_null(trial, 0).close();
         changed(&mut self.own[1], j.finish()?)
     }
 
@@ -410,7 +414,7 @@ mod tests {
     use crate::coordinator::tests::BOARD;
     use crate::poll::tests::bench;
     use crate::text::Text;
-    use heatbus_registers::enums::{PortMode, RolloutState, UpdateState};
+    use heatbus_registers::enums::{PortMode, RolloutState};
     use serde_json::Value;
 
     /// Every message of one pass.
@@ -573,7 +577,7 @@ mod tests {
         });
         assert_eq!(first[1], none);
         let idle = serde_json::json!(
-            { "type": "update", "state": "idle", "error": "none", "version": null, "received": 0, "size": 0 }
+            { "type": "update", "state": "idle", "error": "none", "version": null, "received": 0, "size": 0, "trial": null }
         );
         assert_eq!(first[2], idle);
         // The root takes an image, then sends its port 2's device one.
@@ -586,7 +590,8 @@ mod tests {
         };
         let next = pass(&c, &taking);
         let told = serde_json::json!(
-            { "type": "update", "state": "receiving", "error": "none", "version": "0.125", "received": 4096, "size": 1_500_000 }
+            { "type": "update", "state": "receiving", "error": "none", "version": "0.125", "received": 4096, "size": 1_500_000,
+              "trial": null }
         );
         assert_eq!(next, [told]);
         c.set_rollout(2, view(RolloutState::Sending, 2, Some(40)));
@@ -609,6 +614,9 @@ mod tests {
         let last = serde_json::json!({ "device": "2", "outcome": "rolled_back", "error": "trial_port" });
         assert_eq!(next[0]["last"], last);
         assert!(pass(&c, &taking).is_empty(), "nothing changed");
+        // On trial, it says for how long: the pass is 1 s after the boot.
+        let trying = pass(&c, &Standing { state: UpdateState::Trial, ..Standing::IDLE });
+        assert_eq!((&trying[0]["state"], &trying[0]["trial"]), (&"trial".into(), &1.into()));
     }
 
     #[test]
@@ -616,12 +624,13 @@ mod tests {
         let (mut child, mut k2, mut k2_ports) = crate::poll::child::tests::online();
         k2.set_rollout(1, view(RolloutState::Sending, 1, Some(64)));
         k2.advance(2_500, &mut k2_ports);
-        // The child's own block is read again at the sweep.
-        crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (2_500, 30_000), |_| false);
+        // The child's hot block says that it changed: its own block is
+        // read again within the cycle, not at the next sweep.
+        crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (2_500, 4_500), |_| false);
         let c = named("Living room");
         let ports = vec![Port::Coordinator(child)];
         let mut w = Watcher::NEW;
-        let sent = pass(&mut w, &c, &ports, 30_000);
+        let sent = pass(&mut w, &c, &ports, 4_500);
         let told = sent.iter().find(|m| m["type"] == "rollout" && m["path"] == "1").expect("the child's rollout");
         assert_eq!(told["version"], "0.125");
         assert_eq!(told["ports"][0], serde_json::json!(["sending", 64, false]));
