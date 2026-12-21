@@ -34,6 +34,28 @@ test('the network is read whole, or not at all', () => {
   }
 });
 
+test('the broker is read whole, or not at all', () => {
+  // As `feed::mqtt`'s test has it.
+  const told = {
+    type: 'mqtt',
+    host: 'broker.lan',
+    port: 9883,
+    tls: true,
+    check: false,
+    ca: false,
+    user: 'heatbus',
+    password: true,
+    prefix: 'home/heating',
+    state: 'connecting',
+    failed: 'refused',
+  };
+  assert.deepEqual(parse(JSON.stringify(told)), told);
+  const unset = { ...told, host: null, port: null, user: null, failed: null };
+  assert.deepEqual(parse(JSON.stringify(unset)), unset);
+  for (const bad of [{ host: 1 }, { port: '1' }, { tls: 1 }, { check: null }, { password: 's3cret' }, { state: null }])
+    assert.equal(parse(JSON.stringify({ ...told, ...bad })), null);
+});
+
 test('the root’s hello and clock', () => {
   assert.deepEqual(parse('{"type":"hello","firmware":[0,107],"protocol":[1,1],"login":"2027-01-15T08:00:00Z"}'), {
     type: 'hello',

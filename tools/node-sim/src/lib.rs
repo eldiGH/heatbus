@@ -13,6 +13,7 @@ use anyhow::Result;
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 
 pub mod admin;
+pub mod broker;
 pub mod env;
 pub mod house;
 pub mod sim;

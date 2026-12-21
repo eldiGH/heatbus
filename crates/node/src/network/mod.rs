@@ -477,6 +477,53 @@ impl Network {
         })
     }
 
+    /// With `change` of the MQTT broker's settings, all of it; `None` where
+    /// the prefix is none the topics can start with, or the port is the
+    /// register's "not available".
+    #[must_use]
+    pub fn with_mqtt(self, change: &MqttChange) -> Option<Network> {
+        let mut n = self;
+        if change.port == Some(na::U16) || change.prefix.is_some_and(|prefix| !valid_prefix(prefix.as_str())) {
+            return None;
+        }
+        if let Some(port) = change.port {
+            n = n.with_mqtt_port(u32::from(if port == 0 { na::U16 } else { port }));
+        }
+        if let Some(tls) = change.tls {
+            n = n.with_mqtt_tls(tls.into());
+        }
+        if let Some(insecure) = change.insecure {
+            n = n.with_mqtt_tls_insecure(insecure.into());
+        }
+        n.put(|n| &mut n.mqtt_host, change.host, network_set::MQTT_HOST);
+        n.put(|n| &mut n.mqtt_user, change.user, network_set::MQTT_USER);
+        n.put(|n| &mut n.mqtt_password, change.password, network_set::MQTT_PASSWORD);
+        n.put(|n| &mut n.mqtt_prefix, change.prefix, network_set::MQTT_PREFIX);
+        Some(n)
+    }
+
+    /// Set a text setting to `text`, where there is one, with its
+    /// `network_set` bit `mask`: an empty one is not set.
+    fn put<const N: usize>(&mut self, field: fn(&mut Network) -> &mut Text<N>, text: Option<Text<N>>, mask: u16) {
+        if let Some(text) = text {
+            *field(self) = text;
+            self.set = if text.is_empty() { self.set.without(bit(mask)) } else { self.set.union(bit(mask)) };
+        }
+    }
+
+    /// With `ca` as the owner's root certificate for the broker, or none.
+    #[must_use]
+    pub fn with_mqtt_ca(self, mqtt_ca: Ca) -> Network {
+        let set = bit(network_set::MQTT_CA);
+        let set = if mqtt_ca.is_empty() { self.set.without(set) } else { self.set.union(set) };
+        Network { mqtt_ca, set, ..self }
+    }
+
+    /// Whether the MQTT broker has a password set.
+    pub const fn has_mqtt_password(&self) -> bool {
+        !self.mqtt_password.is_empty()
+    }
+
     /// With `mqtt_port` written as `bits`: a port sets it, its "not
     /// available" resets it. The value is in the register's range, as the
     /// request checked.
@@ -536,9 +583,7 @@ impl Network {
             let Some(mqtt_ca) = self.mqtt_ca.written(usize::from(start - MQTT_CA), values) else {
                 return Some(Err(Exception::IllegalDataAddress));
             };
-            let set = bit(network_set::MQTT_CA);
-            let set = if mqtt_ca.is_empty() { self.set.without(set) } else { self.set.union(set) };
-            return Some(Ok(Network { mqtt_ca, set, ..*self }));
+            return Some(Ok(self.with_mqtt_ca(mqtt_ca)));
         }
         let (first, len, bit) = text(start)?;
         let n = usize::from(start - first);
@@ -760,6 +805,27 @@ impl Settings for Network {
     }
 }
 
+/// What a change of the MQTT broker's settings sets, as the admin page asks
+/// for one: `None` leaves a setting as it is, an empty text or port 0 takes
+/// it back to its default.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct MqttChange {
+    /// The broker's host name or address; empty turns MQTT off.
+    pub host: Option<Text<MQTT_BYTES>>,
+    /// Its port.
+    pub port: Option<u16>,
+    /// Whether to talk TLS to it.
+    pub tls: Option<bool>,
+    /// Whether to take a broker whose certificate does not check.
+    pub insecure: Option<bool>,
+    /// The user; empty connects without one.
+    pub user: Option<Text<MQTT_BYTES>>,
+    /// Its password.
+    pub password: Option<Text<MQTT_BYTES>>,
+    /// The topics' prefix.
+    pub prefix: Option<Text<PREFIX_BYTES>>,
+}
+
 /// Where the network stands, as the firmware reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -774,8 +840,11 @@ pub struct Status {
     pub ntp_synced_ms: Option<u64>,
     /// The NTP server last asked: where it came from, and its address.
     pub ntp_server: Option<(NtpSource, [u8; 4])>,
-    /// Where the link to the MQTT broker stands.
+    /// Where the link to the MQTT broker stands ([`Self::with_mqtt`]).
     pub mqtt: MqttState,
+    /// Why the last try to reach the broker failed, or its connection
+    /// ended, kept while the next one is made.
+    pub mqtt_failed: Option<MqttState>,
     /// Where the admin page's HTTPS server stands.
     pub https: HttpsState,
     /// The SHA-256 of the certificate it serves, while it has one.
@@ -791,9 +860,22 @@ impl Status {
         ntp_synced_ms: None,
         ntp_server: None,
         mqtt: MqttState::Off,
+        mqtt_failed: None,
         https: HttpsState::Off,
         fingerprint: None,
     };
+
+    /// With the link to the MQTT broker now at `mqtt`: a failure stays told
+    /// while the next try connects, so that it is not seen only between two.
+    #[must_use]
+    pub const fn with_mqtt(self, mqtt: MqttState) -> Status {
+        let mqtt_failed = match mqtt {
+            MqttState::Unreachable | MqttState::Refused | MqttState::TlsFailed => Some(mqtt),
+            MqttState::Connecting => self.mqtt_failed,
+            MqttState::Off | MqttState::Waiting | MqttState::Online => None,
+        };
+        Status { mqtt, mqtt_failed, ..self }
+    }
 
     /// Register `addr` of the status on the network page, at `now_ms`;
     /// `None` elsewhere.
@@ -1083,6 +1165,63 @@ mod tests {
         assert_eq!(n.with_root(0).mqtt(), None);
         let reset = n.with_mqtt_port(u32::from(na::U16));
         assert_eq!((reset.mqtt_port_or_default(), bits(&reset) & network_set::MQTT_PORT), (1883, 0));
+    }
+
+    #[test]
+    fn a_change_of_the_broker_is_as_its_registers_written() {
+        fn text<const N: usize>(t: &str) -> Option<Text<N>> {
+            Text::of(t)
+        }
+        let set = Network::DEFAULT.with_root(1);
+        let change = MqttChange {
+            host: text("broker.lan"),
+            port: Some(9883),
+            tls: Some(true),
+            insecure: Some(true),
+            user: text("heatbus"),
+            password: text("s3cret"),
+            prefix: text("home/heating"),
+        };
+        let page = set.with_mqtt(&change).unwrap();
+        let mut bus = set.with_mqtt_port(9883).with_mqtt_tls(1).with_mqtt_tls_insecure(1);
+        for (start, t, len) in
+            [(MQTT_HOST, "broker.lan", 32), (MQTT_USER, "heatbus", 32), (MQTT_PASSWORD, "s3cret", 32)]
+        {
+            bus = write(&bus, start, t, len).unwrap();
+        }
+        assert_eq!(page, write(&bus, MQTT_PREFIX, "home/heating", 16).unwrap());
+        assert_eq!(page.with_mqtt(&MqttChange::default()), Some(page), "nothing asked for, nothing changed");
+        assert!(page.has_mqtt_password());
+        // Back to the defaults, as if never set but for the switches.
+        let none = MqttChange {
+            host: text(""),
+            port: Some(0),
+            tls: None,
+            insecure: None,
+            user: text(""),
+            password: text(""),
+            prefix: text(""),
+        };
+        assert_eq!(page.with_mqtt(&none), Some(set.with_mqtt_tls(1).with_mqtt_tls_insecure(1)));
+        for bad in [
+            MqttChange { prefix: text("a/#"), ..MqttChange::default() },
+            MqttChange { port: Some(na::U16), ..MqttChange::default() },
+        ] {
+            assert_eq!(page.with_mqtt(&bad), None);
+        }
+    }
+
+    #[test]
+    fn why_the_broker_was_not_reached_stays_told_while_it_is_tried_again() {
+        let s = Status::OFF.with_mqtt(MqttState::Connecting);
+        assert_eq!(s.mqtt_failed, None, "the first try");
+        let s = s.with_mqtt(MqttState::Refused);
+        assert_eq!(s.mqtt_failed, Some(MqttState::Refused));
+        let s = s.with_mqtt(MqttState::Connecting);
+        assert_eq!((s.mqtt, s.mqtt_failed), (MqttState::Connecting, Some(MqttState::Refused)));
+        for over in [MqttState::Online, MqttState::Waiting, MqttState::Off] {
+            assert_eq!(s.with_mqtt(over).mqtt_failed, None);
+        }
     }
 
     #[test]

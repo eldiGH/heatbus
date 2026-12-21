@@ -687,8 +687,9 @@ impl core::fmt::Write for Scratch<'_> {
 
 /// A request's head and body at most: a browser's head with its cookie, or
 /// a login's head and form. Once answered, what the request leaves of it
-/// takes the answer's head ([`ANSWER_BYTES`]), or the feed's frames.
-const REQUEST_BYTES: usize = 2048;
+/// takes the answer's head ([`ANSWER_BYTES`]), or the feed's frames, of
+/// which a certificate for the MQTT broker needs the most.
+const REQUEST_BYTES: usize = 2240;
 /// The longest answer's head, the page's headers and a cookie among them.
 const ANSWER_BYTES: usize = 1024;
 /// Of the request's buffer, the feed's frames coming in; the rest is for
@@ -696,7 +697,9 @@ const ANSWER_BYTES: usize = 1024;
 const FEED_IN: usize = REQUEST_BYTES - FEED_OUT;
 /// Of the request's buffer, a frame going out: its header and a message.
 const FEED_OUT: usize = 4 + messages::MAX_MESSAGE;
-const _: () = assert!(FEED_IN >= messages::MAX_MESSAGE, "the page's frames fit");
+/// The header of a page's frame: two bytes, its length's two, its mask's four.
+const HEADER_IN: usize = 8;
+const _: () = assert!(FEED_IN >= HEADER_IN + messages::MAX_ASK, "the page's frames fit");
 
 /// What the server answers `head` with its `body`: in the coordinator's
 /// time, under its session key and password. A login checks the password

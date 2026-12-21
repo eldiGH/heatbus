@@ -37,7 +37,7 @@ use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, TlsErr
 use heatbus_node::mqtt;
 use heatbus_node::mqtt::packet::{self, Connect, Packet, Reader, Will};
 use heatbus_node::mqtt::publish::{Buffers, PAYLOAD_BYTES, Publisher, TOPIC_BYTES};
-use heatbus_node::network::{Mqtt, Network, Status};
+use heatbus_node::network::{Mqtt, Network};
 use heatbus_registers::enums::MqttState;
 use heatbus_tls::roots;
 use heatbus_tls::verify::{self, Provider, Rejected, Trust, Verifier};
@@ -147,7 +147,10 @@ pub async fn run(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
         tls_write: TLS_WRITE.take(),
     });
     loop {
-        let wait = match session(stack, shared, state).await {
+        // The settings this try goes by: a change while it fails ends the
+        // wait after it too.
+        let settings = network(shared);
+        let wait = match session(stack, shared, &settings, state).await {
             Ok(ended) | Err(ended) => match ended {
                 Ended::Off(why) => {
                     set(shared, why);
@@ -169,7 +172,6 @@ pub async fn run(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
             },
         };
         // A change of the settings ends the wait.
-        let settings = network(shared);
         let until = Instant::now() + wait;
         while Instant::now() < until && same_broker(&network(shared), &settings) {
             Timer::at(until.min(Instant::now() + TICK)).await;
@@ -189,13 +191,18 @@ fn same_broker(a: &Network, b: &Network) -> bool {
 
 /// Show where the link stands.
 fn set(shared: &SharedCell, mqtt: MqttState) {
-    report(shared, |s| *s = Status { mqtt, ..*s });
+    report(shared, |s| *s = s.with_mqtt(mqtt));
 }
 
 /// One connection, from looking the broker up to its end: why it ended,
 /// as `Ok` once it was online, else as `Err`.
-async fn session(stack: Stack<'static>, shared: &'static SharedCell, state: &mut State) -> Result<Ended, Ended> {
-    let settings = network(shared);
+/// The connection is made with `settings`.
+async fn session(
+    stack: Stack<'static>,
+    shared: &'static SharedCell,
+    settings: &Network,
+    state: &mut State,
+) -> Result<Ended, Ended> {
     let broker = settings.mqtt().ok_or(Ended::Off(MqttState::Off))?;
     if !stack.is_config_up() {
         return Err(Ended::Off(MqttState::Waiting));
@@ -211,7 +218,7 @@ async fn session(stack: Stack<'static>, shared: &'static SharedCell, state: &mut
     let State { publisher, buffers, reader, rng, packet: out, rx, tx, tls_read, tls_write } = state;
     let (out, tls_read, tls_write) = (&mut out[..], &mut tls_read[..], &mut tls_write[..]);
     let mut socket = connect(stack, &broker, &mut rx[..], &mut tx[..]).await?;
-    let link = Link { shared, settings: &settings, broker: &broker };
+    let link = Link { shared, settings, broker: &broker };
     if !broker.tls {
         link.hello(&mut socket, reader, out).await?;
         let (input, output) = socket.split();

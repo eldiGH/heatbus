@@ -302,6 +302,7 @@ export class Link {
       case 'layout':
       case 'house':
       case 'network':
+      case 'mqtt':
       case 'gone':
         this.#set({ house });
         break;

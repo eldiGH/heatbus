@@ -77,6 +77,16 @@
 //!   ([`NEARBY_PAGE`]), each `[name, signal in dBm, whether open]`; none
 //!   past the last.
 //!
+//! Of its MQTT broker (§13), told by the watcher's `mqtt` message
+//! ([`mqtt`]):
+//!
+//! - `mqtt_settings`: sets any of `host`, `user`, `password` and `prefix`,
+//!   their bytes in base64, an empty one taking the default (no host turns
+//!   MQTT off); `port`, `null` for MQTT's own; `tls`; and `check`, whether
+//!   the broker's certificate is checked. All are taken or none;
+//! - `mqtt_ca`: the owner's root certificate `ca`, its DER in base64, or
+//!   none where it is empty.
+//!
 //! And of the rollout (§12.7) and the page itself, with no `zone`:
 //!
 //! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
@@ -118,9 +128,12 @@ use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::name::{NAME_BYTES, Name};
+use crate::network::ca::{CA_BYTES, Ca};
 use crate::network::nearby::{Found, Nearby};
 use crate::network::trial::Trial;
-use crate::network::{NTP_BYTES, Network, PASSWORD_BYTES, SSID_BYTES, Status, Wifi};
+use crate::network::{
+    MQTT_BYTES, MqttChange, NTP_BYTES, Network, PASSWORD_BYTES, PREFIX_BYTES, SSID_BYTES, Status, Wifi,
+};
 use crate::poll::Port;
 use crate::text::Text;
 use crate::update::Receiver;
@@ -133,6 +146,14 @@ use super::websocket::{Close, Frame, Opcode};
 /// `the_longest_zone_and_device_fit`), then a coordinator with every
 /// channel a board can have, every error flag and the longest path.
 pub const MAX_MESSAGE: usize = 768;
+
+/// The longest message the page sends: the owner's root certificate for the
+/// MQTT broker, its base64 and what is around it. The platform's buffer
+/// holds it with its frame's header.
+pub const MAX_ASK: usize = CA_CHARS + 64;
+
+/// The most characters of a certificate in base64.
+const CA_CHARS: usize = CA_BYTES.div_ceil(3) * 4;
 
 /// A week's characters in a message: its cells in base64, with no padding
 /// to take.
@@ -260,6 +281,37 @@ pub fn network<'a>(
     json.finish()
 }
 
+/// The root's MQTT broker (§13): the message `mqtt`, sent as the feed opens
+/// and when it changes. `host`, the broker set (`null` for none: MQTT is
+/// off); `port`, the one set (`null` for MQTT's own); `tls`; `check`,
+/// whether its certificate is checked; `ca`, whether the owner's own root
+/// is trusted too; `user` (`null` for none); `password`, whether one is
+/// set, never which; `prefix`, the topics'; `state`, an `MqttState`'s name;
+/// and `failed`, why the last try did not get online, kept while the next is made, else
+/// `null`.
+pub fn mqtt<'a>(out: &'a mut [u8], set: &Network, status: &Status) -> Option<&'a [u8]> {
+    let mut json = Json::new(out);
+    json.open().key("type").string("mqtt");
+    for (key, text) in [("host", &set.mqtt_host), ("user", &set.mqtt_user)] {
+        json.key(key);
+        if text.is_empty() {
+            json.null()
+        } else {
+            json.string(text.as_str())
+        };
+    }
+    json.key("port").fixed_or_null((set.mqtt_port != 0).then(|| set.mqtt_port.into()), 0);
+    json.key("tls").bool(set.mqtt_tls).key("check").bool(!set.mqtt_tls_insecure);
+    json.key("ca").bool(!set.mqtt_ca.is_empty()).key("password").bool(set.has_mqtt_password());
+    json.key("prefix").string(set.prefix()).key("state").string(status.mqtt.name()).key("failed");
+    match status.mqtt_failed {
+        Some(why) => json.string(why.name()),
+        None => json.null(),
+    };
+    json.close();
+    json.finish()
+}
+
 /// The first message: the firmware (`fw_version`, `major.minor`), the
 /// protocol it speaks, and when the session's login was.
 pub fn hello<'a>(out: &'a mut [u8], fw_version: u16, protocol_version: u16, session: &Session) -> Option<&'a [u8]> {
@@ -345,6 +397,10 @@ pub enum Asked {
     BoardSettings,
     /// The NTP server set to the message's `server`.
     Ntp,
+    /// The MQTT broker's settings set to those the message has.
+    MqttSettings,
+    /// The owner's root certificate for it set to the message's.
+    MqttCa,
     /// The message's Wi-Fi network tried.
     TryWifi,
     /// The networks around searched for.
@@ -495,6 +551,49 @@ enum Answer<'a> {
 /// The longest text taken in base64 by [`text_in`].
 const TEXT_BYTES: usize = 64;
 const _: () = assert!(SSID_BYTES <= TEXT_BYTES && PASSWORD_BYTES <= TEXT_BYTES && NTP_BYTES <= TEXT_BYTES);
+const _: () = assert!(MQTT_BYTES <= TEXT_BYTES && PREFIX_BYTES <= TEXT_BYTES);
+
+/// The change of the MQTT broker's settings in `message`; refused where a
+/// value is not one.
+fn mqtt_change(message: &[u8]) -> Result<MqttChange, Refused> {
+    /// The text `key`, where the message has it.
+    fn text<const N: usize>(json: &str, key: &str) -> Result<Option<Text<N>>, Refused> {
+        field(json, key).map(|_| text_in(json.as_bytes(), key).ok_or(Refused::Payload)).transpose()
+    }
+    let json = core::str::from_utf8(message).map_err(|_| Refused::Payload)?.trim();
+    let switch = |key| match field(json, key) {
+        None => Ok(None),
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        Some(_) => Err(Refused::Payload),
+    };
+    let port = match field(json, "port") {
+        None => None,
+        Some("null") => Some(0),
+        Some(port) => Some(port.parse().ok().filter(|&port| port != 0).ok_or(Refused::Payload)?),
+    };
+    Ok(MqttChange {
+        host: text(json, "host")?,
+        port,
+        tls: switch("tls")?,
+        insecure: switch("check")?.map(|check: bool| !check),
+        user: text(json, "user")?,
+        password: text(json, "password")?,
+        prefix: text(json, "prefix")?,
+    })
+}
+
+/// The certificate in `message`, or none where it is empty.
+fn ca_in(message: &[u8]) -> Option<Ca> {
+    let chars = string(core::str::from_utf8(message).ok()?.trim(), "ca")?;
+    if chars.is_empty() {
+        return Some(Ca::NONE);
+    }
+    // The decoder wants room for whole groups of three.
+    let mut der = [0; CA_BYTES + 2];
+    let n = STANDARD.decode_slice(chars, &mut der).ok()?;
+    Ca::of(der.get(..n)?)
+}
 
 /// Set what `message` has of zone `k`'s settings on `c`.
 fn set_zone(c: &mut Coordinator, k: usize, message: &[u8]) -> Option<()> {
@@ -532,6 +631,8 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "house_settings" => return Ok(Asked::HouseSettings),
         "board_settings" => return Ok(Asked::BoardSettings),
         "ntp" => return Ok(Asked::Ntp),
+        "mqtt_settings" => return Ok(Asked::MqttSettings),
+        "mqtt_ca" => return Ok(Asked::MqttCa),
         "try_wifi" => return Ok(Asked::TryWifi),
         "wifi_scan" => return Ok(Asked::ScanWifi),
         "wifi_nearby" => {
@@ -614,6 +715,11 @@ pub fn carry_out<'a>(
         Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
+            Ok(Answer::Done)
+        }
+        Asked::MqttSettings => done(c.set_mqtt(&mqtt_change(message)?), Refused::Payload),
+        Asked::MqttCa => {
+            c.set_mqtt_ca(ca_in(message).ok_or(Refused::Payload)?);
             Ok(Answer::Done)
         }
         Asked::TryWifi => {
@@ -1080,9 +1186,15 @@ mod tests {
 
     /// `text` in base64, as the page sends it.
     fn base64(text: &str) -> String {
-        let mut out = [0; TEXT_BYTES * 2];
-        let n = STANDARD.encode_slice(text, &mut out).unwrap();
-        String::from_utf8(out[..n].to_vec()).unwrap()
+        base64_of(text.as_bytes())
+    }
+
+    /// [`base64`] of any bytes.
+    fn base64_of(bytes: &[u8]) -> String {
+        let mut out = vec![0; bytes.len().div_ceil(3) * 4];
+        let n = STANDARD.encode_slice(bytes, &mut out).unwrap();
+        out.truncate(n);
+        String::from_utf8(out).unwrap()
     }
 
     #[test]
@@ -1145,6 +1257,104 @@ mod tests {
         assert_eq!(after["tried"], serde_json::json!({ "wifi": "open", "outcome": Outcome::Kept.name() }));
         assert_eq!(answer(&mut c, r#"{"type":"ntp","server":"","id":1}"#), serde_json::Value::Null);
         assert_eq!(told(&c)["ntp"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_broker_is_set_from_the_page_and_told_without_its_password() {
+        use crate::config::Config;
+        use heatbus_registers::enums::MqttState;
+        let mut config = Config::DEFAULT;
+        config.network = config.network.with_root(1);
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
+        c.set_network_status(Status { address: Some([192, 0, 2, 20]), ..Status::OFF });
+        let told = |c: &Coordinator| -> serde_json::Value {
+            let mut out = [0; MAX_MESSAGE];
+            serde_json::from_slice(mqtt(&mut out, &c.config().network, c.network_status()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            told(&c),
+            serde_json::json!({
+                "type": "mqtt", "host": null, "user": null, "port": null, "tls": false, "check": true, "ca": false,
+                "password": false, "prefix": "heatbus", "state": "off", "failed": null,
+            })
+        );
+        let send = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let mut out = [0; MAX_MESSAGE];
+            assert!(text.len() <= MAX_ASK, "{} bytes", text.len());
+            let ask = ask(text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap();
+            serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
+        };
+        let set =
+            |c: &mut Coordinator, members: &str| send(c, &format!(r#"{{"type":"mqtt_settings",{members},"id":1}}"#));
+        let null = serde_json::Value::Null;
+        let (host, user, password) = (base64("broker.lan"), base64("heatbus"), base64("s3,\"cret"));
+        let all = format!(
+            r#""host":"{host}","user":"{user}","password":"{password}","port":9883,"tls":true,"check":false,"prefix":"{}""#,
+            base64("home/heating")
+        );
+        assert_eq!(set(&mut c, &all), null);
+        assert!(c.take_changes().network());
+        assert_eq!(c.config().network.mqtt().unwrap().password, "s3,\"cret");
+        assert_eq!(
+            told(&c),
+            serde_json::json!({
+                "type": "mqtt", "host": "broker.lan", "user": "heatbus", "port": 9883, "tls": true, "check": false,
+                "ca": false, "password": true, "prefix": "home/heating", "state": "connecting", "failed": null,
+            })
+        );
+        // What another setting's change leaves alone, and what a failure
+        // told of the old settings is worth after it.
+        c.set_network_status(c.network_status().with_mqtt(MqttState::Refused));
+        assert_eq!(told(&c)["failed"], "refused");
+        assert_eq!(set(&mut c, r#""port":null,"check":true"#), null);
+        let now = told(&c);
+        assert_eq!((&now["port"], &now["check"], &now["password"]), (&null, &true.into(), &true.into()));
+        assert_eq!((&now["state"], &now["failed"]), (&"connecting".into(), &null));
+        // All or nothing.
+        let long = base64(&"x".repeat(MQTT_BYTES + 1));
+        for bad in [
+            r#""port":0"#.into(),
+            r#""port":65535"#.into(),
+            r#""port":70000"#.into(),
+            r#""tls":1"#.into(),
+            r#""host":"broker.lan""#.into(),
+            format!(r#""host":"{long}""#),
+            format!(r#""prefix":"{}""#, base64("a/#")),
+        ] {
+            let with_user = format!(r#""user":"{}",{bad}"#, base64("other"));
+            assert_eq!(set(&mut c, &with_user), "invalid_payload", "{bad}");
+            assert_eq!(told(&c), now, "{bad}");
+        }
+
+        // The longest certificate, and none.
+        let mut der = [0xAA; CA_BYTES];
+        der[..4].copy_from_slice(&[0x30, 0x82, 0x03, 0xFC]);
+        let ca = |der: &[u8]| format!(r#"{{"type":"mqtt_ca","ca":"{}","id":4294967295}}"#, base64_of(der));
+        assert_eq!(send(&mut c, &ca(&der)), null);
+        assert_eq!(c.config().network.mqtt().unwrap().ca, Some(&der[..]));
+        assert_eq!(told(&c)["ca"], true);
+        assert_eq!(send(&mut c, &ca(&der[..1000])), "invalid_payload", "cut short");
+        assert_eq!(send(&mut c, r#"{"type":"mqtt_ca","id":1}"#), "invalid_payload");
+        assert_eq!(told(&c)["ca"], true, "a refused one changes nothing");
+        assert_eq!(send(&mut c, &ca(&[])), null);
+        assert_eq!(told(&c)["ca"], false);
+
+        assert_eq!(set(&mut c, r#""host":"""#), null);
+        assert_eq!((told(&c)["host"].clone(), told(&c)["state"].clone()), (null, "off".into()));
+    }
+
+    /// As [`the_longest_network_fits`].
+    #[test]
+    fn the_longest_broker_fits() {
+        use heatbus_registers::enums::MqttState;
+        let text = Text::of(&"\"".repeat(MQTT_BYTES));
+        let prefix = Text::of(&"\"".repeat(PREFIX_BYTES));
+        let change =
+            MqttChange { host: text, user: text, password: text, prefix, port: Some(65534), ..MqttChange::default() };
+        let set = Network::DEFAULT.with_root(1).with_mqtt(&change).unwrap();
+        let status = Status::OFF.with_mqtt(MqttState::Unreachable).with_mqtt(MqttState::Connecting);
+        assert!(mqtt(&mut [0; MAX_MESSAGE], &set, &status).is_some());
     }
 
     #[test]

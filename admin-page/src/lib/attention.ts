@@ -5,6 +5,7 @@
 
 import { errorWords, deviceName, failsafeWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
+import { mqttTrouble } from './mqtt.ts';
 import type { Route } from './route.ts';
 import { drift } from './time.ts';
 import { type House, ordered, zoneOf, zonesInOrder } from './tree.ts';
@@ -100,6 +101,8 @@ export function attention(house: House, clock: { utc: number | null; at: number 
     const off = drift(clock);
     if (off) items.push({ severity: 'note', about: 'Root coordinator', text: `Its clock is ${off}`, route: root });
   }
+  const mqtt = house.mqtt && mqttTrouble(house.mqtt);
+  if (mqtt) items.push({ severity: 'wait', about: 'MQTT', text: mqtt, route: { view: 'settings' } });
   // A stable sort: within a severity, the order above.
   return items.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
 }

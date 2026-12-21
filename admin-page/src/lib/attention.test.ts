@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
 import type { Device, Zone } from './messages.ts';
-import { device, zone } from './testing.ts';
+import { BROKER, device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 
 function house(zones: Zone[], devices: Device[]): House {
@@ -71,6 +71,16 @@ test('what wants a look comes worst first, each leading to its page, a silent un
   assert.equal(items[3]?.text, 'A sensor of its own is faulty');
   assert.equal(worst(items), 'bad');
   assert.equal(worst(items.slice(2)), 'wait');
+});
+
+test('a broker that is set and not reached wants a look, one that is off or still connecting does not', () => {
+  const mqtt = (state: string, failed: string | null) => ({ ...house([], []), mqtt: { ...BROKER, state, failed } });
+  assert.deepEqual(
+    attention(mqtt('connecting', 'refused'), CLOCK).map((i) => [i.severity, i.about, i.route]),
+    [['wait', 'MQTT', { view: 'settings' }]],
+  );
+  for (const state of ['off', 'waiting', 'connecting', 'online'])
+    assert.deepEqual(attention(mqtt(state, null), CLOCK), []);
 });
 
 test('a clock far from this computer’s is a note', () => {

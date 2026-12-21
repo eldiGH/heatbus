@@ -3,6 +3,7 @@
 // the new one once a page with a session reached it there; else it comes back to the old one by itself, and then
 // says why. A `WifiTrial` follows that from the page that asked. Plain TypeScript, and a Svelte store.
 
+import { base64 } from './base64.ts';
 import { type Outcome, outcomeWords } from './control.ts';
 import type { Network } from './messages.ts';
 
@@ -17,11 +18,6 @@ export const TRIAL_MS = 302_000;
 /** The page's longest wait between tries to reach the root while it tries a Wi-Fi, ms: whoever reaches it there keeps
  * it, and a root back on the old one says why. */
 export const TRIAL_WAIT_MS = 3000;
-
-/** The bytes of `text`, in base64, as the root's flat JSON takes a text. */
-function base64(text: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-}
 
 /** The message that sets the time server; an empty one leaves it to the network's own. */
 export function ntpCommand(server: string): { type: 'ntp'; server: string } {

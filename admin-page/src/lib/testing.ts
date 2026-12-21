@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 
-import { type Device, type Zone, parse } from './messages.ts';
+import { type Device, type Mqtt, type Zone, parse } from './messages.ts';
 
 const ZONE =
   '{"type":"zone","zone":0,"unit":"1","name":"Living room","min":5,"max":30,"guard":true,"guard_margin":5,"guard_max":22,"wall_hold":0,"wall_forever":false,"board":"root","channels":0,"channels_other":0,"loops":null,"week":0,"mode":"auto","normal":21.5,"setpoint":21.5,' +
@@ -33,3 +33,18 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     ...change,
   };
 }
+
+/** A broker the root is connected to. */
+export const BROKER: Mqtt = {
+  type: 'mqtt',
+  host: 'broker.local',
+  port: null,
+  tls: false,
+  check: true,
+  ca: false,
+  user: 'heatbus',
+  password: true,
+  prefix: 'heatbus',
+  state: 'online',
+  failed: null,
+};

@@ -42,6 +42,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_flags::OPEN;
 use heatbus_registers::enums::{Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneMode};
 
+use crate::broker;
 use crate::sim::{FW_VERSION, Sim};
 use crate::wifi::{self, Air};
 
@@ -248,6 +249,8 @@ pub struct House {
     next_second_ms: u64,
     /// The root\'s Wi-Fi.
     pub air: Air,
+    /// Its link to the MQTT broker.
+    broker: broker::Link,
     /// Where the root's own update stands: on trial early in a rollout
     /// played ([`House::play_rollout`]).
     pub update: Standing,
@@ -350,7 +353,7 @@ impl House {
     /// root's): until then its zones know no week.
     pub fn at(seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
-        root.network = root.network.with_root(1).with_wifi(wifi::network(wifi::HOME));
+        root.network = broker::set(root.network.with_root(1).with_wifi(wifi::network(wifi::HOME)));
         root.manifold.min_open_dm = MIN_OPEN_DM;
         let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
         for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
@@ -387,6 +390,7 @@ impl House {
             started_utc_ms: utc_ms,
             next_second_ms: 0,
             air: Air::home(),
+            broker: broker::Link::NEW,
             update: Standing::IDLE,
             rollout: None,
         };
@@ -498,6 +502,7 @@ impl House {
     /// coordinators, then every request due, as the firmware does.
     pub fn step(&mut self, now_ms: u64) {
         self.air.step(&mut self.root, now_ms);
+        self.broker.step(&mut self.root, now_ms);
         if now_ms >= self.next_second_ms {
             self.next_second_ms = now_ms - now_ms % 1000 + 1000;
             self.root.clock_mut().set_ms(now_ms, self.started_utc_ms + now_ms);

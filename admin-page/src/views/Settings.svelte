@@ -1,4 +1,5 @@
-<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), the page's password
+<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), its MQTT
+     broker (`Mqtt.svelte`), the page's password
      (`Password.svelte`), this browser's session and how it ends. Backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
   import type { LogoutResult, PasswordResult } from '../lib/api.ts';
@@ -11,6 +12,7 @@
   import Clock from './Clock.svelte';
   import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
+  import Mqtt from './Mqtt.svelte';
   import Network from './Network.svelte';
   import Password from './Password.svelte';
 
@@ -72,6 +74,7 @@
 <Actuators type={house.actuators} {live} {ask} />
 <Clock timeZone={house.timeZone} {live} {ask} />
 <Network network={house.network} {trial} {now} {live} {ask} />
+<Mqtt mqtt={house.mqtt} {live} {ask} />
 <Password {now} {setPassword} {live} onchanged={onpasswordchanged} {onloggedout} />
 
 <section class="card">

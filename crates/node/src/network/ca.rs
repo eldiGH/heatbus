@@ -80,6 +80,13 @@ impl Ca {
         self.bytes.get(..header + length)
     }
 
+    /// The certificate `der`, whole: `None` where it is not one DER SEQUENCE
+    /// that fits. Whether it is a certificate the TLS client can use is not
+    /// told by that.
+    pub fn of(der: &[u8]) -> Option<Ca> {
+        Ca::from_bytes(der).filter(|ca| ca.der() == Some(der))
+    }
+
     /// What is stored: the bytes up to the last that is not 0.
     pub fn stored(&self) -> &[u8] {
         let end = self.bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
@@ -127,5 +134,9 @@ mod tests {
         assert_eq!(written(&[0x30, 0x82, 0x10, 0x00]).der(), None, "4 KiB claimed");
         assert_eq!(written(&[0x30, 0x03, 1, 2, 3]).der(), Some(&[0x30, 0x03, 1, 2, 3][..]));
         assert!(Ca::from_bytes(&[1; CA_BYTES + 1]).is_none());
+        assert_eq!(Ca::of(&[0x30, 0x03, 1, 2, 3]), Some(written(&[0x30, 0x03, 1, 2, 3])));
+        for bad in [&[][..], &[0x30, 0x03, 1, 2], &[0x30, 0x03, 1, 2, 3, 4], &[0x31, 0x01, 1]] {
+            assert_eq!(Ca::of(bad), None, "{bad:?}");
+        }
     }
 }

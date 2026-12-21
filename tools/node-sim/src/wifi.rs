@@ -107,7 +107,7 @@ impl Air {
             address: online.then_some([192, 0, 2, 20]),
             ntp_synced_ms: Some(0),
             ntp_server: Some((ntp, [192, 0, 2, 1])),
-            ..Status::OFF
+            ..*root.network_status()
         });
     }
 }

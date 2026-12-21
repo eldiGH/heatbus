@@ -255,6 +255,29 @@ export interface Network {
   tried: { wifi: string; outcome: string } | null;
 }
 
+/** The root's MQTT broker (`lib/mqtt.ts`): as the feed opens, and when its settings or the link to it change. */
+export interface Mqtt {
+  type: 'mqtt';
+  /** The broker set; `null` for none, which leaves MQTT off. */
+  host: string | null;
+  /** The port set; `null` for MQTT's own, 1883, or 8883 over TLS. */
+  port: number | null;
+  tls: boolean;
+  /** Whether its certificate is checked. */
+  check: boolean;
+  /** Whether the owner's own root certificate is trusted too. */
+  ca: boolean;
+  user: string | null;
+  /** Whether a password is set: the root never tells which. */
+  password: boolean;
+  /** What every topic starts with. */
+  prefix: string;
+  /** Where the link stands (`MqttState`, docs/registers.md). */
+  state: string;
+  /** Why the last try did not get online, kept while the next is made. */
+  failed: string | null;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -294,6 +317,7 @@ export type Message =
   | LaidOut
   | HouseSettings
   | Network
+  | Mqtt
   | Gone
   | Result
   | Unknown;
@@ -596,6 +620,36 @@ function network(m: Record<string, unknown>): Network | null {
   };
 }
 
+function mqtt(m: Record<string, unknown>): Mqtt | null {
+  const f = new Fields(m);
+  const [host, user, failed] = ['host', 'user', 'failed'].map((key) => f.string(key));
+  const port = f.number('port');
+  const { tls, check, ca, password, prefix, state } = m;
+  if (
+    !f.ok ||
+    typeof tls !== 'boolean' ||
+    typeof check !== 'boolean' ||
+    typeof ca !== 'boolean' ||
+    typeof password !== 'boolean' ||
+    typeof prefix !== 'string' ||
+    typeof state !== 'string'
+  )
+    return null;
+  return {
+    type: 'mqtt',
+    host: host ?? null,
+    port,
+    tls,
+    check,
+    ca,
+    user: user ?? null,
+    password,
+    prefix,
+    state,
+    failed: failed ?? null,
+  };
+}
+
 /** The networks a result lists, each `[name, signal, whether open]`; `null` for anything else. */
 function nearby(value: unknown): Nearby[] | null {
   if (!Array.isArray(value)) return null;
@@ -665,6 +719,8 @@ export function parse(text: string): Message | null {
     }
     case 'network':
       return network(m);
+    case 'mqtt':
+      return mqtt(m);
     case 'result': {
       const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;

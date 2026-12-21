@@ -11,7 +11,8 @@
 //! not served (Vite serves them). A release uploaded goes through the
 //! firmware's own receiver, signature and all, into a partition in memory
 //! as slow as flash; the house does not run it, but plays its rollout
-//! ([`House::play_rollout`]). Its Wi-Fi is `crate::wifi`'s.
+//! ([`House::play_rollout`]). Its Wi-Fi is `crate::wifi`'s,
+//! its MQTT broker `crate::broker`'s.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -37,7 +38,7 @@ use heatbus_registers::enums::UpdateState;
 use crate::house::{BOARD, House};
 
 /// The longest request taken: the root's.
-const REQUEST_BYTES: usize = 2048;
+const REQUEST_BYTES: usize = 2240;
 /// How long a request may take to arrive, as on the root.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection takes in what its client sends after the answer,

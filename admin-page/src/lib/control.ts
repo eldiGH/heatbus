@@ -9,6 +9,7 @@
 
 import type { BoardSettings } from './board.ts';
 import type { ActuatorType, Glass, TimeZone } from './messages.ts';
+import type { MqttSettings } from './mqtt.ts';
 import type { Nearby } from './nearby.ts';
 import type { ZoneSettings } from './settings.ts';
 
@@ -42,6 +43,9 @@ export type Command =
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }
+  /** Set some of the MQTT broker's settings, or the owner's root certificate for it (`lib/mqtt.ts`). */
+  | MqttSettings
+  | { type: 'mqtt_ca'; ca: string }
   /** Search for the networks around the root, and read those found from `place` on (`lib/nearby.ts`). */
   | { type: 'wifi_scan' }
   | { type: 'wifi_nearby'; place: number }

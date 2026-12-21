@@ -65,7 +65,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{down_pending, error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
+    Command, DeviceType, MqttState, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
 };
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
@@ -493,6 +493,23 @@ impl Coordinator {
         self.set_network(&self.config.network.with_ntp_server(server));
     }
 
+    /// Set the MQTT broker from the admin page, all of `change` or none:
+    /// whether it was.
+    #[must_use]
+    pub fn set_mqtt(&mut self, change: &network::MqttChange) -> bool {
+        let network = self.config.network.with_mqtt(change);
+        if let Some(network) = &network {
+            self.set_network(network);
+        }
+        network.is_some()
+    }
+
+    /// Set the owner's root certificate for the MQTT broker from the admin
+    /// page, or none.
+    pub fn set_mqtt_ca(&mut self, ca: network::ca::Ca) {
+        self.set_network(&self.config.network.with_mqtt_ca(ca));
+    }
+
     /// A frame addressed to this coordinator came in on `port`, numbered
     /// from 1, at `now_ms`: whether to serve it there (§4.8,
     /// [`Uplink::heard`]).
@@ -847,6 +864,16 @@ impl Coordinator {
             if network.wifi() != self.config.network.wifi() {
                 // Set over the bus: that counts, whatever the page tries.
                 self.wifi_trial.cancel();
+            }
+            if network.mqtt() != self.config.network.mqtt() {
+                // What was told of the last broker is not true of this one;
+                // the firmware sees the change within a second.
+                let mqtt = match (network.mqtt(), self.network.address) {
+                    (None, _) => MqttState::Off,
+                    (Some(_), None) => self.network.mqtt,
+                    (Some(_), Some(_)) => MqttState::Connecting,
+                };
+                self.network = network::Status { mqtt_failed: None, ..self.network }.with_mqtt(mqtt);
             }
             self.config.network = *network;
             self.config_version = self.config_version.wrapping_add(1);

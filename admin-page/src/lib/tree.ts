@@ -17,6 +17,7 @@ import type {
   Device,
   Glass,
   Message,
+  Mqtt,
   Network,
   Rollout,
   TimeZone,
@@ -53,6 +54,8 @@ export interface House {
   timeZone: TimeZone | null;
   /** The root's Wi-Fi and time server; `null` before they were told. */
   network: Network | null;
+  /** The root's MQTT broker; `null` before it was told. */
+  mqtt: Mqtt | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
@@ -75,6 +78,7 @@ export const EMPTY: House = {
   actuators: null,
   timeZone: null,
   network: null,
+  mqtt: null,
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
@@ -200,6 +204,8 @@ export function apply(house: House, message: Message, at: number): House {
       return { ...house, glass: message.glass, actuators: message.actuators, timeZone: message.timeZone };
     case 'network':
       return { ...house, network: message };
+    case 'mqtt':
+      return { ...house, mqtt: message };
     case 'result':
     case 'unknown':
       return house;
