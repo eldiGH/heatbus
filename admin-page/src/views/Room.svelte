@@ -101,6 +101,16 @@
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 
   let graph = $derived(zone ? spark(history, now, HISTORY_MS, W, H, zone.target) : null);
+  /** Where the pointer is on the graph, 0 at its left edge to 1; `null` while it is not on it. */
+  let pointed = $state<number | null>(null);
+  let read = $derived(pointed === null ? null : (graph?.read(pointed) ?? null));
+  const seconds = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+
+  function point(event: PointerEvent & { currentTarget: HTMLElement }) {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    pointed = Math.min(1, Math.max(0, (event.clientX - left) / width));
+  }
+
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
   let heating = $derived(zone !== undefined && heats(zone));
   let since = $derived(history[0] ? Math.min(now - history[0].at, HISTORY_MS) : null);
@@ -215,13 +225,38 @@
       {/if}
 
       {#if graph && since !== null}
-        <svg class="spark" viewBox="0 0 {W} {H}" preserveAspectRatio="none" aria-hidden="true">
-          {#if graph.target !== null}
-            <line class="goal" x1="0" x2={W} y1={graph.target} y2={graph.target} />
-          {/if}
-          <path class="area" d={graph.area} />
-          <path class="line" d={graph.line} />
-        </svg>
+        <div class="graph figures">
+          {#each graph.ticks as tick (tick.value)}
+            <span class="tick" style:top="{(tick.y / H) * 100}%">{degrees(tick.value)}</span>
+          {/each}
+          <!-- Reading a point is for the eye; the caption says the range in words. -->
+          <div
+            class="plot"
+            aria-hidden="true"
+            onpointerdown={point}
+            onpointermove={point}
+            onpointerleave={() => (pointed = null)}
+            onpointercancel={() => (pointed = null)}
+          >
+            <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
+              {#each graph.ticks as tick (tick.value)}
+                <line class="grid" x1="0" x2={W} y1={tick.y} y2={tick.y} />
+              {/each}
+              {#if graph.target !== null}
+                <line class="goal" x1="0" x2={W} y1={graph.target} y2={graph.target} />
+              {/if}
+              <path class="area" d={graph.area} />
+              <path class="line" d={graph.line} />
+            </svg>
+            {#if pointed !== null && read}
+              <span class="cursor" style:left="{pointed * 100}%"></span>
+              <span class="point" style:left="{pointed * 100}%" style:top="{(read.y / H) * 100}%"></span>
+              <span class="read" style:left="{pointed * 100}%" style:translate="{-pointed * 100}% 0">
+                <strong>{degrees(read.value)}</strong> at {seconds.format(read.at)}
+              </span>
+            {/if}
+          </div>
+        </div>
         <div class="caption figures">
           <span>The last {span(since)}, since this page opened</span>
           <span>{degrees(low)} to {degrees(high)}</span>
@@ -513,12 +548,64 @@
     color: var(--text);
     font-weight: 600;
   }
-  .spark {
+  .graph {
+    position: relative;
+    height: 150px;
+    margin-top: 34px;
+    padding-left: 44px;
+  }
+  .tick {
+    position: absolute;
+    left: 0;
+    translate: 0 -50%;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  /* A finger along it reads it; up and down still scrolls the page. */
+  .plot {
+    position: relative;
+    height: 100%;
+    touch-action: pan-y;
+    cursor: crosshair;
+  }
+  .plot svg {
     display: block;
     width: 100%;
-    height: 150px;
-    margin-top: 20px;
+    height: 100%;
     overflow: visible;
+  }
+  .grid {
+    stroke: var(--line);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+  .cursor,
+  .point,
+  .read {
+    position: absolute;
+    pointer-events: none;
+  }
+  .cursor {
+    inset-block: 0;
+    width: 1px;
+    background: var(--faint);
+  }
+  .point {
+    width: 9px;
+    height: 9px;
+    translate: -50% -50%;
+    background: var(--warm);
+    border: 2px solid var(--surface);
+    border-radius: 50%;
+  }
+  .read {
+    bottom: calc(100% + 2px);
+    padding: 1px 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
   }
   .line {
     fill: none;

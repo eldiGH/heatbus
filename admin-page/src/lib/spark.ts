@@ -13,6 +13,24 @@ export interface Spark {
   area: string;
   /** The target's height, where there is one and it falls in the box. */
   target: number | null;
+  /** The marked temperatures, lowest first, and their heights. */
+  ticks: { value: number; y: number }[];
+  /** What stands `share` of the way across, 0 at the left to 1: the time there, the temperature held then and its height; `null` before the first. */
+  read(share: number): { at: number; value: number; y: number } | null;
+}
+
+/** The steps between marked temperatures, °C: the first that marks no more than `MOST_TICKS`. */
+const TICK_STEPS = [0.5, 1, 2, 5, 10];
+const MOST_TICKS = 4;
+
+/** The round temperatures from `lo` to `hi`, `MOST_TICKS` at most. */
+function marked(lo: number, hi: number): number[] {
+  for (const step of TICK_STEPS) {
+    const first = Math.ceil(lo / step);
+    const count = Math.floor(hi / step) - first + 1;
+    if (count <= MOST_TICKS) return Array.from({ length: Math.max(count, 0) }, (_, i) => (first + i) * step);
+  }
+  return [];
 }
 
 /** The span of temperatures a graph shows at the least, °C: a steady room is not drawn as a storm. */
@@ -75,5 +93,15 @@ export function spark(
     if (p.value !== prev.value) line += `V${String(y(p.value))}`;
   }
   const area = `${line}V${String(height)}H${String(x(start.at))}Z`;
-  return { line, area, target: target === null ? null : y(target) };
+  return {
+    line,
+    area,
+    target: target === null ? null : y(target),
+    ticks: marked(lo, hi).map((value) => ({ value, y: y(value) })),
+    read: (share) => {
+      const at = from + Math.min(1, Math.max(0, share)) * span;
+      const held = points.filter((p) => p.at <= at).at(-1);
+      return held ? { at, value: held.value, y: y(held.value) } : null;
+    },
+  };
 }
