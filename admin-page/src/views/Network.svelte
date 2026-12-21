@@ -45,6 +45,8 @@
   let ssid = $state('');
   let password = $state('');
   let open = $state(false);
+  /** Whether the password is shown as it is typed. */
+  let shown = $state(false);
   let secret: HTMLInputElement | undefined = $state();
 
   // Said once there is something to say it of.
@@ -96,12 +98,14 @@
     changing = false;
     ssid = '';
     password = '';
+    shown = false;
     open = false;
   }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (!ready || !live || $wifi.asking) return;
+    shown = false;
     if (await wifi.begin(ssid, open ? '' : password, network?.wifi ?? null)) cancel();
   }
 </script>
@@ -191,14 +195,14 @@
           <input type="checkbox" bind:checked={open} disabled={$wifi.asking} />
         </label>
         {#if !open}
-          <!-- Shown as it is typed: a typo costs a failed trial, and a password manager would take a hidden one for
-               the page's own, and may save it over that. -->
+          <!-- Hidden by its style, not its type: a password manager would take a password field for the page's own,
+               and may save it over that. -->
           <label class="setting">
             <span>Its password</span>
             <input
               bind:this={secret}
               bind:value={password}
-              class="input"
+              class={['input', { dotted: !shown }]}
               type="text"
               autocomplete="off"
               autocapitalize="off"
@@ -212,6 +216,10 @@
           {#if wrongPassword}
             <p class="wrong">{wrongPassword}</p>
           {/if}
+          <label class="setting">
+            <span>Show password</span>
+            <input type="checkbox" bind:checked={shown} disabled={$wifi.asking} />
+          </label>
         {/if}
         <p class="hint">
           The coordinator leaves “{network.wifi ?? ''}” and tries this one, on 2.4 GHz. It keeps it only once this page
@@ -288,6 +296,9 @@
   /* The labels give way in a narrow card, not the fields. */
   .setting > .input {
     flex: none;
+  }
+  .dotted {
+    -webkit-text-security: disc;
   }
   .time {
     margin-top: 16px;

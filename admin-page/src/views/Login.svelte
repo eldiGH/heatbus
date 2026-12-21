@@ -17,6 +17,8 @@
   let waitUntil = $state<number | null>(null);
   let now = $state(Date.now());
   let input: HTMLInputElement | undefined = $state();
+  /** Whether the password is shown as it is typed. */
+  let shown = $state(false);
 
   const timer = setInterval(() => {
     now = Date.now();
@@ -43,6 +45,7 @@
     event.preventDefault();
     if (busy || waiting || !password) return;
     busy = true;
+    shown = false;
     error = null;
     const result = await login(password);
     busy = false;
@@ -94,12 +97,18 @@
         <input
           bind:this={input}
           bind:value={password}
-          type="password"
+          {...{ type: shown ? 'text' : 'password' }}
+          autocapitalize="off"
+          spellcheck="false"
           name="password"
           autocomplete="current-password"
           required
           disabled={busy || waiting}
         />
+      </label>
+      <label class="show">
+        <input type="checkbox" bind:checked={shown} />
+        Show password
       </label>
 
       <button type="submit" disabled={busy || waiting || !password}>
@@ -150,7 +159,7 @@
     margin: 0 0 24px;
     color: var(--muted);
   }
-  label {
+  label:not(.show) {
     align-self: stretch;
     display: flex;
     flex-direction: column;
@@ -159,7 +168,21 @@
     font-weight: 550;
     color: var(--muted);
   }
-  label input {
+  .show {
+    align-self: flex-start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .show input {
+    margin: 0;
+    cursor: inherit;
+  }
+  label:not(.show) input {
     padding: 11px 14px;
     font-size: 16px;
     background: var(--surface-2);
@@ -179,12 +202,12 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  label input:focus {
+  label:not(.show) input:focus {
     border-color: var(--warm);
     box-shadow: 0 0 0 4px rgb(229 86 43 / 15%);
   }
   /* While the password is checked or a wait runs: dimmed, not the browser's grey. */
-  label input:disabled {
+  label:not(.show) input:disabled {
     opacity: 0.5;
     color: var(--muted);
     background: var(--surface-2);

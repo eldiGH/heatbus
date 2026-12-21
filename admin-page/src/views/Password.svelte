@@ -22,6 +22,8 @@
   } = $props();
 
   let open = $state(false);
+  /** Whether the passwords are shown as they are typed. */
+  let shown = $state(false);
   let current = $state('');
   let next = $state('');
   let again = $state('');
@@ -43,6 +45,7 @@
     current = '';
     next = '';
     again = '';
+    shown = false;
     error = null;
   }
 
@@ -62,6 +65,7 @@
     event.preventDefault();
     if (!ready || busy || waiting || !live) return;
     busy = true;
+    shown = false;
     error = null;
     const result = await changePassword(current, next);
     busy = false;
@@ -114,7 +118,9 @@
           bind:this={first}
           bind:value={current}
           class="input"
-          type="password"
+          {...{ type: shown ? 'text' : 'password' }}
+          autocapitalize="off"
+          spellcheck="false"
           name="password"
           autocomplete="current-password"
           disabled={busy}
@@ -125,7 +131,9 @@
         <input
           bind:value={next}
           class="input"
-          type="password"
+          {...{ type: shown ? 'text' : 'password' }}
+          autocapitalize="off"
+          spellcheck="false"
           name="new"
           autocomplete="new-password"
           aria-invalid={wrongNext !== null}
@@ -140,7 +148,9 @@
         <input
           bind:value={again}
           class="input"
-          type="password"
+          {...{ type: shown ? 'text' : 'password' }}
+          autocapitalize="off"
+          spellcheck="false"
           name="again"
           autocomplete="new-password"
           aria-invalid={wrongAgain !== null}
@@ -150,6 +160,10 @@
       {#if wrongAgain}
         <p class="wrong">{wrongAgain}</p>
       {/if}
+      <label class="setting">
+        <span>Show passwords</span>
+        <input type="checkbox" bind:checked={shown} />
+      </label>
       <p class="hint">Every other browser logged in to this page will have to log in again.</p>
       {#if error}
         <p class="failed" role="alert">{error}</p>
