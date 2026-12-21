@@ -198,6 +198,8 @@ export interface Network {
   /** Where the server last asked came from (`NtpSource`), and its address. */
   ntp_source: string;
   ntp_address: string | null;
+  /** Whether another Wi-Fi is on trial. */
+  trying: boolean;
   /** The last Wi-Fi tried from the page since the root started, and how that ended (`trial::Outcome`). */
   tried: { wifi: string; outcome: string } | null;
 }
@@ -452,8 +454,15 @@ function update(m: Record<string, unknown>): Update | null {
 function network(m: Record<string, unknown>): Network | null {
   const f = new Fields(m);
   const [wifi, address, ntp, ntp_address] = ['wifi', 'address', 'ntp', 'ntp_address'].map((key) => f.string(key));
-  const { open, state, ntp_source } = m;
-  if (!f.ok || typeof open !== 'boolean' || typeof state !== 'string' || typeof ntp_source !== 'string') return null;
+  const { open, state, ntp_source, trying } = m;
+  if (
+    !f.ok ||
+    typeof trying !== 'boolean' ||
+    typeof open !== 'boolean' ||
+    typeof state !== 'string' ||
+    typeof ntp_source !== 'string'
+  )
+    return null;
   let tried: Network['tried'] = null;
   if (m.tried !== null) {
     const { wifi: name, outcome } = members(m.tried) ?? {};
@@ -469,6 +478,7 @@ function network(m: Record<string, unknown>): Network | null {
     ntp: ntp ?? null,
     ntp_source,
     ntp_address: ntp_address ?? null,
+    trying,
     tried,
   };
 }

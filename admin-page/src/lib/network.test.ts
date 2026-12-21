@@ -24,6 +24,7 @@ const HOME: Network = {
   ntp: null,
   ntp_source: 'dhcp',
   ntp_address: '192.0.2.1',
+  trying: false,
   tried: null,
 };
 
@@ -72,6 +73,8 @@ test('a trial ends with what the next feed tells of it, not with what the old on
   t.trial.feed(false, last);
   t.trial.feed(true, last);
   assert.ok(t.state().trying, 'the next feed is open, and has told nothing yet');
+  t.trial.feed(true, { ...HOME, trying: true });
+  assert.ok(t.state().trying, 'it opened before the root knew itself on the new one');
   t.trial.feed(true, { ...HOME, wifi: 'Garden', tried: { wifi: 'Garden', outcome: 'kept' } });
   assert.deepEqual(t.state(), { asking: false, trying: null, error: null });
 });

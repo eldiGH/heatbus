@@ -174,8 +174,8 @@ export class WifiTrial {
       if (this.#old === undefined) this.#old = network;
       return;
     }
-    // Before the feed is lost, and until the next one tells it anew.
-    if (this.#old === undefined || network === null || network === this.#old) return;
+    // Before the feed is lost, and until the next one tells it anew and the root is done trying.
+    if (this.#old === undefined || network === null || network === this.#old || network.trying) return;
     const told = network.tried?.wifi === trying.wifi;
     const error = told
       ? null

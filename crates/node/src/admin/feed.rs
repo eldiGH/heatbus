@@ -165,7 +165,7 @@ pub fn layout<'a>(out: &'a mut [u8], layout: &Layout) -> Option<&'a [u8]> {
 /// whether it has no password; `state`, a `WifiState`'s name, and the
 /// `address` it gave; `ntp`, the NTP server set (`null` for none),
 /// `ntp_source`, an `NtpSource`'s name, and `ntp_address`, of the last one
-/// asked; and `tried`, the last network tried from the page since the root
+/// asked; `trying`, whether another network is on trial; and `tried`, the last network tried from the page since the root
 /// started, its name as `wifi` and its `outcome`, else `null`. No password
 /// is ever told, only that there is one.
 pub fn network<'a>(out: &'a mut [u8], set: &Network, status: &Status, trial: &Trial) -> Option<&'a [u8]> {
@@ -190,7 +190,7 @@ pub fn network<'a>(out: &'a mut [u8], set: &Network, status: &Status, trial: &Tr
     let asked = status.ntp_server;
     json.key("ntp_source").string(asked.map_or(NtpSource::None, |(source, _)| source).name()).key("ntp_address");
     address_or_null(&mut json, asked.map(|(_, address)| address));
-    json.key("tried");
+    json.key("trying").bool(trial.running()).key("tried");
     match trial.last() {
         Some((ssid, outcome)) => {
             json.open().key("wifi").string(ssid.as_str()).key("outcome").string(outcome.name()).close();
@@ -815,6 +815,13 @@ mod tests {
         assert_eq!(told, wanted);
     }
 
+    /// `text` in base64, as the page sends it.
+    fn base64(text: &str) -> String {
+        let mut out = [0; TEXT_BYTES * 2];
+        let n = STANDARD.encode_slice(text, &mut out).unwrap();
+        String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
     #[test]
     fn a_wifi_is_tried_and_a_time_server_set_from_the_page() {
         use crate::config::Config;
@@ -830,7 +837,7 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
         };
         let mut wifi = |c: &mut Coordinator, ssid: &str, password: &str| {
-            let (ssid, password) = (STANDARD.encode(ssid), STANDARD.encode(password));
+            let (ssid, password) = (base64(ssid), base64(password));
             answer(c, &format!(r#"{{"type":"try_wifi","ssid":"{ssid}","password":"{password}","id":1}}"#))
         };
         assert_eq!(wifi(&mut c, "home", "correct horse"), "same_wifi");
@@ -847,7 +854,7 @@ mod tests {
         assert_eq!(wifi(&mut c, "open", ""), serde_json::Value::Null, "an open network");
         assert_eq!(answer(&mut c, r#"{"type":"try_wifi","ssid":"b3Blbg==","id":1}"#), "invalid_payload");
 
-        let ntp = format!(r#"{{"type":"ntp","server":"{}","id":1}}"#, STANDARD.encode("ntp.example"));
+        let ntp = format!(r#"{{"type":"ntp","server":"{}","id":1}}"#, base64("ntp.example"));
         assert_eq!(answer(&mut c, &ntp), serde_json::Value::Null);
         assert_eq!(c.config().network.ntp_setting(), Some("ntp.example"));
         assert!(c.take_changes().network());
@@ -861,7 +868,7 @@ mod tests {
         };
         let before = serde_json::json!({
             "type": "network", "wifi": "home", "open": false, "state": "off", "address": null, "ntp": "ntp.example",
-            "ntp_source": "none", "ntp_address": null, "tried": null,
+            "ntp_source": "none", "ntp_address": null, "trying": true, "tried": null,
         });
         assert_eq!(told(&c), before);
         c.wifi(3_000);
@@ -870,7 +877,7 @@ mod tests {
         c.set_network_status(Status { address: Some([192, 168, 1, 20]), ..Status::OFF });
         let after = told(&c);
         assert_eq!((&after["wifi"], &after["open"]), (&"open".into(), &true.into()));
-        assert_eq!(after["address"], "192.168.1.20");
+        assert_eq!((&after["address"], &after["trying"]), (&"192.168.1.20".into(), &false.into()));
         assert_eq!(after["tried"], serde_json::json!({ "wifi": "open", "outcome": Outcome::Kept.name() }));
         assert_eq!(answer(&mut c, r#"{"type":"ntp","server":"","id":1}"#), serde_json::Value::Null);
         assert_eq!(told(&c)["ntp"], serde_json::Value::Null);

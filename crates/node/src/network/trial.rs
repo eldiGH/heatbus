@@ -158,10 +158,13 @@ impl Trial {
         Some(running.wifi)
     }
 
-    /// Whether the root has changed networks in a trial since `since_ms`: a
-    /// connection from before then is cut off.
+    /// Whether the root has changed networks in a trial since `since_ms`,
+    /// or only since learnt that it is on the new one: a connection from
+    /// before then is cut off, or could not keep the network
+    /// ([`Trial::reached`]), and its page is to open another.
     pub fn moved_since(&self, since_ms: u64) -> bool {
-        self.moved_ms.is_some_and(|at| at > since_ms)
+        let online_ms = self.running.as_ref().and_then(|r| r.online_ms);
+        [self.moved_ms, online_ms].into_iter().flatten().any(|at| at > since_ms)
     }
 
     /// The last trial's network, by name, and how it ended.
@@ -228,6 +231,21 @@ mod tests {
         // Now in the settings: nothing moves.
         assert_eq!(t.step(Some(wifi("new")), 400_000), Some(wifi("new")));
         assert!(!t.moved_since(3_000));
+    }
+
+    /// The address comes a moment before the platform tells of it: a
+    /// connection from in between is cut off, so that the page's next one
+    /// keeps the network.
+    #[test]
+    fn a_connection_from_before_the_root_knew_of_its_address_is_cut_off() {
+        let mut t = Trial::NONE;
+        t.ask(wifi("new"), 1_000);
+        t.step(Some(wifi("old")), 3_000);
+        assert_eq!(t.reached(9_500), None);
+        assert!(!t.moved_since(9_500), "not known yet");
+        t.online(&wifi("new"), 10_000);
+        assert!(t.moved_since(9_500) && !t.moved_since(10_000));
+        assert_eq!(t.reached(10_000), Some(wifi("new")));
     }
 
     #[test]

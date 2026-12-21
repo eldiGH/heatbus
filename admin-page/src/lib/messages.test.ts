@@ -16,11 +16,12 @@ test('the network is read whole, or not at all', () => {
     ntp: null,
     ntp_source: 'dhcp',
     ntp_address: null,
+    trying: false,
     tried: { wifi: 'new', outcome: 'not_found' },
   };
   assert.deepEqual(parse(JSON.stringify(told)), told);
   assert.deepEqual(parse(JSON.stringify({ ...told, tried: null })), { ...told, tried: null });
-  for (const bad of [{ tried: 'new' }, { open: null }, { wifi: 1 }, { state: null }]) {
+  for (const bad of [{ tried: 'new' }, { trying: null }, { open: null }, { wifi: 1 }, { state: null }]) {
     assert.equal(parse(JSON.stringify({ ...told, ...bad })), null);
   }
 });
