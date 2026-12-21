@@ -150,26 +150,32 @@ pub async fn run(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
         // The settings this try goes by: a change while it fails ends the
         // wait after it too.
         let settings = network(shared);
-        let wait = match session(stack, shared, &settings, state).await {
-            Ok(ended) | Err(ended) => match ended {
-                Ended::Off(why) => {
-                    set(shared, why);
-                    TICK
-                }
-                Ended::Unreachable => {
-                    set(shared, MqttState::Unreachable);
-                    RETRY
-                }
-                Ended::Refused => {
-                    set(shared, MqttState::Refused);
-                    REFUSED_RETRY
-                }
-                Ended::Tls => {
-                    set(shared, MqttState::TlsFailed);
-                    REFUSED_RETRY
-                }
-                Ended::Changed => Duration::from_ticks(0),
-            },
+        let (Ok(ended) | Err(ended)) = session(stack, shared, &settings, state).await;
+        // What came of settings that are no longer set says nothing of those
+        // that are: the broker may close the old connection before `serve`
+        // has ended it.
+        if !same_broker(&network(shared), &settings) {
+            continue;
+        }
+        let wait = match ended {
+            Ended::Off(why) => {
+                set(shared, why);
+                TICK
+            }
+            Ended::Unreachable => {
+                set(shared, MqttState::Unreachable);
+                RETRY
+            }
+            Ended::Refused => {
+                set(shared, MqttState::Refused);
+                REFUSED_RETRY
+            }
+            Ended::Tls => {
+                set(shared, MqttState::TlsFailed);
+                REFUSED_RETRY
+            }
+            // Changed, and changed back.
+            Ended::Changed => Duration::from_ticks(0),
         };
         // A change of the settings ends the wait.
         let until = Instant::now() + wait;
