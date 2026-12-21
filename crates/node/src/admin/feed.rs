@@ -23,7 +23,19 @@
 //!   `heatbus_control::schedule`, Monday 00:00 first, in base64);
 //! - `week`: `cells`, the zone's whole week as `read_week` gives it, in
 //!   one message, so a week is never half another. Nothing else edits a
-//!   week but a tool on the bus (§4.9; owner, 20.12.2026).
+//!   week but a tool on the bus (§4.9; owner, 20.12.2026);
+//! - `zone_settings`: any of the zone's settings, as the watcher's `zone`
+//!   message tells them: `min` and `max`, its limits in °C, `guard`,
+//!   whether its condensation guard runs (§10.5), `guard_margin` in K and
+//!   `guard_max` in °C; and its `name`, its 24 bytes, padded with 0 bytes,
+//!   in base64 ([`NAME_CHARS`] characters), as a name may hold what this
+//!   flat JSON cannot. All are set or none, as by one write on the bus;
+//!   what the message leaves out stays as it is.
+//!
+//! Of the house, with no `zone`: `house_settings`, any of what every room
+//! unit's glass shows, each by its value's name in the register map:
+//! `language`, `clock_show`, `time_format`, `date_format`, `accent`; the
+//! watcher's `house` message tells them ([`house`]).
 //!
 //! And of the rollout (§12.7) and the page itself, with no `zone`:
 //!
@@ -45,13 +57,15 @@
 //! answered and is dropped.
 //!
 //! An [`Ask`] is kept small, as the firmware's task holds it across a
-//! send: a week's cells and a layout are read from the message itself when
-//! it is carried out.
+//! send: a week's cells, a layout and settings are read from the message
+//! itself when it is carried out.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use heatbus_control::schedule::{self, Grid};
+use heatbus_protocol::Exception;
 use heatbus_registers::enums::ZoneMode;
+use heatbus_registers::{Reg, coordinator as co};
 
 use crate::baseline::ZoneCommand;
 use crate::clock::UNIX_2000_S;
@@ -61,7 +75,9 @@ use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
+use crate::name::{NAME_BYTES, Name};
 use crate::poll::Port;
+use crate::room_unit::Appearance;
 use crate::update::Receiver;
 
 use super::session::Session;
@@ -81,6 +97,44 @@ const _: () = assert!(schedule::CELLS.is_multiple_of(3), "a week's base64 has no
 /// padding to take.
 pub const LAYOUT_CHARS: usize = layout::BYTES / 3 * 4;
 const _: () = assert!(layout::BYTES.is_multiple_of(3), "a layout's base64 has no padding");
+
+/// A name's characters in a message: its bytes in base64, with no padding
+/// to take.
+pub const NAME_CHARS: usize = NAME_BYTES / 3 * 4;
+const _: () = assert!(NAME_BYTES.is_multiple_of(3), "a name's base64 has no padding");
+
+/// A setting the page may change: its member in the message, and the
+/// register it is.
+type Setting = (&'static str, &'static Reg);
+
+/// A zone's, in `zone_settings`.
+const ZONE_SETTINGS: [Setting; 5] = [
+    ("min", &co::SETPOINT_MIN),
+    ("max", &co::SETPOINT_MAX),
+    ("guard", &co::CONDENSATION_GUARD),
+    ("guard_margin", &co::CONDENSATION_MARGIN),
+    ("guard_max", &co::CONDENSATION_MAX),
+];
+
+/// The house's, in `house_settings`.
+const HOUSE_SETTINGS: [Setting; 5] = [
+    ("language", &co::LANGUAGE),
+    ("clock_show", &co::CLOCK_SHOW),
+    ("time_format", &co::TIME_FORMAT),
+    ("date_format", &co::DATE_FORMAT),
+    ("accent", &co::ACCENT),
+];
+
+/// What every room unit's glass shows (§9.5): the message `house`, sent as
+/// the feed opens and when it changes.
+pub fn house<'a>(out: &'a mut [u8], glass: &Appearance) -> Option<&'a [u8]> {
+    let mut json = Json::new(out);
+    json.open().key("type").string("house");
+    json.key("language").string(glass.language.name()).key("clock_show").string(glass.clock_show.name());
+    json.key("time_format").string(glass.time_format.name()).key("date_format").string(glass.date_format.name());
+    json.key("accent").string(glass.accent.name()).close();
+    json.finish()
+}
 
 /// The rooms' groups and their order, whole, as the page sends it back: the
 /// message `layout`, sent as the feed opens and when it changes.
@@ -169,6 +223,10 @@ pub enum Asked {
     StopRelease,
     /// The rooms' layout set to the message's `layout`.
     Layout,
+    /// Zone `k`'s settings set to those the message has.
+    ZoneSettings(usize),
+    /// The house's settings set to those the message has.
+    HouseSettings,
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -201,12 +259,56 @@ fn layout_in(text: &str) -> Option<Layout> {
     (n == layout::BYTES).then(|| Layout::from_bytes(&bytes))?
 }
 
+/// The registers that the message `text` sets of `settings`, each with its
+/// raw bits; an error for one whose value its register has not.
+fn settings_in<'a>(
+    text: &'a str,
+    settings: &'a [Setting],
+) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + 'a {
+    let text = text.trim();
+    settings.iter().filter_map(move |&(key, reg)| {
+        let value = field(text, key)?;
+        let bits = match value {
+            "true" => Some(1),
+            "false" => Some(0),
+            _ => reg.parse(value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)).ok(),
+        };
+        // "Not available" would reset the setting: the page has no word for that.
+        Some(bits.filter(|&bits| reg.na != Some(bits)).map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue))
+    })
+}
+
+/// The name written as `chars`, a JSON string, in a message.
+fn name_of(chars: &str) -> Option<Name> {
+    let mut bytes = [0; NAME_BYTES];
+    let chars = chars.strip_prefix('"')?.strip_suffix('"').filter(|chars| chars.len() == NAME_CHARS)?;
+    let n = STANDARD.decode_slice(chars, &mut bytes).ok()?;
+    (n == NAME_BYTES).then(|| Name::from_bytes(&bytes))?
+}
+
+/// Set what `message` has of zone `k`'s settings on `c`.
+fn set_zone(c: &mut Coordinator, k: usize, message: &[u8]) -> Option<()> {
+    let text = core::str::from_utf8(message).ok()?;
+    let name = match field(text.trim(), "name") {
+        Some(chars) => Some(name_of(chars)?),
+        None => None,
+    };
+    c.set_zone(k, name, settings_in(text, &ZONE_SETTINGS)).ok()
+}
+
+/// Set what `message` has of the house's settings on `c`.
+fn set_house(c: &mut Coordinator, message: &[u8]) -> Option<()> {
+    let text = core::str::from_utf8(message).ok()?;
+    c.set_house(settings_in(text, &HOUSE_SETTINGS)).ok()
+}
+
 /// What the message `text` asks for.
 fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
     match kind {
         "layout" => return Ok(Asked::Layout),
+        "house_settings" => return Ok(Asked::HouseSettings),
         "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
@@ -216,7 +318,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
                 _ => Err(Refused::Payload),
             };
         }
-        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" => {}
+        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" | "zone_settings" => {}
         _ => return Err(Refused::Topic),
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
@@ -224,6 +326,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     Ok(Asked::Command(match kind {
         "read_week" => return Ok(Asked::ReadWeek(k)),
         "week" => return Ok(Asked::Week(k)),
+        "zone_settings" => return Ok(Asked::ZoneSettings(k)),
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
         "hold" => {
             let seconds = command::hold_seconds(field(text, "minutes"))?;
@@ -276,6 +379,8 @@ pub fn carry_out<'a>(
             c.set_layout(&layout);
             Ok(None)
         }
+        Asked::ZoneSettings(k) => done(set_zone(c, k, message).is_some(), Refused::Payload),
+        Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
     });
     let mut json = Json::new(out);
@@ -523,6 +628,102 @@ mod tests {
         }
         assert_eq!(answer(&mut c, r#"{"type":"layout","id":1}"#)["error"], "invalid_payload");
         assert_eq!(c.config().layout, wanted);
+    }
+
+    #[test]
+    fn a_zones_settings_are_set_all_or_none_and_the_rest_stay() {
+        use crate::config::Config;
+        use heatbus_control::setpoint::Policy;
+        use heatbus_protocol::units::DeciCelsius;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, members: &str| -> serde_json::Value {
+            let text = format!(r#"{{"type":"zone_settings",{members},"id":1}}"#);
+            let ask = ask(&text).unwrap();
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
+        };
+        let base64 = |name: &str| {
+            let mut bytes = [0; NAME_BYTES];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            let mut text = [0; NAME_CHARS];
+            STANDARD.encode_slice(bytes, &mut text).unwrap();
+            String::from_utf8(text.to_vec()).unwrap()
+        };
+        let name = base64("Kuchnia, \"dół\"");
+        let done = answer(&mut c, &format!(r#""zone":2,"name":"{name}","min":16,"max":23.5,"guard":false"#));
+        assert_eq!(done["error"], serde_json::Value::Null);
+        let zone = c.config().zones[2];
+        assert_eq!(zone.name.as_str(), "Kuchnia, \"dół\"");
+        assert_eq!((zone.policy.min, zone.policy.max), (DeciCelsius(160), DeciCelsius(235)));
+        assert!(!zone.condensation_guard);
+        assert!(c.has_news() && c.take_changes().zone(2), "stored, and on its way down");
+        // What is left out stays, and is not marked as set.
+        assert_eq!(zone.condensation_margin, DeciCelsius(50));
+        assert_eq!(zone.set.bits().count_ones(), 3);
+        let done = answer(&mut c, r#""zone":2,"guard":true,"guard_margin":3.5,"guard_max":21"#);
+        assert_eq!(done["error"], serde_json::Value::Null);
+        let zone = c.config().zones[2];
+        assert_eq!((zone.condensation_margin, zone.condensation_max), (DeciCelsius(35), DeciCelsius(210)));
+        assert_eq!((zone.condensation_guard, zone.policy.max), (true, DeciCelsius(235)));
+        // One wrong member, and none is taken.
+        let _ = c.take_changes();
+        for bad in [
+            r#""min":24"#,
+            r#""guard_margin":10.5"#,
+            r#""max":30.5"#,
+            r#""max":21.25"#,
+            r#""max":null"#,
+            r#""max":"n/a""#,
+            r#""guard":2"#,
+            r#""name":"Kuchnia""#,
+            r#""name":null"#,
+        ] {
+            let refused = answer(&mut c, &format!(r#""zone":2,"guard_max":20,{bad}"#));
+            assert_eq!(refused["error"], "invalid_payload", "{bad}");
+        }
+        assert_eq!(c.config().zones[2], zone);
+        assert!(c.take_changes().is_empty());
+        assert_eq!(answer(&mut c, r#""zone":48,"min":16"#)["error"], "unknown_zone");
+        // A name is cleared as it is set; every other zone is as it was.
+        answer(&mut c, &format!(r#""zone":2,"name":"{}""#, base64("")));
+        assert!(c.config().zones[2].name.is_empty());
+        assert_eq!(c.config().zones[3].policy, Policy::DEFAULT);
+    }
+
+    #[test]
+    fn the_houses_settings_are_told_and_set_by_name() {
+        use crate::config::Config;
+        use heatbus_registers::enums::{Accent, DateFormat, Language};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let ask = ask(text).unwrap();
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
+        };
+        let text = r#"{"type":"house_settings","id":1,"language":"english","date_format":"iso"}"#;
+        assert_eq!(answer(&mut c, text)["error"], serde_json::Value::Null);
+        let glass = c.config().house.appearance;
+        assert_eq!(
+            (glass.language, glass.date_format, glass.accent),
+            (Language::English, DateFormat::Iso, Accent::Amber)
+        );
+        let changes = c.take_changes();
+        assert!(changes.house() && c.has_news());
+        assert_eq!(c.config().house.set.bits().count_ones(), 2, "only what the message has is set");
+        for bad in [r#""language":"klingon""#, r#""accent":9"#, r#""time_format":null"#] {
+            let text = format!(r#"{{"type":"house_settings","id":1,"clock_show":"time",{bad}}}"#);
+            assert_eq!(answer(&mut c, &text)["error"], "invalid_payload", "{bad}");
+        }
+        assert_eq!(c.config().house.appearance, glass);
+        let mut told = [0; MAX_MESSAGE];
+        let told: serde_json::Value = serde_json::from_slice(house(&mut told, &glass).unwrap()).unwrap();
+        let wanted = serde_json::json!({
+            "type": "house", "language": "english", "clock_show": "date_and_time", "time_format": "by_language",
+            "date_format": "iso", "accent": "amber",
+        });
+        assert_eq!(told, wanted);
     }
 
     #[test]

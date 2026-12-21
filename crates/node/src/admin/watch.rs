@@ -23,7 +23,8 @@
 //!   `waiting` (to be fed, waiting for its turn).
 //! - `zone`: its number `zone`, its room unit's path `unit` (`null` for
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
-//!   within, `week`, a number that moves whenever its week changes (its
+//!   within, its condensation guard (§10.5): `guard`, whether it runs,
+//!   `guard_margin` in K and `guard_max` in °C, `week`, a number that moves whenever its week changes (its
 //!   `schedule_version`: the page then reads the week again,
 //!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
@@ -45,6 +46,7 @@
 //!   has tried the image it runs (`null` when it does not).
 //! - `layout`, how the page lays the rooms out ([`feed::layout`],
 //!   `crate::layout`), whole; sent also where there are no groups.
+//! - `house`, what every room unit's glass shows ([`feed::house`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
 //!
@@ -79,12 +81,12 @@ use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, Update
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
 
-/// The steps of a pass: the root, its rollout, its own update and the
-/// rooms' layout, the zones, the devices held, the rollouts of the
+/// The steps of a pass: the root, its rollout, its own update, the
+/// rooms' layout and the house's settings, the zones, the devices held, the rollouts of the
 /// coordinators among them, then the devices no longer held.
 const STEPS: usize = OWN + ZONES + 3 * DEVICES;
 /// The root's own steps, the first.
-const OWN: usize = 4;
+const OWN: usize = 5;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -103,8 +105,9 @@ pub enum Step<'a> {
 pub struct Watcher {
     /// Each hash as last sent; [`UNSENT`] for none.
     root: u32,
-    /// The root's rollout, its own update, and the rooms' layout.
-    own: [u32; 3],
+    /// The root's rollout, its own update, the rooms' layout, and the
+    /// house's settings.
+    own: [u32; OWN - 1],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
     devices: [(Path, u32); DEVICES],
@@ -131,7 +134,7 @@ impl Watcher {
     /// A feed that has sent nothing: its first pass sends everything.
     pub const NEW: Watcher = Watcher {
         root: UNSENT,
-        own: [UNSENT; 3],
+        own: [UNSENT; OWN - 1],
         zones: [UNSENT; ZONES],
         devices: [(Path::HERE, UNSENT); DEVICES],
         rollouts: [UNSENT; DEVICES],
@@ -164,6 +167,8 @@ impl Watcher {
             self.update(update, now_ms, out)
         } else if step == 3 {
             feed::layout(out, &c.config().layout).and_then(|text| changed(&mut self.own[2], text))
+        } else if step == 4 {
+            feed::house(out, &c.config().house.appearance).and_then(|text| changed(&mut self.own[3], text))
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
@@ -261,6 +266,9 @@ impl Watcher {
             j.string(publish::path_text(zone.unit).as_str()?);
         }
         j.key("min").fixed(zone.policy.min.0.into(), 1).key("max").fixed(zone.policy.max.0.into(), 1);
+        j.key("guard").bool(zone.condensation_guard);
+        j.key("guard_margin").fixed(zone.condensation_margin.0.into(), 1);
+        j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
         j.key("week").int(v.c.schedule_version(k).into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
@@ -456,16 +464,19 @@ mod tests {
             ("rollout", None),
             ("update", None),
             ("layout", None),
+            ("house", None),
             ("zone", Some(0)),
             ("zone", Some(3)),
         ];
         assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
-        let first = &first[3..];
+        let first = &first[4..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
         assert_eq!(first[1]["week"], 0);
+        let guard = ["guard", "guard_margin", "guard_max"].map(|key| first[1][key].clone());
+        assert_eq!(serde_json::json!(guard), serde_json::json!([true, 5, 22]));
         assert_eq!(first[2]["name"], "Attic");
         assert_eq!(first[2]["unit"], Value::Null);
         assert_eq!(first[2]["stale"], true);
@@ -484,6 +495,19 @@ mod tests {
         let next = pass(&mut w, &c, &ports, 2_000);
         assert_eq!(next.len(), 1, "{next:?}");
         assert_eq!(next[0]["type"], "layout");
+        assert!(pass(&mut w, &c, &ports, 3_000).is_empty());
+    }
+
+    #[test]
+    fn the_houses_settings_are_sent_again_when_they_change() {
+        let mut c = named("Living room");
+        let ports = vec![Port::Off];
+        let mut w = Watcher::NEW;
+        pass(&mut w, &c, &ports, 1_000);
+        c.set_house([Ok((&co::ACCENT, 1))]).unwrap();
+        let next = pass(&mut w, &c, &ports, 2_000);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert_eq!((&next[0]["type"], &next[0]["accent"]), (&"house".into(), &"blue".into()));
         assert!(pass(&mut w, &c, &ports, 3_000).is_empty());
     }
 
@@ -718,7 +742,9 @@ mod tests {
     /// (a name holds no control character). A hold and a next change each write up to 60 bytes
     /// more than the `null`s here (`{"until":"…Z","then":-3276.8}`), and
     /// every reading at its longest, `-3276.8` for `null`, three more; `week`
-    /// at its longest, `65535` for `0`, four more; and a
+    /// at its longest, `65535` for `0`, four more; `false` for the guard's
+    /// `true`, and its limits and margin a digit and a tenth each, `22.5`
+    /// for `22` and `10` for `5`, at most eleven more; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -738,7 +764,7 @@ mod tests {
                 Step::Done => break,
             }
         }
-        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }

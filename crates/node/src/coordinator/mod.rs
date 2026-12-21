@@ -70,7 +70,7 @@ use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::layout::Layout;
-use crate::name::NAME_REGISTERS;
+use crate::name::{NAME_REGISTERS, Name};
 use crate::outputs::{Outputs, Valves};
 use crate::poll::Port;
 use crate::poll::writes::Group;
@@ -572,6 +572,62 @@ impl Coordinator {
     /// changes, and starts at 0 with the coordinator. 0 for no such zone.
     pub fn schedule_version(&self, k: usize) -> u16 {
         self.schedule_versions.get(k).copied().unwrap_or(0)
+    }
+
+    /// Set the house's `settings`, each a register of the bank and its raw
+    /// value (as [`request::written`] gives them), as one write request of a
+    /// parent's would (the admin page's side, §4.9): checked as a whole, stored and kept below; nothing
+    /// changes where one is not valid. The selected zone stays selected.
+    pub fn set_house(
+        &mut self,
+        settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+    ) -> Result<(), Exception> {
+        self.configure(self.zone, None, settings)
+    }
+
+    /// Set zone `k`'s `name`, where given, and its `settings`, as
+    /// [`Coordinator::set_house`] sets the house's.
+    pub fn set_zone(
+        &mut self,
+        k: usize,
+        name: Option<Name>,
+        settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+    ) -> Result<(), Exception> {
+        self.configure(k, name, settings)
+    }
+
+    /// Set `settings`, zone `k`'s among them, and its `name`, where given:
+    /// all or nothing.
+    fn configure(
+        &mut self,
+        k: usize,
+        name: Option<Name>,
+        settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+    ) -> Result<(), Exception> {
+        let mut staged = Staged::of(&self.config, k, self.channel);
+        for setting in settings {
+            let (reg, bits) = setting?;
+            if !reg.accepts(bits) || !staged.take(&self.config, self.board, reg, bits)? {
+                return Err(Exception::IllegalDataValue);
+            }
+        }
+        let checked = staged.check(&self.config, self.board)?;
+        if k >= ZONES {
+            return Err(Exception::IllegalDataValue);
+        }
+        let (mut changes, ..) = checked.keep(&mut self.config);
+        if let Some(name) = name
+            && let Some(zone) = self.config.zones.get_mut(k)
+            && zone.name != name
+        {
+            zone.name = name;
+            changes = changes.union(Changes::of_zone(k));
+        }
+        if !changes.is_empty() {
+            self.config_version = self.config_version.wrapping_add(1);
+            self.record(changes);
+        }
+        Ok(())
     }
 
     /// Change zone `k`'s settings by `change`; whether there is such a zone.

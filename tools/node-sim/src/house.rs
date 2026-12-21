@@ -25,6 +25,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use heatbus_control::condensation::Guard;
 use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, Config};
@@ -390,6 +391,8 @@ impl House {
         for port in house.root_ports.iter_mut().chain(&mut house.child_ports) {
             port.look(true);
         }
+        want(&house.root, &mut house.root_ports);
+        want(&house.child, &mut house.child_ports);
         house
     }
 
@@ -505,11 +508,11 @@ impl House {
         let own = self.units.len() - self.child_ports.len().saturating_sub(1);
         let (first, rest) = self.units.split_at_mut(own);
         let (silent_first, silent_rest) = self.silent.split_at(own);
-        for ((port, unit), &silent) in self.child_ports.iter_mut().zip(rest).zip(silent_rest) {
-            poll_unit(port, unit, silent, now_ms);
+        for (i, ((port, unit), &silent)) in self.child_ports.iter_mut().zip(rest).zip(silent_rest).enumerate() {
+            poll_unit(port, unit, self.child.config().guard(i + 1), silent, now_ms);
         }
-        for ((port, unit), &silent) in self.root_ports.iter_mut().zip(first).zip(silent_first) {
-            poll_unit(port, unit, silent, now_ms);
+        for (i, ((port, unit), &silent)) in self.root_ports.iter_mut().zip(first).zip(silent_first).enumerate() {
+            poll_unit(port, unit, self.root.config().guard(i + 1), silent, now_ms);
         }
         poll_child(&mut self.root_ports[own], &mut self.child, &self.child_ports, now_ms);
         if self.root_ports.iter_mut().any(Port::take_news) || self.root.has_news() {
@@ -517,6 +520,21 @@ impl House {
         }
         if self.child_ports.iter_mut().any(Port::take_news) || self.child.has_news() {
             self.child.advance(now_ms, &mut self.child_ports);
+        }
+        for (coordinator, ports) in [(&mut self.root, &mut self.root_ports), (&mut self.child, &mut self.child_ports)] {
+            if !coordinator.take_changes().is_empty() {
+                want(coordinator, ports);
+            }
+        }
+    }
+}
+
+/// Keep `coordinator`'s configuration on the room units on its `ports`, as
+/// the firmware does after a change of it.
+fn want(coordinator: &Coordinator, ports: &mut [Port]) {
+    for (i, port) in ports.iter_mut().enumerate() {
+        if let Some(unit) = port.room_unit_mut() {
+            unit.want(coordinator.config().wanted(i + 1)).expect("a zone's policy is checked when it is written");
         }
     }
 }
@@ -549,8 +567,9 @@ fn reply(bytes: &[u8]) -> Result<Adu<'_>, Failure> {
 
 /// The request due on `port`'s room unit, answered by `unit` unless it is
 /// `silent`: one a step, as a line takes its time, where answered at once
-/// a poller may be due again at the same ms.
-fn poll_unit(port: &mut Port, unit: &mut Sim, silent: bool, now_ms: u64) {
+/// a poller may be due again at the same ms. `guard` is its zone's
+/// condensation guard, whose floor the unit is then kept at.
+fn poll_unit(port: &mut Port, unit: &mut Sim, guard: Option<Guard>, silent: bool, now_ms: u64) {
     let Some(poller) = port.room_unit_mut() else { return };
     let (mut req, mut out) = ([0; MAX_ADU], [0; MAX_ADU]);
     if poller.due_ms() <= now_ms
@@ -558,6 +577,7 @@ fn poll_unit(port: &mut Port, unit: &mut Sim, silent: bool, now_ms: u64) {
     {
         let len = if silent { None } else { answer(&req[..n], |adu| unit.handle(adu, &mut out).len) };
         let _ = poller.reply(now_ms, len.map_or(Err(Failure::Timeout), |len| reply(&out[..len])));
+        poller.want_floor(Some(poller.condensation_floor(guard)));
         if !silent {
             drop(unit.after_reply());
         }
@@ -658,6 +678,37 @@ mod tests {
             ask(&mut house, format!(r#"{{"type":"end_hold","id":4,"zone":{k}}}"#));
             assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 235, "zone {k} after its hold");
         }
+    }
+
+    /// A room's limits and the house's language, set from the admin page,
+    /// reach the units on the root and below the child.
+    #[test]
+    fn settings_the_page_changes_reach_the_units_on_both_floors() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        use heatbus_registers::room_unit as ru;
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        for text in [
+            r#"{"type":"zone_settings","id":1,"zone":1,"min":16.5,"max":22}"#,
+            r#"{"type":"zone_settings","id":2,"zone":7,"min":16.5,"max":22}"#,
+            r#"{"type":"house_settings","id":3,"language":"english","accent":"blue"}"#,
+        ] {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let House { root, root_ports, .. } = &mut house;
+            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), &mut out);
+            assert!(result.unwrap().ends_with(br#""error":null}"#), "{text}");
+        }
+        for step in 1..=3_000 {
+            house.step(30_000 + step * STEP_MS as u64);
+        }
+        for k in [1, 7] {
+            let unit = tree::at(&house.root_ports, house.root.config().zones[k].unit).unwrap();
+            let words = [&ru::SETPOINT_MIN, &ru::SETPOINT_MAX, &ru::LANGUAGE, &ru::ACCENT].map(|r| unit.word(r.addr));
+            assert_eq!(words, [165, 220, 1, 1].map(Some), "zone {k}");
+        }
+        assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
     }
 
     /// A week set from the admin page is what a zone heats to, on the root
