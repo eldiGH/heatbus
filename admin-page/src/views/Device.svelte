@@ -36,6 +36,8 @@
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
   let marks = $derived(view.house.marks.get(path));
+  /** Whether it has any reading: a unit with no sensor measures nothing. */
+  let measures = $derived(Object.values(device?.readings ?? {}).some((value) => value !== null));
 
   const DAY_MS = 24 * 3_600_000;
   const day = new Intl.DateTimeFormat(undefined, {
@@ -134,7 +136,7 @@
           {@render reading('Pressure', hectopascals(device.readings?.pressure ?? null), 'pressure')}
           {@render reading('Light', whole(device.readings?.lux ?? null, 'lx'), 'lux')}
         </dl>
-        <p class="sub measured">{measuredWords(device.path)}</p>
+        {#if measures}<p class="sub measured">{measuredWords(device.path)}</p>{/if}
       </section>
     {:else}
       {#if device.channels}

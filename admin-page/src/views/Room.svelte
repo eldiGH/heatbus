@@ -282,7 +282,7 @@
           {@render reading('Pressure', hectopascals(unit?.readings?.pressure ?? null), unitMarks?.pressure)}
           {@render reading('Light', whole(unit?.readings?.lux ?? null, 'lx'), unitMarks?.lux)}
         </dl>
-        {#if unit}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
+        {#if unit && zone.humidity !== null}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
       </section>
 
       <section class="card unit">
