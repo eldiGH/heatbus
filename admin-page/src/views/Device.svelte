@@ -21,8 +21,10 @@
   import { href } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
+  import { progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Channels from './Channels.svelte';
+  import Progress from './Progress.svelte';
 
   let { path, view, now }: { path: string; view: View; now: number } = $props();
 
@@ -36,6 +38,8 @@
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
   let marks = $derived(view.house.marks.get(path));
+  /** Where its update stands. */
+  let update = $derived(device && standing(view.house, device));
   /** Whether it has any reading: a unit with no sensor measures nothing. */
   let measures = $derived(Object.values(device?.readings ?? {}).some((value) => value !== null));
 
@@ -86,6 +90,17 @@
           <dt>Firmware</dt>
           <dd class="figures">{device.firmware ?? NONE}</dd>
         </div>
+        {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
+          <div class="wide">
+            <dt>Update</dt>
+            <dd class={{ errors: update.kind === 'failed' }}>
+              {standingWords(update, release(view.house))}
+              {#if progress(update) !== null}
+                <Progress value={progress(update) ?? 0} />
+              {/if}
+            </dd>
+          </div>
+        {/if}
         <div class="wide">
           <dt>Errors</dt>
           <dd class={{ errors: device.errors.length > 0 }}>

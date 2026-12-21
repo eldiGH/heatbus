@@ -833,7 +833,7 @@ async fn feed<T: Read + Write + ReadReady>(
             loop {
                 let step = shared.lock(|s| {
                     let s = s.borrow();
-                    match watcher.step(s.coordinator, &s.ports[..], now_ms, &mut out[4..]) {
+                    match watcher.step(s.coordinator, &s.ports[..], &s.update.standing(), now_ms, &mut out[4..]) {
                         Step::Send(text) => Some(Some(text.len())),
                         Step::Quiet => Some(None),
                         Step::Done => None,

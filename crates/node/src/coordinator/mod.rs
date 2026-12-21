@@ -794,6 +794,44 @@ impl Coordinator {
             .fold(rollout::View::NONE, |shown, view| if view.state.raw() > shown.state.raw() { *view } else { shown });
     }
 
+    /// What the rollout does on every port at once, as its own block shows
+    /// it for the coordinator above ([`rollout::Summary`]).
+    pub fn rollouts(&self) -> rollout::Summary {
+        rollout::Summary::of(&self.rollouts)
+    }
+
+    /// Register `addr` of what its channels and its ports' rollouts do at
+    /// once, in its own block.
+    fn summary_word(&self, addr: u16) -> Option<u16> {
+        self.channels_word(addr).or_else(|| self.rollouts_word(addr))
+    }
+
+    /// Register `addr` of what every port's rollout does, in its own block:
+    /// the summary, and the rollout page's version and last offer again.
+    fn rollouts_word(&self, addr: u16) -> Option<u16> {
+        let alias = match addr {
+            a if a == co::ROLLOUTS_VERSION.addr => co::ROLLOUT_VERSION.addr,
+            a if a == co::ROLLOUTS_OUTCOME.addr => co::ROLLOUT_OUTCOME.addr,
+            a if a == co::ROLLOUTS_DEVICE.addr => co::ROLLOUT_DEVICE.addr,
+            a if a == co::ROLLOUTS_DEVICE.addr + 1 => co::ROLLOUT_DEVICE.addr + 1,
+            a if a == co::ROLLOUTS_ERROR.addr => co::ROLLOUT_ERROR.addr,
+            a => return self.rollouts().words().get(usize::from(a.checked_sub(rollout::Summary::FIRST)?)).copied(),
+        };
+        Some(self.rollout_word(alias))
+    }
+
+    /// Hold the rollout or let it run, as a write of `rollout_pause` does:
+    /// the admin page's (§4.9).
+    pub const fn pause_rollout(&mut self, pause: bool) {
+        self.rollout_paused = pause;
+    }
+
+    /// Lift a halted rollout, as a write that changes `rollout_retry`
+    /// does: the admin page's.
+    pub const fn retry_rollout(&mut self) {
+        self.rollout_retry = self.rollout_retry.wrapping_add(1);
+    }
+
     /// Whether the parent paused the rollout (`rollout_pause`, §12.7), or
     /// holds it for a halt above.
     pub const fn rollout_paused(&self) -> bool {
@@ -970,7 +1008,7 @@ impl Bank<'_> {
             return Err(Exception::IllegalDataAddress);
         }
         let c = &self.coordinator;
-        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.channels_word(addr)) {
+        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.summary_word(addr)) {
             return Ok(word);
         }
         let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
@@ -2648,11 +2686,17 @@ pub(crate) mod tests {
                 device,
                 progress_pct: Some(40),
                 error: UpdateError::TrialPort,
+                failed: false,
             },
         );
         let mut bank = c.bank(&[], 0);
         let page = read(&mut bank, co::ROLLOUT_STATE.addr, 7).unwrap();
         assert_eq!(page, [RolloutState::Sending.raw(), 0x0102, 0, RolloutOutcome::Confirmed.raw(), 0, 1, 40]);
+        // And in its own block, for the coordinator above: every port's.
+        let own = read(&mut bank, co::ROLLOUTS_VERSION.addr, 13).unwrap();
+        assert_eq!(own, [0x0102, 0, RolloutState::Sending.raw(), 0, 0, 0, 40, 0, 0, 0, 0, 0, 0]);
+        let last = read(&mut bank, co::ROLLOUTS_OUTCOME.addr, 4).unwrap();
+        assert_eq!(last, [RolloutOutcome::Confirmed.raw(), 0, 1, UpdateError::TrialPort.raw()]);
         write(&mut bank, co::ROLLOUT_PAUSE.addr, &[1]).unwrap();
         assert_eq!(exception(write(&mut bank, co::ROLLOUT_PAUSE.addr, &[2])), Exception::IllegalDataValue);
         assert_eq!(read(&mut bank, co::ROLLOUT_PAUSE.addr, 1).unwrap(), [1]);

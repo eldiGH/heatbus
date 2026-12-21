@@ -27,8 +27,23 @@
 //!   `schedule_version`: the page then reads the week again,
 //!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
+//! - `rollout`, one a coordinator, the root's `path` `"root"`: what the
+//!   rollout of the release it carries does on each of its ports (§12.7;
+//!   a child's as the root's mirror of its own block holds it,
+//!   [`Summary`](rollout::Summary), up to a sweep old). `version`, the
+//!   image's (`null` for none); `paused`, whether it is held; `ports`, an
+//!   entry a port, port 1's first: `null` where the port has no device the
+//!   release is for, else `[state, progress, failed]`: a `RolloutState`'s
+//!   name, how much of the image the device has in % (`null` but while
+//!   it is sent or held), and whether the device failed the image; and
+//!   `last`, its last offer: the `device`'s path from the root (`null`
+//!   before the first), the `outcome` and the `error`, as the rollout page
+//!   names them.
+//! - `update`, the root's own (`crate::update::Standing`): `state`,
+//!   `error`, the image's `version` (`null` for none), and how many bytes
+//!   of its `size` are `received`.
 //! - A device no longer held, or a zone no longer in use: its `path` or
-//!   `zone` with `"gone": true`.
+//!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
 //!
 //! What was last sent of each is kept as a hash of its bytes, so that a
 //! watcher is small enough for every feed to have its own (a collision
@@ -50,16 +65,21 @@ use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
 use crate::outputs::Summary;
 use crate::poll::Port;
+use crate::update::Standing;
+use crate::update::rollout;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::ActuatorType;
+use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
 
-/// The steps of a pass: the root, the zones, the devices held, then those
-/// no longer held.
-const STEPS: usize = 1 + ZONES + 2 * DEVICES;
+/// The steps of a pass: the root, its rollout and its own update, the
+/// zones, the devices held, the rollouts of the coordinators among them,
+/// then the devices no longer held.
+const STEPS: usize = OWN + ZONES + 3 * DEVICES;
+/// The root's own steps, the first.
+const OWN: usize = 3;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -78,9 +98,13 @@ pub enum Step<'a> {
 pub struct Watcher {
     /// Each hash as last sent; [`UNSENT`] for none.
     root: u32,
+    /// The root's rollout, and its own update.
+    own: [u32; 2],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
     devices: [(Path, u32); DEVICES],
+    /// The rollout of the coordinator in the same slot of `devices`.
+    rollouts: [u32; DEVICES],
     step: u16,
 }
 
@@ -100,12 +124,26 @@ fn hash(bytes: &[u8]) -> u32 {
 
 impl Watcher {
     /// A feed that has sent nothing: its first pass sends everything.
-    pub const NEW: Watcher =
-        Watcher { root: UNSENT, zones: [UNSENT; ZONES], devices: [(Path::HERE, UNSENT); DEVICES], step: 0 };
+    pub const NEW: Watcher = Watcher {
+        root: UNSENT,
+        own: [UNSENT; 2],
+        zones: [UNSENT; ZONES],
+        devices: [(Path::HERE, UNSENT); DEVICES],
+        rollouts: [UNSENT; DEVICES],
+        step: 0,
+    };
 
     /// The next step of the pass over `c` and its `ports` at `now_ms`,
-    /// a message written into `out` (at least [`super::feed::MAX_MESSAGE`]).
-    pub fn step<'b>(&mut self, c: &Coordinator, ports: &[Port], now_ms: u64, out: &'b mut [u8]) -> Step<'b> {
+    /// `update` where its own update stands, a message written into `out`
+    /// (at least [`super::feed::MAX_MESSAGE`]).
+    pub fn step<'b>(
+        &mut self,
+        c: &Coordinator,
+        ports: &[Port],
+        update: &Standing,
+        now_ms: u64,
+        out: &'b mut [u8],
+    ) -> Step<'b> {
         let v = View { c, ports, now_ms };
         let step = usize::from(self.step);
         if step >= STEPS {
@@ -115,12 +153,18 @@ impl Watcher {
         self.step += 1;
         let len = if step == 0 {
             self.root(&v, out)
-        } else if let Some(k) = step.checked_sub(1).filter(|&k| k < ZONES) {
+        } else if step == 1 {
+            self.root_rollout(&v, out)
+        } else if step == 2 {
+            self.update(update, out)
+        } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
-        } else if let Some(i) = step.checked_sub(1 + ZONES).filter(|&i| i < DEVICES) {
+        } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
             v.held().nth(i).and_then(|device| self.device(&v, &device, out))
+        } else if let Some(i) = step.checked_sub(OWN + ZONES + DEVICES).filter(|&i| i < DEVICES) {
+            v.held().filter(|device| device.coordinator).nth(i).and_then(|device| self.rollout(&v, &device, out))
         } else {
-            self.gone(&v, step - 1 - ZONES - DEVICES, out)
+            self.gone(&v, step - OWN - ZONES - 2 * DEVICES, out)
         };
         match len {
             Some(len) => out.get(..len).map_or(Step::Quiet, Step::Send),
@@ -137,6 +181,56 @@ impl Watcher {
         channels(&mut j, v, Path::HERE, v.c.board().channels, v.c.outputs().summary());
         j.close();
         changed(&mut self.root, j.finish()?)
+    }
+
+    /// The root's rollout, where it changed.
+    fn root_rollout(&mut self, v: &View<'_>, out: &mut [u8]) -> Option<usize> {
+        let (c, shown) = (v.c, v.c.rollout());
+        let told = Rollout {
+            version: shown.version,
+            paused: c.rollout_paused(),
+            ports: c.board().ports.len(),
+            summary: c.rollouts(),
+            last: (shown.device, shown.outcome, shown.error),
+        };
+        changed(&mut self.own[0], told.write(Path::HERE, out)?)
+    }
+
+    /// The root's own update, where it changed.
+    fn update(&mut self, update: &Standing, out: &mut [u8]) -> Option<usize> {
+        let mut j = Json::new(out);
+        j.open().key("type").string("update").key("state").string(update.state.name());
+        j.key("error").string(update.error.name()).key("version");
+        version(&mut j, update.version);
+        j.key("received").int(update.received.into()).key("size").int(update.size.into()).close();
+        changed(&mut self.own[1], j.finish()?)
+    }
+
+    /// The rollout of the coordinator `device`, as the root's mirror of
+    /// its own block holds it, where it changed.
+    fn rollout(&mut self, v: &View<'_>, device: &Held, out: &mut [u8]) -> Option<usize> {
+        let node = tree::at(v.ports, device.path)?;
+        let word = |addr: u16| node.word(addr).unwrap_or(0);
+        let mut words = [0; rollout::Summary::WORDS];
+        for (addr, w) in (rollout::Summary::FIRST..).zip(&mut words) {
+            *w = word(addr);
+        }
+        let last = [co::ROLLOUTS_DEVICE.addr, co::ROLLOUTS_DEVICE.addr + 1].map(word);
+        let told = Rollout {
+            version: word(co::ROLLOUTS_VERSION.addr),
+            paused: word(co::HOT_ROLLOUT_PAUSE.addr) != 0,
+            ports: usize::from(word(co::PORT_COUNT.addr)),
+            summary: rollout::Summary::from_words(words),
+            last: (
+                Path::from_words(last).unwrap_or(Path::HERE),
+                RolloutOutcome::from_raw(word(co::ROLLOUTS_OUTCOME.addr)).unwrap_or(RolloutOutcome::None),
+                UpdateError::from_raw(word(co::ROLLOUTS_ERROR.addr)).unwrap_or(UpdateError::None),
+            ),
+        };
+        let text = told.write(device.path, out)?;
+        // Its place is its device's, which the pass has sent before.
+        let slot = self.devices.iter().position(|&(p, h)| h != UNSENT && p == device.path)?;
+        changed(&mut self.rollouts[slot], text)
     }
 
     /// Zone `k`'s message, where it changed; its end, where it is no
@@ -201,7 +295,7 @@ impl Watcher {
         if h == UNSENT || v.held().any(|d| d.path == path) {
             return None;
         }
-        self.devices[i].1 = UNSENT;
+        (self.devices[i].1, self.rollouts[i]) = (UNSENT, UNSENT);
         let mut j = Json::new(out);
         j.open().key("type").string("device").key("path").string(publish::path_text(path).as_str()?);
         j.key("gone").bool(true).close();
@@ -237,6 +331,68 @@ fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: 
     j.key("fed").int(summary.fed.into()).key("waiting").int(summary.waiting.into()).close();
 }
 
+/// A coordinator's rollout, as its `rollout` message tells it.
+struct Rollout {
+    /// The image's `fw_version`, 0 for none.
+    version: u16,
+    /// Whether it is held (`rollout_pause`).
+    paused: bool,
+    /// How many ports the coordinator has.
+    ports: usize,
+    /// What it does on each.
+    summary: rollout::Summary,
+    /// The last offer: its device from this coordinator, how it ended, why
+    /// it failed.
+    last: (Path, RolloutOutcome, UpdateError),
+}
+
+impl Rollout {
+    /// The message of the coordinator at `path`, written into `out`.
+    fn write<'a>(&self, path: Path, out: &'a mut [u8]) -> Option<&'a [u8]> {
+        let mut j = Json::new(out);
+        j.open().key("type").string("rollout").key("path").string(publish::path_text(path).as_str()?);
+        j.key("version");
+        version(&mut j, self.version);
+        j.key("paused").bool(self.paused).key("ports").open_array();
+        for port in self.summary.0.iter().take(self.ports) {
+            if port.state == rollout::OnPort::NONE.state && !port.failed {
+                j.null();
+            } else {
+                j.open_array().string(port.state.name());
+                j.fixed_or_null(port.progress_pct.map(i64::from), 0).bool(port.failed).close_array();
+            }
+        }
+        let (device, outcome, error) = self.last;
+        j.close_array().key("last").open().key("device");
+        match below(path, device).filter(|_| !device.is_here()) {
+            Some(device) => j.string(publish::path_text(device).as_str()?),
+            None => j.null(),
+        };
+        j.key("outcome").string(outcome.name()).key("error").string(error.name()).close().close();
+        j.finish()
+    }
+}
+
+/// The `fw_version` `v` as a JSON value: `"1.2"`, `null` for none.
+fn version(j: &mut Json<'_>, v: u16) {
+    match publish::version_text(v).as_str().filter(|_| v != 0) {
+        Some(text) => j.string(text),
+        None => j.null(),
+    };
+}
+
+/// The path from the root of the device at `rel` from the coordinator at
+/// `base`; `None` where it would be longer than a path can be.
+fn below(base: Path, rel: Path) -> Option<Path> {
+    let mut hops = [0; 16];
+    let mut n = 0;
+    for hop in base.hops().chain(rel.hops()) {
+        *hops.get_mut(n)? = hop;
+        n += 1;
+    }
+    Path::from_hops(hops.get(..n)?).ok()
+}
+
 /// `text`'s length where its hash differs from `last`, which then holds it.
 fn changed(last: &mut u32, text: &[u8]) -> Option<usize> {
     let h = hash(text);
@@ -254,7 +410,7 @@ mod tests {
     use crate::coordinator::tests::BOARD;
     use crate::poll::tests::bench;
     use crate::text::Text;
-    use heatbus_registers::enums::PortMode;
+    use heatbus_registers::enums::{PortMode, RolloutState, UpdateState};
     use serde_json::Value;
 
     /// Every message of one pass.
@@ -262,7 +418,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut sent = vec![];
         loop {
-            match w.step(c, ports, now, &mut out) {
+            match w.step(c, ports, &Standing::IDLE, now, &mut out) {
                 Step::Send(text) => sent.push(serde_json::from_slice(text).unwrap()),
                 Step::Quiet => {}
                 Step::Done => return sent,
@@ -285,8 +441,10 @@ mod tests {
         let mut w = Watcher::NEW;
         let first = pass(&mut w, &c, &ports, 1_000);
         let types: Vec<_> = first.iter().map(|m| (m["type"].as_str().unwrap(), m["zone"].as_i64())).collect();
-        assert_eq!(types, [("device", None), ("zone", Some(0)), ("zone", Some(3))]);
+        let all = [("device", None), ("rollout", None), ("update", None), ("zone", Some(0)), ("zone", Some(3))];
+        assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
+        let first = &first[2..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
@@ -387,6 +545,126 @@ mod tests {
         assert!(unit.get("channels").is_none(), "a room unit has none");
     }
 
+    fn view(state: RolloutState, port: u8, progress_pct: Option<u16>) -> rollout::View {
+        let device = Path::from_hops(&[port]).unwrap();
+        rollout::View { state, version: 0x007D, device, progress_pct, ..rollout::View::NONE }
+    }
+
+    #[test]
+    fn the_roots_rollout_and_its_own_update_are_told_as_they_change() {
+        let mut c = named("Living room");
+        let ports = vec![Port::Off];
+        let mut w = Watcher::NEW;
+        let mut out = [0; MAX_MESSAGE];
+        let mut pass = |c: &Coordinator, update: &Standing| {
+            let mut sent: Vec<Value> = vec![];
+            loop {
+                match w.step(c, &ports, update, 1_000, &mut out) {
+                    Step::Send(text) => sent.push(serde_json::from_slice(text).unwrap()),
+                    Step::Quiet => {}
+                    Step::Done => return sent,
+                }
+            }
+        };
+        let first = pass(&c, &Standing::IDLE);
+        let none = serde_json::json!({
+            "type": "rollout", "path": "root", "version": null, "paused": false, "ports": [null, null, null],
+            "last": { "device": null, "outcome": "none", "error": "none" },
+        });
+        assert_eq!(first[1], none);
+        let idle = serde_json::json!(
+            { "type": "update", "state": "idle", "error": "none", "version": null, "received": 0, "size": 0 }
+        );
+        assert_eq!(first[2], idle);
+        // The root takes an image, then sends its port 2's device one.
+        let taking = Standing {
+            state: UpdateState::Receiving,
+            error: UpdateError::None,
+            received: 4_096,
+            size: 1_500_000,
+            version: 0x007D,
+        };
+        let next = pass(&c, &taking);
+        let told = serde_json::json!(
+            { "type": "update", "state": "receiving", "error": "none", "version": "0.125", "received": 4096, "size": 1_500_000 }
+        );
+        assert_eq!(next, [told]);
+        c.set_rollout(2, view(RolloutState::Sending, 2, Some(40)));
+        c.pause_rollout(true);
+        let next = pass(&c, &taking);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert_eq!((&next[0]["version"], &next[0]["paused"]), (&"0.125".into(), &true.into()));
+        assert_eq!(next[0]["ports"], serde_json::json!([null, ["sending", 40, false], null]));
+        assert_eq!(next[0]["last"]["device"], "2");
+        // It failed the image: said of its port, with why.
+        let failed = rollout::View {
+            outcome: RolloutOutcome::RolledBack,
+            error: UpdateError::TrialPort,
+            failed: true,
+            ..view(RolloutState::Halted, 2, None)
+        };
+        c.set_rollout(2, failed);
+        let next = pass(&c, &taking);
+        assert_eq!(next[0]["ports"], serde_json::json!([null, ["halted", null, true], null]));
+        let last = serde_json::json!({ "device": "2", "outcome": "rolled_back", "error": "trial_port" });
+        assert_eq!(next[0]["last"], last);
+        assert!(pass(&c, &taking).is_empty(), "nothing changed");
+    }
+
+    #[test]
+    fn a_child_coordinators_rollout_is_told_from_the_roots_mirror_of_it() {
+        let (mut child, mut k2, mut k2_ports) = crate::poll::child::tests::online();
+        k2.set_rollout(1, view(RolloutState::Sending, 1, Some(64)));
+        k2.advance(2_500, &mut k2_ports);
+        // The child's own block is read again at the sweep.
+        crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (2_500, 30_000), |_| false);
+        let c = named("Living room");
+        let ports = vec![Port::Coordinator(child)];
+        let mut w = Watcher::NEW;
+        let sent = pass(&mut w, &c, &ports, 30_000);
+        let told = sent.iter().find(|m| m["type"] == "rollout" && m["path"] == "1").expect("the child's rollout");
+        assert_eq!(told["version"], "0.125");
+        assert_eq!(told["ports"][0], serde_json::json!(["sending", 64, false]));
+        assert_eq!(told["last"]["device"], "1-1", "its path from the root");
+        assert!(sent.iter().all(|m| m["type"] != "rollout" || m["path"] != "1-1"), "a room unit has none");
+        assert!(pass(&mut w, &c, &ports, 31_000).iter().all(|m| m["type"] != "rollout"), "the same a second later");
+        // Gone with its device, and told anew when it is back.
+        let off = vec![Port::Off];
+        let gone = pass(&mut w, &c, &off, 32_000);
+        assert!(gone.iter().any(|m| m["path"] == "1" && m["gone"] == true), "{gone:?}");
+        let back = pass(&mut w, &c, &ports, 33_000);
+        assert!(back.iter().any(|m| m["type"] == "rollout" && m["path"] == "1"), "{back:?}");
+    }
+
+    /// A rollout's message at its longest: every port a coordinator can
+    /// have, each settling and failed, the longest version, outcome and
+    /// error, and the longest paths.
+    #[test]
+    fn the_longest_rollout_fits() {
+        let told = Rollout {
+            version: 0xFFFE,
+            paused: false,
+            ports: rollout::Summary::PORTS,
+            summary: rollout::Summary(
+                [rollout::OnPort { state: RolloutState::Settling, failed: false, progress_pct: None };
+                    rollout::Summary::PORTS],
+            ),
+            last: (Path::from_hops(&[15]).unwrap(), RolloutOutcome::RolledBack, UpdateError::TrialNotAnswered),
+        };
+        let longest = |names: &[heatbus_registers::EnumValue]| names.iter().map(|v| v.name.len()).max().unwrap();
+        assert_eq!(longest(RolloutState::DEF.values), "settling".len());
+        assert_eq!(longest(RolloutOutcome::DEF.values), "rolled_back".len());
+        assert_eq!(longest(UpdateError::DEF.values), "trial_not_answered".len());
+        let mut out = [0; MAX_MESSAGE];
+        let path = Path::from_hops(&[15; 7]).unwrap();
+        let text = told.write(path, &mut out).expect("it fits");
+        let sent: Value = serde_json::from_slice(text).unwrap();
+        assert_eq!(sent["ports"].as_array().unwrap().len(), rollout::Summary::PORTS);
+        assert_eq!(sent["last"]["device"], "15-15-15-15-15-15-15-15");
+        // A port that sends says its progress in a digit less than `null`.
+        assert!(text.len() <= MAX_MESSAGE, "a rollout of {} bytes", text.len());
+    }
+
     #[test]
     fn a_zone_out_of_use_is_sent_gone_once() {
         let mut c = named("Living room");
@@ -416,7 +694,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut longest = (0, 0);
         loop {
-            match w.step(&c, &ports, 3_000, &mut out) {
+            match w.step(&c, &ports, &Standing::IDLE, 3_000, &mut out) {
                 Step::Send(text) if text.starts_with(br#"{"type":"zone""#) => longest.0 = longest.0.max(text.len()),
                 Step::Send(text) => longest.1 = longest.1.max(text.len()),
                 Step::Quiet => {}
@@ -445,7 +723,9 @@ mod tests {
         let c = Coordinator::new(&WIDE, config);
         let mut out = [0; MAX_MESSAGE];
         let mut w = Watcher::NEW;
-        let Step::Send(root) = w.step(&c, &[], 0, &mut out) else { panic!("the root's is sent first") };
+        let Step::Send(root) = w.step(&c, &[], &Standing::IDLE, 0, &mut out) else {
+            panic!("the root's is sent first")
+        };
         let sent: Value = serde_json::from_slice(root).unwrap();
         assert_eq!(sent["channels"]["zones"].as_array().unwrap().len(), CHANNELS);
         assert_eq!(sent["channels"]["nc"], u32::MAX);

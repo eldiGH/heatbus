@@ -25,6 +25,13 @@
 //!   one message, so a week is never half another. Nothing else edits a
 //!   week but a tool on the bus (§4.9; owner, 20.12.2026).
 //!
+//! And of the rollout (§12.7), with no `zone`:
+//!
+//! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
+//!   it run, as a write of the root's `rollout_pause`;
+//! - `rollout_retry`: lifts a halted rollout, as a write that changes
+//!   `rollout_retry`.
+//!
 //! The answer is [`carry_out`]'s `{"type":"result","id":…,"error":…}`,
 //! `error` `null` where it was done, else why not, a
 //! [`Refused`]'s name (`unknown_topic` for a type the root does not
@@ -132,6 +139,10 @@ pub enum Asked {
     ReadWeek(usize),
     /// Zone `k`'s week set to the message's `cells`.
     Week(usize),
+    /// The rollout held, or let run.
+    PauseRollout(bool),
+    /// A halted rollout lifted.
+    RetryRollout,
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -159,8 +170,17 @@ fn week(text: &str) -> Option<Grid> {
 fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
-    if !matches!(kind, "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week") {
-        return Err(Refused::Topic);
+    match kind {
+        "rollout_retry" => return Ok(Asked::RetryRollout),
+        "rollout_pause" => {
+            return match field(text, "pause") {
+                Some("true") => Ok(Asked::PauseRollout(true)),
+                Some("false") => Ok(Asked::PauseRollout(false)),
+                _ => Err(Refused::Payload),
+            };
+        }
+        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" => {}
+        _ => return Err(Refused::Topic),
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
     let value = || command::setpoint(field(text, "value").ok_or(Refused::Payload)?);
@@ -204,6 +224,14 @@ pub fn carry_out<'a>(
         Asked::Week(k) => {
             let grid = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
             done(c.set_week(k, &grid), Refused::Zone)
+        }
+        Asked::PauseRollout(pause) => {
+            c.pause_rollout(pause);
+            Ok(None)
+        }
+        Asked::RetryRollout => {
+            c.retry_rollout();
+            Ok(None)
         }
     });
     let mut json = Json::new(out);
@@ -401,6 +429,26 @@ mod tests {
     }
 
     /// The longest result: a week read under the longest `id`.
+    #[test]
+    fn the_rollout_is_held_let_run_and_tried_again_from_the_page() {
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut send = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let ask = ask(text).unwrap();
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
+        };
+        let done = serde_json::json!({ "type": "result", "id": 1, "error": null });
+        assert_eq!(send(&mut c, r#"{"type":"rollout_pause","pause":true,"id":1}"#), done);
+        assert!(c.rollout_paused());
+        assert_eq!(send(&mut c, r#"{"type":"rollout_pause","pause":false,"id":1}"#), done);
+        assert!(!c.rollout_paused());
+        assert_eq!(send(&mut c, r#"{"type":"rollout_pause","id":1}"#)["error"], "invalid_payload");
+        assert_eq!(send(&mut c, r#"{"type":"rollout_pause","pause":1,"id":1}"#)["error"], "invalid_payload");
+        let before = c.rollout_retry();
+        assert_eq!(send(&mut c, r#"{"type":"rollout_retry","id":1}"#), done);
+        assert_eq!(c.rollout_retry(), before.wrapping_add(1), "a change of the counter lifts a halt");
+    }
+
     #[test]
     fn a_week_read_fits_a_message() {
         use crate::config::Config;

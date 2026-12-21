@@ -205,6 +205,29 @@ pub struct Receiver {
     apply: bool,
 }
 
+/// Where a device's own update stands ([`Receiver::standing`]): what the
+/// root's admin page shows of the image the root itself takes (§4.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Standing {
+    /// `update_state`.
+    pub state: UpdateState,
+    /// `update_error`: why the last transfer failed, or the last trial.
+    pub error: UpdateError,
+    /// Bytes received so far.
+    pub received: u32,
+    /// The size of the image being received, or received; 0 for none.
+    pub size: u32,
+    /// Its `fw_version`; 0 for none.
+    pub version: u16,
+}
+
+impl Standing {
+    /// No image received since the start, and the running one confirmed.
+    pub const IDLE: Standing =
+        Standing { state: UpdateState::Idle, error: UpdateError::None, received: 0, size: 0, version: 0 };
+}
+
 impl Default for Receiver {
     fn default() -> Receiver {
         Receiver::new()
@@ -262,6 +285,17 @@ impl Receiver {
     /// The image being received, or received.
     pub const fn transfer(&self) -> &Announced {
         &self.transfer
+    }
+
+    /// Where the update stands, for the admin page's feed.
+    pub const fn standing(&self) -> Standing {
+        Standing {
+            state: self.state(),
+            error: self.error,
+            received: self.received,
+            size: self.transfer.size,
+            version: self.transfer.version,
+        }
     }
 
     /// The image it holds whole and checked, not booted: what a coordinator

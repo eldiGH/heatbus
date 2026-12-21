@@ -42,6 +42,7 @@
 //! §5.7 0x0800), so the admin panel can show what the rollout waits for.
 
 use heatbus_protocol::path::Path;
+use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{RolloutOutcome, RolloutState, UpdateError};
 
 use super::sender::{Outcome, SendError};
@@ -138,6 +139,9 @@ pub struct View {
     pub progress_pct: Option<u16>,
     /// Why the last offer failed, where the device said.
     pub error: UpdateError,
+    /// Whether this port's device failed the image, and is not offered it
+    /// again until a retry.
+    pub failed: bool,
 }
 
 impl View {
@@ -149,7 +153,110 @@ impl View {
         device: Path::HERE,
         progress_pct: None,
         error: UpdateError::None,
+        failed: false,
     };
+}
+
+/// What one port's rollout does, as a coordinator's own block shows it
+/// ([`Summary`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct OnPort {
+    /// What it does, or waits for; [`RolloutState::None`] for a port with
+    /// no device the release is for.
+    pub state: RolloutState,
+    /// Whether its device failed the image.
+    pub failed: bool,
+    /// How much of the image its device has, %, while the state is
+    /// [`RolloutState::Sending`] or [`RolloutState::Holding`].
+    pub progress_pct: Option<u8>,
+}
+
+impl OnPort {
+    /// A port with no device the release is for.
+    pub const NONE: OnPort = OnPort { state: RolloutState::None, failed: false, progress_pct: None };
+
+    /// What `view` shows of its port.
+    fn of(view: &View) -> OnPort {
+        let shown = matches!(view.state, RolloutState::Sending | RolloutState::Holding);
+        let pct = view.progress_pct.filter(|_| shown).map(|pct| u8::try_from(pct.min(100)).unwrap_or(100));
+        OnPort { state: view.state, failed: view.failed, progress_pct: pct }
+    }
+}
+
+/// What every port's rollout does at once (`rollouts_state_1_8` to
+/// `rollouts_progress_13_15`; a proposal, 21.12.2026): in the block a
+/// parent mirrors, so the root holds every coordinator's, where the
+/// rollout page shows one port and lies outside that block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary(pub [OnPort; Summary::PORTS]);
+
+/// The bit of a port's nibble that says its device failed the image; the
+/// rest is its [`RolloutState`].
+const FAILED: u16 = 0b1000;
+
+const _: () = {
+    let mut i = 0;
+    while i < RolloutState::DEF.values.len() {
+        assert!(RolloutState::DEF.values[i].value < FAILED, "a state fits three bits of its port's nibble");
+        i += 1;
+    }
+    assert!(
+        co::ROLLOUTS_STATE_9_15.addr == Summary::FIRST + 2
+            && co::ROLLOUTS_PROGRESS_1_4.addr == Summary::FIRST + 4
+            && co::ROLLOUTS_PROGRESS_5_8.addr == Summary::FIRST + 6
+            && co::ROLLOUTS_PROGRESS_9_12.addr == Summary::FIRST + 8
+            && co::ROLLOUTS_PROGRESS_13_15.addr == Summary::FIRST + 10,
+        "the summary's registers follow each other"
+    );
+};
+
+impl Summary {
+    /// The ports it has room for: a hop is 4 bits, and 0 ends a path.
+    pub const PORTS: usize = PORTS - 1;
+    /// Its first register.
+    pub const FIRST: u16 = co::ROLLOUTS_STATE_1_8.addr;
+    /// How many registers it takes.
+    pub const WORDS: usize = 12;
+
+    /// What `views` show, port 1's first.
+    pub fn of(views: &[View]) -> Summary {
+        let mut ports = [OnPort::NONE; Summary::PORTS];
+        for (port, view) in ports.iter_mut().zip(views) {
+            *port = OnPort::of(view);
+        }
+        Summary(ports)
+    }
+
+    /// As its registers show it, from [`Summary::FIRST`] on: the states a
+    /// nibble a port, then the progress a byte a port, each 32-bit value's
+    /// first port in its least significant end.
+    pub fn words(&self) -> [u16; Summary::WORDS] {
+        let mut words = [0; Summary::WORDS];
+        for (i, port) in self.0.iter().enumerate() {
+            let nibble = port.state.raw() | if port.failed { FAILED } else { 0 };
+            // Four ports a word, the later 32-bit value's high word first.
+            words[(i / 8) * 2 + 1 - (i % 8) / 4] |= nibble << (4 * (i % 4));
+            let pct = u16::from(port.progress_pct.unwrap_or(0));
+            words[4 + (i / 4) * 2 + 1 - (i % 4) / 2] |= pct << (8 * (i % 2));
+        }
+        words
+    }
+
+    /// The summary its registers hold: what a parent's mirror of them
+    /// shows. A state this build does not know reads as none.
+    pub fn from_words(words: [u16; Summary::WORDS]) -> Summary {
+        let mut ports = [OnPort::NONE; Summary::PORTS];
+        for (i, port) in ports.iter_mut().enumerate() {
+            let nibble = words[(i / 8) * 2 + 1 - (i % 8) / 4] >> (4 * (i % 4)) & 0xF;
+            let state = RolloutState::from_raw(nibble & !FAILED).unwrap_or(RolloutState::None);
+            let pct = words[4 + (i / 4) * 2 + 1 - (i % 4) / 2] >> (8 * (i % 2)) & 0xFF;
+            let shown = matches!(state, RolloutState::Sending | RolloutState::Holding);
+            *port =
+                OnPort { state, failed: nibble & FAILED != 0, progress_pct: u8::try_from(pct).ok().filter(|_| shown) };
+        }
+        Summary(ports)
+    }
 }
 
 impl Rollout {
@@ -312,6 +419,7 @@ impl Rollout {
             device: self.device,
             progress_pct,
             error: self.error,
+            failed: self.failed(port),
         }
     }
 
@@ -356,6 +464,37 @@ mod tests {
 
     fn port(p: u8) -> Path {
         Path::from_hops(&[p]).unwrap()
+    }
+
+    #[test]
+    fn the_summary_reads_back_from_its_registers() {
+        let mut ports = [OnPort::NONE; Summary::PORTS];
+        ports[0] = OnPort { state: RolloutState::Sending, failed: false, progress_pct: Some(40) };
+        ports[1] = OnPort { state: RolloutState::Done, failed: true, progress_pct: None };
+        ports[4] = OnPort { state: RolloutState::Holding, failed: false, progress_pct: Some(100) };
+        ports[8] = OnPort { state: RolloutState::Halted, failed: true, progress_pct: None };
+        ports[14] = OnPort { state: RolloutState::Sending, failed: false, progress_pct: Some(7) };
+        let words = Summary(ports).words();
+        // Port 1 in the least significant nibble and byte of each value,
+        // whose high word comes first.
+        assert_eq!(words[..4], [0x0003, 0x0095, 0x0500, 0x000F]);
+        assert_eq!(words[4..], [0, 40, 0, 100, 0, 0, 7, 0]);
+        assert_eq!(Summary::from_words(words), Summary(ports));
+        assert_eq!(Summary::from_words([0; Summary::WORDS]), Summary([OnPort::NONE; Summary::PORTS]), "an older build");
+    }
+
+    #[test]
+    fn a_ports_view_says_that_its_device_failed_and_shows_progress_only_while_sent() {
+        let mut r = Rollout::new(0x0102);
+        r.ended(1_000, port(2), Outcome::RolledBack(UpdateError::TrialPort));
+        let failed = r.view(2_000, 2, Some(0x0101), false, None);
+        assert!(failed.failed && !r.view(2_000, 1, Some(0x0101), false, None).failed);
+        let summary = Summary::of(&[r.view(2_000, 1, Some(0x0101), false, None), failed]);
+        assert_eq!(summary.0[0], OnPort { state: RolloutState::Halted, failed: false, progress_pct: None });
+        assert_eq!(summary.0[1], OnPort { state: RolloutState::Halted, failed: true, progress_pct: None });
+        let r = Rollout::new(0x0102);
+        let sending = r.view(2_000, 1, Some(0x0101), false, Some(Sending { sent: 50, size: 200, held: false }));
+        assert_eq!(Summary::of(&[sending]).0[0].progress_pct, Some(25));
     }
 
     #[test]

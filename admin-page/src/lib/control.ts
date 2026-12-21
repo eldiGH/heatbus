@@ -21,7 +21,11 @@ export type Command =
   /** The zone's week: the result carries its `cells`. */
   | { type: 'read_week'; zone: number }
   /** Set the zone's whole week to `cells` (`lib/week.ts`, `encodeWeek`). */
-  | { type: 'week'; zone: number; cells: string };
+  | { type: 'week'; zone: number; cells: string }
+  /** Hold the rollout of a release, or let it run (`lib/updates.ts`). */
+  | { type: 'rollout_pause'; pause: boolean }
+  /** Lift a halted rollout: the devices that failed the image are offered it again. */
+  | { type: 'rollout_retry' };
 
 /** How an ask ended. */
 export type Outcome =

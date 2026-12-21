@@ -1649,6 +1649,71 @@ provisional = true
 doc = "How the coordinator knows the time (§8.1: `rtc_valid`)."
 
 [[block.register]]
+addr = 0x0023
+name = "rollouts_version"
+type = "u16"
+access = "r"
+alias_of = "rollout_version"
+version = true
+since_minor = 1
+provisional = true
+doc = "What every port's rollout does, at once (§12.7; a proposal, 21.12.2026): alias of `rollout_version`, in the block a parent mirrors, so the root holds every coordinator's rollout. The rollout page (0x0800) lies outside it and shows one port."
+
+[[block.register]]
+addr = 0x0024
+name = "rollouts_state_1_8"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "What the rollout does on ports 1 to 8: a nibble a port, port 1 in the least significant, as a path's hops: bits 0–2 the port's `RolloutState`, bit 3 set where its device failed the image and is not offered it again until `rollout_retry`. 0 for a port with no device the release is for."
+
+[[block.register]]
+addr = 0x0026
+name = "rollouts_state_9_15"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `rollouts_state_1_8`, for ports 9 to 15, port 9 in the least significant nibble."
+
+[[block.register]]
+addr = 0x0028
+name = "rollouts_progress_1_4"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The rollout's progress on ports 1 to 4: a byte a port, the first in the least significant: how much of the image its device has, 0–100 %, 100 while it holds the image or boots it on trial. It means something only while the port's state is `sending` or `holding`."
+
+[[block.register]]
+addr = 0x002A
+name = "rollouts_progress_5_8"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `rollouts_progress_1_4`, for ports 5 to 8."
+
+[[block.register]]
+addr = 0x002C
+name = "rollouts_progress_9_12"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `rollouts_progress_1_4`, for ports 9 to 12."
+
+[[block.register]]
+addr = 0x002E
+name = "rollouts_progress_13_15"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `rollouts_progress_1_4`, for ports 13 to 15."
+
+[[block.register]]
 addr = 0x0040
 name = "language"
 type = "u16"
@@ -1886,6 +1951,38 @@ access = "r"
 since_minor = 1
 provisional = true
 doc = "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c."
+
+[[block.register]]
+addr = 0x006B
+name = "rollouts_outcome"
+type = "u16"
+access = "r"
+alias_of = "rollout_outcome"
+enum = "RolloutOutcome"
+since_minor = 1
+provisional = true
+doc = "Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended."
+
+[[block.register]]
+addr = 0x006C
+name = "rollouts_device"
+type = "u32"
+access = "r"
+alias_of = "rollout_device"
+since_minor = 1
+provisional = true
+doc = "Alias of `rollout_device`: the device of that offer, its path from this coordinator."
+
+[[block.register]]
+addr = 0x006E
+name = "rollouts_error"
+type = "u16"
+access = "r"
+alias_of = "rollout_error"
+enum = "UpdateError"
+since_minor = 1
+provisional = true
+doc = "Alias of `rollout_error`: why that offer failed, where the device said."
 
 [[block.register]]
 addr = 0x0070
@@ -2624,7 +2721,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
+doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
 
 [[block.range]]
 first = 0x0100

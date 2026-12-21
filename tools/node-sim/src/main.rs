@@ -55,6 +55,14 @@ struct Args {
     /// holds them and the page shows since when they are silent.
     #[arg(long, value_name = "SECONDS", default_value_t = 0, requires = "silent")]
     silent_after: u64,
+    /// With --root: play a release's rollout from the start, the room
+    /// units a version behind, for the page's Updates.
+    #[arg(long, requires = "root")]
+    rollout: bool,
+    /// With --rollout: this room unit fails its trial once, and the
+    /// rollout halts until it is tried again from the page.
+    #[arg(long, value_name = "UNIT", requires = "rollout")]
+    rollout_fails: Option<usize>,
 }
 
 fn main() -> Result<()> {
@@ -119,6 +127,10 @@ fn root(address: &str, args: &Args) -> Result<()> {
     let simulated = Root::new(args.seed, &args.password)?;
     if let Some(unit) = args.silent.iter().find(|&&unit| unit >= simulated.house.units.len()) {
         bail!("--silent {unit}: the house has no such room unit");
+    }
+    let mut simulated = simulated;
+    if args.rollout && !simulated.house.play_rollout(args.rollout_fails) {
+        bail!("--rollout-fails: the house has no such room unit");
     }
     let root = Arc::new(Mutex::new(simulated));
     let listener = TcpListener::bind(address).with_context(|| format!("listening on {address}"))?;

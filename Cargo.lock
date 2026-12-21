@@ -646,6 +646,7 @@ dependencies = [
  "heatbus-registers",
  "heatbus-serial",
  "nix",
+ "serde_json",
 ]
 
 [[package]]

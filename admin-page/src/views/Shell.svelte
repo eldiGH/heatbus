@@ -110,7 +110,7 @@
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} />
         {:else if route.view === 'updates'}
-          <Updates house={view.house} />
+          <Updates house={view.house} {live} {ask} />
         {:else}
           <Settings hello={view.hello} {now} {onloggedout} />
         {/if}

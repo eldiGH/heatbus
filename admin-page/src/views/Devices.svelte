@@ -1,5 +1,5 @@
-<!-- The devices the root holds, as a tree: each with whether it answers, its firmware and errors, leading to its
-     own page. -->
+<!-- The devices the root holds, as a tree: each with whether it answers, its firmware and errors, and where its
+     update stands while it does not run the release, leading to its own page. -->
 <script lang="ts">
   import { flip } from 'svelte/animate';
   import { fade } from 'svelte/transition';
@@ -9,11 +9,14 @@
   import type { House } from '../lib/tree.ts';
   import { href } from '../lib/route.ts';
   import { ordered, zoneOf } from '../lib/tree.ts';
+  import { progress, release, standing, standingWords } from '../lib/updates.ts';
+  import Progress from './Progress.svelte';
 
   let { house }: { house: House } = $props();
 
-  let rows = $derived(ordered(house.devices));
+  let rows = $derived(ordered(house.devices).map((row) => ({ ...row, update: standing(house, row.device) })));
   let silent = $derived(rows.filter(({ device }) => device.stale).length);
+  let to = $derived(release(house));
 </script>
 
 <div class="page-heading">
@@ -30,7 +33,7 @@
     <p class="empty">None yet.</p>
   {:else}
     <ul class="rows">
-      {#each rows as { device, depth } (device.path)}
+      {#each rows as { device, depth, update } (device.path)}
         <li
           style:--depth={depth}
           animate:flip={{ duration: 300 }}
@@ -49,6 +52,12 @@
               </span>
               {#if device.errors.length > 0}
                 <span class="errors">{errorWords(device.errors)}</span>
+              {/if}
+              {#if update.kind !== 'current' && update.kind !== 'unknown'}
+                <span class={{ update: true, bad: update.kind === 'failed' }}>{standingWords(update, to)}</span>
+                {#if progress(update) !== null}
+                  <Progress value={progress(update) ?? 0} />
+                {/if}
               {/if}
             </span>
             {#if device.readings}
@@ -78,6 +87,13 @@
   .errors {
     font-size: 12.5px;
     color: var(--wait);
+  }
+  .update {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .update.bad {
+    color: var(--bad);
   }
   .reading {
     font-size: 13.5px;

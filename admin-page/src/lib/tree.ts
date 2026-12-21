@@ -10,7 +10,7 @@
 // whatever the pass did not send.
 
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
-import type { Device, Message, Zone } from './messages.ts';
+import type { Device, Message, Rollout, Update, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
 export const HISTORY_MS = 30 * 60_000;
@@ -25,6 +25,10 @@ export interface Sample {
 export interface House {
   zones: ReadonlyMap<number, Zone>;
   devices: ReadonlyMap<string, Device>;
+  /** Each coordinator's rollout, by its path (`lib/updates.ts`). */
+  rollouts: ReadonlyMap<string, Rollout>;
+  /** Where the root's own update stands; `null` before it was told. */
+  update: Update | null;
   /** Each zone's temperatures, oldest first. */
   history: ReadonlyMap<number, readonly Sample[]>;
   /** When each reading last changed (`lib/fresh.ts`): a zone's under its number, a device's under its path. */
@@ -37,6 +41,8 @@ export interface House {
 export const EMPTY: House = {
   zones: new Map(),
   devices: new Map(),
+  rollouts: new Map(),
+  update: null,
   history: new Map(),
   marks: new Map(),
   confirming: null,
@@ -92,7 +98,9 @@ export function apply(house: House, message: Message, at: number): House {
       // What a reading did while no feed told of it the page did not see: every mark starts anew.
       const kept = [...house.marks].filter(([key]) => (typeof key === 'number' ? zones.has(key) : devices.has(key)));
       const marks = new Map(kept.map(([key, of]) => [key, unseen(of, at)]));
-      return { zones, devices, history, marks, confirming: null };
+      // A coordinator's rollout goes with it; the root's own is sent in every pass.
+      const rollouts = new Map([...house.rollouts].filter(([p]) => devices.has(p)));
+      return { zones, devices, rollouts, update: house.update, history, marks, confirming: null };
     }
     case 'zone': {
       const before = house.zones.get(message.zone);
@@ -127,8 +135,13 @@ export function apply(house: House, message: Message, at: number): House {
       return {
         ...house,
         devices: without(house.devices, message.what.path),
+        rollouts: without(house.rollouts, message.what.path),
         marks: without(house.marks, message.what.path),
       };
+    case 'rollout':
+      return { ...house, rollouts: set(house.rollouts, message.path, message) };
+    case 'update':
+      return { ...house, update: message };
     case 'result':
     case 'unknown':
       return house;

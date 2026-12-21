@@ -17,7 +17,7 @@ test('the root’s hello and clock', () => {
 });
 
 test('a type it does not know is kept by name', () => {
-  assert.deepEqual(parse('{"type":"rollout","stage":1}'), { type: 'unknown', name: 'rollout' });
+  assert.deepEqual(parse('{"type":"weather","stage":1}'), { type: 'unknown', name: 'weather' });
 });
 
 test('what the root never sends is refused', () => {
@@ -150,4 +150,47 @@ test('a result names its ask and why it was refused, if it was', () => {
   assert.equal(parse('{"type":"result","id":9,"error":null,"cells":7}'), null);
   assert.equal(parse('{"type":"result","error":null}'), null);
   assert.equal(parse('{"type":"result","id":7}'), null);
+});
+
+test('a rollout is read a port at a time, as the root and node-sim send it', () => {
+  const text =
+    '{"type":"rollout","path":"5","version":"0.125","paused":false,"ports":[["sending",64,false],null,' +
+    '["halted",null,true],["none",null,true],["none",null,false]],' +
+    '"last":{"device":"5-3","outcome":"rolled_back","error":"trial_port"}}';
+  assert.deepEqual(parse(text), {
+    type: 'rollout',
+    path: '5',
+    version: '0.125',
+    paused: false,
+    ports: [
+      { state: 'sending', progress: 64, failed: false },
+      null,
+      { state: 'halted', progress: null, failed: true },
+      { state: 'done', progress: null, failed: true },
+      null,
+    ],
+    last: { device: '5-3', outcome: 'rolled_back', error: 'trial_port' },
+  });
+  const none =
+    '{"type":"rollout","path":"root","version":null,"paused":true,"ports":[],"last":{"device":null,"outcome":"none","error":"none"}}';
+  assert.equal(parse(none)?.type, 'rollout');
+  assert.equal(parse(text.replace('"sending"', '"dancing"')), null, 'a state it does not know');
+  assert.equal(parse(text.replace('"paused":false,', '')), null);
+});
+
+test('the root’s own update is read', () => {
+  const text = '{"type":"update","state":"receiving","error":"none","version":"0.125","received":4096,"size":1500000}';
+  assert.deepEqual(parse(text), {
+    type: 'update',
+    state: 'receiving',
+    error: 'none',
+    version: '0.125',
+    received: 4096,
+    size: 1_500_000,
+  });
+  assert.equal(parse(text.replace('receiving', 'napping')), null);
+  assert.equal(
+    parse('{"type":"update","state":"idle","error":"none","version":null,"received":0,"size":0}')?.type,
+    'update',
+  );
 });

@@ -4449,6 +4449,153 @@ pub mod coordinator {
         doc: "How the coordinator knows the time (§8.1: `rtc_valid`).",
     };
 
+    /// `0x0023` `rollouts_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// What every port's rollout does, at once (§12.7; a proposal, 21.12.2026): alias of `rollout_version`, in the block a parent mirrors, so the root holds every coordinator's rollout. The rollout page (0x0800) lies outside it and shows one port.
+    pub const ROLLOUTS_VERSION: crate::Reg = crate::Reg {
+        name: "rollouts_version",
+        addr: 0x0023,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Version,
+        alias_of: Some(&ROLLOUT_VERSION),
+        since_minor: 1,
+        provisional: true,
+        doc: "What every port's rollout does, at once (§12.7; a proposal, 21.12.2026): alias of `rollout_version`, in the block a parent mirrors, so the root holds every coordinator's rollout. The rollout page (0x0800) lies outside it and shows one port.",
+    };
+
+    /// `0x0024` `rollouts_state_1_8`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// What the rollout does on ports 1 to 8: a nibble a port, port 1 in the least significant, as a path's hops: bits 0–2 the port's `RolloutState`, bit 3 set where its device failed the image and is not offered it again until `rollout_retry`. 0 for a port with no device the release is for.
+    pub const ROLLOUTS_STATE_1_8: crate::Reg = crate::Reg {
+        name: "rollouts_state_1_8",
+        addr: 0x0024,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What the rollout does on ports 1 to 8: a nibble a port, port 1 in the least significant, as a path's hops: bits 0–2 the port's `RolloutState`, bit 3 set where its device failed the image and is not offered it again until `rollout_retry`. 0 for a port with no device the release is for.",
+    };
+
+    /// `0x0026` `rollouts_state_9_15`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// As `rollouts_state_1_8`, for ports 9 to 15, port 9 in the least significant nibble.
+    pub const ROLLOUTS_STATE_9_15: crate::Reg = crate::Reg {
+        name: "rollouts_state_9_15",
+        addr: 0x0026,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `rollouts_state_1_8`, for ports 9 to 15, port 9 in the least significant nibble.",
+    };
+
+    /// `0x0028` `rollouts_progress_1_4`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The rollout's progress on ports 1 to 4: a byte a port, the first in the least significant: how much of the image its device has, 0–100 %, 100 while it holds the image or boots it on trial. It means something only while the port's state is `sending` or `holding`.
+    pub const ROLLOUTS_PROGRESS_1_4: crate::Reg = crate::Reg {
+        name: "rollouts_progress_1_4",
+        addr: 0x0028,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The rollout's progress on ports 1 to 4: a byte a port, the first in the least significant: how much of the image its device has, 0–100 %, 100 while it holds the image or boots it on trial. It means something only while the port's state is `sending` or `holding`.",
+    };
+
+    /// `0x002a` `rollouts_progress_5_8`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// As `rollouts_progress_1_4`, for ports 5 to 8.
+    pub const ROLLOUTS_PROGRESS_5_8: crate::Reg = crate::Reg {
+        name: "rollouts_progress_5_8",
+        addr: 0x002a,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `rollouts_progress_1_4`, for ports 5 to 8.",
+    };
+
+    /// `0x002c` `rollouts_progress_9_12`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// As `rollouts_progress_1_4`, for ports 9 to 12.
+    pub const ROLLOUTS_PROGRESS_9_12: crate::Reg = crate::Reg {
+        name: "rollouts_progress_9_12",
+        addr: 0x002c,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `rollouts_progress_1_4`, for ports 9 to 12.",
+    };
+
+    /// `0x002e` `rollouts_progress_13_15`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// As `rollouts_progress_1_4`, for ports 13 to 15.
+    pub const ROLLOUTS_PROGRESS_13_15: crate::Reg = crate::Reg {
+        name: "rollouts_progress_13_15",
+        addr: 0x002e,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `rollouts_progress_1_4`, for ports 13 to 15.",
+    };
+
     /// `0x0031` `port_1_zone`: u16, R, since protocol 1.1, provisional.
     ///
     /// The zone, by its number in the house (0–47), whose `zone_unit` is port 1's room unit (§10.2); "not available" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.
@@ -5266,6 +5413,69 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c.",
+    };
+
+    /// `0x006b` `rollouts_outcome`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended.
+    pub const ROLLOUTS_OUTCOME: crate::Reg = crate::Reg {
+        name: "rollouts_outcome",
+        addr: 0x006b,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::RolloutOutcome::DEF),
+        alias_of: Some(&ROLLOUT_OUTCOME),
+        since_minor: 1,
+        provisional: true,
+        doc: "Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended.",
+    };
+
+    /// `0x006c` `rollouts_device`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// Alias of `rollout_device`: the device of that offer, its path from this coordinator.
+    pub const ROLLOUTS_DEVICE: crate::Reg = crate::Reg {
+        name: "rollouts_device",
+        addr: 0x006c,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&ROLLOUT_DEVICE),
+        since_minor: 1,
+        provisional: true,
+        doc: "Alias of `rollout_device`: the device of that offer, its path from this coordinator.",
+    };
+
+    /// `0x006e` `rollouts_error`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Alias of `rollout_error`: why that offer failed, where the device said.
+    pub const ROLLOUTS_ERROR: crate::Reg = crate::Reg {
+        name: "rollouts_error",
+        addr: 0x006e,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::UpdateError::DEF),
+        alias_of: Some(&ROLLOUT_ERROR),
+        since_minor: 1,
+        provisional: true,
+        doc: "Alias of `rollout_error`: why that offer failed, where the device said.",
     };
 
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
@@ -6996,6 +7206,13 @@ pub mod coordinator {
         PORT_15_MODE,
         UTC_TIME,
         CLOCK_STATUS,
+        ROLLOUTS_VERSION,
+        ROLLOUTS_STATE_1_8,
+        ROLLOUTS_STATE_9_15,
+        ROLLOUTS_PROGRESS_1_4,
+        ROLLOUTS_PROGRESS_5_8,
+        ROLLOUTS_PROGRESS_9_12,
+        ROLLOUTS_PROGRESS_13_15,
         PORT_1_ZONE,
         PORT_2_ZONE,
         PORT_3_ZONE,
@@ -7035,6 +7252,9 @@ pub mod coordinator {
         CHANNELS_KEPT_OPEN,
         CHANNELS_FED,
         CHANNELS_WAITING,
+        ROLLOUTS_OUTCOME,
+        ROLLOUTS_DEVICE,
+        ROLLOUTS_ERROR,
         HOT_CONFIG_VERSION,
         HOT_INVENTORY_VERSION,
         HOT_ZONE_STATE_VERSION,
@@ -7118,12 +7338,12 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

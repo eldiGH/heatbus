@@ -264,7 +264,7 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
             let len = {
                 let root = lock(root);
                 let house = &root.house;
-                match watcher.step(&house.root, &house.root_ports, root.now_ms(), &mut out) {
+                match watcher.step(&house.root, &house.root_ports, &house.update, root.now_ms(), &mut out) {
                     Step::Send(text) => Some(text.len()),
                     Step::Quiet => None,
                     Step::Done => break,

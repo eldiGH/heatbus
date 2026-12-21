@@ -111,6 +111,46 @@ export interface Readings {
   lux: number | null;
 }
 
+/** What a coordinator's rollout does on one port (`RolloutState`, docs/registers.md). */
+export type RolloutState = 'done' | 'holding' | 'settling' | 'sending' | 'paused' | 'halted';
+
+/** The rollout on one of a coordinator's ports: what its device's update waits for. */
+export interface PortRollout {
+  state: RolloutState;
+  /** How much of the image the device has, %, while it is sent or held; else `null`. */
+  progress: number | null;
+  /** Whether the device failed the image: not offered it again until a retry. */
+  failed: boolean;
+}
+
+/** A coordinator's rollout of the release it carries (§12.7): one a coordinator, the root's under `"root"`. */
+export interface Rollout {
+  type: 'rollout';
+  /** The coordinator's path. */
+  path: string;
+  /** The release's version, `major.minor`; `null` where it carries none. */
+  version: string | null;
+  /** Whether it is held: nothing new is sent, and no device boots an image it holds. */
+  paused: boolean;
+  /** Each port's, port 1's first; `null` for a port with no device the release is for. */
+  ports: (PortRollout | null)[];
+  /** Its last offer: the device's path (`null` before the first), how it ended and why it failed, by their names. */
+  last: { device: string | null; outcome: string; error: string };
+}
+
+/** Where the root's own update stands (`UpdateState`): the image it takes itself. */
+export interface Update {
+  type: 'update';
+  state: 'idle' | 'receiving' | 'ready' | 'failed' | 'trial';
+  /** Why its last transfer or trial failed, by name (`UpdateError`); `none` for no failure. */
+  error: string;
+  /** The version of the image received or being received; `null` for none. */
+  version: string | null;
+  /** How many bytes of its `size` it has. */
+  received: number;
+  size: number;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -137,7 +177,7 @@ export interface Unknown {
 }
 
 /** A message from the root. */
-export type Message = Hello | Clock | Zone | Device | Gone | Result | Unknown;
+export type Message = Hello | Clock | Zone | Device | Rollout | Update | Gone | Result | Unknown;
 
 /** A `[major, minor]` pair, or `null`. */
 function version(value: unknown): [number, number] | null {
@@ -305,6 +345,51 @@ function device(m: Record<string, unknown>, path: string): Device | null {
   return { type: 'device', path, kind, stale, firmware, errors, readings, since, channels: board };
 }
 
+const ROLLOUT_STATES: readonly string[] = [
+  'done',
+  'holding',
+  'settling',
+  'sending',
+  'paused',
+  'halted',
+] satisfies RolloutState[];
+
+/** One port's entry of a `rollout` message; `undefined` where it is malformed. */
+function portRollout(value: unknown): PortRollout | null | undefined {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 3) return undefined;
+  const [state, told, failed] = value as unknown[];
+  const progress = numberOrNull(told);
+  if (typeof state !== 'string' || progress === undefined || typeof failed !== 'boolean') return undefined;
+  // A port with nothing to do but a device that failed.
+  if (state === 'none') return failed ? { state: 'done', progress: null, failed } : null;
+  return ROLLOUT_STATES.includes(state) ? { state: state as RolloutState, progress, failed } : undefined;
+}
+
+function rollout(m: Record<string, unknown>, path: string): Rollout | null {
+  const f = new Fields(m);
+  const version = f.string('version');
+  const last = members(m.last);
+  if (!f.ok || typeof m.paused !== 'boolean' || !Array.isArray(m.ports) || !last) return null;
+  const ports = (m.ports as unknown[]).map(portRollout);
+  if (!ports.every((port) => port !== undefined)) return null;
+  const { device, outcome, error } = last;
+  if (device !== null && typeof device !== 'string') return null;
+  if (typeof outcome !== 'string' || typeof error !== 'string') return null;
+  return { type: 'rollout', path, version, paused: m.paused, ports, last: { device, outcome, error } };
+}
+
+const UPDATE_STATES: readonly string[] = ['idle', 'receiving', 'ready', 'failed', 'trial'] satisfies Update['state'][];
+
+function update(m: Record<string, unknown>): Update | null {
+  const { state, error, received, size } = m;
+  const f = new Fields(m);
+  const version = f.string('version');
+  if (!f.ok || typeof state !== 'string' || !UPDATE_STATES.includes(state) || typeof error !== 'string') return null;
+  if (typeof received !== 'number' || typeof size !== 'number') return null;
+  return { type: 'update', state: state as Update['state'], error, version, received, size };
+}
+
 /** The message `text` holds, or `null` where it is not one the root sends. */
 export function parse(text: string): Message | null {
   let value: unknown;
@@ -337,6 +422,10 @@ export function parse(text: string): Message | null {
       if (typeof path !== 'string' || path === '') return null;
       return m.gone === true ? { type: 'gone', what: { path } } : device(m, path);
     }
+    case 'rollout':
+      return typeof m.path === 'string' && m.path !== '' ? rollout(m, m.path) : null;
+    case 'update':
+      return update(m);
     case 'result': {
       const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;

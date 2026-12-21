@@ -355,7 +355,7 @@ pub(crate) fn path_text(path: Path) -> Line<48> {
 }
 
 /// `major.minor` of a `fw_version`.
-fn version_text(v: u16) -> Line<8> {
+pub(crate) fn version_text(v: u16) -> Line<8> {
     let mut line = Line::new();
     let _ = write!(line, "{}.{}", v >> 8, v & 0xFF);
     line

@@ -11,6 +11,15 @@
 //! The links are in memory, a transaction a port every step: each request
 //! goes through the poller's master codec, `serve` and back, as on a wire.
 //!
+//! [`House::play_rollout`] plays a release's rollout on it, for the page's
+//! Updates: the coordinators run the release already, the root still on
+//! its trial, and the room units, a version behind, are sent it, hold it
+//! until the root's go, try it and restart on it, the child's ten seconds
+//! after the root's. It is a script, not the firmware's rollout: it tells
+//! each coordinator what its ports' senders would
+//! (`Coordinator::set_rollout`), and so stops while the root's rollout is
+//! paused, and where one unit is to fail, halts until the root's retry.
+//!
 //! The contract: call [`House::step`] every few ms with the time since the
 //! house started.
 
@@ -23,14 +32,16 @@ use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::poll::{Failure, Port};
 use heatbus_node::stored::Set;
 use heatbus_node::text::Text;
+use heatbus_node::update::Standing;
+use heatbus_node::update::rollout::View;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_flags::OPEN;
-use heatbus_registers::enums::{Command, PortMode, ZoneMode};
+use heatbus_registers::enums::{Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneMode};
 
-use crate::sim::Sim;
+use crate::sim::{FW_VERSION, Sim};
 
 /// The simulated coordinators' board: five master ports and an uplink.
 pub static BOARD: Board = Board {
@@ -231,6 +242,55 @@ pub struct House {
     /// The time the house started at, in ms since 2000-01-01 00:00 UTC.
     started_utc_ms: u64,
     next_second_ms: u64,
+    /// Where the root's own update stands: on trial early in a rollout
+    /// played ([`House::play_rollout`]).
+    pub update: Standing,
+    rollout: Option<Played>,
+}
+
+/// A rollout played on the house ([`House::play_rollout`]).
+struct Played {
+    /// The seconds it has run, those it was paused or halted not counted.
+    s: u64,
+    /// The unit that fails its trial, where one is to; `None` once it has.
+    fails: Option<usize>,
+    /// The unit that failed, until the root's retry, and the second it
+    /// is sent the image again from.
+    failed: Option<usize>,
+    again: Option<(usize, u64)>,
+    /// The root's `rollout_retry` when the unit failed.
+    retry: u16,
+    /// The units that have restarted on the release.
+    on_release: Vec<bool>,
+}
+
+/// The seconds of a played rollout: a unit is sent the image, holds it
+/// until the root's go, tries it, restarts on it, and is waited for.
+const SENT_S: u64 = 20;
+const GO_S: u64 = 25;
+const TRIED_S: u64 = 10;
+const SETTLED_S: u64 = 5;
+/// How long after the root's units the child's get the image.
+const CHILD_LAG_S: u64 = 10;
+/// The version the units run before a played rollout.
+const OLD_VERSION: u16 = FW_VERSION - 1;
+
+/// What a unit's port shows `s` seconds after its transfer began, the go
+/// given at `go`: the state, the progress, and whether the unit has
+/// restarted on the release.
+fn phase(s: u64, go: u64) -> (RolloutState, Option<u16>, bool) {
+    let tried = SENT_S.max(go) + TRIED_S;
+    if s < SENT_S {
+        (RolloutState::Sending, u16::try_from(s * 100 / SENT_S).ok(), false)
+    } else if s < go {
+        (RolloutState::Holding, Some(100), false)
+    } else if s < tried {
+        (RolloutState::Sending, Some(100), false)
+    } else if s < tried + SETTLED_S {
+        (RolloutState::Settling, None, true)
+    } else {
+        (RolloutState::Done, None, true)
+    }
 }
 
 /// A coordinator's configuration with `modes` for its ports.
@@ -318,6 +378,8 @@ impl House {
             silent: vec![false; units],
             started_utc_ms: utc_ms,
             next_second_ms: 0,
+            update: Standing::IDLE,
+            rollout: None,
         };
         for (k, room) in ROOMS.iter().enumerate() {
             house.root.set_manual(k, DeciCelsius(room.setpoint));
@@ -340,6 +402,87 @@ impl House {
         })
     }
 
+    /// Play a release's rollout from now on (the module's doc): the units
+    /// restart a version behind; with `fails`, that unit (zone `fails`'s)
+    /// fails its trial once, and the rollout halts until the root's retry.
+    /// `false` where the house has no such unit.
+    pub fn play_rollout(&mut self, fails: Option<usize>) -> bool {
+        if fails.is_some_and(|unit| unit >= self.units.len()) {
+            return false;
+        }
+        for unit in &mut self.units {
+            unit.restart_as(OLD_VERSION);
+        }
+        let on_release = vec![false; self.units.len()];
+        self.rollout = Some(Played { s: 0, fails, failed: None, again: None, retry: 0, on_release });
+        true
+    }
+
+    /// A second of the rollout played: what each port's sender would tell
+    /// its coordinator.
+    fn rollout_second(&mut self) {
+        let Some(played) = &mut self.rollout else { return };
+        let own = self.units.len() - self.child_ports.len().saturating_sub(1);
+        let paused = self.root.rollout_paused();
+        if played.failed.is_some() && self.root.rollout_retry() != played.retry {
+            played.again = played.failed.take().map(|unit| (unit, played.s));
+        }
+        let halted = played.failed.is_some();
+        if !paused && !halted {
+            played.s += 1;
+        }
+        self.update =
+            Standing { state: if played.s < GO_S { UpdateState::Trial } else { UpdateState::Idle }, ..Standing::IDLE };
+        let mut last = [(Path::HERE, RolloutOutcome::None, UpdateError::None); 2];
+        let mut views = vec![];
+        for (k, unit) in self.units.iter_mut().enumerate() {
+            let (board, port) = if k < own { (0, k + 1) } else { (1, k - own + 1) };
+            // The child's get the image later, with the go already given.
+            let lag = if board == 1 { CHILD_LAG_S } else { 0 };
+            let (start, go) = match played.again {
+                Some((again, at)) if again == k => (at, 0),
+                _ => (lag, GO_S.saturating_sub(lag)),
+            };
+            let (mut state, mut progress_pct, restarted) = phase(played.s.saturating_sub(start), go);
+            if played.s < start {
+                (state, progress_pct) = (RolloutState::Settling, None);
+            }
+            let device = Path::from_hops(&[u8::try_from(port).unwrap_or(u8::MAX)]).unwrap_or(Path::HERE);
+            let mut failed = played.failed == Some(k);
+            if restarted && played.fails == Some(k) {
+                // It did not come back on the release: the rollout halts.
+                (played.fails, played.failed, played.retry) = (None, Some(k), self.root.rollout_retry());
+                failed = true;
+            } else if restarted && !failed && !played.on_release[k] {
+                played.on_release[k] = true;
+                unit.restart_as(FW_VERSION);
+            }
+            if failed {
+                last[board] = (device, RolloutOutcome::RolledBack, UpdateError::TrialNotAnswered);
+            } else if restarted && last[board].1 == RolloutOutcome::None {
+                last[board] = (device, RolloutOutcome::Confirmed, UpdateError::None);
+            }
+            if state != RolloutState::Done || failed {
+                if played.failed.is_some() {
+                    (state, progress_pct) = (RolloutState::Halted, None);
+                } else if paused {
+                    (state, progress_pct) = (RolloutState::Paused, None);
+                }
+            }
+            views.push((board, port, View { state, progress_pct, failed, version: FW_VERSION, ..View::NONE }));
+        }
+        for (board, port, view) in views {
+            let (device, outcome, error) = last[board];
+            let view = View { device, outcome, error, ..view };
+            if board == 0 { &mut self.root } else { &mut self.child }.set_rollout(port, view);
+        }
+        // The child itself runs the release: done, or held with the rest.
+        let child = if played.failed.is_some() { RolloutState::Halted } else { RolloutState::Done };
+        let (device, outcome, error) = last[0];
+        let view = View { state: child, version: FW_VERSION, device, outcome, error, ..View::NONE };
+        self.root.set_rollout(own + 1, view);
+    }
+
     /// Run the house to `now_ms`: each second the units' rooms and both
     /// coordinators, then every request due, as the firmware does.
     pub fn step(&mut self, now_ms: u64) {
@@ -353,6 +496,7 @@ impl House {
                 // What a simulated unit logs goes nowhere here.
                 drop(unit.tick());
             }
+            self.rollout_second();
             self.root.advance(now_ms, &mut self.root_ports);
             self.child.advance(now_ms, &mut self.child_ports);
         }
@@ -630,6 +774,76 @@ mod tests {
         assert_eq!(Summary::from_words(words), theirs, "as the root's mirror of the child holds them");
         // The root's own: the garage, regulated nowhere, is open.
         assert_ne!(house.root.outputs().summary().open & ROOMS[9].channels, 0);
+    }
+
+    /// Every `rollout` message's ports by path, and the units' versions, as
+    /// a feed just opened tells them.
+    fn told(house: &House, now_ms: u64) -> (Vec<serde_json::Value>, Vec<String>) {
+        use heatbus_node::admin::watch::{Step, Watcher};
+        let (mut w, mut out) = (Watcher::NEW, [0; heatbus_node::admin::feed::MAX_MESSAGE]);
+        let (mut rollouts, mut versions) = (vec![], vec![]);
+        loop {
+            match w.step(&house.root, &house.root_ports, &house.update, now_ms, &mut out) {
+                Step::Send(text) => {
+                    let m: serde_json::Value = serde_json::from_slice(text).unwrap();
+                    if m["type"] == "rollout" {
+                        rollouts.push(m);
+                    } else if m["kind"] == "room_unit" {
+                        versions.push(m["fw_version"].as_str().unwrap().to_owned());
+                    }
+                }
+                Step::Quiet => {}
+                Step::Done => return (rollouts, versions),
+            }
+        }
+    }
+
+    #[test]
+    fn a_rollout_played_reaches_every_unit_and_the_page_is_told_of_both_floors() {
+        let mut house = House::at(1, wednesday(12));
+        assert!(house.play_rollout(None));
+        let house = run(house, 12_000);
+        assert_eq!(house.update.state, UpdateState::Trial, "the root still tries the release");
+        let (rollouts, versions) = told(&house, 12_000);
+        assert!(versions.iter().all(|v| v != "0.1"), "the units are a version behind: {versions:?}");
+        let root = rollouts.iter().find(|m| m["path"] == "root").unwrap();
+        assert_eq!(root["ports"][0][0], "sending");
+        assert!(root["ports"][0][1].as_u64().is_some_and(|pct| (40..=60).contains(&pct)), "{root}");
+        // The child's follow, as the root's mirror of it holds them.
+        let mut house = run(house, 22_000);
+        let (rollouts, _) = told(&house, 22_000);
+        let child = rollouts.iter().find(|m| m["path"] == "5").expect("the child's rollout");
+        assert_eq!(child["ports"][0][0], "sending", "{child}");
+        // Held from the page, nothing moves.
+        house.root.pause_rollout(true);
+        let mut house = run(house, 42_000);
+        let (rollouts, _) = told(&house, 42_000);
+        assert!(rollouts.iter().all(|m| m["ports"][0][0] == "paused"), "{rollouts:?}");
+        house.root.pause_rollout(false);
+        let house = run(house, 122_000);
+        let (rollouts, versions) = told(&house, 122_000);
+        assert!(versions.iter().all(|v| v == "0.1"), "every unit restarted on the release: {versions:?}");
+        assert!(rollouts.iter().all(|m| m["ports"][0][0] == "done"), "{rollouts:?}");
+        assert_eq!(house.update.state, UpdateState::Idle);
+    }
+
+    #[test]
+    fn a_unit_that_fails_a_played_rollout_halts_it_until_the_retry() {
+        let mut house = House::at(1, wednesday(12));
+        assert!(!house.play_rollout(Some(99)));
+        assert!(house.play_rollout(Some(1)));
+        let mut house = run(house, 60_000);
+        let (rollouts, _) = told(&house, 60_000);
+        let root = rollouts.iter().find(|m| m["path"] == "root").unwrap();
+        assert_eq!(root["ports"][1], serde_json::json!(["halted", null, true]));
+        let last = serde_json::json!({ "device": "2", "outcome": "rolled_back", "error": "trial_not_answered" });
+        assert_eq!(root["last"], last);
+        house.root.retry_rollout();
+        let house = run(house, 120_000);
+        let (rollouts, versions) = told(&house, 120_000);
+        assert!(versions.iter().all(|v| v == "0.1"), "{versions:?}");
+        let root = rollouts.iter().find(|m| m["path"] == "root").unwrap();
+        assert_eq!(root["ports"][1], serde_json::json!(["done", null, false]));
     }
 
     #[test]
