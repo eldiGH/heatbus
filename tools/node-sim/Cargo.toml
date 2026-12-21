@@ -17,9 +17,10 @@ heatbus-tls.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 nix.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-sha2.workspace = true
+base64 = { workspace = true, features = ["alloc"] }
 serde_json.workspace = true
 
 [lints]

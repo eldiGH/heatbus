@@ -308,7 +308,8 @@ struct NetworkArgs {
     /// Clear the MQTT password.
     #[arg(long)]
     no_mqtt_password: bool,
-    /// Give the admin page a new key and self-signed certificate;
+    /// Give the admin page a new key and self-signed certificate, in place
+    /// of one of your own uploaded there too;
     /// browsers that accepted the old one ask once more.
     #[arg(long)]
     renew_certificate: bool,

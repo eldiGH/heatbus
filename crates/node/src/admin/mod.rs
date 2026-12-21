@@ -9,6 +9,7 @@
 //!   what it shows of the tree.
 //! - [`hmac`]: HMAC-SHA-256 and PBKDF2, under both.
 //! - [`page`]: the page's files, the app's bundle.
+//! - [`certificate`]: a certificate of the owner's own to serve it under.
 //!
 //! **What is served** ([`Route`]): the page's files to anyone (they are
 //! this repository's code, with no secret in them); `POST /login` with the
@@ -24,7 +25,10 @@
 //! the root would take the release now; and `POST /release` with the whole
 //! file (`crate::update::upload`), 204 once it is in flash and checked, the
 //! root then restarting into it. The check comes first because a refusal of
-//! 1.5 MB still being sent reaches no browser.
+//! 1.5 MB still being sent reaches no browser. `POST /certificate` with the
+//! owner's certificate and its key as PEM, 204 once it is stored, and
+//! `POST /certificate/remove`, 204 once it is gone, the root then serving
+//! its own again.
 //!
 //! **Every change and the feed check `Origin`** ([`same_origin`]): a
 //! browser attaches the cookie by itself and lets any page open a
@@ -41,7 +45,9 @@
 //! (`Coordinator::change_admin_password`) and answer [`Answer::LoggedIn`]
 //! with that key's token, [`Answer::CheckRelease`] and
 //! [`Answer::TakeRelease`] to check or take a release and answer with
-//! [`Answer::Taken`] or [`Error::Release`], [`Answer::Feed`] to turn the
+//! [`Answer::Taken`] or [`Error::Release`], [`Answer::TakeCertificate`] and
+//! [`Answer::RemoveCertificate`] to answer with [`Answer::Taken`] or
+//! [`Error::Certificate`], [`Answer::Feed`] to turn the
 //! connection into the feed, rechecking each second that the key it was
 //! opened under is still the one ([`session::Session::holds`]). The login
 //! checks the password, which takes 0.59 s on the RP2350 (`password`), and a
@@ -54,6 +60,7 @@ use crate::http::{Head, Security};
 use crate::text::Text;
 use crate::update::upload::{MAX_HEAD, Refused};
 
+pub mod certificate;
 pub mod feed;
 pub mod hmac;
 pub mod page;
@@ -92,6 +99,10 @@ pub enum Route {
     CheckRelease,
     /// `POST /release`.
     TakeRelease,
+    /// `POST /certificate`.
+    TakeCertificate,
+    /// `POST /certificate/remove`.
+    RemoveCertificate,
     /// Any other method, or a `POST` elsewhere.
     NotAllowed,
 }
@@ -108,6 +119,8 @@ impl Route {
             ("POST", "/password") => Route::Password,
             ("POST", "/release/check") => Route::CheckRelease,
             ("POST", "/release") => Route::TakeRelease,
+            ("POST", "/certificate") => Route::TakeCertificate,
+            ("POST", "/certificate/remove") => Route::RemoveCertificate,
             ("GET", "/session") => Route::Session,
             ("GET", "/feed") => Route::Feed,
             ("GET" | "HEAD", _) => Route::Page,
@@ -205,7 +218,19 @@ pub enum Answer {
         /// The file's bytes, the body's length.
         size: usize,
     },
-    /// 204: the release would be taken, or is.
+    /// The body, not read yet, is a certificate and its key as PEM
+    /// ([`certificate::Bundle`]): the platform's to take, for `session`,
+    /// which must still hold once it came.
+    TakeCertificate {
+        /// The session it is sent for.
+        session: Session,
+        /// The body's length, at most [`certificate::MAX_PEM`].
+        size: usize,
+    },
+    /// The owner's certificate is the platform's to forget.
+    RemoveCertificate,
+    /// 204: the release would be taken, or is; or the certificate is, or is
+    /// gone.
     Taken,
     /// An error, with no body but its reason.
     Error(Error),
@@ -250,6 +275,9 @@ pub enum Error {
     /// A release not taken: 422 for what is wrong with the file, 413 where
     /// it does not fit, 409 for what is under way, 500 for the flash.
     Release(Refused),
+    /// A certificate not taken: 422 for what is wrong with it, 413 where it
+    /// is too long, 409 while another is taken, 500 for the flash.
+    Certificate(certificate::Refused),
 }
 
 impl Error {
@@ -274,6 +302,12 @@ impl Error {
                 Refused::Trial | Refused::Busy | Refused::Overtaken => "409 Conflict",
                 Refused::Flash => "500 Internal Server Error",
             },
+            Error::Certificate(refused) => match refused {
+                certificate::Refused::TooLong => "413 Content Too Large",
+                certificate::Refused::Busy => "409 Conflict",
+                certificate::Refused::Flash => "500 Internal Server Error",
+                _ => "422 Unprocessable Content",
+            },
         }
     }
 
@@ -294,6 +328,7 @@ impl Error {
             Error::NoKey => "the coordinator is making its session key: try again in a second",
             Error::Version => "a WebSocket of version 13 only",
             Error::Release(refused) => refused.reason(),
+            Error::Certificate(refused) => refused.reason(),
         }
     }
 }
@@ -312,9 +347,10 @@ impl Server {
 
     /// The body's bytes to read for `head` before [`Server::answer`]:
     /// `Err` where it is too long to take. None of a release's
-    /// ([`Answer::TakeRelease`]), which is taken as it comes.
+    /// ([`Answer::TakeRelease`]) or a certificate's, which are taken as they
+    /// come.
     pub fn body(head: &Head<'_>) -> Result<usize, Error> {
-        if Route::of(head) == Route::TakeRelease {
+        if matches!(Route::of(head), Route::TakeRelease | Route::TakeCertificate) {
             return Ok(0);
         }
         if head.content_length > MAX_BODY { Err(Error::TooLarge) } else { Ok(head.content_length) }
@@ -347,6 +383,13 @@ impl Server {
             Route::Session => session(head, cx).map(|(s, now_s)| Answer::Session(renewed(cx, s, now_s))),
             Route::Feed => feed(head, cx),
             Route::CheckRelease => session(head, cx).map(|_| Answer::CheckRelease),
+            Route::TakeCertificate => session(head, cx).and_then(|(session, _)| {
+                let size = head.content_length;
+                let fits = size <= certificate::MAX_PEM;
+                let answer = Answer::TakeCertificate { session, size };
+                fits.then_some(answer).ok_or(Error::Certificate(certificate::Refused::TooLong))
+            }),
+            Route::RemoveCertificate => session(head, cx).map(|_| Answer::RemoveCertificate),
             Route::TakeRelease => {
                 session(head, cx).map(|(session, _)| Answer::TakeRelease { session, size: head.content_length })
             }
@@ -434,13 +477,20 @@ fn feed(head: &Head<'_>, cx: &Context<'_>) -> Result<Answer, Error> {
 impl Answer {
     /// Write the answer's status line, headers and body into `out`; for
     /// [`Answer::Page`], [`Answer::ChangePassword`],
-    /// [`Answer::CheckRelease`] and [`Answer::TakeRelease`], the platform's to answer, nothing. `security` is the page's headers,
+    /// [`Answer::CheckRelease`], [`Answer::TakeRelease`],
+    /// [`Answer::TakeCertificate`] and [`Answer::RemoveCertificate`], the
+    /// platform's to answer, nothing. `security` is the page's headers,
     /// `close` whether the connection ends after it.
     pub fn write(&self, out: &mut impl Write, security: &Security<'_>, close: bool) -> fmt::Result {
         let connection = if close { "Connection: close\r\n" } else { "" };
         let cookie = |out: &mut _, token: Option<&Token>| session::write_set_cookie(out, token);
         match self {
-            Answer::Page | Answer::ChangePassword(_) | Answer::CheckRelease | Answer::TakeRelease { .. } => Ok(()),
+            Answer::Page
+            | Answer::ChangePassword(_)
+            | Answer::CheckRelease
+            | Answer::TakeRelease { .. }
+            | Answer::TakeCertificate { .. }
+            | Answer::RemoveCertificate => Ok(()),
             Answer::Taken => write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}\r\n"),
             Answer::LoggedIn(token) => {
                 write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}")?;
@@ -548,6 +598,33 @@ mod tests {
 
     fn status(response: &str) -> &str {
         response.lines().next().unwrap()
+    }
+
+    #[test]
+    fn a_certificate_is_taken_from_a_session_of_the_roots_own_page_only() {
+        let mut b = Bench::new();
+        let cookie = b.cookie();
+        let request = |path: &str, headers: &str, size: usize| {
+            format!("POST {path} HTTP/1.1\r\nHost: heatbus\r\n{headers}Content-Length: {size}\r\n\r\n")
+        };
+        let own = format!("Origin: https://heatbus\r\n{cookie}");
+        let mut answer = |request: &str| {
+            let head = Head::parse(request.as_bytes()).unwrap();
+            let closes = Server::closes(&head);
+            (b.answer(&head, b"", |cx| cx), Server::body(&head), closes)
+        };
+        let (taken, body, closes) = answer(&request("/certificate", &own, 3000));
+        assert!(matches!(taken, Answer::TakeCertificate { size: 3000, .. }));
+        assert_eq!((body, closes), (Ok(0), true), "its body is the platform's to read");
+        assert_eq!(answer(&request("/certificate/remove", &own, 0)).0, Answer::RemoveCertificate);
+        let too_long = Answer::Error(Error::Certificate(certificate::Refused::TooLong));
+        assert_eq!(answer(&request("/certificate", &own, certificate::MAX_PEM + 1)).0, too_long);
+        for path in ["/certificate", "/certificate/remove"] {
+            let none = request(path, "Origin: https://heatbus\r\n", 0);
+            assert_eq!(answer(&none).0, Answer::Error(Error::Unauthorized), "{path}");
+            let other = request(path, &format!("Origin: https://evil.example\r\n{cookie}"), 0);
+            assert_eq!(answer(&other).0, Answer::Error(Error::Forbidden), "{path}");
+        }
     }
 
     #[test]

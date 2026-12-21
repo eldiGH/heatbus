@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use heatbus_node::admin::certificate::{self, Bundle, Served};
 use heatbus_node::admin::feed::{self, Incoming, MAX_MESSAGE};
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{KEY_BYTES, Session, Signer};
@@ -29,11 +30,14 @@ use heatbus_node::admin::watch::{Step, Watcher};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{Answer, Context, Error, Server};
 use heatbus_node::http::{self, Cache, Head, Security};
+use heatbus_node::network::Status;
 use heatbus_node::update::signature::{self, Checker, RELEASE_KEY, SIGNATURE_LEN};
 use heatbus_node::update::upload::{Checked, Refused, Ticket};
 use heatbus_node::update::{Announced, Partition, PartitionError, Receiver, SECTOR};
 use heatbus_registers::PROTOCOL_VERSION;
 use heatbus_registers::enums::UpdateState;
+use heatbus_tls::own::{self, Unfit};
+use sha2::{Digest as _, Sha256};
 
 use crate::house::{BOARD, House};
 
@@ -55,6 +59,9 @@ const PARTITION: usize = 1788 * 1024;
 const SECTOR_MS: u64 = 40;
 /// How often an upload looks whether there is room, or it is done.
 const ROOM_POLL: Duration = Duration::from_millis(5);
+
+/// The fingerprint of the root's own certificate, of which there is none here.
+const SELF_SIGNED: [u8; 32] = [0xA7; 32];
 
 /// The release key's check, as the coordinator's firmware makes it.
 struct ReleaseKey;
@@ -291,6 +298,27 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
             write_answer(&mut stream, &answer)?;
             linger(&mut stream)
         }
+        Answer::TakeCertificate { size, .. } => {
+            let mut text = buf[end..filled].to_vec();
+            text.truncate(size);
+            let came = text.len();
+            text.resize(size, 0);
+            stream.read_exact(&mut text[came..]).context("reading a certificate")?;
+            let answer = match taken(&text) {
+                Ok((served, fingerprint)) => {
+                    serve_under(root, Some(served), fingerprint);
+                    Answer::Taken
+                }
+                Err(e) => Answer::Error(Error::Certificate(e)),
+            };
+            log(format!("admin: the certificate: {}", status(&answer)));
+            write_answer(&mut stream, &answer)?;
+            linger(&mut stream)
+        }
+        Answer::RemoveCertificate => {
+            serve_under(root, None, SELF_SIGNED);
+            write_answer(&mut stream, &Answer::Taken)
+        }
         // Vite serves the page's files.
         Answer::Page => write_answer(&mut stream, &Answer::Error(Error::NotFound)),
         Answer::Feed { session, .. } => {
@@ -302,6 +330,35 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
         }
         answer => write_answer(&mut stream, &answer),
     }
+}
+
+/// The certificate whose PEM, with its key, is `text`, as the root reads it,
+/// and its fingerprint. Nothing is served under it here, on plain HTTP.
+fn taken(text: &[u8]) -> Result<(Served, [u8; 32]), certificate::Refused> {
+    use certificate::Refused;
+    let refused = |unfit| match unfit {
+        Unfit::Malformed => Refused::Malformed,
+        Unfit::KeyType => Refused::KeyType,
+        Unfit::Mismatch => Refused::Mismatch,
+    };
+    let mut bundle = Bundle::NEW;
+    bundle.take(text)?;
+    let (chain, key) = bundle.finish()?;
+    let leaf = own::check(chain, &own::scalar(key).map_err(refused)?).map_err(refused)?;
+    let now_s = std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
+    if now_s > leaf.not_after {
+        return Err(Refused::Expired);
+    }
+    let first = own::certificates(chain).next().unwrap_or_default();
+    Ok((Served::new(leaf.names(), leaf.not_after), Sha256::digest(first).into()))
+}
+
+/// Tell the house's page that it is served under the owner's certificate, as
+/// `own` says, or under the root's own.
+fn serve_under(root: &Mutex<Root>, own: Option<Served>, fingerprint: [u8; 32]) {
+    let root = &mut lock(root).house.root;
+    let status = *root.network_status();
+    root.set_network_status(Status { certificate: own, fingerprint: Some(fingerprint), ..status });
 }
 
 /// Take in what the client still sends, unread, for as long as the root
@@ -402,6 +459,8 @@ const fn status(answer: &Answer) -> &'static str {
         Answer::Feed { .. } => "the feed",
         Answer::CheckRelease => "a release's head, to check",
         Answer::TakeRelease { .. } => "a release, to take",
+        Answer::TakeCertificate { .. } => "a certificate, to take",
+        Answer::RemoveCertificate => "a certificate, to remove",
         Answer::Taken => "taken",
         Answer::Error(e) => e.status(),
     }
@@ -592,6 +651,39 @@ mod tests {
         assert!(session(&old).starts_with("HTTP/1.1 401"));
         assert!(post("/login", "", "password=simulated").starts_with("HTTP/1.1 401"));
         assert!(post("/login", "", "password=another+one").starts_with("HTTP/1.1 204"));
+    }
+
+    /// A certificate and its key sent as PEM: shown on the feed's status, and
+    /// gone again; one without its key changes nothing.
+    #[test]
+    fn a_certificate_is_taken_and_removed() {
+        use base64::Engine as _;
+        const LEAF: &[u8] = include_bytes!("../../../crates/tls/tests/data/leaf.der");
+        const KEY: &[u8] = include_bytes!("../../../crates/tls/tests/data/leaf.pkcs8.der");
+        let pem = |label: &str, der: &[u8]| {
+            let text = base64::engine::general_purpose::STANDARD.encode(der);
+            format!("-----BEGIN {label}-----\n{text}\n-----END {label}-----\n")
+        };
+        let root = Arc::new(Mutex::new(Root::new(1, "simulated").unwrap()));
+        lock(&root).step();
+        let post = |path: &str, cookie: &str, body: &str| {
+            let length = body.len();
+            let head = format!("POST {path} HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nCookie: {cookie}\r\n");
+            exchange(&root, &format!("{head}Content-Length: {length}\r\n\r\n{body}"))
+        };
+        let login = post("/login", "", "password=simulated");
+        let cookie = login.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap();
+        let served = || lock(&root).house.root.network_status().certificate;
+        let alone = post("/certificate", cookie, &pem("CERTIFICATE", LEAF));
+        assert!(alone.starts_with("HTTP/1.1 422") && alone.contains("private key is missing"), "{alone}");
+        assert_eq!(served(), None);
+        let both = pem("CERTIFICATE", LEAF) + &pem("PRIVATE KEY", KEY);
+        assert!(post("/certificate", "", &both).starts_with("HTTP/1.1 401"));
+        let taken = post("/certificate", cookie, &both);
+        assert!(taken.starts_with("HTTP/1.1 204"), "{taken}");
+        assert!(served().is_some_and(|own| !own.names.is_empty()));
+        assert!(post("/certificate/remove", cookie, "").starts_with("HTTP/1.1 204"));
+        assert_eq!(served(), None);
     }
 
     /// An ask on a feed whose session ended since its last tick is not

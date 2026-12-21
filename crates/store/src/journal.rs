@@ -16,6 +16,10 @@
 //!   where saves fail, the same sector is erased and tried again, never the
 //!   one with that record.
 //!
+//! A slot may be a whole sector, for a payload that is long and rarely
+//! saved: each save then erases the other sector, and the last record
+//! stands until the new one is whole.
+//!
 //! In 4 KiB sectors of 64-byte slots, each erase serves 64 records: at the
 //! 100,000 erases a sector is rated for, about 13 million saves.
 //!
@@ -126,8 +130,8 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
     /// The region: two sectors.
     pub const REGION: usize = 2 * SECTOR;
     const LAYOUT: () = assert!(
-        SLOT > OVERHEAD && SECTOR.is_multiple_of(SLOT) && SECTOR / SLOT >= 2 && 2 * SECTOR <= u32::MAX as usize,
-        "a sector holds two slots or more, a slot more than a record's header, and the region fits u32 offsets"
+        SLOT > OVERHEAD && SECTOR.is_multiple_of(SLOT) && 2 * SECTOR <= u32::MAX as usize,
+        "a sector holds whole slots, a slot more than a record's header, and the region fits u32 offsets"
     );
 
     /// Read the journal out of `region`, the two sectors as they are in
@@ -382,6 +386,36 @@ mod tests {
                 assert!(flash.save(&mut j, &payload(m)));
                 assert_eq!(newest(&flash.recover().1), Some(payload(m)), "cut at byte {cut}, then save {m}");
             }
+        }
+    }
+
+    #[test]
+    fn a_slot_of_a_whole_sector_keeps_the_last_record_through_a_power_cut() {
+        type Whole = Journal<64, 64>;
+        let save = |bytes: &mut [u8], j: &mut Whole, payload: &[u8], budget: usize| {
+            let a = j.append(payload).unwrap();
+            let erased = a.erase.map_or(0..0, |at| at as usize..at as usize + 64);
+            assert!(a.offset as usize == erased.start || erased.is_empty(), "written where it was erased");
+            let writes = erased.map(|i| (i, ERASED)).chain((a.offset as usize..).zip(a.bytes));
+            for (i, new) in writes.take(budget) {
+                bytes[i] = new;
+            }
+            j.confirm();
+        };
+        for cut in 0..=128 {
+            let mut bytes = vec![ERASED; Whole::REGION];
+            let (mut j, _) = Whole::recover(&bytes).unwrap();
+            for n in 1..=3 {
+                save(&mut bytes, &mut j, &[n; 50], usize::MAX);
+                let (again, r) = Whole::recover(&bytes).unwrap();
+                assert_eq!((r.payload.unwrap().as_slice(), again), (&[n; 50][..], j));
+            }
+            save(&mut bytes, &mut j, &[4; 50], cut);
+            let (mut j, r) = Whole::recover(&bytes).unwrap();
+            let got = r.payload.expect("one of the two holds").as_slice()[0];
+            assert!(got == 3 || (got == 4 && cut >= 64 + 60), "cut at {cut}: {got}");
+            save(&mut bytes, &mut j, &[5; 50], usize::MAX);
+            assert_eq!(Whole::recover(&bytes).unwrap().1.payload.unwrap().as_slice(), [5; 50], "cut at {cut}");
         }
     }
 

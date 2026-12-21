@@ -98,6 +98,13 @@ pub const SESSION_KEY: u16 = ITEMS + 21;
 /// group and its position, a byte each, zone 0 first. The root's layout
 /// region.
 pub const ZONE_PLACES: u16 = ITEMS + 22;
+/// The owner's own certificate for the admin page and those behind it, one
+/// DER after another ([`crate::admin::certificate`]). The root's certificate
+/// region.
+pub const HTTPS_CHAIN: u16 = ITEMS + 23;
+/// Its private key, a P-256 scalar, 32 bytes. Never read over the bus, nor
+/// kept in a backup. The root's certificate region.
+pub const HTTPS_CHAIN_KEY: u16 = ITEMS + 24;
 /// The admin page's groups' names, a tag a group, the first group's first,
 /// each as [`NAME`]; stored only where it has one. The root's layout region.
 pub const GROUP_NAMES: core::ops::Range<u16> = ITEMS + 0x80..ITEMS + 0xA0;

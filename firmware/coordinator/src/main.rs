@@ -73,6 +73,7 @@
 
 extern crate alloc;
 
+mod certificate;
 mod https;
 mod mqtt;
 mod port;
@@ -287,6 +288,8 @@ const NETWORK: Region<2048> = Region::new(2);
 /// How the admin page lays the rooms out, the root's: region 3, in 1 KiB
 /// slots.
 const LAYOUT: Region<1024> = Region::new(3);
+/// Region 4 is the admin page's certificate's ([`certificate`]).
+///
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
 const FIRST_ZONE: usize = 16;
@@ -349,6 +352,8 @@ struct Shared {
     nvm: Nvm,
     /// `None` in safe mode, which saves nothing.
     stores: Option<Stores>,
+    /// The owner's certificate's, once the network's core has read it.
+    certificate: Option<certificate::Journal>,
     /// Whether the board runs in safe mode.
     safe: bool,
     /// The firmware update's registers, and where an image goes.
@@ -437,6 +442,7 @@ async fn uploads(shared: &'static SharedCell) -> ! {
 fn spawn_signalled(spawner: Spawner, shared: &'static SharedCell) {
     spawner.spawn(pass_on(shared).expect("spawned once"));
     spawner.spawn(uploads(shared).expect("spawned once"));
+    spawner.spawn(certificate::keep(shared).expect("spawned once"));
 }
 
 /// Boot the image received, where whoever sent it said so: what waits to be
@@ -691,6 +697,7 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static S
         unsaved: Changes::NONE,
         nvm,
         stores,
+        certificate: None,
         safe,
         update,
         slot,

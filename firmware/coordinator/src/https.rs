@@ -10,10 +10,10 @@
 //! session key, and the password's hash ([`change_password`] too), which
 //! takes 0.59 s of PBKDF2 that the bus's core must not spend.
 //!
-//! On the root only. Its certificate is the board's own, self-signed
-//! (`heatbus_tls::server::cert`), made from a key the configuration keeps
-//! ([`certificate`]): made once, the same certificate at every start, a
-//! new one on `https_renew`. Every response carries the security headers
+//! On the root only. Its certificate ([`certificate`]) is the owner's own,
+//! where one was uploaded ([`take_certificate`]), else the board's,
+//! self-signed, made from a key the configuration keeps: made once, the
+//! same certificate at every start, a new one on `https_renew`. Every response carries the security headers
 //! of `heatbus_node::http`, with the origins that may frame the page as
 //! set. Plain HTTP on port 80 only redirects to HTTPS ([`redirect`]).
 //!
@@ -26,12 +26,15 @@
 //! more than [`CONNECTIONS`] served, and one more told the server is busy
 //! ([`BUSY_PAGE`]), whatever the clients send.
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use defmt::{info, warn};
+use embassy_futures::select::{Either, select};
 use embassy_net::Stack;
 use embassy_net::tcp::TcpSocket;
 use embassy_sync::blocking_mutex::Mutex;
@@ -40,6 +43,7 @@ use embassy_sync::semaphore::Semaphore as _;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
 use embedded_io_async::{Read, ReadReady, Write};
+use heatbus_node::admin::certificate::{Bundle, Refused as Unwanted};
 use heatbus_node::admin::page;
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{self, Session, Signer};
@@ -52,7 +56,6 @@ use heatbus_node::text::Text;
 use heatbus_node::update::upload::{Checked, Refused, Ticket};
 use heatbus_registers::PROTOCOL_VERSION;
 use heatbus_registers::enums::HttpsState;
-use heatbus_tls::server::cert;
 use heatbus_tls::server::crypto::{P256Signing, Secp256r1};
 use heatbus_tls::server::hello;
 use heatbus_tls::server::stream::{self, TlsStream};
@@ -62,17 +65,19 @@ use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::time_provider::TimeProvider;
 use static_cell::ConstStaticCell;
 
-use crate::SharedCell;
 use crate::random::Random;
 use crate::wifi;
+use crate::{SharedCell, certificate};
 
 /// A slot of [`CONNECTIONS`].
 type Slots =
     embassy_sync::semaphore::FairSemaphore<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ACCEPTORS>;
 
 /// The heap's size: what [`CONNECTIONS`] and the busy page's connection
-/// can take at worst, the configuration (about 1 KB), and room for the
-/// allocator's overhead. Core 0's stack, from what the statics leave,
+/// can take at worst, the configuration (about 1 KB and the certificates,
+/// up to 3.5 KB; twice while it is replaced), and room for the allocator's
+/// overhead. An upload of a certificate is held within its connection's
+/// share. Core 0's stack, from what the statics leave,
 /// peaked at 52 KB of 96 KB with it (bench, 16.12.2026).
 const HEAP_BYTES: usize = 160 * 1024;
 /// A connection served: the most it can take ([`stream::WORST`]).
@@ -80,8 +85,10 @@ const FULL: usize = stream::WORST;
 /// The busy page's connection reads nothing after its handshake, so its
 /// buffer for records takes only the handshake's ([`BUSY_INCOMING`]). The
 /// most it took was 18.3 KB, with a hello at every limit of
-/// `heatbus_tls::server::hello` (an emulated Cortex-M, 17.12.2026).
-const BUSY: usize = 20 * 1024;
+/// `heatbus_tls::server::hello` (an emulated Cortex-M, 17.12.2026), under
+/// the self-signed certificate; the longest chain adds up to 12.3 KB, as
+/// rustls holds it three times over (measured on a PC, 21.12.2026).
+const BUSY: usize = 31 * 1024;
 /// Records the busy page's connection takes: the longest `ClientHello`
 /// taken, or the client's Finished.
 const BUSY_INCOMING: usize = 4096;
@@ -89,7 +96,7 @@ const _: () =
     assert!(BUSY_INCOMING >= 5 + hello::MAX_HELLO, "the busy page's connection takes every hello a full one does");
 /// The heap reserved for connections, out of [`HEAP_BYTES`].
 const RESERVABLE: usize = CONNECTIONS * FULL + BUSY;
-const _: () = assert!(RESERVABLE + 16 * 1024 <= HEAP_BYTES, "room for the configuration and the allocator's overhead");
+const _: () = assert!(RESERVABLE + 13 * 1024 <= HEAP_BYTES, "room for the configuration and the allocator's overhead");
 /// Connections served at once: the page and its live feed.
 pub const CONNECTIONS: usize = 2;
 /// Sockets listening, more than [`CONNECTIONS`]: embassy-net keeps no
@@ -245,10 +252,12 @@ fn config() -> Option<Arc<ServerConfig>> {
 /// the network's settings), and the self-signed certificate of the key the
 /// configuration holds, again whenever it changes (`https_renew`); make a
 /// session key where it holds none (none at all, or dropped by a logout
-/// everywhere); hash a password written over the bus. Off the root, serve
+/// everywhere); serve the owner's certificate instead where there is one
+/// (`crate::certificate`), which `https_renew` drops with the key; hash a password written over the bus. Off the root, serve
 /// nothing.
 #[embassy_executor::task]
 async fn keys(shared: &'static SharedCell) -> ! {
+    // The key whose certificate is served, or would be without the owner's.
     let mut served: Option<[u8; KEY_BYTES]> = None;
     loop {
         let (root, key, has_session_key, pending) = shared.lock(|s| {
@@ -288,35 +297,50 @@ async fn keys(shared: &'static SharedCell) -> ! {
                 wifi::report(shared, |s| {
                     s.https = HttpsState::Off;
                     s.fingerprint = None;
+                    s.certificate = None;
                 });
             }
             (true, None) => {
                 wifi::report(shared, |s| s.https = HttpsState::Starting);
+                // Renewed over the bus: the way back from a certificate that
+                // keeps every browser out. Without one there is nothing to do.
+                if certificate::stored(shared) {
+                    let _taking = certificate::TAKING.lock().await;
+                    match certificate::remove().await {
+                        Ok(()) => info!("https: the owner's certificate dropped"),
+                        Err(e) => warn!("https: the owner's certificate is still there: {}", e),
+                    }
+                }
                 let key = new_key();
                 info!("https: a new key");
                 shared.lock(|s| s.borrow_mut().coordinator.set_https_key(key));
             }
             (true, Some(key)) if served != Some(key) => {
                 wifi::report(shared, |s| s.https = HttpsState::Starting);
-                if let Ok((config, fingerprint)) = server(shared, &key) {
-                    CONFIG.lock(|c| c.replace(Some(Arc::new(config))));
-                    info!("https: serving, the certificate's SHA-256 {=[u8]:02x}", fingerprint);
+                if let Some(serving) = certificate::serving(shared, &key) {
+                    CONFIG.lock(|c| c.replace(Some(serving.config)));
+                    let whose = if serving.own.is_some() { "the owner's" } else { "the root's own" };
+                    info!("https: serving, {=str} certificate, SHA-256 {=[u8]:02x}", whose, serving.fingerprint);
                     wifi::report(shared, |s| {
                         s.https = HttpsState::Serving;
-                        s.fingerprint = Some(fingerprint);
+                        s.fingerprint = Some(serving.fingerprint);
+                        s.certificate = serving.own;
                     });
                 } else {
                     CONFIG.lock(|c| c.replace(None));
                     wifi::report(shared, |s| {
                         s.https = HttpsState::Failed;
                         s.fingerprint = None;
+                        s.certificate = None;
                     });
                 }
                 served = Some(key);
             }
             _ => {}
         }
-        Timer::after_secs(1).await;
+        if let Either::Second(()) = select(Timer::after_secs(1), certificate::CHANGED.wait()).await {
+            served = None;
+        }
     }
 }
 
@@ -339,17 +363,15 @@ fn new_key() -> [u8; KEY_BYTES] {
     }
 }
 
-/// The server's configuration under the self-signed certificate of `key`,
-/// and the certificate's fingerprint.
-fn server(shared: &'static SharedCell, key: &[u8; KEY_BYTES]) -> Result<(ServerConfig, [u8; 32]), ()> {
-    let signing = P256Signing::from_scalar(key).ok_or_else(|| warn!("https: the stored key is no P-256 scalar"))?;
-    let mut der = [0; cert::MAX_BYTES];
-    let n = cert::self_signed(&signing, &mut der).map_err(|e| warn!("https: {}", e))?;
-    let fingerprint = cert::fingerprint(&der[..n]);
-    let chain = alloc::vec![CertificateDer::from(der[..n].to_vec())];
-    let config = heatbus_tls::server::config(&KX, Arc::new(Clock(shared)), chain, signing)
-        .map_err(|e| warn!("https: no configuration: {}", defmt::Debug2Format(&e)))?;
-    Ok((config, fingerprint))
+/// The server's configuration under `chain`, whose first certificate is
+/// `key`'s.
+pub fn configure(
+    shared: &'static SharedCell,
+    chain: Vec<CertificateDer<'static>>,
+    key: P256Signing,
+) -> Option<Arc<ServerConfig>> {
+    let config = heatbus_tls::server::config(&KX, Arc::new(Clock(shared)), chain, key);
+    config.map(Arc::new).map_err(|e| warn!("https: no configuration: {}", defmt::Debug2Format(&e))).ok()
 }
 
 /// Plain HTTP's port, which only redirects to HTTPS.
@@ -444,7 +466,7 @@ async fn serve(
             }
         };
         let reserved = Reserved::take(if busy { BUSY } else { FULL });
-        if let Err(e) = connection(&config, shared, &mut socket, busy, accepted_ms).await {
+        if let Err(e) = connection(config, shared, &mut socket, busy, accepted_ms).await {
             info!("https: ended: {}", e);
         }
         drop(reserved);
@@ -492,9 +514,11 @@ enum Ended {
 
 /// One connection: the handshake, then requests until the client closes;
 /// where `busy`, its first request answered with [`BUSY_PAGE`]. It was
-/// accepted at `accepted_ms`.
+/// accepted at `accepted_ms`. The configuration is let go once the
+/// handshake is done, so one replaced does not stay on the heap for as long
+/// as a feed does.
 async fn connection(
-    config: &Arc<ServerConfig>,
+    config: Arc<ServerConfig>,
     shared: &'static SharedCell,
     socket: &mut TcpSocket<'_>,
     busy: bool,
@@ -505,7 +529,7 @@ async fn connection(
     let frame = network::frame_ancestors(&frame);
     let started = Instant::now();
     let incoming = if busy { BUSY_INCOMING } else { stream::INCOMING };
-    let mut tls = TlsStream::new(config.clone(), socket, incoming).map_err(|_| Ended::Tls)?;
+    let mut tls = TlsStream::new(config, socket, incoming).map_err(|_| Ended::Tls)?;
     match with_timeout(TIMEOUT, tls.handshake()).await {
         Err(_) => return Err(Ended::Timeout),
         Ok(Err(e)) => {
@@ -556,18 +580,15 @@ async fn connection(
         let head = http::Head::parse(&request[..head_end]).ok_or(Ended::Request)?;
         let (close, page) = (Server::closes(&head), head.method != "HEAD");
         let answer = match body {
-            Ok(n) => {
-                let body = &request[head_end..head_end + n];
-                // The one a session is checked under, for what takes longer.
-                let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
-                match answer(shared, &head, body) {
-                    Answer::CheckRelease => check_release(shared, body).await,
-                    Answer::ChangePassword(next) => change_password(shared, &next, key.as_ref()).await,
-                    answer => answer,
-                }
-            }
+            Ok(n) => settled(shared, &head, &request[head_end..head_end + n]).await,
             Err(e) => Answer::Error(e),
         };
+        if let Answer::TakeCertificate { session, size } = answer {
+            request.copy_within(head_end..len, 0);
+            let answer = take_certificate(&mut tls, shared, &session, size, &mut request, len - head_end).await?;
+            write_answer(&mut tls, &mut request, frame, &answer, true).await?;
+            return end(tls).await;
+        }
         if let Answer::TakeRelease { session, size } = answer {
             // What came of the file with the head, to the front.
             request.copy_within(head_end..len, 0);
@@ -700,6 +721,19 @@ const FEED_OUT: usize = 4 + messages::MAX_MESSAGE;
 /// The header of a page's frame: two bytes, its length's two, its mask's four.
 const HEADER_IN: usize = 8;
 const _: () = assert!(FEED_IN >= HEADER_IN + messages::MAX_ASK, "the page's frames fit");
+
+/// What `head` with its `body` is answered with, once what the server leaves
+/// to the platform is done; what takes the connection itself is left still.
+async fn settled(shared: &'static SharedCell, head: &http::Head<'_>, body: &[u8]) -> Answer {
+    // The one a session is checked under, for what takes longer.
+    let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
+    match answer(shared, head, body) {
+        Answer::CheckRelease => check_release(shared, body).await,
+        Answer::ChangePassword(next) => change_password(shared, &next, key.as_ref()).await,
+        Answer::RemoveCertificate => remove_certificate().await,
+        answer => answer,
+    }
+}
 
 /// What the server answers `head` with its `body`: in the coordinator's
 /// time, under its session key and password. A login checks the password
@@ -993,6 +1027,69 @@ async fn take_image<T: Read + Write>(
             }
             Timer::after(ROOM_POLL).await;
         }
+    }
+}
+
+/// Take the certificate and its key that `session` sends as `size` bytes of
+/// PEM, the first `filled` of them in `buf`, and answer. The body is read to
+/// its end whatever is wrong with it, so that the client hears why.
+async fn take_certificate<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    shared: &'static SharedCell,
+    session: &Session,
+    size: usize,
+    buf: &mut [u8; REQUEST_BYTES],
+    filled: usize,
+) -> Result<Answer, Ended> {
+    let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
+    let Ok(_taking) = certificate::TAKING.try_lock() else {
+        return Ok(Answer::Error(admin::Error::Certificate(Unwanted::Busy)));
+    };
+    let mut bundle = Box::new(Bundle::NEW);
+    let read = async {
+        let mut filled = filled.min(size);
+        let mut read = filled;
+        let mut taken = bundle.take(&buf[..filled]);
+        while read < size {
+            filled = read_some(tls, buf, 0, size - read).await?;
+            read += filled;
+            taken = taken.and_then(|()| bundle.take(&buf[..filled]));
+        }
+        // What was in the buffer holds the key.
+        buf.fill(0);
+        Ok(taken)
+    };
+    let taken = with_timeout(TIMEOUT, read).await.map_err(|_| Ended::Timeout)??;
+    if !shared.lock(|s| holds(&s.borrow(), session, key.as_ref(), Instant::now().as_millis())) {
+        return Ok(Answer::Error(admin::Error::Unauthorized));
+    }
+    let result = match taken {
+        Ok(()) => certificate::take(shared, &mut bundle).await,
+        Err(e) => Err(e),
+    };
+    Ok(match result {
+        Ok(()) => {
+            info!("admin: a certificate of the owner's taken");
+            Answer::Taken
+        }
+        Err(e) => {
+            info!("admin: a certificate not taken: {}", e);
+            Answer::Error(admin::Error::Certificate(e))
+        }
+    })
+}
+
+/// Forget the owner's certificate, and answer.
+async fn remove_certificate() -> Answer {
+    let Ok(_taking) = certificate::TAKING.try_lock() else {
+        return Answer::Error(admin::Error::Certificate(Unwanted::Busy));
+    };
+    match certificate::remove().await {
+        Ok(()) => {
+            info!("admin: the owner's certificate removed");
+            Answer::Taken
+        }
+        Err(e) => Answer::Error(admin::Error::Certificate(e)),
     }
 }
 

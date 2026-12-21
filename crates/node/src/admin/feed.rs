@@ -348,6 +348,38 @@ pub fn mqtt<'a>(out: &'a mut [u8], set: &Network, status: &Status) -> Option<&'a
     json.finish()
 }
 
+/// The certificate the page is served under: the message `certificate`,
+/// sent as the feed opens and when it changes. `own`, whether it is the
+/// owner's own (`super::certificate`) rather than the root's, self-signed;
+/// then the `names` it is for, with a space between, how many `more` there
+/// are, and `until` when, else `null`; `fingerprint`, its SHA-256 in hex,
+/// `null` while there is none.
+pub fn certificate<'a>(out: &'a mut [u8], status: &Status) -> Option<&'a [u8]> {
+    let own = status.certificate;
+    let mut json = Json::new(out);
+    json.open().key("type").string("certificate").key("own").bool(own.is_some()).key("names");
+    match &own {
+        Some(own) => json.string(own.names.as_str()),
+        None => json.null(),
+    };
+    json.key("more").int(own.map_or(0, |own| own.more).into());
+    let until = own.map(|own| own.until.saturating_sub(UNIX_2000_S.cast_unsigned()).saturating_mul(1000));
+    json.key("until").time_or_null(until).key("fingerprint");
+    match status.fingerprint {
+        Some(fingerprint) => {
+            let digit = |nibble: u8| if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+            let mut hex = [0; 64];
+            for (pair, byte) in hex.chunks_exact_mut(2).zip(fingerprint) {
+                pair.copy_from_slice(&[digit(byte >> 4), digit(byte & 0xF)]);
+            }
+            json.string(core::str::from_utf8(&hex).ok()?)
+        }
+        None => json.null(),
+    };
+    json.close();
+    json.finish()
+}
+
 /// The first message: the firmware (`fw_version`, `major.minor`), the
 /// protocol it speaks, and when the session's login was.
 pub fn hello<'a>(out: &'a mut [u8], fw_version: u16, protocol_version: u16, session: &Session) -> Option<&'a [u8]> {
@@ -981,6 +1013,22 @@ pub fn carry_out<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_certificate_says_whose_it_is_and_for_how_long() {
+        use crate::admin::certificate::Served;
+        let mut out = [0; MAX_MESSAGE];
+        let text = certificate(&mut out, &Status::OFF).unwrap();
+        let own = r#"{"type":"certificate","own":false,"names":null,"more":0,"until":null,"fingerprint":null}"#;
+        assert_eq!(core::str::from_utf8(text).unwrap(), own);
+        // The longest there is.
+        let names = ["x".repeat(crate::admin::certificate::NAMES_BYTES)];
+        let served = Served { more: u16::MAX, ..Served::new(names.iter(), 1_800_000_000) };
+        let status = Status { certificate: Some(served), fingerprint: Some([0xA7; 32]), ..Status::OFF };
+        let text = core::str::from_utf8(certificate(&mut out, &status).unwrap()).unwrap();
+        assert!(text.contains(r#""until":"2027-01-15T08:00:00"#), "{text}");
+        assert!(text.contains(&format!(r#""fingerprint":"{}""#, "a7".repeat(32))), "{text}");
+    }
 
     #[test]
     fn hello_says_what_answers_and_since_when() {

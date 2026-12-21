@@ -38,6 +38,7 @@ use heatbus_registers::enums::{HttpsState, MqttState, NtpSource, WifiState};
 use heatbus_registers::na;
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::admin::certificate::Served;
 use crate::admin::password::{self, PasswordHash};
 use crate::admin::session;
 use crate::stored::{self, OWN, Set};
@@ -896,6 +897,9 @@ pub struct Status {
     pub https: HttpsState,
     /// The SHA-256 of the certificate it serves, while it has one.
     pub fingerprint: Option<[u8; 32]>,
+    /// What that certificate says, where it is the owner's own; `None` for
+    /// the root's, self-signed.
+    pub certificate: Option<Served>,
 }
 
 impl Status {
@@ -910,6 +914,7 @@ impl Status {
         mqtt_failed: None,
         https: HttpsState::Off,
         fingerprint: None,
+        certificate: None,
     };
 
     /// With the link to the MQTT broker now at `mqtt`: a failure stays told
