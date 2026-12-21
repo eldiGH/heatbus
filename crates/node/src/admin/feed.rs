@@ -27,14 +27,18 @@
 //! - `zone_settings`: any of the zone's settings, as the watcher's `zone`
 //!   message tells them: `min` and `max`, its limits in °C, `guard`,
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
-//!   `guard_max` in °C; and its `name`, its 24 bytes, padded with 0 bytes,
+//!   `guard_max` in °C, what a change at its wall does (§9.4): `wall_hold`,
+//!   for how many seconds it is held, 0 for good, and `wall_forever`,
+//!   whether it may be kept for good where it is held; and its `name`, its 24 bytes, padded with 0 bytes,
 //!   in base64 ([`NAME_CHARS`] characters), as a name may hold what this
 //!   flat JSON cannot. All are set or none, as by one write on the bus;
 //!   what the message leaves out stays as it is.
 //!
 //! Of the house, with no `zone`: `house_settings`, any of what every room
 //! unit's glass shows, each by its value's name in the register map:
-//! `language`, `clock_show`, `time_format`, `date_format`, `accent`; the
+//! `language`, `clock_show`, `time_format`, `date_format`, `accent`; and
+//! any of its time zone's (§8.1), each its register's number: `tz_offset`,
+//! `dst_save`, `dst_start`, `dst_start_time`, `dst_end`, `dst_end_time`. The
 //! watcher's `house` message tells them ([`house`]).
 //!
 //! Of the root's network (`crate::network`), told by the watcher's
@@ -88,7 +92,7 @@ use heatbus_registers::{Reg, coordinator as co};
 
 use crate::baseline::ZoneCommand;
 use crate::clock::UNIX_2000_S;
-use crate::config::ZONES;
+use crate::config::{House, ZONES};
 use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
@@ -99,17 +103,17 @@ use crate::network::nearby::{Found, Nearby};
 use crate::network::trial::Trial;
 use crate::network::{NTP_BYTES, Network, PASSWORD_BYTES, SSID_BYTES, Status, Wifi};
 use crate::poll::Port;
-use crate::room_unit::Appearance;
 use crate::text::Text;
 use crate::update::Receiver;
 
 use super::session::Session;
 use super::websocket::{Close, Frame, Opcode};
 
-/// The longest message the root sends: a coordinator with every channel a
-/// board can have, every error flag and the longest path is the longest
-/// (`watch`'s `the_longest_coordinator_fits`), then a week read.
-pub const MAX_MESSAGE: usize = 576;
+/// The longest message the root sends: a zone with the longest name, a hold
+/// and a next change is the longest (`watch`'s
+/// `the_longest_zone_and_device_fit`), then a coordinator with every
+/// channel a board can have, every error flag and the longest path.
+pub const MAX_MESSAGE: usize = 640;
 
 /// A week's characters in a message: its cells in base64, with no padding
 /// to take.
@@ -131,31 +135,44 @@ const _: () = assert!(NAME_BYTES.is_multiple_of(3), "a name's base64 has no padd
 type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`.
-const ZONE_SETTINGS: [Setting; 5] = [
+const ZONE_SETTINGS: [Setting; 7] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
     ("guard_margin", &co::CONDENSATION_MARGIN),
     ("guard_max", &co::CONDENSATION_MAX),
+    ("wall_hold", &co::OVERRIDE_DURATION),
+    ("wall_forever", &co::OVERRIDE_PERMANENT),
 ];
 
 /// The house's, in `house_settings`.
-const HOUSE_SETTINGS: [Setting; 5] = [
+const HOUSE_SETTINGS: [Setting; 11] = [
     ("language", &co::LANGUAGE),
     ("clock_show", &co::CLOCK_SHOW),
     ("time_format", &co::TIME_FORMAT),
     ("date_format", &co::DATE_FORMAT),
     ("accent", &co::ACCENT),
+    ("tz_offset", &co::TZ_OFFSET),
+    ("dst_save", &co::DST_SAVE),
+    ("dst_start", &co::DST_START),
+    ("dst_start_time", &co::DST_START_TIME),
+    ("dst_end", &co::DST_END),
+    ("dst_end_time", &co::DST_END_TIME),
 ];
 
-/// What every room unit's glass shows (§9.5): the message `house`, sent as
-/// the feed opens and when it changes.
-pub fn house<'a>(out: &'a mut [u8], glass: &Appearance) -> Option<&'a [u8]> {
+/// What every room unit's glass shows (§9.5) and the house's time zone
+/// (§8.1): the message `house`, sent as the feed opens and when it changes.
+pub fn house<'a>(out: &'a mut [u8], house: &House) -> Option<&'a [u8]> {
+    let glass = &house.appearance;
     let mut json = Json::new(out);
     json.open().key("type").string("house");
     json.key("language").string(glass.language.name()).key("clock_show").string(glass.clock_show.name());
     json.key("time_format").string(glass.time_format.name()).key("date_format").string(glass.date_format.name());
-    json.key("accent").string(glass.accent.name()).close();
+    json.key("accent").string(glass.accent.name());
+    let [offset, save, start, start_time, end, end_time] = house.time_zone_words();
+    json.key("tz_offset").int(offset.cast_signed().into()).key("dst_save").int(save.into());
+    json.key("dst_start").int(start.into()).key("dst_start_time").int(start_time.into());
+    json.key("dst_end").int(end.into()).key("dst_end_time").int(end_time.into()).close();
     json.finish()
 }
 
@@ -809,6 +826,10 @@ mod tests {
         let zone = c.config().zones[2];
         assert_eq!((zone.condensation_margin, zone.condensation_max), (DeciCelsius(35), DeciCelsius(210)));
         assert_eq!((zone.condensation_guard, zone.policy.max), (true, DeciCelsius(235)));
+        let done = answer(&mut c, r#""zone":2,"wall_hold":7200,"wall_forever":true"#);
+        assert_eq!(done["error"], serde_json::Value::Null);
+        let zone = c.config().zones[2];
+        assert_eq!((zone.policy.override_duration_s, zone.policy.override_permanent), (7200, true));
         // One wrong member, and none is taken.
         let _ = c.take_changes();
         for bad in [
@@ -819,6 +840,9 @@ mod tests {
             r#""max":null"#,
             r#""max":"n/a""#,
             r#""guard":2"#,
+            r#""wall_hold":65535"#,
+            r#""wall_hold":-1"#,
+            r#""wall_forever":2"#,
             r#""name":"Kuchnia""#,
             r#""name":null"#,
         ] {
@@ -861,12 +885,42 @@ mod tests {
         }
         assert_eq!(c.config().house.appearance, glass);
         let mut told = [0; MAX_MESSAGE];
-        let told: serde_json::Value = serde_json::from_slice(house(&mut told, &glass).unwrap()).unwrap();
+        let told: serde_json::Value = serde_json::from_slice(house(&mut told, &c.config().house).unwrap()).unwrap();
         let wanted = serde_json::json!({
             "type": "house", "language": "english", "clock_show": "date_and_time", "time_format": "by_language",
-            "date_format": "iso", "accent": "amber",
+            "date_format": "iso", "accent": "amber", "tz_offset": 60, "dst_save": 60,
+            "dst_start": 350, "dst_start_time": 120, "dst_end": 1050, "dst_end_time": 180,
         });
         assert_eq!(told, wanted);
+    }
+
+    #[test]
+    fn the_time_zone_is_set_whole_and_only_where_it_is_one() {
+        use crate::config::Config;
+        use heatbus_control::time::{Dst, TimeZone, Transition};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, members: &str| -> serde_json::Value {
+            let text = format!(r#"{{"type":"house_settings",{members},"id":1}}"#);
+            let ask = ask(&text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap();
+            serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
+        };
+        let new_york = r#""tz_offset":-300,"dst_start":320,"dst_end":1110,"dst_end_time":120"#;
+        assert_eq!(answer(&mut c, new_york), serde_json::Value::Null);
+        let at_two = |month, week| Transition { month, week, weekday: 0, minute: 120 };
+        let wanted =
+            TimeZone { std_offset_min: -300, dst: Some(Dst { save_min: 60, start: at_two(3, 2), end: at_two(11, 1) }) };
+        assert_eq!(c.config().house.time_zone(), wanted);
+        assert!(c.take_changes().house() && c.has_news());
+        for bad in [r#""dst_start":360"#, r#""dst_end":1057"#, r#""tz_offset":900"#, r#""tz_offset":-32768"#] {
+            assert_eq!(answer(&mut c, &format!(r#""dst_save":30,{bad}"#)), "invalid_payload", "{bad}");
+        }
+        assert_eq!(c.config().house.time_zone(), wanted);
+        // The daylight saving's days wait while it is off.
+        assert_eq!(answer(&mut c, r#""dst_save":0"#), serde_json::Value::Null);
+        assert_eq!(c.config().house.time_zone(), TimeZone { std_offset_min: -300, dst: None });
+        assert_eq!(c.config().house.time_zone_words()[2], 320);
     }
 
     /// `text` in base64, as the page sends it.

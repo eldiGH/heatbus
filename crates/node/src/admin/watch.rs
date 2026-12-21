@@ -24,7 +24,9 @@
 //! - `zone`: its number `zone`, its room unit's path `unit` (`null` for
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
 //!   within, its condensation guard (§10.5): `guard`, whether it runs,
-//!   `guard_margin` in K and `guard_max` in °C, `week`, a number that moves whenever its week changes (its
+//!   `guard_margin` in K and `guard_max` in °C, what a change at the wall
+//!   does (§9.4): `wall_hold`, for how many seconds it is held, 0 for good,
+//!   and `wall_forever`, whether it may be kept for good all the same, `week`, a number that moves whenever its week changes (its
 //!   `schedule_version`: the page then reads the week again,
 //!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
@@ -46,7 +48,8 @@
 //!   has tried the image it runs (`null` when it does not).
 //! - `layout`, how the page lays the rooms out ([`feed::layout`],
 //!   `crate::layout`), whole; sent also where there are no groups.
-//! - `house`, what every room unit's glass shows ([`feed::house`]).
+//! - `house`, what every room unit's glass shows and the house's time
+//!   zone ([`feed::house`]).
 //! - `network`, the root's Wi-Fi and NTP server ([`feed::network`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
@@ -169,7 +172,7 @@ impl Watcher {
         } else if step == 3 {
             feed::layout(out, &c.config().layout).and_then(|text| changed(&mut self.own[2], text))
         } else if step == 4 {
-            feed::house(out, &c.config().house.appearance).and_then(|text| changed(&mut self.own[3], text))
+            feed::house(out, &c.config().house).and_then(|text| changed(&mut self.own[3], text))
         } else if step == 5 {
             feed::network(out, &c.config().network, c.network_status(), c.wifi_trial(), c.wifi_nearby())
                 .and_then(|text| changed(&mut self.own[4], text))
@@ -273,6 +276,8 @@ impl Watcher {
         j.key("guard").bool(zone.condensation_guard);
         j.key("guard_margin").fixed(zone.condensation_margin.0.into(), 1);
         j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
+        j.key("wall_hold").int(zone.policy.override_duration_s.into());
+        j.key("wall_forever").bool(zone.policy.override_permanent);
         j.key("week").int(v.c.schedule_version(k).into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
@@ -749,7 +754,8 @@ mod tests {
     /// every reading at its longest, `-3276.8` for `null`, three more; `week`
     /// at its longest, `65535` for `0`, four more; `false` for the guard's
     /// `true`, and its limits and margin a digit and a tenth each, `22.5`
-    /// for `22` and `10` for `5`, at most eleven more; and a
+    /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
+    /// longest, `65534` for `0`, four more; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -769,7 +775,7 @@ mod tests {
                 Step::Done => break,
             }
         }
-        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }

@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { encode } from './control.ts';
-import { glassChoices, roomForm, roomNameError, roomTaken, zoneSettings } from './settings.ts';
+import { glassChoices, roomForm, roomNameError, roomTaken, wallChoices, zoneSettings } from './settings.ts';
 import { zone } from './testing.ts';
 
 test('a room’s form is its zone’s settings', () => {
   const form = roomForm(zone({ name: null, min: 16, max: 24 }));
-  assert.deepEqual(form, { name: '', min: 16, max: 24, guard: true, guardMargin: 5, guardMax: 22 });
+  const guard = { guard: true, guardMargin: 5, guardMax: 22 };
+  assert.deepEqual(form, { name: '', min: 16, max: 24, ...guard, wallHold: 0, wallForever: false });
   assert.equal(roomTaken({ ...form, name: ' Hall ' }).name, 'Hall');
 });
 
@@ -16,10 +17,24 @@ test('only what changed is in the message, under the root’s names', () => {
   assert.equal(encode(4, zoneSettings(3, { min: 16.5 })), '{"type":"zone_settings","zone":3,"min":16.5,"id":4}');
   const all = zoneSettings(3, { name: 'Łazienka, "dół"', guard: false, guardMargin: 4, guardMax: 21 });
   assert.deepEqual([all.guard, all.guard_margin, all.guard_max], [false, 4, 21]);
+  const wall = zoneSettings(3, { wallHold: 7200, wallForever: true });
+  assert.deepEqual(wall, { type: 'zone_settings', zone: 3, wall_hold: 7200, wall_forever: true });
   assert.equal(all.name?.length, 32, '`feed::NAME_CHARS`');
   const bytes = Uint8Array.from(atob(all.name), (c) => c.charCodeAt(0));
   assert.equal(new TextDecoder().decode(bytes).replaceAll('\0', ''), 'Łazienka, "dół"');
   assert.equal(zoneSettings(3, { name: '' }).name, 'A'.repeat(32), 'a name cleared');
+});
+
+test('a change at the wall is kept or held, for the length set whatever it is', () => {
+  const usual = wallChoices(0);
+  assert.deepEqual(usual.slice(0, 3), [
+    [0, 'Is kept for good'],
+    [1800, 'Is held for 30 min'],
+    [3600, 'Is held for 1 h'],
+  ]);
+  assert.deepEqual(wallChoices(7200), usual);
+  assert.deepEqual(wallChoices(5400)[3], [5400, 'Is held for 1 h 30 min']);
+  assert.deepEqual(wallChoices(65534).at(-1), [65534, 'Is held for 18 h 12 min 14 s']);
 });
 
 test('a room without a unit keeps a name', () => {

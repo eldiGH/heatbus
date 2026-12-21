@@ -1,4 +1,4 @@
-<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), the root's network (`Network.svelte`), the page's password
+<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), the page's password
      (`Password.svelte`), this browser's session and how it ends. Backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
   import { logout } from '../lib/api.ts';
@@ -7,6 +7,7 @@
   import { span } from '../lib/time.ts';
   import type { WifiTrial } from '../lib/network.ts';
   import type { House } from '../lib/tree.ts';
+  import Clock from './Clock.svelte';
   import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
   import Network from './Network.svelte';
@@ -61,6 +62,7 @@
 
 <Groups {house} {live} {ask} />
 <Glass glass={house.glass} {live} {ask} />
+<Clock timeZone={house.timeZone} {live} {ask} />
 <Network network={house.network} {trial} {now} {live} {ask} />
 <Password {now} {live} onchanged={onpasswordchanged} {onloggedout} />
 

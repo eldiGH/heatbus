@@ -556,9 +556,15 @@ impl House {
         Some(House { appearance, own, set })
     }
 
+    /// The time zone's words, the first [`TIME_ZONE`] of [`House::OWN`].
+    pub const fn time_zone_words(&self) -> [u16; TIME_ZONE] {
+        let [offset, save, start, start_time, end, end_time, _] = self.own;
+        [offset, save, start, start_time, end, end_time]
+    }
+
     /// The house's time zone.
     pub fn time_zone(&self) -> TimeZone {
-        self.own[..TIME_ZONE].try_into().ok().and_then(time_zone_of).unwrap_or(TimeZone::CET)
+        time_zone_of(self.time_zone_words()).unwrap_or(TimeZone::CET)
     }
 
     /// Which way the house's actuators work.

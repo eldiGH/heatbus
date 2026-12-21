@@ -696,8 +696,8 @@ mod tests {
         let mut house = run(House::at(1, wednesday(11)), 30_000);
         for text in [
             r#"{"type":"zone_settings","id":1,"zone":1,"min":16.5,"max":22}"#,
-            r#"{"type":"zone_settings","id":2,"zone":7,"min":16.5,"max":22}"#,
-            r#"{"type":"house_settings","id":3,"language":"english","accent":"blue"}"#,
+            r#"{"type":"zone_settings","id":2,"zone":7,"min":16.5,"max":22,"wall_hold":7200}"#,
+            r#"{"type":"house_settings","id":3,"language":"english","accent":"blue","tz_offset":120}"#,
         ] {
             let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
             let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
@@ -713,6 +713,8 @@ mod tests {
             let unit = tree::at(&house.root_ports, house.root.config().zones[k].unit).unwrap();
             let words = [&ru::SETPOINT_MIN, &ru::SETPOINT_MAX, &ru::LANGUAGE, &ru::ACCENT].map(|r| unit.word(r.addr));
             assert_eq!(words, [165, 220, 1, 1].map(Some), "zone {k}");
+            let hold = if k == 7 { 7200 } else { 0 };
+            assert_eq!(unit.word(ru::OVERRIDE_DURATION.addr), Some(hold), "zone {k}");
         }
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
     }

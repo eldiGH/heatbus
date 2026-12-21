@@ -42,6 +42,9 @@ export interface Zone {
   guard: boolean;
   guardMargin: number;
   guardMax: number;
+  /** For how long a change at its wall is held, s, 0 for good (§9.4); and whether it may be kept for good all the same. */
+  wallHold: number;
+  wallForever: boolean;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
   week: number;
   mode: 'auto' | 'manual';
@@ -177,10 +180,25 @@ export interface Glass {
   accent: string;
 }
 
+/** The house's time zone (§8.1), under its registers' names (`lib/timezone.ts`). */
+export interface TimeZone {
+  /** Its offset from UTC outside summer time, minutes, east positive. */
+  tz_offset: number;
+  /** What summer time adds, minutes; 0 for none. */
+  dst_save: number;
+  /** The day it starts, month × 100 + week × 10 + weekday (week 5 the last, weekday 0 Sunday), and when, minutes after midnight in standard time. */
+  dst_start: number;
+  dst_start_time: number;
+  /** The day it ends, and when, in summer time. */
+  dst_end: number;
+  dst_end_time: number;
+}
+
 /** The house's settings: as the feed opens, and when they change. */
 export interface HouseSettings {
   type: 'house';
   glass: Glass;
+  timeZone: TimeZone;
 }
 
 /** The root's Wi-Fi and time server (`lib/network.ts`): as the feed opens, and when they change. */
@@ -308,6 +326,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof week !== 'number') return null;
   const { guard, guard_margin: guardMargin, guard_max: guardMax } = m;
   if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
+  const { wall_hold: wallHold, wall_forever: wallForever } = m;
+  if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
@@ -337,6 +357,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     guard,
     guardMargin,
     guardMax,
+    wallHold,
+    wallForever,
     week,
     mode,
     normal,
@@ -547,7 +569,11 @@ export function parse(text: string): Message | null {
       const { language, clock_show, time_format, date_format, accent } = m;
       const names = [language, clock_show, time_format, date_format, accent];
       if (!names.every((name) => typeof name === 'string')) return null;
-      return { type: 'house', glass: { language, clock_show, time_format, date_format, accent } as Glass };
+      const { tz_offset, dst_save, dst_start, dst_start_time, dst_end, dst_end_time } = m;
+      const zone = { tz_offset, dst_save, dst_start, dst_start_time, dst_end, dst_end_time };
+      if (!Object.values(zone).every((n) => Number.isInteger(n))) return null;
+      const glass = { language, clock_show, time_format, date_format, accent } as Glass;
+      return { type: 'house', glass, timeZone: zone as TimeZone };
     }
     case 'network':
       return network(m);

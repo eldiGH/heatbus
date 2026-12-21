@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { type Device, type Zone, parse } from './messages.ts';
 
 const ZONE =
-  '{"type":"zone","zone":0,"unit":"1","name":"Living room","min":5,"max":30,"guard":true,"guard_margin":5,"guard_max":22,"week":0,"mode":"auto","normal":21.5,"setpoint":21.5,' +
+  '{"type":"zone","zone":0,"unit":"1","name":"Living room","min":5,"max":30,"guard":true,"guard_margin":5,"guard_max":22,"wall_hold":0,"wall_forever":false,"week":0,"mode":"auto","normal":21.5,"setpoint":21.5,' +
   '"target":21.5,"source":"manual","hold":null,"next":null,"current":20.6,"humidity":45.08,"duty":100,' +
   '"open":true,"action":"heating","regulation":"ok","condensation_floor":null,"condensation_capped":false,' +
   '"clamped":false,"stale":false}';

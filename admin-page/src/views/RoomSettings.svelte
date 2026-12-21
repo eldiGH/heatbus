@@ -1,12 +1,12 @@
-<!-- A room's settings on its page (`lib/settings.ts`): its name, how low and how high it can be set, and its
-     condensation guard. Changes are a draft until saved (`lib/draft.ts`). -->
+<!-- A room's settings on its page (`lib/settings.ts`): its name, how low and how high it can be set, what a
+     change at its wall does, and its condensation guard. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
   import { fade, slide } from 'svelte/transition';
 
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
   import type { Zone } from '../lib/messages.ts';
-  import { type RoomForm, roomForm, roomNameError, roomTaken, zoneSettings } from '../lib/settings.ts';
+  import { type RoomForm, roomForm, roomNameError, roomTaken, wallChoices, zoneSettings } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
   import Stepper from './Stepper.svelte';
 
@@ -96,6 +96,41 @@
     {@render temperature('Highest setpoint', 'max', form.max, form.min, HIGHEST)}
 
     <label class="setting">
+      <span>A change at the wall</span>
+      <select
+        class="input"
+        disabled={locked}
+        value={form.wallHold}
+        onchange={(event) => {
+          draft.edit({ wallHold: Number(event.currentTarget.value) });
+        }}
+      >
+        {#each wallChoices(form.wallHold) as [seconds, words] (seconds)}
+          <option value={seconds}>{words}</option>
+        {/each}
+      </select>
+    </label>
+    {#if form.wallHold > 0}
+      <div class="more" transition:slide={{ duration: 200 }}>
+        <label class="setting">
+          <span>
+            Can also be kept for good
+            <span class="hint">Offers ∞ after the longest hold, at the wall.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            disabled={locked}
+            checked={form.wallForever}
+            onchange={(event) => {
+              draft.edit({ wallForever: event.currentTarget.checked });
+            }}
+          />
+        </label>
+      </div>
+    {/if}
+
+    <label class="setting">
       <span>
         Condensation guard
         <span class="hint">Heats the room when its air is so damp that water could settle on cold surfaces.</span>
@@ -111,7 +146,7 @@
       />
     </label>
     {#if form.guard}
-      <div class="guard" transition:slide={{ duration: 200 }}>
+      <div class="more" transition:slide={{ duration: 200 }}>
         {@render temperature('Above the dew point by', 'guardMargin', form.guardMargin, 0, MOST_MARGIN)}
         {@render temperature('Heat for this up to', 'guardMax', form.guardMax, LOWEST, HIGHEST)}
         {#if form.guardMax > form.max}
@@ -140,11 +175,11 @@
   .card {
     max-width: 640px;
   }
-  .guard {
+  .more {
     padding-left: 16px;
     border-left: 2px solid var(--line);
   }
-  .guard .hint {
+  .more > .hint {
     margin-bottom: 8px;
   }
   .setting .hint {

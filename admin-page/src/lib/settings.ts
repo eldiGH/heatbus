@@ -15,11 +15,14 @@ export interface RoomForm {
   guard: boolean;
   guardMargin: number;
   guardMax: number;
+  /** For how long a change at its wall is held, s, 0 for good; and whether it may be kept for good all the same. */
+  wallHold: number;
+  wallForever: boolean;
 }
 
 /** `zone`'s settings. */
-export function roomForm({ name, min, max, guard, guardMargin, guardMax }: Zone): RoomForm {
-  return { name: name ?? '', min, max, guard, guardMargin, guardMax };
+export function roomForm({ name, min, max, guard, guardMargin, guardMax, wallHold, wallForever }: Zone): RoomForm {
+  return { name: name ?? '', min, max, guard, guardMargin, guardMax, wallHold, wallForever };
 }
 
 /** The room's form as the root holds it once it took it. */
@@ -45,11 +48,13 @@ export interface ZoneSettings {
   guard?: boolean;
   guard_margin?: number;
   guard_max?: number;
+  wall_hold?: number;
+  wall_forever?: boolean;
 }
 
 /** The message that sets the fields of `change` for the zone numbered `zone`. */
 export function zoneSettings(zone: number, change: Partial<RoomForm>): ZoneSettings {
-  const { name, guardMargin, guardMax, ...same } = change;
+  const { name, guardMargin, guardMax, wallHold, wallForever, ...same } = change;
   return {
     type: 'zone_settings',
     zone,
@@ -57,7 +62,30 @@ export function zoneSettings(zone: number, change: Partial<RoomForm>): ZoneSetti
     ...(name === undefined ? {} : { name: btoa(String.fromCharCode(...nameBytes(name))) }),
     ...(guardMargin === undefined ? {} : { guard_margin: guardMargin }),
     ...(guardMax === undefined ? {} : { guard_max: guardMax }),
+    ...(wallHold === undefined ? {} : { wall_hold: wallHold }),
+    ...(wallForever === undefined ? {} : { wall_forever: wallForever }),
   };
+}
+
+/** The lengths offered for a change at the wall, h: some of those the wall itself offers (30 min to 12 h). */
+const WALL_HOURS = [0.5, 1, 2, 3, 4, 6, 8, 12];
+
+/** `s` seconds as a length: "2 h", "1 h 30 min", "45 s". */
+function length(s: number): string {
+  const parts = [
+    [Math.floor(s / 3600), 'h'],
+    [Math.floor(s / 60) % 60, 'min'],
+    [s % 60, 's'],
+  ] as const;
+  return parts.flatMap(([n, unit]) => (n > 0 ? [`${n} ${unit}`] : [])).join(' ');
+}
+
+/** The choices of what a change at the wall does, in seconds, 0 for good: `current` among them, whatever it is. */
+export function wallChoices(current: number): (readonly [seconds: number, words: string])[] {
+  const lengths = new Set([...WALL_HOURS.map((h) => h * 3600), current]);
+  lengths.delete(0);
+  const sorted = [...lengths].sort((a, b) => a - b);
+  return [[0, 'Is kept for good'], ...sorted.map((s) => [s, `Is held for ${length(s)}`] as const)];
 }
 
 /** A setting's choices: each value's name in the register map, and its words. */
