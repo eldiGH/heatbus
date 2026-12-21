@@ -1151,9 +1151,12 @@ impl Coordinator {
     }
 
     /// Lift a halted rollout, as a write that changes `rollout_retry`
-    /// does: the admin page's.
+    /// does: the admin page's. Never to 0, which is a counter just started.
     pub const fn retry_rollout(&mut self) {
-        self.rollout_retry = self.rollout_retry.wrapping_add(1);
+        self.rollout_retry = match self.rollout_retry.wrapping_add(1) {
+            0 => 1,
+            next => next,
+        };
     }
 
     /// Whether the parent paused the rollout (`rollout_pause`, §12.7), or

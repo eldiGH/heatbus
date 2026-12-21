@@ -37,8 +37,8 @@ export type Standing =
   | { kind: 'cut_off' }
   /** It still tries an image it got before, and is sent the release after that. */
   | { kind: 'on_trial' }
-  /** It failed the image: why, by its name (`UpdateError`), `null` where nothing says. */
-  | { kind: 'failed'; error: string | null }
+  /** It failed the image of `version`: why, by its name (`UpdateError`), `null` where nothing says. */
+  | { kind: 'failed'; error: string | null; version: string | null }
   /** The root did not take the image of `version`, and runs what it ran. */
   | { kind: 'refused'; error: string; version: string | null }
   /** The root tried the image of `version`, and is back on what it ran before. */
@@ -94,8 +94,14 @@ function portOf(house: House, device: Device): { port: PortRollout | null; versi
   return { port, version: rollout?.version ?? null };
 }
 
+/** Whether the root takes an image, or restarts into it: what a rollout says then is of the release before it. */
+function taking(house: House): boolean {
+  return house.update?.state === 'receiving' || house.update?.state === 'ready';
+}
+
 /** Whether the house's rollout is halted: a failure anywhere halts the root's, and that every other. */
 function halted(house: House): boolean {
+  if (taking(house)) return false;
   return house.rollouts.get('root')?.ports.some((port) => port?.state === 'halted') ?? false;
 }
 
@@ -106,7 +112,11 @@ export function standing(house: House, device: Device): Standing {
   const { port, version } = portOf(house, device);
   const current = device.firmware !== null && device.firmware === to;
   // One that was given up on may have come to run the release after all.
-  if (port?.failed && !current) return { kind: 'failed', error: port.error };
+  const failed = port?.failed === true && !current;
+  const heldBack = port?.state === 'halted' || (port?.state === 'paused' && !house.rollouts.get('root')?.paused);
+  // A failure and a halt end with the next image: nobody has offered that one yet.
+  if (taking(house) && version !== to && (failed || heldBack)) return { kind: current ? 'current' : 'behind' };
+  if (failed) return { kind: 'failed', error: port.error, version };
   switch (port?.state) {
     case 'sending':
       return (port.progress ?? 0) >= 100
@@ -121,7 +131,7 @@ export function standing(house: House, device: Device): Standing {
     case 'paused':
       if (current) return { kind: 'current' };
       // A coordinator below holds its own for a halt above it as for a pause: a pause is the root's alone.
-      return { kind: house.rollouts.get('root')?.paused ? 'paused' : 'halted' };
+      return { kind: heldBack ? 'halted' : 'paused' };
     case 'halted':
       return current ? { kind: 'current' } : { kind: 'halted' };
     case 'done':
@@ -172,8 +182,10 @@ export interface Overview {
   current: number;
   /** Whether the root's rollout is held. */
   paused: boolean;
-  /** The names of the devices that failed the release. */
+  /** The names of the devices that failed an image. */
   failed: string[];
+  /** The version of the image they failed: the release, or an older one a coordinator back on it sent its devices. */
+  failedVersion: string | null;
   /** The names of those whose transfer broke off. */
   cutOff: string[];
 }
@@ -212,7 +224,17 @@ export function overview(house: House): Overview {
   const current = kinds.filter((kind) => kind === 'current' || kind === 'refused' || kind === 'back').length;
   const named = (kind: Standing['kind']) =>
     rows.filter((row) => row.standing.kind === kind).map(({ device }) => called(house, device));
-  return { release: release(house), phase, rows, current, paused, failed: named('failed'), cutOff: named('cut_off') };
+  const failure = rows.map((row) => row.standing).find((s) => s.kind === 'failed');
+  return {
+    release: release(house),
+    phase,
+    rows,
+    current,
+    paused,
+    failed: named('failed'),
+    failedVersion: failure?.version ?? release(house),
+    cutOff: named('cut_off'),
+  };
 }
 
 /** Why an image failed, in words, from the root's name for it (`UpdateError`). */
@@ -270,7 +292,7 @@ export function standingWords(s: Standing, to: string | null): string | null {
     case 'halted':
       return `Held back from ${name}`;
     case 'failed':
-      return failureWords(s.error, name);
+      return failureWords(s.error, s.version ?? name);
     case 'refused':
       return `Did not take ${s.version ?? 'a release'}: ${errorWords(s.error)}`;
     case 'back':
@@ -339,7 +361,7 @@ export function phaseWords(o: Overview, live = true): string {
     }
     case 'halted': {
       const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
-      return `${who} did not take ${name}, so the rollout is halted: the other devices keep the version they run. Try again, or install another release.`;
+      return `${who} did not take ${o.failedVersion ?? name}, so the rollout is halted: the other devices keep the version they run. Try again, or install another release.`;
     }
     case 'waiting':
       return `${listed(o.cutOff)} stopped answering while being sent ${name}, and gets it again within ten minutes.`;
@@ -362,7 +384,7 @@ export function updateTrouble(house: House): Trouble | null {
   const root = o.rows.find((row) => row.device.path === 'root')?.standing;
   if (o.phase === 'halted') {
     const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
-    return { severity: 'wait', text: `${who} did not take ${name}: the rollout is halted` };
+    return { severity: 'wait', text: `${who} did not take ${o.failedVersion ?? name}: the rollout is halted` };
   }
   if (o.phase === 'paused') return { severity: 'note', text: `The rollout of ${name} is paused` };
   const words = o.phase === 'refused' && root ? standingWords(root, o.release) : null;

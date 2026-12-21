@@ -281,7 +281,7 @@ impl<'a> Downstream<'a> {
         let paused = coordinator.rollout_paused();
         self.rollout.retry(coordinator.rollout_retry());
         if let poll::Port::Coordinator(child) = polled {
-            self.rollout.keep_below(child, paused, coordinator.rollout_retry(), go);
+            self.rollout.keep_below(child, self.version, paused, coordinator.rollout_retry(), go);
         }
         coordinator.set_condition(Condition::UpdateFailed, self.rollout.halted());
         let running = target.and_then(|t| t.running);

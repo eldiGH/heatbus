@@ -682,7 +682,7 @@ impl Network {
     /// that failed the image is offered it again, down the whole tree.
     pub fn retry_rollout(&mut self) -> Result<()> {
         let retry = read(&mut self.master, co::ROLLOUT_RETRY.addr, 1)?[0];
-        write_words(&mut self.master, co::ROLLOUT_RETRY.addr, &[retry.wrapping_add(1)])
+        write_words(&mut self.master, co::ROLLOUT_RETRY.addr, &[retry.wrapping_add(1).max(1)])
     }
 }
 

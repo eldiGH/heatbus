@@ -2409,7 +2409,7 @@ pub(crate) mod tests {
         k2.set_condition(Condition::UpdateFailed, true);
         let pass = |rollout: &mut Rollout, child: &mut ChildPoller, retry| {
             rollout.retry(retry);
-            rollout.keep_below(child, false, retry, 0);
+            rollout.keep_below(child, 0x0102, false, retry, 0);
             rollout.halted()
         };
         run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
@@ -2433,6 +2433,23 @@ pub(crate) mod tests {
         k2.set_condition(Condition::UpdateFailed, true);
         run(&mut child, &mut k2, &ports, (12_000, 14_000), |_| false);
         assert!(pass(&mut rollout, &mut child, 1));
+    }
+
+    /// Bench, 21.12.2026: with 0.153 failed by K2's units, the root was sent
+    /// 0.154, and halted it for K2's flag before K2 was sent it, so a release
+    /// that mends another could not spread.
+    #[test]
+    fn a_failure_of_the_release_before_does_not_halt_the_next_one() {
+        use crate::errors::Condition;
+        use crate::update::rollout::Rollout;
+        let (mut child, mut k2, ports) = online();
+        k2.set_condition(Condition::UpdateFailed, true);
+        run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
+        let mut rollout = Rollout::new(0x0103);
+        rollout.keep_below(&mut child, 0x0103, false, 0, 0);
+        assert!(!rollout.halted(), "the child runs 0x0102, and that is what failed below it");
+        rollout.keep_below(&mut child, 0x0102, false, 0, 0);
+        assert!(rollout.halted(), "its own release");
     }
 
     #[test]

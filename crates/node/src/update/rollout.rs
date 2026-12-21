@@ -11,7 +11,8 @@
 //!   coordinators above, seeing it in its hot block, halt too
 //!   ([`Rollout::halt`]); the root's halt travels down every branch as a
 //!   pause. Until `rollout_retry` changes ([`Rollout::retry`]) or the
-//!   coordinator restarts. A transfer cut off because the device stopped
+//!   coordinator restarts, as into the next release, which a child's failure
+//!   of the one before does not halt. A transfer cut off because the device stopped
 //!   answering, or put off by the device's own trial, is no failure of the
 //!   image: it is tried again after [`RETRY_MS`], without a halt. Each
 //!   port's device is a device of its own, and so is its image: a room
@@ -361,10 +362,11 @@ impl Rollout {
     }
 
     /// Take `rollout_retry`: where it changed, lift the halt and forget
-    /// which devices failed, so they are offered the image again.
+    /// which devices failed, so they are offered the image again. A 0 is a
+    /// parent that restarted, its counter in RAM, and asks for nothing.
     pub fn retry(&mut self, retry: u16) {
-        if retry != self.retry {
-            self.retry = retry;
+        let before = core::mem::replace(&mut self.retry, retry);
+        if retry != before && retry != 0 {
             self.halted = false;
             self.aims = self.aims.map(|aim| Aim::new(aim.version));
         }
@@ -373,13 +375,16 @@ impl Rollout {
     /// Keep the rollout on the child coordinator on a port, and halt with
     /// it (§12.7): a failure below the child halts this rollout too; this
     /// coordinator's pause (`paused`) or halt, its `rollout_retry` and its
-    /// go go down to the child. On every pass, after [`Rollout::retry`].
-    pub fn keep_below(&mut self, child: &mut ChildPoller, paused: bool, retry: u16, go: u16) {
+    /// go go down to the child. A child that runs another version than this
+    /// coordinator's `release` failed that one, and is to be sent this. On
+    /// every pass, after [`Rollout::retry`].
+    pub fn keep_below(&mut self, child: &mut ChildPoller, release: u16, paused: bool, retry: u16, go: u16) {
         // First what is wanted, the retry counter with it: the child's flag
         // counts only against the counter the child has, so a retry that
         // has yet to reach it is not answered with the failure before.
         child.want_rollout(paused || self.halted, retry, go);
-        if child.update_failed() {
+        let runs = child.own().map(|own| own[usize::from(co::FW_VERSION.addr)]);
+        if child.update_failed() && runs == Some(release) {
             self.halt();
             child.want_rollout(true, retry, go);
         }
@@ -724,6 +729,20 @@ mod tests {
         assert!(!r.halted() && !r.failed(1));
         assert!(!r.offer(SETTLE_MS - 1, 1, Some(0x0101), false));
         assert!(r.offer(SETTLE_MS, 1, Some(0x0101), false));
+    }
+
+    // Bench, 21.12.2026: the root restarted into a new release, its counter
+    // back at 0, and K2 sent its units the one that had failed again.
+    #[test]
+    fn a_parent_that_restarted_asks_for_no_retry() {
+        let mut r = Rollout::new(0x0102);
+        r.retry(2);
+        r.started(port(1));
+        r.ended(0, port(1), Outcome::RolledBack(UpdateError::TrialReset));
+        r.retry(0);
+        assert!(r.halted() && r.failed(1));
+        r.retry(1);
+        assert!(!r.halted() && !r.failed(1), "the first retry after it");
     }
 
     #[test]

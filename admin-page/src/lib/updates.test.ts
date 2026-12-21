@@ -117,7 +117,7 @@ test('a device that failed halts the rollout, named with why, and every other sa
     rollout('root', [port('halted'), null, port('halted')]),
     rollout('3', [failed('trial_not_answered')]),
   );
-  assert.deepEqual(of(h, '3-1'), { kind: 'failed', error: 'trial_not_answered' });
+  assert.deepEqual(of(h, '3-1'), { kind: 'failed', error: 'trial_not_answered', version: '0.2' });
   assert.equal(
     standingWords(of(h, '3-1'), '0.2'),
     'Went back to its old firmware from 0.2: on the new image it never answered its coordinator',
@@ -154,8 +154,11 @@ test('two devices of one coordinator that failed each keep their own reason', ()
     /^The room unit on port 3 › 1 and the room unit on port 3 › 2 did not take 0.2/,
   );
   // Nothing said why, or a reason this page does not know.
-  assert.equal(standingWords({ kind: 'failed', error: null }, '0.2'), 'Did not take 0.2');
-  assert.equal(standingWords({ kind: 'failed', error: 'some_new_reason' }, '0.2'), 'Did not take 0.2: some new reason');
+  assert.equal(standingWords({ kind: 'failed', error: null, version: null }, '0.2'), 'Did not take 0.2');
+  assert.equal(
+    standingWords({ kind: 'failed', error: 'some_new_reason', version: '0.2' }, '0.2'),
+    'Did not take 0.2: some new reason',
+  );
 });
 
 // Bench, 18.12.2026: K2 confirmed a release after its coordinator had given up on it.
@@ -195,6 +198,24 @@ test('a unit is sent its coordinator’s own release, which the page names', () 
     rollout('3', [port('paused')], { paused: true }),
   );
   assert.deepEqual(of(child, '3-1'), { kind: 'halted' });
+});
+
+// Bench, 21.12.2026: with 0.153 halted, the root was sent 0.154, and the page read "Living room and Bedroom did not
+// take 0.154", which nobody had offered them.
+test('a halt of the release before says nothing of the one the root takes', () => {
+  const h = house(
+    { '3-1': '0.1' },
+    rollout('root', [port('done'), null, port('halted')]),
+    rollout('3', [{ ...port('halted'), failed: true, error: 'trial_port' }, port('paused')], { paused: true }),
+  );
+  assert.equal(overview(h).phase, 'halted');
+  const next = house({ '3-1': '0.1' }, ...[...h.rollouts.values()]);
+  next.update = { ...update({ state: 'receiving', version: '0.3', received: 10, size: 1000 }) };
+  const o = overview(next);
+  assert.equal(o.phase, 'receiving');
+  assert.deepEqual(o.failed, []);
+  assert.equal(updateTrouble(next), null);
+  assert.equal(standingWords(of(next, '3-1'), o.release), 'Not on 0.3');
 });
 
 // Bench, 21.12.2026: a unit still trying 0.151 as 0.153 came read "Stopped answering".

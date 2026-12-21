@@ -6999,7 +6999,7 @@ pub mod coordinator {
 
     /// `0x0808` `rollout_retry`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too.
+    /// A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, and a change to 0 is a parent that restarted, which asks for nothing.
     pub const ROLLOUT_RETRY: crate::Reg = crate::Reg {
         name: "rollout_retry",
         addr: 0x0808,
@@ -7015,7 +7015,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too.",
+        doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, and a change to 0 is a parent that restarted, which asks for nothing.",
     };
 
     /// `0x0809` `rollout_go`: u16, R/W, since protocol 1.1, provisional.
