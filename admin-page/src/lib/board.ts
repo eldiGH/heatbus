@@ -75,10 +75,12 @@ export function isUplink(board: Board, port: number): boolean {
 }
 
 /** What `board`'s port `port` can be set to, `chosen` among them. While another port answers its parent, none else
- * can be made to: the board refuses it. */
-export function modeChoices(board: Board, port: number, chosen: PortMode | null): Choice[] {
+ * can be made to: the board refuses it. `answers` says whether a device answers on it: below the root such a port is
+ * found again the moment it is not set (§4.9), so that is no choice there. */
+export function modeChoices(board: Board, port: number, chosen: PortMode | null, answers: boolean): Choice[] {
   const able = (mode: PortMode) => {
-    if (mode === chosen || mode === 'unconfigured') return true;
+    if (mode === chosen) return true;
+    if (mode === 'unconfigured') return !answers || board.path === 'root';
     if (mode === 'uplink_slave' && board.uplink !== null && board.uplink !== port) return false;
     return has(board.takes[mode], port - 1);
   };

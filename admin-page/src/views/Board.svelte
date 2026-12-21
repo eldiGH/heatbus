@@ -15,6 +15,7 @@
     isUplink,
     modeChoices,
     modeOf,
+    onPort,
   } from '../lib/board.ts';
   import { type Command, type Outcome, after } from '../lib/control.ts';
   import { Draft } from '../lib/draft.ts';
@@ -60,6 +61,7 @@
       port: i + 1,
       mode: form?.[field(i + 1)] ?? told,
       uplink: isUplink(board, i + 1),
+      answers: onPort(house, board.path, i + 1)?.stale === false,
     })),
   );
   let lost = $derived(form && $draft.changed ? cutOff(house, board, form) : []);
@@ -77,7 +79,7 @@
       {/if}
     </div>
 
-    {#each ports as { port, mode, uplink } (port)}
+    {#each ports as { port, mode, uplink, answers } (port)}
       <label class="setting">
         <span>
           Port {port}
@@ -92,7 +94,9 @@
             if (chosen) draft.edit({ [field(port)]: chosen });
           }}
         >
-          {#each modeChoices(board, port, mode) as [value, words] (value)}<option {value}>{words}</option>{/each}
+          {#each modeChoices(board, port, mode, answers) as [value, words] (value)}<option {value}>
+              {words}
+            </option>{/each}
         </select>
       </label>
     {/each}

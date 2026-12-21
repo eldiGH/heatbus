@@ -631,9 +631,17 @@ fn set_ports(net: &mut Network, coordinator: Path, set: &[(u16, PortMode)]) -> R
     if set.is_empty() || coordinator.is_here() {
         return Ok(());
     }
+    wait_down(net)?;
+    // A port not set whose device answers is found again at once (§4.9): it
+    // never shows as not set.
+    let stays: Vec<_> = set.iter().filter(|(_, mode)| *mode != PortMode::Unconfigured).collect();
+    if stays.is_empty() {
+        println!("a port not set takes the mode of a device that answers on it, by itself");
+        return Ok(());
+    }
     wait_held(net, coordinator, |net| {
         let ports = net.ports_of(coordinator)?;
-        Ok(set.iter().all(|&(n, mode)| ports.iter().any(|p| p.number == n && p.mode == Some(mode))))
+        Ok(stays.iter().all(|&&(n, mode)| ports.iter().any(|p| p.number == n && p.mode == Some(mode))))
     })
 }
 

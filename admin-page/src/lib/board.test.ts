@@ -66,8 +66,8 @@ test('a length is held as the board tells it back', () => {
 });
 
 test('a port is offered what it can take, and never a second line to the parent', () => {
-  const offered = (board: Board, port: number) =>
-    modeChoices(board, port, board.ports[port - 1] ?? null).map(([mode]) => mode);
+  const offered = (board: Board, port: number, answers = false) =>
+    modeChoices(board, port, board.ports[port - 1] ?? null, answers).map(([mode]) => mode);
   assert.deepEqual(offered(BOARD, 1), ['unconfigured', 'room_unit', 'uplink_master']);
   assert.deepEqual(offered(BOARD, 4), ['unconfigured', 'room_unit', 'uplink_master']);
   assert.deepEqual(offered({ ...BOARD, uplink: null }, 4), [
@@ -77,6 +77,9 @@ test('a port is offered what it can take, and never a second line to the parent'
     'uplink_slave',
   ]);
   assert.deepEqual(offered({ ...BOARD, ports: [null] }, 1)[0], '', 'a mode of a newer build');
+  // On the bench, 21.12.2026: K2 found its unit again at once, and the port never showed as not set.
+  assert.deepEqual(offered(BOARD, 1, true), ['room_unit', 'uplink_master']);
+  assert.ok(offered({ ...BOARD, path: 'root' }, 1, true).includes('unconfigured'), 'the root finds none by itself');
   assert.deepEqual([isUplink(BOARD, 3), isUplink(BOARD, 4)], [true, false]);
   assert.deepEqual([modeOf('room_unit'), modeOf(''), modeOf('toString')], ['room_unit', null, null]);
 });
