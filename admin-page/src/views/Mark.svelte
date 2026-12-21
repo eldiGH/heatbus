@@ -1,4 +1,5 @@
-<!-- heatbus's mark: a heating loop laid in a floor, drawn as it appears. -->
+<!-- heatbus's mark: its initials, h and b, as one length of pipe, drawn as it appears: the stroke goes back over
+     itself where a letter's stem is left, as a pen would. `src/icon.svg` is the same path. -->
 <script lang="ts">
   let { size = 40, draw = false }: { size?: number; draw?: boolean } = $props();
 </script>
@@ -11,7 +12,7 @@
     </linearGradient>
   </defs>
   <rect width="32" height="32" rx="9" fill="url(#mark-fill)" />
-  <path d="M8 9h13a3.5 3.5 0 0 1 0 7H11a3.5 3.5 0 0 0 0 7h13" pathLength="1" />
+  <path d="M8 7v18v-7.5a4 4 0 0 1 8 0V25V7v10.5a4 4 0 0 1 8 0v3.5a4 4 0 0 1-8 0" pathLength="1" />
 </svg>
 
 <style>
@@ -25,6 +26,7 @@
     stroke: #fff;
     stroke-width: 3;
     stroke-linecap: round;
+    stroke-linejoin: round;
     stroke-dasharray: 1;
     stroke-dashoffset: 0;
   }
