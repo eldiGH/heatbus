@@ -1,5 +1,5 @@
-<!-- heatbus's mark: its initials, h and b, as one length of pipe, drawn as it appears: the stroke goes back over
-     itself where a letter's stem is left, as a pen would. `src/icon.svg` is the same path. -->
+<!-- heatbus's mark: three nodes on a bus that runs on past them, and heat rising from each. The heat is drawn as it
+     appears, each wave from its node up. `src/icon.svg` is the same drawing. -->
 <script lang="ts">
   let { size = 40, draw = false }: { size?: number; draw?: boolean } = $props();
 </script>
@@ -12,7 +12,11 @@
     </linearGradient>
   </defs>
   <rect width="32" height="32" rx="9" fill="url(#mark-fill)" />
-  <path d="M8 7v18v-7.5a4 4 0 0 1 8 0V25V7v10.5a4 4 0 0 1 8 0v3.5a4 4 0 0 1-8 0" pathLength="1" />
+  <path class="bus" d="M5 24.3H27" />
+  {#each [9.5, 16, 22.5] as x (x)}
+    <circle cx={x} cy="24.3" r="2.7" />
+    <path class="heat" d="M{x} 18.8q-2.4-3.1 0-6.2t0-6.2" pathLength="1" />
+  {/each}
 </svg>
 
 <style>
@@ -21,16 +25,23 @@
     flex: none;
     filter: drop-shadow(0 6px 14px rgb(229 86 43 / 30%));
   }
+  circle {
+    fill: #fff;
+  }
   path {
     fill: none;
     stroke: #fff;
-    stroke-width: 3;
     stroke-linecap: round;
-    stroke-linejoin: round;
+  }
+  .bus {
+    stroke-width: 1.6;
+  }
+  .heat {
+    stroke-width: 2.6;
     stroke-dasharray: 1;
     stroke-dashoffset: 0;
   }
-  .draw path {
+  .draw .heat {
     animation: lay 1.4s var(--ease) 0.15s both;
   }
   @keyframes lay {
