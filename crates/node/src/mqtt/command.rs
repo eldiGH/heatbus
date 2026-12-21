@@ -62,6 +62,8 @@ pub enum Refused {
     /// No release is being uploaded, or it is whole already: the admin
     /// page's stop came too early or too late.
     NoUpload,
+    /// The Wi-Fi network to try is the one the root is on.
+    SameWifi,
 }
 
 impl Refused {
@@ -74,6 +76,7 @@ impl Refused {
             Refused::NoUnit => "no_unit",
             Refused::Retained => "retained",
             Refused::NoUpload => "no_upload",
+            Refused::SameWifi => "same_wifi",
         }
     }
 }
@@ -87,6 +90,7 @@ impl fmt::Display for Refused {
             Refused::NoUnit => "the zone has no room unit to take it",
             Refused::Retained => "a command must not be retained",
             Refused::NoUpload => "no release is being uploaded",
+            Refused::SameWifi => "the root is on that Wi-Fi network already",
         })
     }
 }

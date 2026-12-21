@@ -361,6 +361,13 @@ pub(crate) fn version_text(v: u16) -> Line<8> {
     line
 }
 
+/// An IPv4 address, `192.168.1.20`.
+pub(crate) fn address_text([a, b, c, d]: [u8; 4]) -> Line<16> {
+    let mut line = Line::new();
+    let _ = write!(line, "{a}.{b}.{c}.{d}");
+    line
+}
+
 /// The topic of zone `k`'s discovery as `entity`.
 fn discovery_topic(v: &View<'_>, k: usize, entity: Entity, topic: &mut Line<TOPIC_BYTES>) {
     let component = match entity {

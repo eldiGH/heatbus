@@ -16,7 +16,8 @@
 //! driver [`CHIP_TIMEOUT`].
 //!
 //! While this coordinator is the root, with a network set
-//! (`heatbus_node::network`), [`control`] joins it and keeps it joined,
+//! (`heatbus_node::network`), [`control`] joins it and keeps it joined
+//! (or the one on trial from the admin page, `network::trial`),
 //! embassy-net takes an address from its DHCP server, and [`ntp`] sets the
 //! clock from the NTP server hourly (`heatbus_node::clock::sntp`); the time
 //! then travels down the tree as any set time does; `crate::mqtt`
@@ -44,7 +45,8 @@ use embassy_rp::pio::{Common, Irq, StateMachine};
 use embassy_rp::trng::Trng;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_node::clock::sntp;
-use heatbus_node::network::{DEFAULT_NTP_SERVER, Network, Status, dhcp};
+use heatbus_node::network::{DEFAULT_NTP_SERVER, NTP_BYTES, Status, Wifi, dhcp};
+use heatbus_node::text::Text;
 use heatbus_registers::enums::{NtpSource, WifiState};
 use static_cell::StaticCell;
 
@@ -237,15 +239,17 @@ async fn net(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'static>>
     runner.run().await
 }
 
-/// The chip's control: join the network the root's settings name, and
+/// The chip's control: join the network the root is to be on (its
+/// settings', or the one on trial, `heatbus_node::network::trial`), and
 /// keep it joined (again after a lost link, at once; after a failed join,
 /// in [`JOIN_RETRY`]); leave it when they no longer name one; report where
 /// it stands; and drive the status LED on the chip's GPIO 0 with the blink
 /// code every board shows (`heatbus_rp::led`).
 #[embassy_executor::task]
 async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, shared: &'static SharedCell) -> ! {
-    // The settings it joined with.
-    let mut joined: Option<Network> = None;
+    // The network it joined, and the one last wanted.
+    let mut joined: Option<Wifi> = None;
+    let mut last: Option<Wifi> = None;
     let mut retry_at = Instant::MIN;
     // Why the last join failed, shown until the next attempt.
     let mut failure = WifiState::Failed;
@@ -256,9 +260,13 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
         let (on, until) = heatbus_rp::led::level(now.as_millis());
         control.gpio_set(0, on).await;
 
-        let network = shared.lock(|s| s.borrow().coordinator.config().network);
+        let network = shared.lock(|s| s.borrow_mut().coordinator.wifi(now.as_millis()));
+        if last != network {
+            // Another network than the one that failed waits for nothing.
+            (last, retry_at) = (network, Instant::MIN);
+        }
         if let Some(was) = joined
-            && (was.wifi() != network.wifi() || !stack.is_link_up())
+            && (network != Some(was) || !stack.is_link_up())
         {
             if stack.is_link_up() {
                 info!("wifi: leaving {=str}", was.ssid.as_str());
@@ -269,37 +277,41 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
             joined = None;
             rssi = None;
         }
-        let state = match (joined, network.wifi()) {
+        let state = match (joined, network) {
             (None, Some(wifi)) if now >= retry_at => {
                 report(shared, |s| *s = Status { wifi: WifiState::Joining, ..*s });
-                info!("wifi: joining {=str}", wifi.ssid);
-                match with_timeout(JOIN_TIMEOUT, control.join(wifi.ssid, options(wifi.password))).await {
+                info!("wifi: joining {=str}", wifi.ssid.as_str());
+                match with_timeout(JOIN_TIMEOUT, control.join(wifi.ssid.as_str(), options(wifi.password.as_str())))
+                    .await
+                {
                     // The join returns once authenticated; the link comes up
                     // a moment later (bench, 16.12.2026: 60 ms). Taken for a
                     // loss before then, a second join collided with the
                     // first, and the driver panicked on its IOCTL error.
                     Ok(Ok(())) if with_timeout(LINK_UP, stack.wait_link_up()).await.is_ok() => {
-                        info!("wifi: joined {=str}; asking for an address", wifi.ssid);
-                        joined = Some(network);
+                        info!("wifi: joined {=str}; asking for an address", wifi.ssid.as_str());
+                        joined = Some(wifi);
                         WifiState::Joining
                     }
                     late @ (Ok(Ok(())) | Err(_)) => {
                         let what = if late.is_ok() { "its link never came up" } else { "the join never ended" };
-                        warn!("wifi: joining {=str}: {=str}", wifi.ssid, what);
+                        warn!("wifi: joining {=str}: {=str}", wifi.ssid.as_str(), what);
                         failure = WifiState::Failed;
+                        tell(shared, &wifi, Err(failure));
                         report(shared, |s| *s = Status { wifi: failure, ..*s });
                         control.leave().await;
                         retry_at = Instant::now() + JOIN_RETRY;
                         failure
                     }
                     Ok(Err(e)) => {
-                        warn!("wifi: joining {=str} failed: {}", wifi.ssid, e);
+                        warn!("wifi: joining {=str} failed: {}", wifi.ssid.as_str(), e);
                         retry_at = Instant::now() + JOIN_RETRY;
                         failure = match e {
                             cyw43::JoinError::NetworkNotFound => WifiState::NotFound,
                             cyw43::JoinError::AuthenticationFailure => WifiState::WrongPassword,
                             cyw43::JoinError::JoinFailure(_) => WifiState::Failed,
                         };
+                        tell(shared, &wifi, Err(failure));
                         failure
                     }
                 }
@@ -310,6 +322,9 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
             (Some(_), _) => WifiState::Joining,
         };
         let address = stack.config_v4().filter(|_| joined.is_some()).map(|c| c.address.address().octets());
+        if let Some(on) = joined.filter(|_| state == WifiState::Online) {
+            tell(shared, &on, Ok(()));
+        }
         if state == WifiState::Online && now >= rssi_at {
             rssi = i16::try_from(control.get_rssi().await).ok();
             rssi_at = now + RSSI_EVERY;
@@ -317,6 +332,11 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
         report(shared, |s| *s = Status { wifi: state, rssi_dbm: rssi.filter(|_| address.is_some()), address, ..*s });
         Timer::at(Instant::from_millis(until).min(Instant::now() + Duration::from_secs(1))).await;
     }
+}
+
+/// Tell the root how joining `wifi` went, for a trial of it.
+fn tell(shared: &SharedCell, wifi: &Wifi, joined: Result<(), WifiState>) {
+    shared.lock(|s| s.borrow_mut().coordinator.wifi_told(wifi, joined, Instant::now().as_millis()));
 }
 
 /// How to join a network with `password`: open where there is none, its
@@ -347,7 +367,7 @@ pub fn report(shared: &SharedCell, change: impl FnOnce(&mut Status)) {
 
 /// Set the clock from the root's NTP server while the network is up: at
 /// once, then every [`sntp::INTERVAL_MS`], or [`sntp::RETRY_MS`] after a
-/// failure.
+/// failure; at once too where the server set changes.
 #[embassy_executor::task]
 async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
     let mut rx_meta = [PacketMetadata::EMPTY; 2];
@@ -356,8 +376,8 @@ async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
     let mut tx = [0; 2 * sntp::LEN];
     loop {
         stack.wait_config_up().await;
-        let network = shared.lock(|s| s.borrow().coordinator.config().network);
-        let server = server(stack, &network).await;
+        let setting = ntp_setting(shared);
+        let server = server(stack, &setting).await;
         let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
         let asked = match server {
             Ok((_, address)) => ask(&mut socket, address).await,
@@ -392,8 +412,16 @@ async fn ntp(stack: Stack<'static>, shared: &'static SharedCell) -> ! {
             }
         };
         drop(socket);
-        Timer::after_millis(wait).await;
+        let until = Instant::now() + Duration::from_millis(wait);
+        while Instant::now() < until && ntp_setting(shared) == setting {
+            Timer::after_secs(1).await;
+        }
     }
+}
+
+/// The NTP server set, empty for none.
+fn ntp_setting(shared: &SharedCell) -> Text<NTP_BYTES> {
+    shared.lock(|s| s.borrow().coordinator.config().network.ntp_server)
 }
 
 /// Ask `server` for the time on `socket`: when the reply came, on the
@@ -420,11 +448,11 @@ async fn ask(socket: &mut UdpSocket<'_>, address: Ipv4Address) -> Result<(u64, u
     }
 }
 
-/// The NTP server to ask and where it came from: the `ntp` setting, else
+/// The NTP server to ask and where it came from: `setting`, else
 /// the one the DHCP server advertises, asked afresh, else the default.
-async fn server(stack: Stack<'static>, network: &Network) -> Result<(NtpSource, Ipv4Address), &'static str> {
-    if let Some(name) = network.ntp_setting() {
-        return Ok((NtpSource::Setting, resolve(stack, name).await?));
+async fn server(stack: Stack<'static>, setting: &Text<NTP_BYTES>) -> Result<(NtpSource, Ipv4Address), &'static str> {
+    if !setting.is_empty() {
+        return Ok((NtpSource::Setting, resolve(stack, setting.as_str()).await?));
     }
     if let Some(address) = advertised(stack).await {
         return Ok((NtpSource::Dhcp, address));

@@ -1,13 +1,15 @@
-<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), the page's password
-     (`Password.svelte`), this browser's session and how it ends. The network and backups join them with the configuration (docs/notes/admin-page.md). -->
+<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), the root's network (`Network.svelte`), the page's password
+     (`Password.svelte`), this browser's session and how it ends. Backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
   import { logout } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Hello } from '../lib/messages.ts';
   import { span } from '../lib/time.ts';
+  import type { WifiTrial } from '../lib/network.ts';
   import type { House } from '../lib/tree.ts';
   import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
+  import Network from './Network.svelte';
   import Password from './Password.svelte';
 
   let {
@@ -16,6 +18,7 @@
     now,
     live,
     ask,
+    trial,
     onpasswordchanged,
     onloggedout,
   }: {
@@ -26,6 +29,8 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's one trial of another Wi-Fi. */
+    trial: WifiTrial;
     onpasswordchanged: () => void;
     onloggedout: () => void;
   } = $props();
@@ -56,6 +61,7 @@
 
 <Groups {house} {live} {ask} />
 <Glass glass={house.glass} {live} {ask} />
+<Network network={house.network} {trial} {now} {live} {ask} />
 <Password {now} {live} onchanged={onpasswordchanged} {onloggedout} />
 
 <section class="card">

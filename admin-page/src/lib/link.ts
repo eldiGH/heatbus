@@ -103,6 +103,7 @@ export class Link {
   #attempt = 0;
   #lostSince: number | null = null;
   #cancelRetry: (() => void) | null = null;
+  #maxWait = MAX_WAIT_MS;
   #cancelSilence: (() => void) | null = null;
   /** Counts each check, login and logout: a check's answer counts only while it is still the last. */
   #generation = 0;
@@ -151,6 +152,11 @@ export class Link {
     this.#checking = false;
     this.#drop();
     this.#set({ status: { kind: 'login' }, hello: null, clock: null, house: EMPTY });
+  }
+
+  /** From the next wait on, wait at most `ms` between tries: while the root is expected back at any moment. */
+  waitAtMost(ms: number): void {
+    this.#maxWait = ms;
   }
 
   /** Try now rather than at the next retry: a button, or the page shown again. Nothing while a check waits. */
@@ -219,7 +225,7 @@ export class Link {
   /** Try again after the next wait, showing `status`, or the loss where `null`. */
   #retry(status: { kind: 'unavailable'; reason: string } | null): void {
     const now = this.#effects.now();
-    const wait = waitMs(this.#attempt);
+    const wait = Math.min(waitMs(this.#attempt), this.#maxWait);
     this.#attempt += 1;
     const retryAt = now + wait;
     if (status) {
@@ -277,6 +283,7 @@ export class Link {
       case 'update':
       case 'layout':
       case 'house':
+      case 'network':
       case 'gone':
         this.#set({ house });
         break;

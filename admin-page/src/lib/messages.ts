@@ -182,6 +182,26 @@ export interface HouseSettings {
   glass: Glass;
 }
 
+/** The root's Wi-Fi and time server (`lib/network.ts`): as the feed opens, and when they change. */
+export interface Network {
+  type: 'network';
+  /** The Wi-Fi network set, by name; `null` for none. */
+  wifi: string | null;
+  /** Whether it has no password. */
+  open: boolean;
+  /** Where the Wi-Fi stands (`WifiState`, docs/registers.md). */
+  state: string;
+  /** The root's address on it. */
+  address: string | null;
+  /** The time server set; `null` where the network's own is taken. */
+  ntp: string | null;
+  /** Where the server last asked came from (`NtpSource`), and its address. */
+  ntp_source: string;
+  ntp_address: string | null;
+  /** The last Wi-Fi tried from the page since the root started, and how that ended (`trial::Outcome`). */
+  tried: { wifi: string; outcome: string } | null;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -209,7 +229,7 @@ export interface Unknown {
 
 /** A message from the root. */
 export type Message =
-  Hello | Clock | Zone | Device | Rollout | Update | LaidOut | HouseSettings | Gone | Result | Unknown;
+  Hello | Clock | Zone | Device | Rollout | Update | LaidOut | HouseSettings | Network | Gone | Result | Unknown;
 
 /** A `[major, minor]` pair, or `null`. */
 function version(value: unknown): [number, number] | null {
@@ -429,6 +449,30 @@ function update(m: Record<string, unknown>): Update | null {
   return { type: 'update', state: state as Update['state'], error, version, received, size, trial };
 }
 
+function network(m: Record<string, unknown>): Network | null {
+  const f = new Fields(m);
+  const [wifi, address, ntp, ntp_address] = ['wifi', 'address', 'ntp', 'ntp_address'].map((key) => f.string(key));
+  const { open, state, ntp_source } = m;
+  if (!f.ok || typeof open !== 'boolean' || typeof state !== 'string' || typeof ntp_source !== 'string') return null;
+  let tried: Network['tried'] = null;
+  if (m.tried !== null) {
+    const { wifi: name, outcome } = members(m.tried) ?? {};
+    if (typeof name !== 'string' || typeof outcome !== 'string') return null;
+    tried = { wifi: name, outcome };
+  }
+  return {
+    type: 'network',
+    wifi: wifi ?? null,
+    open,
+    state,
+    address: address ?? null,
+    ntp: ntp ?? null,
+    ntp_source,
+    ntp_address: ntp_address ?? null,
+    tried,
+  };
+}
+
 /** The message `text` holds, or `null` where it is not one the root sends. */
 export function parse(text: string): Message | null {
   let value: unknown;
@@ -475,6 +519,8 @@ export function parse(text: string): Message | null {
       if (!names.every((name) => typeof name === 'string')) return null;
       return { type: 'house', glass: { language, clock_show, time_format, date_format, accent } as Glass };
     }
+    case 'network':
+      return network(m);
     case 'result': {
       const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;

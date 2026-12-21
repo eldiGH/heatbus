@@ -6,7 +6,8 @@
 
   import { checkRelease, sendRelease, session } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
-  import { Link } from './lib/link.ts';
+  import { Link, MAX_WAIT_MS } from './lib/link.ts';
+  import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
   import { Upload } from './lib/upload.ts';
   import Shell from './views/Shell.svelte';
   import Login from './views/Login.svelte';
@@ -40,6 +41,18 @@
       return outcome.kind === 'refused' ? 'late' : 'lost';
     },
   });
+
+  const trial = new WifiTrial(ask, () => Date.now());
+  onDestroy(
+    link.subscribe((view) => {
+      trial.feed(view.status.kind === 'live', view.house.network);
+    }),
+  );
+  onDestroy(
+    trial.subscribe(({ trying }) => {
+      link.waitAtMost(trying ? TRIAL_WAIT_MS : MAX_WAIT_MS);
+    }),
+  );
 
   /** The page's clock, for what ticks: the root's time, waits, ages. */
   let now = $state(Date.now());
@@ -113,6 +126,7 @@
         {now}
         {ask}
         {upload}
+        {trial}
         onretry={() => {
           link.retryNow();
         }}

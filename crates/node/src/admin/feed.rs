@@ -37,6 +37,17 @@
 //! `language`, `clock_show`, `time_format`, `date_format`, `accent`; the
 //! watcher's `house` message tells them ([`house`]).
 //!
+//! Of the root's network (`crate::network`), told by the watcher's
+//! `network` message ([`network`]):
+//!
+//! - `ntp`: sets the NTP server to `server`, its host's bytes in base64;
+//!   an empty one takes the DHCP server's again;
+//! - `try_wifi`: the root tries the Wi-Fi network `ssid` with `password`
+//!   (empty for an open network), both their bytes in base64, and keeps it
+//!   once a page reached it there (`crate::network::trial`); `same_wifi`
+//!   where it is that network already. Done means that it leaves the
+//!   present one in a moment, and this feed ends.
+//!
 //! And of the rollout (§12.7) and the page itself, with no `zone`:
 //!
 //! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
@@ -64,7 +75,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use heatbus_control::schedule::{self, Grid};
 use heatbus_protocol::Exception;
-use heatbus_registers::enums::ZoneMode;
+use heatbus_registers::enums::{NtpSource, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 
 use crate::baseline::ZoneCommand;
@@ -76,8 +87,11 @@ use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::name::{NAME_BYTES, Name};
+use crate::network::trial::Trial;
+use crate::network::{NTP_BYTES, Network, PASSWORD_BYTES, SSID_BYTES, Status, Wifi};
 use crate::poll::Port;
 use crate::room_unit::Appearance;
+use crate::text::Text;
 use crate::update::Receiver;
 
 use super::session::Session;
@@ -143,6 +157,49 @@ pub fn layout<'a>(out: &'a mut [u8], layout: &Layout) -> Option<&'a [u8]> {
     let n = STANDARD.encode_slice(layout.bytes(), &mut text).ok()?;
     let mut json = Json::new(out);
     json.open().key("type").string("layout").key("layout").string(core::str::from_utf8(text.get(..n)?).ok()?).close();
+    json.finish()
+}
+
+/// The root's network: the message `network`, sent as the feed opens and
+/// when it changes. `wifi`, the network set (`null` for none), and `open`,
+/// whether it has no password; `state`, a `WifiState`'s name, and the
+/// `address` it gave; `ntp`, the NTP server set (`null` for none),
+/// `ntp_source`, an `NtpSource`'s name, and `ntp_address`, of the last one
+/// asked; and `tried`, the last network tried from the page since the root
+/// started, its name as `wifi` and its `outcome`, else `null`. No password
+/// is ever told, only that there is one.
+pub fn network<'a>(out: &'a mut [u8], set: &Network, status: &Status, trial: &Trial) -> Option<&'a [u8]> {
+    let text_or_null = |json: &mut Json<'_>, text: Option<&str>| {
+        match text {
+            Some(text) => json.string(text),
+            None => json.null(),
+        };
+    };
+    let address_or_null = |json: &mut Json<'_>, address: Option<[u8; 4]>| {
+        text_or_null(json, address.map(publish::address_text).as_ref().and_then(|line| line.as_str()));
+    };
+    let wifi = set.wifi();
+    let mut json = Json::new(out);
+    json.open().key("type").string("network").key("wifi");
+    text_or_null(&mut json, wifi.as_ref().map(|w| w.ssid.as_str()));
+    json.key("open").bool(wifi.is_some_and(|w| w.password.is_empty()));
+    json.key("state").string(status.wifi.name()).key("address");
+    address_or_null(&mut json, status.address);
+    json.key("ntp");
+    text_or_null(&mut json, set.ntp_setting());
+    let asked = status.ntp_server;
+    json.key("ntp_source").string(asked.map_or(NtpSource::None, |(source, _)| source).name()).key("ntp_address");
+    address_or_null(&mut json, asked.map(|(_, address)| address));
+    json.key("tried");
+    match trial.last() {
+        Some((ssid, outcome)) => {
+            json.open().key("wifi").string(ssid.as_str()).key("outcome").string(outcome.name()).close();
+        }
+        None => {
+            json.null();
+        }
+    }
+    json.close();
     json.finish()
 }
 
@@ -227,6 +284,10 @@ pub enum Asked {
     ZoneSettings(usize),
     /// The house's settings set to those the message has.
     HouseSettings,
+    /// The NTP server set to the message's `server`.
+    Ntp,
+    /// The message's Wi-Fi network tried.
+    TryWifi,
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -288,6 +349,20 @@ fn name_of(chars: &str) -> Option<Name> {
     (n == NAME_BYTES).then(|| Name::from_bytes(&bytes))?
 }
 
+/// The text of the member `key` of `message`, its bytes in base64.
+fn text_in<const N: usize>(message: &[u8], key: &str) -> Option<Text<N>> {
+    let chars = string(core::str::from_utf8(message).ok()?.trim(), key)?;
+    // The decoder wants room for whole groups of three.
+    let mut bytes = [0; TEXT_BYTES + 2];
+    let n = STANDARD.decode_slice(chars, &mut bytes).ok()?;
+    let text = bytes.get(..N).filter(|_| n <= N)?;
+    Text::from_bytes(text)
+}
+
+/// The longest text taken in base64 by [`text_in`].
+const TEXT_BYTES: usize = 64;
+const _: () = assert!(SSID_BYTES <= TEXT_BYTES && PASSWORD_BYTES <= TEXT_BYTES && NTP_BYTES <= TEXT_BYTES);
+
 /// Set what `message` has of zone `k`'s settings on `c`.
 fn set_zone(c: &mut Coordinator, k: usize, message: &[u8]) -> Option<()> {
     let text = core::str::from_utf8(message).ok()?;
@@ -311,6 +386,8 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     match kind {
         "layout" => return Ok(Asked::Layout),
         "house_settings" => return Ok(Asked::HouseSettings),
+        "ntp" => return Ok(Asked::Ntp),
+        "try_wifi" => return Ok(Asked::TryWifi),
         "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
@@ -347,7 +424,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     }))
 }
 
-/// Carry out what `ask` asks on `c` with its `ports` and its `update`, and write its
+/// Carry out what `ask` asks at `now_ms` on `c` with its `ports` and its `update`, and write its
 /// `result` into `out` (at least [`MAX_MESSAGE`]). `message` is the
 /// frame's payload the ask was read from ([`incoming`]). The caller then
 /// has [`Coordinator::advance`] called where the coordinator
@@ -358,6 +435,7 @@ pub fn carry_out<'a>(
     c: &mut Coordinator,
     ports: &[Port],
     update: &mut Receiver,
+    now_ms: u64,
     out: &'a mut [u8],
 ) -> Option<&'a [u8]> {
     let done = |done: bool, why| if done { Ok(None) } else { Err(why) };
@@ -383,6 +461,15 @@ pub fn carry_out<'a>(
         }
         Asked::ZoneSettings(k) => done(set_zone(c, k, message).is_some(), Refused::Payload),
         Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
+        Asked::Ntp => {
+            c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
+            Ok(None)
+        }
+        Asked::TryWifi => {
+            let wifi = text_in(message, "ssid").zip(text_in(message, "password"));
+            let wifi = wifi.and_then(|(ssid, password)| Wifi::of(ssid, password)).ok_or(Refused::Payload)?;
+            done(c.try_wifi(wifi, now_ms), Refused::SameWifi)
+        }
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
     });
     let mut json = Json::new(out);
@@ -506,7 +593,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let done = answer(&mut c, r#"{"type":"normal","id":7,"zone":2,"value":19.5}"#);
@@ -530,7 +617,7 @@ mod tests {
         let text = r#"{"type":"release_stop","id":4}"#;
         let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
         assert_eq!(ask.asked, Ok(Asked::StopRelease));
-        let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut update, &mut out).unwrap();
+        let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut update, 0, &mut out).unwrap();
         assert_eq!(result, br#"{"type":"result","id":4,"error":"no_upload"}"#);
     }
 
@@ -549,7 +636,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let empty = answer(&mut c, r#"{"type":"read_week","id":1,"zone":2}"#);
@@ -584,7 +671,7 @@ mod tests {
             let text = format!(r#"{{"type":"week","id":3,"zone":0,"cells":"{bad}"}}"#);
             let Incoming::Ask(ask) = asks(&text) else { panic!("{text}") };
             let result: serde_json::Value = serde_json::from_slice(
-                carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), &mut out).unwrap(),
+                carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), 0, &mut out).unwrap(),
             )
             .unwrap();
             assert_eq!(result["error"], "invalid_payload", "{bad}");
@@ -609,7 +696,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let ask = ask(text).unwrap();
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let chars = told["layout"].as_str().unwrap();
@@ -642,7 +729,7 @@ mod tests {
         let mut answer = |c: &mut Coordinator, members: &str| -> serde_json::Value {
             let text = format!(r#"{{"type":"zone_settings",{members},"id":1}}"#);
             let ask = ask(&text).unwrap();
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let base64 = |name: &str| {
@@ -701,7 +788,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let ask = ask(text).unwrap();
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let text = r#"{"type":"house_settings","id":1,"language":"english","date_format":"iso"}"#;
@@ -729,12 +816,95 @@ mod tests {
     }
 
     #[test]
+    fn a_wifi_is_tried_and_a_time_server_set_from_the_page() {
+        use crate::config::Config;
+        use crate::network::trial::Outcome;
+        let mut config = Config::DEFAULT;
+        let home = Wifi::of(Text::of("home").unwrap(), Text::of("correct horse").unwrap()).unwrap();
+        config.network = config.network.with_root(1).with_wifi(home);
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let ask = ask(text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 1_000, &mut out).unwrap();
+            serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
+        };
+        let mut wifi = |c: &mut Coordinator, ssid: &str, password: &str| {
+            let (ssid, password) = (STANDARD.encode(ssid), STANDARD.encode(password));
+            answer(c, &format!(r#"{{"type":"try_wifi","ssid":"{ssid}","password":"{password}","id":1}}"#))
+        };
+        assert_eq!(wifi(&mut c, "home", "correct horse"), "same_wifi");
+        for (ssid, password) in [("", "correct horse"), ("new", "short"), (&*"x".repeat(33), "correct horse")] {
+            assert_eq!(wifi(&mut c, ssid, password), "invalid_payload", "{ssid}");
+        }
+        assert!(!c.wifi_trial().running());
+        // The longest of each, a comma and quotes among them.
+        let longest = format!("a,\"{}", "ł".repeat(14)) + "x";
+        assert_eq!(longest.len(), SSID_BYTES);
+        assert_eq!(wifi(&mut c, &longest, &"a".repeat(64)), serde_json::Value::Null);
+        let tried = c.wifi(3_000).unwrap();
+        assert_eq!((tried.ssid.as_str(), tried.password.as_str()), (&*longest, &*"a".repeat(64)));
+        assert_eq!(wifi(&mut c, "open", ""), serde_json::Value::Null, "an open network");
+        assert_eq!(answer(&mut c, r#"{"type":"try_wifi","ssid":"b3Blbg==","id":1}"#), "invalid_payload");
+
+        let ntp = format!(r#"{{"type":"ntp","server":"{}","id":1}}"#, STANDARD.encode("ntp.example"));
+        assert_eq!(answer(&mut c, &ntp), serde_json::Value::Null);
+        assert_eq!(c.config().network.ntp_setting(), Some("ntp.example"));
+        assert!(c.take_changes().network());
+        assert_eq!(answer(&mut c, r#"{"type":"ntp","id":1}"#), "invalid_payload");
+
+        // Told, without a password.
+        let told = |c: &Coordinator| -> serde_json::Value {
+            let mut out = [0; MAX_MESSAGE];
+            let text = network(&mut out, &c.config().network, c.network_status(), c.wifi_trial()).unwrap();
+            serde_json::from_slice(text).unwrap()
+        };
+        let before = serde_json::json!({
+            "type": "network", "wifi": "home", "open": false, "state": "off", "address": null, "ntp": "ntp.example",
+            "ntp_source": "none", "ntp_address": null, "tried": null,
+        });
+        assert_eq!(told(&c), before);
+        c.wifi(3_000);
+        c.wifi_told(&Wifi::of(Text::of("open").unwrap(), Text::EMPTY).unwrap(), Ok(()), 4_000);
+        assert!(c.wifi_reached(5_000));
+        c.set_network_status(Status { address: Some([192, 168, 1, 20]), ..Status::OFF });
+        let after = told(&c);
+        assert_eq!((&after["wifi"], &after["open"]), (&"open".into(), &true.into()));
+        assert_eq!(after["address"], "192.168.1.20");
+        assert_eq!(after["tried"], serde_json::json!({ "wifi": "open", "outcome": Outcome::Kept.name() }));
+        assert_eq!(answer(&mut c, r#"{"type":"ntp","server":"","id":1}"#), serde_json::Value::Null);
+        assert_eq!(told(&c)["ntp"], serde_json::Value::Null);
+    }
+
+    /// Every text at its longest, and each byte a quote, which JSON writes
+    /// as two.
+    #[test]
+    fn the_longest_network_fits() {
+        use crate::network::trial::Outcome;
+        let wifi = Wifi::of(Text::of(&"\"".repeat(SSID_BYTES)).unwrap(), Text::EMPTY).unwrap();
+        let ntp = Text::of(&"\"".repeat(NTP_BYTES)).unwrap();
+        let set = Network::DEFAULT.with_root(1).with_wifi(wifi).with_ntp_server(ntp);
+        let mut trial = Trial::NONE;
+        trial.ask(wifi, 0);
+        trial.step(None, 2_000);
+        trial.online(&wifi, 2_000);
+        trial.reached(3_000).unwrap();
+        let address = [255; 4];
+        let status = Status { address: Some(address), ntp_server: Some((NtpSource::Default, address)), ..Status::OFF };
+        let mut out = [0; MAX_MESSAGE];
+        let text = network(&mut out, &set, &status, &trial).unwrap();
+        let more = "wrong_password".len() + "wrong_password".len();
+        assert_eq!(Outcome::WrongPassword.name(), "wrong_password", "the longest outcome, and state");
+        assert!(text.len() + more <= MAX_MESSAGE, "{} bytes", text.len());
+    }
+
+    #[test]
     fn the_rollout_is_held_let_run_and_tried_again_from_the_page() {
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
         let mut send = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let ask = ask(text).unwrap();
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap())
                 .unwrap()
         };
         let done = serde_json::json!({ "type": "result", "id": 1, "error": null });
@@ -757,7 +927,7 @@ mod tests {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
         let ask = Ask { id: u32::MAX, asked: Ok(Asked::ReadWeek(47)) };
-        let text = carry_out(&ask, b"", &mut c, &[], &mut Receiver::new(), &mut out).expect("it fits");
+        let text = carry_out(&ask, b"", &mut c, &[], &mut Receiver::new(), 0, &mut out).expect("it fits");
         assert!(text.len() <= MAX_MESSAGE && text.len() > WEEK_CHARS);
     }
 }

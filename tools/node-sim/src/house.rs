@@ -43,6 +43,7 @@ use heatbus_registers::bits::zone_flags::OPEN;
 use heatbus_registers::enums::{Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneMode};
 
 use crate::sim::{FW_VERSION, Sim};
+use crate::wifi::{self, Air};
 
 /// The simulated coordinators' board: five master ports and an uplink.
 pub static BOARD: Board = Board {
@@ -243,6 +244,8 @@ pub struct House {
     /// The time the house started at, in ms since 2000-01-01 00:00 UTC.
     started_utc_ms: u64,
     next_second_ms: u64,
+    /// The root\'s Wi-Fi.
+    pub air: Air,
     /// Where the root's own update stands: on trial early in a rollout
     /// played ([`House::play_rollout`]).
     pub update: Standing,
@@ -345,7 +348,7 @@ impl House {
     /// root's): until then its zones know no week.
     pub fn at(seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
-        root.network = root.network.with_root(1);
+        root.network = root.network.with_root(1).with_wifi(wifi::network(wifi::HOME));
         root.manifold.min_open_dm = MIN_OPEN_DM;
         let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
         for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
@@ -379,6 +382,7 @@ impl House {
             silent: vec![false; units],
             started_utc_ms: utc_ms,
             next_second_ms: 0,
+            air: Air::home(),
             update: Standing::IDLE,
             rollout: None,
         };
@@ -489,6 +493,7 @@ impl House {
     /// Run the house to `now_ms`: each second the units' rooms and both
     /// coordinators, then every request due, as the firmware does.
     pub fn step(&mut self, now_ms: u64) {
+        self.air.step(&mut self.root, now_ms);
         if now_ms >= self.next_second_ms {
             self.next_second_ms = now_ms - now_ms % 1000 + 1000;
             self.root.clock_mut().set_ms(now_ms, self.started_utc_ms + now_ms);
@@ -658,6 +663,7 @@ mod tests {
                 &mut house.root,
                 &house.root_ports,
                 &mut Receiver::new(),
+                0,
                 &mut out,
             )
             .unwrap();
@@ -697,7 +703,7 @@ mod tests {
             let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
             let mut out = [0; feed::MAX_MESSAGE];
             let House { root, root_ports, .. } = &mut house;
-            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), &mut out);
+            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
             assert!(result.unwrap().ends_with(br#""error":null}"#), "{text}");
         }
         for step in 1..=3_000 {
@@ -729,6 +735,7 @@ mod tests {
                 &mut house.root,
                 &house.root_ports,
                 &mut Receiver::new(),
+                0,
                 &mut out,
             )
             .unwrap();
@@ -772,6 +779,7 @@ mod tests {
                 &mut house.root,
                 &house.root_ports,
                 &mut Receiver::new(),
+                0,
                 &mut out,
             )
             .unwrap();

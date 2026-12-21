@@ -282,6 +282,19 @@ test('a root that cannot take a session yet says why, and is asked again', async
   assert.equal(w.status().kind, 'login');
 });
 
+test('a root expected back at any moment is asked for often', async () => {
+  const w = new World();
+  w.link.waitAtMost(3000);
+  w.link.start();
+  await w.pass(60_000);
+  const status = w.status();
+  assert.ok(status.kind === 'lost' && status.retryAt - w.now <= 3000);
+  w.link.waitAtMost(MAX_WAIT_MS);
+  await w.pass(3000);
+  const later = w.status();
+  assert.ok(later.kind === 'lost' && later.retryAt - w.now > 20_000, 'and as before once it is not');
+});
+
 test('retry now asks at once, and only once', async () => {
   const w = new World();
   w.link.start();

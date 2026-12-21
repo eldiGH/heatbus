@@ -16,6 +16,7 @@ pub mod admin;
 pub mod env;
 pub mod house;
 pub mod sim;
+pub mod wifi;
 
 use heatbus_serial::Port;
 use sim::Sim;

@@ -11,7 +11,7 @@
 //! not served (Vite serves them). A release uploaded goes through the
 //! firmware's own receiver, signature and all, into a partition in memory
 //! as slow as flash; the house does not run it, but plays its rollout
-//! ([`House::play_rollout`]).
+//! ([`House::play_rollout`]). Its Wi-Fi is `crate::wifi`'s.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -226,6 +226,14 @@ pub fn serve(listener: &TcpListener, root: &Arc<Mutex<Root>>, log: &Arc<dyn Fn(S
 
 /// One connection: one request, answered; a feed, served until it ends.
 fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -> Result<()> {
+    // Reached over the Wi-Fi the root is on; on none a page reaches, not.
+    let accepted_ms = {
+        let root = lock(root);
+        if !root.house.air.reachable() {
+            return Ok(());
+        }
+        root.now_ms()
+    };
     stream.set_read_timeout(Some(TIMEOUT)).context("setting the read timeout")?;
     let mut buf = [0; REQUEST_BYTES];
     let mut filled = 0;
@@ -286,7 +294,10 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
         Answer::Page => write_answer(&mut stream, &Answer::Error(Error::NotFound)),
         Answer::Feed { session, .. } => {
             write_answer(&mut stream, &answer)?;
-            serve_feed(&mut stream, root, session, key)
+            if lock(root).house.root.wifi_reached(accepted_ms) {
+                log("admin: the Wi-Fi on trial is kept".into());
+            }
+            serve_feed(&mut stream, root, session, key, accepted_ms)
         }
         answer => write_answer(&mut stream, &answer),
     }
@@ -412,8 +423,15 @@ fn send(stream: &mut TcpStream, opcode: Opcode, payload: &[u8]) -> Result<()> {
 
 /// The feed for `session`, opened under the session key `key`, as the
 /// root's: hello, then each second the clock and what changed in the
-/// house, until the page closes it or the session ends.
-fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key: [u8; KEY_BYTES]) -> Result<()> {
+/// house, until the page closes it, the session ends, or the root leaves the
+/// Wi-Fi the connection came over at `accepted_ms`.
+fn serve_feed(
+    stream: &mut TcpStream,
+    root: &Mutex<Root>,
+    session: Session,
+    key: [u8; KEY_BYTES],
+    accepted_ms: u64,
+) -> Result<()> {
     stream.set_read_timeout(Some(FEED_POLL)).context("setting the read timeout")?;
     let mut out = [0; MAX_MESSAGE];
     let hello = feed::hello(&mut out, BOARD.fw_version, PROTOCOL_VERSION, &session).context("hello")?;
@@ -441,11 +459,19 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
                     // house's next step advances the root on what this changed.
                     let len = {
                         let mut root = lock(root);
+                        let now_ms = root.now_ms();
                         if root.holds(&session, &key) {
                             let Root { house, update, .. } = &mut *root;
                             let message = &incoming[frame.payload.0..frame.payload.1];
-                            let result =
-                                feed::carry_out(&ask, message, &mut house.root, &house.root_ports, update, &mut out);
+                            let result = feed::carry_out(
+                                &ask,
+                                message,
+                                &mut house.root,
+                                &house.root_ports,
+                                update,
+                                now_ms,
+                                &mut out,
+                            );
                             Some(result.map(<[u8]>::len))
                         } else {
                             None
@@ -466,6 +492,9 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
         tick += Duration::from_secs(1);
         let (utc_ms, holds) = {
             let root = lock(root);
+            if root.house.root.wifi_trial().moved_since(accepted_ms) {
+                return Ok(());
+            }
             (root.house.root.clock().utc_ms(root.now_ms()), root.holds(&session, &key))
         };
         if !holds {

@@ -422,6 +422,7 @@ async fn serve(
         if socket.accept(PORT).await.is_err() {
             continue;
         }
+        let accepted_ms = Instant::now().as_millis();
         // No certificate yet, or not the root: the connection is reset.
         let Some(config) = config() else {
             socket.abort();
@@ -443,7 +444,7 @@ async fn serve(
             }
         };
         let reserved = Reserved::take(if busy { BUSY } else { FULL });
-        if let Err(e) = connection(&config, shared, &mut socket, busy).await {
+        if let Err(e) = connection(&config, shared, &mut socket, busy, accepted_ms).await {
             info!("https: ended: {}", e);
         }
         drop(reserved);
@@ -490,12 +491,14 @@ enum Ended {
 }
 
 /// One connection: the handshake, then requests until the client closes;
-/// where `busy`, its first request answered with [`BUSY_PAGE`].
+/// where `busy`, its first request answered with [`BUSY_PAGE`]. It was
+/// accepted at `accepted_ms`.
 async fn connection(
     config: &Arc<ServerConfig>,
     shared: &'static SharedCell,
     socket: &mut TcpSocket<'_>,
     busy: bool,
+    accepted_ms: u64,
 ) -> Result<(), Ended> {
     // Who may frame the page, as set when the connection came.
     let frame = shared.lock(|s| s.borrow().coordinator.config().network.admin_frame);
@@ -514,12 +517,7 @@ async fn connection(
     let ms = usize::try_from(started.elapsed().as_millis()).unwrap_or(usize::MAX);
     info!("https: handshake in {=usize} ms", ms);
     if busy {
-        // Answered at once, its request never read: what it sends after
-        // the handshake stays in the socket, and in no buffer of ours.
-        let extra = "Retry-After: 5\r\nConnection: close\r\n";
-        let mut scratch = [0; 768];
-        let page = respond(&mut tls, &mut scratch, frame, "503 Service Unavailable", extra, BUSY_PAGE);
-        with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)??;
+        turn_away(&mut tls, frame).await?;
         return end(tls).await;
     }
     // The request, and in what is left of it once answered, the answer's
@@ -603,7 +601,8 @@ async fn connection(
             Answer::Feed { session, .. } => {
                 let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
                 write_answer(&mut tls, scratch, frame, &answer, false).await?;
-                return match feed(&mut tls, shared, session, key, &mut request, carried).await? {
+                reached(shared, accepted_ms);
+                return match feed(&mut tls, shared, session, key, &mut request, carried, accepted_ms).await? {
                     Feed::Closed => end(tls).await,
                     Feed::PeerGone => Ok(()),
                 };
@@ -621,6 +620,15 @@ async fn connection(
         if close {
             return end(tls).await;
         }
+    }
+}
+
+/// A page with a session reached the root over a connection accepted at
+/// `accepted_ms`: a Wi-Fi on trial is kept, where it came over that one.
+fn reached(shared: &'static SharedCell, accepted_ms: u64) {
+    if shared.lock(|s| s.borrow_mut().coordinator.wifi_reached(accepted_ms)) {
+        info!("wifi: a page came over the network on trial: kept");
+        crate::NEWS.signal(());
     }
 }
 
@@ -790,7 +798,7 @@ fn carry_out(
         if !holds(s, session, key, now_ms) {
             return None;
         }
-        let n = messages::carry_out(ask, message, s.coordinator, &s.ports[..], s.update, out).map(<[u8]>::len);
+        let n = messages::carry_out(ask, message, s.coordinator, &s.ports[..], s.update, now_ms, out).map(<[u8]>::len);
         if s.coordinator.has_news() {
             crate::NEWS.signal(());
         }
@@ -1006,7 +1014,9 @@ async fn read_some<T: Read + Write>(
 /// the session key `key`: hello, then the clock each second and what
 /// changed in the tree (`heatbus_node::admin::watch`), until the page
 /// closes it, the connection fails, or the session ends (a logout
-/// everywhere, a new password: the key is no longer `key`). Its frames go
+/// everywhere, a new password: the key is no longer `key`), or the root
+/// leaves the Wi-Fi that the connection came over at `accepted_ms`
+/// (`heatbus_node::network::trial`). Its frames go
 /// through `buf`, the request's, whose first `filled` bytes are the page's,
 /// sent with its upgrade.
 async fn feed<T: Read + Write + ReadReady>(
@@ -1016,6 +1026,7 @@ async fn feed<T: Read + Write + ReadReady>(
     key: Option<[u8; session::KEY_BYTES]>,
     buf: &mut [u8; REQUEST_BYTES],
     mut filled: usize,
+    accepted_ms: u64,
 ) -> Result<Feed, Ended> {
     let (incoming, out) = buf.split_at_mut(FEED_IN);
     if filled > incoming.len() {
@@ -1074,10 +1085,15 @@ async fn feed<T: Read + Write + ReadReady>(
         if Instant::now() >= tick {
             tick += FEED_TICK;
             let now_ms = Instant::now().as_millis();
-            let (utc_ms, holds) = shared.lock(|s| {
+            let (utc_ms, holds, moved) = shared.lock(|s| {
                 let s = s.borrow();
-                (s.coordinator.clock().utc_ms(now_ms), holds(&s, &session, key.as_ref(), now_ms))
+                let moved = s.coordinator.wifi_trial().moved_since(accepted_ms);
+                (s.coordinator.clock().utc_ms(now_ms), holds(&s, &session, key.as_ref(), now_ms), moved)
             });
+            if moved {
+                info!("admin: the feed ends: another Wi-Fi");
+                return Ok(Feed::PeerGone);
+            }
             if !holds {
                 info!("admin: the session ended, the feed with it");
                 return close_feed(tls, out, Close::SessionEnded).await;
@@ -1110,7 +1126,7 @@ async fn feed<T: Read + Write + ReadReady>(
 enum Feed {
     /// It sent its close frame: the connection is to be ended.
     Closed,
-    /// The page closed the connection.
+    /// The page closed the connection, or is out of reach.
     PeerGone,
 }
 
@@ -1135,6 +1151,15 @@ async fn send<T: Read + Write>(
     out[4 - n..4].copy_from_slice(&head[..n]);
     let frame = out.get(4 - n..4 + len).ok_or(Ended::Request)?;
     with_timeout(TIMEOUT, tls.write_all(frame)).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
+}
+
+/// Answer [`BUSY_PAGE`] at once, the request never read: what the client
+/// sends after the handshake stays in the socket, and in no buffer of ours.
+async fn turn_away(tls: &mut TlsStream<&mut TcpSocket<'_>>, frame: &str) -> Result<(), Ended> {
+    let extra = "Retry-After: 5\r\nConnection: close\r\n";
+    let mut scratch = [0; 768];
+    let page = respond(tls, &mut scratch, frame, "503 Service Unavailable", extra, BUSY_PAGE);
+    with_timeout(TIMEOUT, page).await.map_err(|_| Ended::Timeout)?
 }
 
 /// End the connection after its last response: say so, and take in what

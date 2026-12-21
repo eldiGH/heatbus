@@ -54,7 +54,8 @@
 //!   [`Coordinator::take_refresh`]: the ports whose poller is to
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
-use crate::network::{self, Network};
+use crate::network::trial::Trial;
+use crate::network::{self, Network, Wifi};
 use heatbus_control::schedule::{self, Ahead, Grid};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
@@ -62,7 +63,9 @@ use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{down_pending, error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, Valve, ZoneMode};
+use heatbus_registers::enums::{
+    Command, DeviceType, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
+};
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
@@ -186,6 +189,8 @@ pub struct Coordinator {
     rollout_go: u16,
     /// Where the network stands, as the firmware reports it.
     network: network::Status,
+    /// Another Wi-Fi network tried from the admin page.
+    wifi_trial: Trial,
 }
 
 /// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
@@ -350,6 +355,7 @@ impl Coordinator {
             rollout_retry: 0,
             rollout_go: 0,
             network: network::Status::OFF,
+            wifi_trial: Trial::NONE,
         }
     }
 
@@ -419,6 +425,54 @@ impl Coordinator {
     /// Where the network stands, as last reported.
     pub const fn network_status(&self) -> &network::Status {
         &self.network
+    }
+
+    /// The Wi-Fi network to be on at `now_ms`: the settings', or the one on
+    /// trial (`crate::network::trial`, whose contract the caller keeps).
+    pub fn wifi(&mut self, now_ms: u64) -> Option<Wifi> {
+        self.wifi_trial.step(self.config.network.wifi(), now_ms)
+    }
+
+    /// The trial of another Wi-Fi network, and how the last one ended.
+    pub const fn wifi_trial(&self) -> &Trial {
+        &self.wifi_trial
+    }
+
+    /// Who joins the Wi-Fi tells of `wifi` at `now_ms`: that the root has an
+    /// address on it, or why a join of it failed.
+    pub fn wifi_told(&mut self, wifi: &Wifi, joined: Result<(), WifiState>, now_ms: u64) {
+        match joined {
+            Ok(()) => self.wifi_trial.online(wifi, now_ms),
+            Err(why) => self.wifi_trial.join_failed(wifi, why, now_ms),
+        }
+    }
+
+    /// Try `wifi`, asked for on the admin page at `now_ms`. `false`, and
+    /// nothing tried, where it is the network set already, or this is not
+    /// the root.
+    #[must_use]
+    pub fn try_wifi(&mut self, wifi: Wifi, now_ms: u64) -> bool {
+        let new = self.config.network.root && self.config.network.wifi() != Some(wifi);
+        if new {
+            self.wifi_trial.ask(wifi, now_ms);
+        }
+        new
+    }
+
+    /// A logged-in page opened its feed over a connection that began at
+    /// `since_ms`: where that was over the network on trial, it is kept, as
+    /// the settings' from now on. Whether it was.
+    pub fn wifi_reached(&mut self, since_ms: u64) -> bool {
+        let kept = self.wifi_trial.reached(since_ms);
+        if let Some(wifi) = kept {
+            self.set_network(&self.config.network.with_wifi(wifi));
+        }
+        kept.is_some()
+    }
+
+    /// Set the NTP server from the admin page; none takes the DHCP server's.
+    pub fn set_ntp_server(&mut self, server: crate::text::Text<{ network::NTP_BYTES }>) {
+        self.set_network(&self.config.network.with_ntp_server(server));
     }
 
     /// A frame addressed to this coordinator came in on `port`, numbered
@@ -713,6 +767,10 @@ impl Coordinator {
     /// Take `network` as the root's network settings, where they differ.
     fn set_network(&mut self, network: &Network) {
         if *network != self.config.network {
+            if network.wifi() != self.config.network.wifi() {
+                // Set over the bus: that counts, whatever the page tries.
+                self.wifi_trial.cancel();
+            }
             self.config.network = *network;
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes::NETWORK);
@@ -3997,6 +4055,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_wifi_on_trial_is_stored_only_once_a_page_came_over_it() {
+        use crate::text::Text;
+        let wifi = |ssid: &str| Wifi::of(Text::of(ssid).unwrap(), Text::of("correct horse").unwrap()).unwrap();
+        let mut config = Config::DEFAULT;
+        config.network = config.network.with_root(1).with_wifi(wifi("old"));
+        let mut c = Coordinator::new(&BOARD, config);
+        assert!(!c.try_wifi(wifi("old"), 0), "it is there already");
+        assert!(c.try_wifi(wifi("new"), 0));
+        assert_eq!(c.wifi(2_000), Some(wifi("new")));
+        c.wifi_told(&wifi("new"), Ok(()), 5_000);
+        assert_eq!(c.config().network.wifi(), Some(wifi("old")), "a restart is back on it");
+        assert!(c.take_changes().is_empty());
+        assert!(!c.wifi_reached(4_000) && c.wifi_reached(6_000));
+        assert_eq!(c.config().network.wifi(), Some(wifi("new")));
+        assert!(c.take_changes().network(), "stored");
+        assert_eq!(c.wifi(7_000), Some(wifi("new")));
+
+        // A write over the bus ends a trial; another setting's does not.
+        assert!(c.try_wifi(wifi("third"), 10_000));
+        c.set_ntp_server(Text::of("ntp.example").unwrap());
+        assert!(c.wifi_trial().running());
+        write(&mut c.bank(&[], 13_000), network::SSID, &text_words("cable", 16)).unwrap();
+        assert_eq!(c.wifi(14_000), Some(wifi("cable")));
+        assert!(!c.wifi_trial().running());
+        // Off the root there is nothing to join.
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        assert!(!c.try_wifi(wifi("new"), 0));
+    }
+
+    #[test]
     fn the_network_page_sets_the_root_and_its_wifi_and_never_reads_the_password_back() {
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
@@ -4015,7 +4103,10 @@ pub(crate) mod tests {
         );
         assert_eq!(exception(write(&mut bank, co::ROOT.addr, &[2])), Exception::IllegalDataValue, "out of range");
         assert_eq!(exception(write(&mut bank, co::WIFI_STATE.addr, &[0])), Exception::IllegalDataAddress, "read only");
-        assert_eq!(c.config().network.wifi().map(|w| (w.ssid, w.password)), Some(("home", "correct horse")));
+        assert_eq!(
+            c.config().network.wifi().map(|w| w.ssid.as_str().to_owned() + w.password.as_str()),
+            Some("homecorrect horse".to_owned())
+        );
         assert!(c.take_changes().network());
 
         // What the firmware reports.

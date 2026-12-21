@@ -5,6 +5,26 @@ import { parse, showVersion } from './messages.ts';
 import { retryAfter } from './api.ts';
 
 // As `heatbus_node::admin::feed`'s tests write them.
+test('the network is read whole, or not at all', () => {
+  // As `feed::network`'s test has it.
+  const told = {
+    type: 'network',
+    wifi: 'home',
+    open: false,
+    state: 'online',
+    address: '192.168.1.20',
+    ntp: null,
+    ntp_source: 'dhcp',
+    ntp_address: null,
+    tried: { wifi: 'new', outcome: 'not_found' },
+  };
+  assert.deepEqual(parse(JSON.stringify(told)), told);
+  assert.deepEqual(parse(JSON.stringify({ ...told, tried: null })), { ...told, tried: null });
+  for (const bad of [{ tried: 'new' }, { open: null }, { wifi: 1 }, { state: null }]) {
+    assert.equal(parse(JSON.stringify({ ...told, ...bad })), null);
+  }
+});
+
 test('the root’s hello and clock', () => {
   assert.deepEqual(parse('{"type":"hello","firmware":[0,107],"protocol":[1,1],"login":"2027-01-15T08:00:00Z"}'), {
     type: 'hello',

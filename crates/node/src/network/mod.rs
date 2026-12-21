@@ -27,8 +27,9 @@
 //! ([`Network::with_session_key`]), and `admin_logout` or a new password
 //! drops it.
 //!
-//! The firmware reads [`Network::wifi`] to know what to join, and reports
-//! where it stands with [`Status`].
+//! The firmware asks `Coordinator::wifi` what to join, [`Network::wifi`]
+//! but during a [`trial`] of another network, and reports where it stands
+//! with [`Status`].
 
 use heatbus_protocol::pdu::Exception;
 use heatbus_registers::bits::network_set;
@@ -44,6 +45,7 @@ use crate::stored::{self, OWN, Set};
 pub mod ca;
 pub mod dhcp;
 pub mod starts;
+pub mod trial;
 use crate::text::Text;
 use ca::{Ca, MQTT_CA};
 
@@ -266,16 +268,25 @@ impl defmt::Format for Network {
 
 /// What to join. Its `Debug` and `defmt::Format` never show the password.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Wifi<'a> {
+pub struct Wifi {
     /// The network's name.
-    pub ssid: &'a str,
+    pub ssid: Text<SSID_BYTES>,
     /// Its password, empty for an open network.
-    pub password: &'a str,
+    pub password: Text<PASSWORD_BYTES>,
 }
 
-impl core::fmt::Debug for Wifi<'_> {
+impl Wifi {
+    /// The network `ssid` with `password`, where it has a name and the
+    /// Wi-Fi takes the password: none, 8 to 63 characters, or a key of 64
+    /// hex digits.
+    pub fn of(ssid: Text<SSID_BYTES>, password: Text<PASSWORD_BYTES>) -> Option<Wifi> {
+        (!ssid.is_empty() && valid_password(password.as_str())).then_some(Wifi { ssid, password })
+    }
+}
+
+impl core::fmt::Debug for Wifi {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Wifi").field("ssid", &self.ssid).finish_non_exhaustive()
+        f.debug_struct("Wifi").field("ssid", &self.ssid.as_str()).finish_non_exhaustive()
     }
 }
 
@@ -405,9 +416,25 @@ impl Network {
     }
 
     /// The network to join: only the root's, and only one with a name.
-    pub fn wifi(&self) -> Option<Wifi<'_>> {
-        (self.root && !self.ssid.is_empty())
-            .then(|| Wifi { ssid: self.ssid.as_str(), password: self.password.as_str() })
+    pub fn wifi(&self) -> Option<Wifi> {
+        (self.root && !self.ssid.is_empty()).then_some(Wifi { ssid: self.ssid, password: self.password })
+    }
+
+    /// With `wifi` as the network to join.
+    #[must_use]
+    pub const fn with_wifi(self, wifi: Wifi) -> Network {
+        let password = bit(network_set::WIFI_PASSWORD);
+        let set = self.set.union(bit(network_set::WIFI_SSID));
+        let set = if wifi.password.is_empty() { set.without(password) } else { set.union(password) };
+        Network { ssid: wifi.ssid, password: wifi.password, set, ..self }
+    }
+
+    /// With `ntp_server` as the setting, none where it is empty.
+    #[must_use]
+    pub const fn with_ntp_server(self, ntp_server: Text<NTP_BYTES>) -> Network {
+        let bit = bit(network_set::NTP_SERVER);
+        let set = if ntp_server.is_empty() { self.set.without(bit) } else { self.set.union(bit) };
+        Network { ntp_server, set, ..self }
     }
 
     /// The NTP server to ask where neither the setting nor the DHCP
@@ -815,9 +842,9 @@ mod tests {
         n = write(&n, SSID, "home", 16).unwrap();
         assert_eq!(n.wifi(), None, "not the root");
         n = n.with_root(1);
-        assert_eq!(n.wifi(), Some(Wifi { ssid: "home", password: "" }), "an open network");
+        assert_eq!(n.wifi(), Some(Wifi { ssid: Text::of("home").unwrap(), password: Text::EMPTY }), "an open network");
         n = write(&n, PASSWORD, "correct horse", 32).unwrap();
-        assert_eq!(n.wifi().unwrap().password, "correct horse");
+        assert_eq!(n.wifi().unwrap().password.as_str(), "correct horse");
         assert_eq!(n.ntp_server(), DEFAULT_NTP_SERVER);
         n = write(&n, NTP_SERVER, "ntp.example", 32).unwrap();
         assert_eq!(n.ntp_server(), "ntp.example");
@@ -834,6 +861,21 @@ mod tests {
         assert_eq!(write(&n, PASSWORD, &"g".repeat(64), 32), Err(Exception::IllegalDataValue), "64, not hex");
         let cleared = write(&n, PASSWORD, "", 32).unwrap();
         assert_eq!(cleared.word(co::NETWORK_SET.addr), Some(0), "all 0 resets it");
+    }
+
+    /// What the admin page sets is what the bus would have set.
+    #[test]
+    fn a_network_set_whole_is_as_its_registers_written() {
+        let by_bus = write(&Network::DEFAULT.with_root(1), SSID, "home", 16).unwrap();
+        let by_bus = write(&by_bus, PASSWORD, "correct horse", 32).unwrap();
+        let by_bus = write(&by_bus, NTP_SERVER, "ntp.example", 32).unwrap();
+        let of = |ssid, password| Wifi::of(Text::of(ssid).unwrap(), Text::of(password).unwrap());
+        let n = Network::DEFAULT.with_root(1).with_wifi(of("home", "correct horse").unwrap());
+        assert_eq!(n.with_ntp_server(Text::of("ntp.example").unwrap()), by_bus);
+        let open = write(&by_bus, PASSWORD, "", 32).unwrap();
+        assert_eq!(by_bus.with_wifi(of("home", "").unwrap()), open);
+        assert_eq!(open.with_ntp_server(Text::EMPTY), write(&open, NTP_SERVER, "", 32).unwrap());
+        assert_eq!((of("", "correct horse"), of("home", "short")), (None, None));
     }
 
     #[test]

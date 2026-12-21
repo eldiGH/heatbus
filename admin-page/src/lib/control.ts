@@ -35,6 +35,9 @@ export type Command =
   | ZoneSettings
   /** Set some of what every room unit's glass shows. */
   | ({ type: 'house_settings' } & Partial<Glass>)
+  /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
+  | { type: 'ntp'; server: string }
+  | { type: 'try_wifi'; ssid: string; password: string }
   /** Drop the release being uploaded (`lib/upload.ts`). */
   | { type: 'release_stop' };
 
@@ -79,6 +82,8 @@ export function outcomeWords(outcome: Exclude<Outcome, { kind: 'done' }>): strin
       return 'The root knows no such room.';
     case 'invalid_payload':
       return 'The root does not take that value.';
+    case 'same_wifi':
+      return 'The coordinator is on that Wi-Fi already, with that password.';
     case 'unknown_topic':
       return 'This root’s firmware cannot do that yet.';
     default:

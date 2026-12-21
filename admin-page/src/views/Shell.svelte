@@ -8,6 +8,7 @@
   import { attention, worst } from '../lib/attention.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { View } from '../lib/link.ts';
+  import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Upload } from '../lib/upload.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
@@ -26,6 +27,7 @@
     now,
     ask,
     upload,
+    trial,
     onretry,
     onpasswordchanged,
     onloggedout,
@@ -36,6 +38,8 @@
     ask: (command: Command) => Promise<Outcome>;
     /** The page's one upload of a release, kept above the views. */
     upload: Upload;
+    /** The page's one trial of another Wi-Fi, kept there too. */
+    trial: WifiTrial;
     onretry: () => void;
     onpasswordchanged: () => void;
     onloggedout: () => void;
@@ -118,7 +122,16 @@
         {:else if route.view === 'updates'}
           <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
-          <Settings hello={view.hello} house={view.house} {now} {live} {ask} {onpasswordchanged} {onloggedout} />
+          <Settings
+            hello={view.hello}
+            house={view.house}
+            {now}
+            {live}
+            {ask}
+            {trial}
+            {onpasswordchanged}
+            {onloggedout}
+          />
         {/if}
       </div>
     {/key}
