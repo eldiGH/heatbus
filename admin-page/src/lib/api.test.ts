@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { checkRelease, logout, reason, sendRelease, session } from './api.ts';
+import { changePassword, checkRelease, logout, reason, sendRelease, session } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -49,6 +49,22 @@ test('a release’s answer is taken, the root’s own reason, or a broken connec
   assert.deepEqual(await sendRelease(new Blob(['x']), stop.signal), { kind: 'broken' });
   stop.abort();
   assert.ok(sent[0]?.signal?.aborted, 'the user’s stop breaks it off');
+});
+
+test('a change of the password: wrong, waiting and an ended session told apart', async () => {
+  const asked = answer(() => new Response(null, { status: 204 }));
+  assert.deepEqual(await changePassword('old & grey', 'zażółć+1'), { kind: 'ok' });
+  assert.equal(asked[0]?.body, 'password=old+%26+grey&new=za%C5%BC%C3%B3%C5%82%C4%87%2B1');
+  answer(() => plain(422, 'that is not the current password'));
+  assert.deepEqual(await changePassword('a', 'b'), { kind: 'wrong' });
+  answer(() => plain(401, 'not logged in'));
+  assert.deepEqual(await changePassword('a', 'b'), { kind: 'ended' });
+  answer(() => new Response('', { status: 429, headers: { 'Retry-After': '30' } }));
+  assert.deepEqual(await changePassword('a', 'b'), { kind: 'wait', seconds: 30 });
+  answer(() => plain(400, 'a password has 8 to 64 bytes'));
+  assert.deepEqual(await changePassword('a', 'b'), { kind: 'refused', reason: 'a password has 8 to 64 bytes' });
+  answer(() => Promise.reject(new TypeError('network')));
+  assert.deepEqual(await changePassword('a', 'b'), { kind: 'unreachable' });
 });
 
 test('a logout that did not happen says so', async () => {

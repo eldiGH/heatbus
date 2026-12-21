@@ -164,17 +164,33 @@ test('a type it does not know is ignored, and so is garbage', async () => {
   assert.equal(w.link.view, before);
 });
 
-test('4001 ends the session: the login, and no retry', async () => {
+test('4001 ends the session: the login where none holds, and no retry', async () => {
   const w = new World();
-  w.sessions.push({ kind: 'held' });
+  w.sessions.push({ kind: 'held' }, { kind: 'none' });
   w.link.start();
   await w.pass(0);
   w.socket.tell(HELLO);
   w.socket.on.close(SESSION_ENDED);
+  assert.equal(w.status().kind, 'connecting');
+  await w.pass(0);
   assert.equal(w.status().kind, 'login');
   assert.equal(w.link.view.hello, null);
   await w.pass(60_000);
   assert.equal(w.sockets.length, 1);
+});
+
+test('a password changed in this browser: 4001, and the feed opens again under the new cookie', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' }, { kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  w.socket.on.close(SESSION_ENDED);
+  await w.pass(0);
+  assert.equal(w.sockets.length, 2);
+  assert.ok(w.link.view.hello, 'the page stays');
+  w.socket.tell(HELLO);
+  assert.equal(w.status().kind, 'live');
 });
 
 test('a root that restarts: what was shown stays, and the feed comes back', async () => {

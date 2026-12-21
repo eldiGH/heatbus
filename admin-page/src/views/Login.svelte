@@ -4,6 +4,7 @@
   import { onDestroy, tick } from 'svelte';
 
   import { login } from '../lib/api.ts';
+  import { countdown } from '../lib/time.ts';
   import Mark from './Mark.svelte';
 
   let { onlogin }: { onlogin: () => void } = $props();
@@ -37,11 +38,6 @@
 
   let waiting = $derived(waitUntil !== null);
   let seconds = $derived(waitUntil === null ? 0 : Math.max(1, Math.ceil((waitUntil - now) / 1000)));
-
-  /** `s` seconds as the wait shows them. */
-  function showWait(s: number): string {
-    return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -110,7 +106,7 @@
         {#if busy}
           <span class="spinner" aria-hidden="true"></span> Checking
         {:else if waiting}
-          <span class="figures">Wait {showWait(seconds)}</span>
+          <span class="figures">Wait {countdown(seconds)}</span>
         {:else}
           Log in
         {/if}

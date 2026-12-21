@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { drift, rootNow, span } from './time.ts';
+import { countdown, drift, rootNow, span } from './time.ts';
 
 test('the root’s clock moves on between its messages', () => {
   assert.equal(rootNow({ utc: 10_000, at: 500 }, 1250), 10_750);
@@ -23,4 +23,10 @@ test('spans, roughly', () => {
   assert.equal(span(90_000), '2 min');
   assert.equal(span(3 * 3_600_000), '3 h');
   assert.equal(span(5 * 86_400_000), '5 days');
+});
+
+test('a wait counted down', () => {
+  assert.equal(countdown(45), '45 s');
+  assert.equal(countdown(65), '1:05');
+  assert.equal(countdown(900), '15:00');
 });

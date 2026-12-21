@@ -118,19 +118,24 @@ fn session_key() -> [u8; KEY_BYTES] {
     key
 }
 
+/// A fresh salt for a password's hash, as [`session_key`].
+fn salt() -> [u8; password::SALT_BYTES] {
+    let mut salt = [0; password::SALT_BYTES];
+    salt.copy_from_slice(&session_key()[..password::SALT_BYTES]);
+    salt
+}
+
 impl Root {
     /// A house just started, whose page takes `password`.
     pub fn new(seed: u64, password: &str) -> Result<Root> {
         if !password::valid(password) {
             bail!("a password of {} to {} bytes", password::MIN_BYTES, password::MAX_BYTES);
         }
-        let mut salt = [0; password::SALT_BYTES];
-        salt.copy_from_slice(&session_key()[..password::SALT_BYTES]);
         Ok(Root {
             house: House::new(seed),
             server: Server::NEW,
             key: session_key(),
-            hash: PasswordHash::new(password.as_bytes(), salt, password::ITERATIONS),
+            hash: PasswordHash::new(password.as_bytes(), salt(), password::ITERATIONS),
             started: Instant::now(),
             update: Receiver::new(),
             partition: Memory(vec![0xFF; PARTITION]),
@@ -174,18 +179,26 @@ impl Root {
     /// What `head` with its `body` is answered with, as the root answers it.
     fn answer(&mut self, head: &Head<'_>, body: &[u8]) -> Answer {
         let now_ms = self.now_ms();
+        let unix_s = self.house.root.clock().unix_s(now_ms);
         let signer = Signer::new(&self.key);
-        let cx = Context {
-            now_ms,
-            now_s: self.house.root.clock().unix_s(now_ms),
-            signer: Some(&signer),
-            password: Some(&self.hash),
-        };
+        let cx = Context { now_ms, now_s: unix_s, signer: Some(&signer), password: Some(&self.hash) };
         let answer = self.server.answer(head, body, &cx);
-        if answer == Answer::LoggedOutEverywhere {
-            self.key = session_key();
+        match answer {
+            Answer::LoggedOutEverywhere => {
+                self.key = session_key();
+                answer
+            }
+            // Hashed under the house's lock: a PC takes a moment for it.
+            Answer::ChangePassword(next) => {
+                self.key = session_key();
+                self.hash = PasswordHash::new(next.as_str().as_bytes(), salt(), password::ITERATIONS);
+                match unix_s {
+                    Some(login_s) => Answer::LoggedIn(Signer::new(&self.key).login(login_s)),
+                    None => Answer::Error(Error::NoClock),
+                }
+            }
+            answer => answer,
         }
-        answer
     }
 }
 
@@ -372,6 +385,7 @@ const fn status(answer: &Answer) -> &'static str {
         Answer::LoggedIn(_) => "logged in",
         Answer::LoggedOut => "logged out",
         Answer::LoggedOutEverywhere => "logged out everywhere",
+        Answer::ChangePassword(_) => "a password, to change",
         Answer::Session(_) => "the session holds",
         Answer::Feed { .. } => "the feed",
         Answer::CheckRelease => "a release's head, to check",
@@ -520,6 +534,34 @@ mod tests {
         assert!(login("wrong one", "https://127.0.0.1:8080").starts_with("HTTP/1.1 401"));
         assert!(login("simulated", "https://elsewhere").starts_with("HTTP/1.1 403"));
         assert!(exchange(&root, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    /// The password changed on the page: the browser that changed it goes on
+    /// with its new cookie, every other is logged out, and the old password
+    /// opens nothing.
+    #[test]
+    fn a_changed_password_keeps_its_own_browser_logged_in_alone() {
+        let root = Arc::new(Mutex::new(Root::new(1, "simulated").unwrap()));
+        lock(&root).step();
+        let post = |path: &str, cookie: &str, body: &str| {
+            let length = body.len();
+            let head = format!("POST {path} HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nCookie: {cookie}\r\n");
+            exchange(&root, &format!("{head}Content-Length: {length}\r\n\r\n{body}"))
+        };
+        let cookie = |answer: &str| {
+            let set = answer.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap();
+            set.split(';').next().unwrap().to_owned()
+        };
+        let session = |cookie: &str| exchange(&root, &format!("GET /session HTTP/1.1\r\nCookie: {cookie}\r\n\r\n"));
+        let old = cookie(&post("/login", "", "password=simulated"));
+        assert!(post("/password", &old, "password=wrong&new=another+one").starts_with("HTTP/1.1 422"));
+        assert!(session(&old).starts_with("HTTP/1.1 204"), "nothing changed");
+        let changed = post("/password", &old, "password=simulated&new=another+one");
+        assert!(changed.starts_with("HTTP/1.1 204"), "{changed}");
+        assert!(session(&cookie(&changed)).starts_with("HTTP/1.1 204"));
+        assert!(session(&old).starts_with("HTTP/1.1 401"));
+        assert!(post("/login", "", "password=simulated").starts_with("HTTP/1.1 401"));
+        assert!(post("/login", "", "password=another+one").starts_with("HTTP/1.1 204"));
     }
 
     /// An ask on a feed whose session ended since its last tick is not

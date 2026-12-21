@@ -335,6 +335,14 @@ impl Network {
         Network { admin_password: Text::EMPTY, admin_hash: Some(hash), session_key: None, ..self }
     }
 
+    /// With `hash` as the admin page's password, changed on the page, and
+    /// `key` as the session key that logs everyone else out. One written over
+    /// the bus and not hashed yet waits on, and replaces it.
+    #[must_use]
+    pub const fn with_admin_password_changed(self, hash: PasswordHash, key: [u8; session::KEY_BYTES]) -> Network {
+        Network { admin_hash: Some(hash), session_key: Some(key), ..self }
+    }
+
     /// The key that signs the admin page's sessions, once the firmware made
     /// one.
     pub const fn session_key(&self) -> Option<&[u8; session::KEY_BYTES]> {

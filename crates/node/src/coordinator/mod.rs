@@ -375,6 +375,24 @@ impl Coordinator {
         self.set_network(&self.config.network.with_admin_hash(password, hash));
     }
 
+    /// Keep `hash` as the admin page's password, changed on the page by a
+    /// session of the key `under`, and `key` as the session key from now on:
+    /// every other session ends. `false`, and nothing kept, where `under` is
+    /// no longer the key: the sessions ended while the password was hashed.
+    #[must_use]
+    pub fn change_admin_password(
+        &mut self,
+        hash: crate::admin::password::PasswordHash,
+        under: &[u8; crate::admin::session::KEY_BYTES],
+        key: [u8; crate::admin::session::KEY_BYTES],
+    ) -> bool {
+        let holds = self.config.network.session_key() == Some(under);
+        if holds {
+            self.set_network(&self.config.network.with_admin_password_changed(hash, key));
+        }
+        holds
+    }
+
     /// Keep `key` as the one that signs the admin page's sessions, which
     /// the firmware made because the configuration held none; or drop it
     /// with `None` (a logout everywhere): every session ends.
@@ -3957,6 +3975,25 @@ pub(crate) mod tests {
         write(&mut bank, co::ADMIN_LOGOUT.addr, &[1]).unwrap();
         assert_eq!(c.config().network.session_key(), None);
         assert!(c.config().network.admin_hash().is_some(), "the password stays");
+    }
+
+    #[test]
+    fn a_password_changed_on_the_page_takes_a_new_session_key_and_only_from_a_session_that_holds() {
+        use crate::admin::password::{PasswordHash, SALT_BYTES};
+        const KEY: usize = crate::admin::session::KEY_BYTES;
+        let hash = |password: &str| PasswordHash::new(password.as_bytes(), [1; SALT_BYTES], 10);
+        let mut c = Coordinator::new(&BOARD, mapped());
+        write(&mut c.bank(&[], 0), co::ROOT.addr, &[1]).unwrap();
+        c.set_session_key(Some([4; KEY]));
+        let _ = c.take_changes();
+        assert!(c.change_admin_password(hash("battery staple"), &[4; KEY], [5; KEY]));
+        assert!(c.config().network.admin_hash().unwrap().verify(b"battery staple"));
+        assert_eq!(c.config().network.session_key(), Some(&[5; KEY]));
+        assert!(c.take_changes().network(), "stored");
+
+        assert!(!c.change_admin_password(hash("too late"), &[4; KEY], [6; KEY]), "its session ended meanwhile");
+        assert!(c.config().network.admin_hash().unwrap().verify(b"battery staple"));
+        assert_eq!(c.config().network.session_key(), Some(&[5; KEY]));
     }
 
     #[test]

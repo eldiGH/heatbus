@@ -7,8 +7,8 @@
 //! writes (`crate::uploads`).
 //!
 //! Its keys are this core's to make ([`keys`]): the certificate's, the
-//! session key, and the password's hash, which takes 0.59 s
-//! of PBKDF2 that the bus's core must not spend.
+//! session key, and the password's hash ([`change_password`] too), which
+//! takes 0.59 s of PBKDF2 that the bus's core must not spend.
 //!
 //! On the root only. Its certificate is the board's own, self-signed
 //! (`heatbus_tls::server::cert`), made from a key the configuration keeps
@@ -48,6 +48,7 @@ use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{self, Answer, Context, Server, feed as messages};
 use heatbus_node::http;
 use heatbus_node::network::{self, KEY_BYTES};
+use heatbus_node::text::Text;
 use heatbus_node::update::upload::{Checked, Refused, Ticket};
 use heatbus_registers::PROTOCOL_VERSION;
 use heatbus_registers::enums::HttpsState;
@@ -559,8 +560,11 @@ async fn connection(
         let answer = match body {
             Ok(n) => {
                 let body = &request[head_end..head_end + n];
+                // The one a session is checked under, for what takes longer.
+                let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
                 match answer(shared, &head, body) {
                     Answer::CheckRelease => check_release(shared, body).await,
+                    Answer::ChangePassword(next) => change_password(shared, &next, key.as_ref()).await,
                     answer => answer,
                 }
             }
@@ -707,6 +711,39 @@ fn answer(shared: &'static SharedCell, head: &http::Head<'_>, body: &[u8]) -> An
         info!("admin: {=str} {=str}: {}", head.method, head.target, e);
     }
     answer
+}
+
+/// Keep `next` as the page's password, asked for by a session of the key
+/// `under`, with a new session key: the answer carries its token, so the
+/// browser that asked goes on, and every other session ends. Another 0.59 s
+/// of this core, after the current one's check: the other tasks run between.
+async fn change_password(
+    shared: &'static SharedCell,
+    next: &Text<{ password::MAX_BYTES }>,
+    under: Option<&[u8; session::KEY_BYTES]>,
+) -> Answer {
+    embassy_futures::yield_now().await;
+    let mut salt = [0; password::SALT_BYTES];
+    Random.fill_bytes(&mut salt);
+    let hash = PasswordHash::new(next.as_str().as_bytes(), salt, password::ITERATIONS);
+    let key = session_key();
+    let now_ms = Instant::now().as_millis();
+    let result = shared.lock(|s| {
+        let coordinator = &mut *s.borrow_mut().coordinator;
+        let login_s = coordinator.clock().unix_s(now_ms).ok_or(admin::Error::NoClock)?;
+        let changed = under.is_some_and(|under| coordinator.change_admin_password(hash, under, key));
+        if changed { Ok(login_s) } else { Err(admin::Error::Unauthorized) }
+    });
+    match result {
+        Ok(login_s) => {
+            info!("admin: the password changed, every other browser logged out");
+            Answer::LoggedIn(Signer::new(&key).login(login_s))
+        }
+        Err(e) => {
+            info!("admin: the password not changed: {}", e);
+            Answer::Error(e)
+        }
+    }
 }
 
 /// What the server keeps between requests: the count of wrong passwords.

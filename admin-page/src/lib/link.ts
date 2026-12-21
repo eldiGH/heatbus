@@ -4,7 +4,9 @@
 //
 // - A session is checked with `GET /session` before the feed opens, since a
 //   browser hides why a WebSocket was refused.
-// - The feed closing with 4001 means the session ended: the login is shown.
+// - The feed closing with 4001 means that the session it opened under ended. The
+//   session is checked again: another cookie may hold by then, where the password
+//   was changed in this browser, in this tab or another. If none does, the login.
 // - Any other end (the root restarting into new firmware, Wi-Fi gone) keeps
 //   what was shown, marked stale, and tries again after a growing wait.
 // - The root sends its clock each second, so a feed silent for `SILENT_MS`
@@ -295,7 +297,8 @@ export class Link {
   #closed(code: number | null): void {
     this.#drop();
     if (code === SESSION_ENDED) {
-      this.loggedOut();
+      this.#set({ status: { kind: 'connecting' } });
+      void this.#check();
     } else {
       this.#retry(null);
     }

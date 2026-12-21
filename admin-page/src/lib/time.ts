@@ -25,3 +25,8 @@ export function span(ms: number): string {
   if (h < 48) return `${h} h`;
   return `${Math.round(h / 24)} days`;
 }
+
+/** `s` whole seconds counted down: "45 s", "1:05". */
+export function countdown(s: number): string {
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}

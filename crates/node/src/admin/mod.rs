@@ -14,7 +14,9 @@
 //! this repository's code, with no secret in them); `POST /login` with the
 //! password as a form (`password=…`), which sets the cookie;
 //! `POST /logout`, which clears it; `POST /logout-everywhere`, after which
-//! no token signed before checks; `GET /session`, 204 while the session
+//! no token signed before checks; `POST /password` with the current password
+//! and the next as a form (`password=…&new=…`), after which only the browser
+//! that sent it is logged in; `GET /session`, 204 while the session
 //! holds (renewing the cookie when it is a day old) and 401 when not, so
 //! the page knows whether to show the login before it opens the feed,
 //! whose refusal a browser hides from it; `GET /feed`, the WebSocket;
@@ -34,17 +36,22 @@
 //! [`Server::answer`] with the time, the session key and the password's
 //! hash; write the [`Answer`] ([`Answer::write`]), or for
 //! [`Answer::Page`] the page's file ([`page`]), or [`Error::NotFound`]. [`Answer::LoggedOutEverywhere`]
-//! asks it to drop the session key, [`Answer::CheckRelease`] and
+//! asks it to drop the session key, [`Answer::ChangePassword`] to hash the
+//! next password, keep it with a new session key
+//! (`Coordinator::change_admin_password`) and answer [`Answer::LoggedIn`]
+//! with that key's token, [`Answer::CheckRelease`] and
 //! [`Answer::TakeRelease`] to check or take a release and answer with
 //! [`Answer::Taken`] or [`Error::Release`], [`Answer::Feed`] to turn the
 //! connection into the feed, rechecking each second that the key it was
 //! opened under is still the one ([`session::Session::holds`]). The login
-//! checks the password, which takes 0.59 s on the RP2350 (`password`):
-//! the platform answers on a core that can spare it.
+//! checks the password, which takes 0.59 s on the RP2350 (`password`), and a
+//! change of it takes that twice: the platform answers on a core that can
+//! spare it.
 
 use core::fmt::{self, Write};
 
 use crate::http::{Head, Security};
+use crate::text::Text;
 use crate::update::upload::{MAX_HEAD, Refused};
 
 pub mod feed;
@@ -58,9 +65,10 @@ pub mod websocket;
 use password::{Attempts, PasswordHash};
 use session::{Session, Signer, Token};
 
-/// The longest body read before the answer: a release file's head, longer
-/// than a login's form.
-pub const MAX_BODY: usize = MAX_HEAD;
+/// The longest body read before the answer: a change of the password, every
+/// byte of both percent-encoded.
+pub const MAX_BODY: usize = "password=&new=".len() + 2 * 3 * password::MAX_BYTES;
+const _: () = assert!(MAX_BODY >= MAX_HEAD, "a release file's head fits");
 
 /// What a request asks for, by its method and path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +82,8 @@ pub enum Route {
     Logout,
     /// `POST /logout-everywhere`.
     LogoutEverywhere,
+    /// `POST /password`.
+    Password,
     /// `GET /session`.
     Session,
     /// `GET /feed`.
@@ -95,6 +105,7 @@ impl Route {
             ("POST", "/login") => Route::Login,
             ("POST", "/logout") => Route::Logout,
             ("POST", "/logout-everywhere") => Route::LogoutEverywhere,
+            ("POST", "/password") => Route::Password,
             ("POST", "/release/check") => Route::CheckRelease,
             ("POST", "/release") => Route::TakeRelease,
             ("GET", "/session") => Route::Session,
@@ -121,11 +132,13 @@ pub fn same_origin(head: &Head<'_>) -> bool {
     }
 }
 
-/// The password a login's form (`application/x-www-form-urlencoded`)
-/// carries, decoded into `out`; `None` where it carries none, or one too
-/// long or not UTF-8.
-pub fn form_password<'a>(body: &[u8], out: &'a mut [u8; password::MAX_BYTES]) -> Option<&'a str> {
-    let value = body.split(|&b| b == b'&').find_map(|pair| pair.strip_prefix(b"password="))?;
+/// The password the field `name` of a form
+/// (`application/x-www-form-urlencoded`) carries, decoded into `out`; `None`
+/// where it carries none, or one too long or not UTF-8.
+pub fn form_password<'a>(body: &[u8], name: &str, out: &'a mut [u8; password::MAX_BYTES]) -> Option<&'a str> {
+    let field = |pair: &'_ [u8]| pair.strip_prefix(name.as_bytes())?.strip_prefix(b"=").map(<[u8]>::len);
+    let pair = body.split(|&b| b == b'&').find(|pair| field(pair).is_some())?;
+    let value = &pair[name.len() + 1..];
     let mut n = 0;
     let mut bytes = value.iter();
     while let Some(&b) = bytes.next() {
@@ -163,12 +176,15 @@ pub struct Context<'a> {
 pub enum Answer {
     /// The page's file: the platform's to serve.
     Page,
-    /// The password was right: 204, and the session's cookie.
+    /// The password was right, or is changed: 204, and the session's cookie.
     LoggedIn(Token),
     /// 204, the cookie cleared.
     LoggedOut,
     /// 204, the cookie cleared; the platform drops the session key.
     LoggedOutEverywhere,
+    /// The current password was right, and this is the next: the platform's
+    /// to hash and keep, and to answer [`Answer::LoggedIn`].
+    ChangePassword(Text<{ password::MAX_BYTES }>),
     /// 204: the session holds; its cookie renewed where it is a day old.
     Session(Option<Token>),
     /// 101: the connection becomes the feed, for `session`.
@@ -206,6 +222,11 @@ pub enum Error {
     BadRequest,
     /// 401: no session, or one that no longer holds; or a wrong password.
     Unauthorized,
+    /// 422: the current password given for a change of it is wrong. Not 401,
+    /// which says that the session ended.
+    WrongPassword,
+    /// 400: a password the page does not take ([`password::valid`]).
+    BadPassword,
     /// 403: from another origin.
     Forbidden,
     /// 404: none of the page's files ([`page::find`]).
@@ -237,8 +258,9 @@ impl Error {
     /// The status line's code and reason.
     pub const fn status(self) -> &'static str {
         match self {
-            Error::BadRequest => "400 Bad Request",
+            Error::BadRequest | Error::BadPassword => "400 Bad Request",
             Error::Unauthorized => "401 Unauthorized",
+            Error::WrongPassword => "422 Unprocessable Content",
             Error::Forbidden => "403 Forbidden",
             Error::NotFound => "404 Not Found",
             Error::NotAllowed => "405 Method Not Allowed",
@@ -262,6 +284,8 @@ impl Error {
         match self {
             Error::BadRequest => "bad request",
             Error::Unauthorized => "not logged in, or a wrong password",
+            Error::WrongPassword => "that is not the current password",
+            Error::BadPassword => "a password has 8 to 64 bytes and no control characters",
             Error::Forbidden => "from another site",
             Error::NotFound => "no such page",
             Error::NotAllowed => "not allowed here",
@@ -321,6 +345,7 @@ impl Server {
             Route::Login => self.login(body, cx),
             Route::Logout => Ok(Answer::LoggedOut),
             Route::LogoutEverywhere => session(head, cx).map(|_| Answer::LoggedOutEverywhere),
+            Route::Password => self.change_password(head, body, cx),
             Route::Session => session(head, cx).map(|(s, now_s)| Answer::Session(renewed(cx, s, now_s))),
             Route::Feed => feed(head, cx),
             Route::CheckRelease => session(head, cx).map(|_| Answer::CheckRelease),
@@ -335,18 +360,41 @@ impl Server {
     fn login(&mut self, body: &[u8], cx: &Context<'_>) -> Result<Answer, Error> {
         let hash = cx.password.ok_or(Error::NoPassword)?;
         let (signer, now_s) = ready(cx)?;
-        if let Some(wait) = self.attempts.wait_ms(cx.now_ms) {
+        if self.verify(hash, body, cx.now_ms)? {
+            Ok(Answer::LoggedIn(signer.login(now_s)))
+        } else {
+            Err(Error::Unauthorized)
+        }
+    }
+
+    /// A change of the password with the form `body`: for a session, and with
+    /// the current password too, so that a browser left logged in cannot lock
+    /// its owner out. Wrong ones count as a login's do. The next password is
+    /// looked at first, as that costs nothing.
+    fn change_password(&mut self, head: &Head<'_>, body: &[u8], cx: &Context<'_>) -> Result<Answer, Error> {
+        session(head, cx)?;
+        let hash = cx.password.ok_or(Error::NoPassword)?;
+        let mut buf = [0; password::MAX_BYTES];
+        let next = form_password(body, "new", &mut buf).filter(|next| password::valid(next));
+        let next = next.and_then(Text::of).ok_or(Error::BadPassword)?;
+        if self.verify(hash, body, cx.now_ms)? { Ok(Answer::ChangePassword(next)) } else { Err(Error::WrongPassword) }
+    }
+
+    /// Whether the form `body` carries the password of `hash`, counted
+    /// against the limit on wrong ones; [`Error::Wait`] while one runs.
+    fn verify(&mut self, hash: &PasswordHash, body: &[u8], now_ms: u64) -> Result<bool, Error> {
+        if let Some(wait) = self.attempts.wait_ms(now_ms) {
             return Err(Error::Wait(wait.div_ceil(1000)));
         }
         let mut buf = [0; password::MAX_BYTES];
-        let given = form_password(body, &mut buf).ok_or(Error::BadRequest)?;
-        if hash.verify(given.as_bytes()) {
+        let given = form_password(body, "password", &mut buf).ok_or(Error::BadRequest)?;
+        let right = hash.verify(given.as_bytes());
+        if right {
             self.attempts.succeeded();
-            Ok(Answer::LoggedIn(signer.login(now_s)))
         } else {
-            self.attempts.failed(cx.now_ms);
-            Err(Error::Unauthorized)
+            self.attempts.failed(now_ms);
         }
+        Ok(right)
     }
 }
 
@@ -387,14 +435,14 @@ fn feed(head: &Head<'_>, cx: &Context<'_>) -> Result<Answer, Error> {
 
 impl Answer {
     /// Write the answer's status line, headers and body into `out`; for
-    /// [`Answer::Page`], [`Answer::CheckRelease`] and
-    /// [`Answer::TakeRelease`], the platform's to answer, nothing. `security` is the page's headers,
+    /// [`Answer::Page`], [`Answer::ChangePassword`],
+    /// [`Answer::CheckRelease`] and [`Answer::TakeRelease`], the platform's to answer, nothing. `security` is the page's headers,
     /// `close` whether the connection ends after it.
     pub fn write(&self, out: &mut impl Write, security: &Security<'_>, close: bool) -> fmt::Result {
         let connection = if close { "Connection: close\r\n" } else { "" };
         let cookie = |out: &mut _, token: Option<&Token>| session::write_set_cookie(out, token);
         match self {
-            Answer::Page | Answer::CheckRelease | Answer::TakeRelease { .. } => Ok(()),
+            Answer::Page | Answer::ChangePassword(_) | Answer::CheckRelease | Answer::TakeRelease { .. } => Ok(()),
             Answer::Taken => write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}\r\n"),
             Answer::LoggedIn(token) => {
                 write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}")?;
@@ -549,9 +597,14 @@ mod tests {
         let mut b = Bench::new();
         let cookie = b.cookie();
         for origin in ["Origin: https://evil.example\r\n", "Origin: http://heatbus\r\n", "Origin: null\r\n", ""] {
-            for target in
-                ["POST /login", "POST /logout", "POST /logout-everywhere", "POST /release/check", "POST /release"]
-            {
+            for target in [
+                "POST /login",
+                "POST /logout",
+                "POST /logout-everywhere",
+                "POST /password",
+                "POST /release/check",
+                "POST /release",
+            ] {
                 let response =
                     b.send(&format!("{target} HTTP/1.1\r\nHost: heatbus\r\n{origin}{cookie}Content-Length: 0\r\n\r\n"));
                 assert_eq!(status(&response), "HTTP/1.1 403 Forbidden", "{target} {origin}");
@@ -629,6 +682,41 @@ mod tests {
     }
 
     #[test]
+    fn the_password_is_changed_for_a_session_that_knows_it() {
+        let mut b = Bench::new();
+        let cookie = b.cookie();
+        let ask = |b: &mut Bench, cookie: &str, body: &str| {
+            let head = format!("POST /password HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n{cookie}\r\n");
+            b.answer(&Head::parse(head.as_bytes()).unwrap(), body.as_bytes(), |cx| cx)
+        };
+        let good = "password=correct+horse&new=battery+staple";
+        assert_eq!(ask(&mut b, "", good), Answer::Error(Error::Unauthorized), "only with a session");
+        assert_eq!(ask(&mut b, &cookie, good), Answer::ChangePassword(Text::of("battery staple").unwrap()));
+        for (body, why) in [
+            ("password=correct+horse", "no next one"),
+            ("password=correct+horse&new=short", "too short"),
+            ("password=correct+horse&new=battery%0Astaple", "a control character"),
+            ("password=correct+horse&new=battery%00staple", "a zero byte"),
+        ] {
+            assert_eq!(ask(&mut b, &cookie, body), Answer::Error(Error::BadPassword), "{why}");
+        }
+        assert_eq!(ask(&mut b, &cookie, "new=battery+staple"), Answer::Error(Error::BadRequest), "not the current");
+        // Wrong ones count with a login's, and a wait holds here too.
+        for _ in 0..password::FREE_ATTEMPTS {
+            let wrong = ask(&mut b, &cookie, "password=wrong&new=battery+staple");
+            assert_eq!(wrong, Answer::Error(Error::WrongPassword));
+        }
+        assert_eq!(ask(&mut b, &cookie, good), Answer::Error(Error::Wait(30)));
+        assert_eq!(status(&b.login("correct+horse")), "HTTP/1.1 429 Too Many Requests");
+    }
+
+    #[test]
+    fn the_longest_passwords_fit_the_body() {
+        let every = "%C5%BC".repeat(password::MAX_BYTES / 2);
+        assert_eq!(format!("password={every}&new={every}").len(), MAX_BODY);
+    }
+
+    #[test]
     fn the_feed_opens_for_a_session_only() {
         let mut b = Bench::new();
         let cookie = b.cookie();
@@ -657,7 +745,7 @@ mod tests {
         let response = b.send("DELETE / HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n\r\n");
         assert_eq!(status(&response), "HTTP/1.1 405 Method Not Allowed");
         assert!(response.ends_with("\r\n\r\nnot allowed here"), "{response}");
-        let head = Head::parse(b"POST /login HTTP/1.1\r\nContent-Length: 289\r\n\r\n").unwrap();
+        let head = Head::parse(b"POST /login HTTP/1.1\r\nContent-Length: 399\r\n\r\n").unwrap();
         assert_eq!(Server::body(&head), Err(Error::TooLarge));
     }
 
@@ -704,13 +792,15 @@ mod tests {
     #[test]
     fn a_forms_password_is_decoded() {
         let mut out = [0; password::MAX_BYTES];
-        assert_eq!(form_password(b"password=correct+horse%21", &mut out), Some("correct horse!"));
-        assert_eq!(form_password(b"x=1&password=za%C5%BC%C3%B3%C5%82%C4%87", &mut out), Some("zażółć"));
-        assert_eq!(form_password(b"password=", &mut out), Some(""));
-        assert_eq!(form_password(b"user=x", &mut out), None);
-        assert_eq!(form_password(b"password=%4", &mut out), None, "cut short");
-        assert_eq!(form_password(b"password=%C5", &mut out), None, "not UTF-8");
+        assert_eq!(form_password(b"password=correct+horse%21", "password", &mut out), Some("correct horse!"));
+        assert_eq!(form_password(b"x=1&password=za%C5%BC%C3%B3%C5%82%C4%87", "password", &mut out), Some("zażółć"));
+        assert_eq!(form_password(b"password=", "password", &mut out), Some(""));
+        assert_eq!(form_password(b"password=a&new=b", "new", &mut out), Some("b"));
+        assert_eq!(form_password(b"password=a&newer=b", "new", &mut out), None, "the whole name");
+        assert_eq!(form_password(b"user=x", "password", &mut out), None);
+        assert_eq!(form_password(b"password=%4", "password", &mut out), None, "cut short");
+        assert_eq!(form_password(b"password=%C5", "password", &mut out), None, "not UTF-8");
         let long = format!("password={}", "x".repeat(65));
-        assert_eq!(form_password(long.as_bytes(), &mut out), None);
+        assert_eq!(form_password(long.as_bytes(), "password", &mut out), None);
     }
 }

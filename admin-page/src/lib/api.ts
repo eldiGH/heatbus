@@ -23,6 +23,20 @@ export type LoginResult =
   | { kind: 'refused'; reason: string }
   | { kind: 'unreachable' };
 
+/** What a change of the password came to. */
+export type PasswordResult =
+  | { kind: 'ok' }
+  /** 422: the current password is wrong. */
+  | { kind: 'wrong' }
+  /** 429: wrong too often; the next try in this many seconds. */
+  | { kind: 'wait'; seconds: number }
+  /** 401: the session ended, and nothing changed. */
+  | { kind: 'ended' }
+  /** Any other refusal, with the root's own text. */
+  | { kind: 'refused'; reason: string }
+  /** No answer: it may have changed or not. */
+  | { kind: 'unreachable' };
+
 /** What a logout came to. */
 export type LogoutResult =
   /** Done, or no session held anyway (401). */
@@ -32,8 +46,8 @@ export type LogoutResult =
 
 /**
  * The longest a request waits for its answer. Above the worst the root takes:
- * a handshake (1.7 s), a wait for a free connection (2 s) and a login's
- * password check (0.6 s). Without it a root that is off keeps a request
+ * a handshake (1.7 s), a wait for a free connection (2 s) and a change
+ * of the password (1.2 s). Without it a root that is off keeps a request
  * waiting for the browser's own limit, a minute or more.
  */
 export const REQUEST_TIMEOUT_MS = 10_000;
@@ -78,18 +92,44 @@ export function retryAfter(header: string | null): number {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : 1;
 }
 
-/** Log in with `password` (`POST /login`, a form, as a plain `<form>` sends). */
-export async function login(password: string): Promise<LoginResult> {
-  const response = await send('/login', {
+/** Send `fields` to `path` as a plain `<form>` does. */
+function sendForm(path: string, fields: Record<string, string>): Promise<Response | null> {
+  return send(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ password }).toString(),
+    body: new URLSearchParams(fields).toString(),
   });
+}
+
+/** Log in with `password` (`POST /login`). */
+export async function login(password: string): Promise<LoginResult> {
+  const response = await sendForm('/login', { password });
   if (!response) return { kind: 'unreachable' };
   switch (response.status) {
     case 204:
       return { kind: 'ok' };
     case 401:
+      return { kind: 'wrong' };
+    case 429:
+      return { kind: 'wait', seconds: retryAfter(response.headers.get('Retry-After')) };
+    default:
+      return { kind: 'refused', reason: await reason(response) };
+  }
+}
+
+/**
+ * Change the password from `current` to `next` (`POST /password`): every other browser is logged out, this one gets a
+ * new cookie.
+ */
+export async function changePassword(current: string, next: string): Promise<PasswordResult> {
+  const response = await sendForm('/password', { password: current, new: next });
+  if (!response) return { kind: 'unreachable' };
+  switch (response.status) {
+    case 204:
+      return { kind: 'ok' };
+    case 401:
+      return { kind: 'ended' };
+    case 422:
       return { kind: 'wrong' };
     case 429:
       return { kind: 'wait', seconds: retryAfter(response.headers.get('Retry-After')) };

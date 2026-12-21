@@ -87,6 +87,7 @@ export default defineConfig({
           '/login': toRoot(root),
           '/logout': toRoot(root),
           '/logout-everywhere': toRoot(root),
+          '/password': toRoot(root),
           '/session': toRoot(root),
           '/release': toRoot(root),
           '/feed': toRoot(root, true),
