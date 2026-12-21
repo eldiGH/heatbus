@@ -290,7 +290,8 @@ mod tests {
     /// The longest name: every byte a quote, which JSON writes as two
     /// (a name holds no control character). A hold and a next change each write up to 60 bytes
     /// more than the `null`s here (`{"until":"…Z","then":-3276.8}`), and
-    /// every reading at its longest, `-3276.8` for `null`, three more; and a
+    /// every reading at its longest, `-3276.8` for `null`, three more; `week`
+    /// at its longest, `65535` for `0`, four more; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -310,7 +311,7 @@ mod tests {
                 Step::Done => break,
             }
         }
-        assert!(longest.0 + 2 * 60 + 2 * 3 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }

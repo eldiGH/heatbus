@@ -144,11 +144,11 @@ fn string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     field(text, key).and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
 }
 
-/// The week in the message `text`: its `cells`, every one a value or
-/// empty.
+/// The week in the message `text`, white space around it or not, as
+/// [`ask`] reads it: its `cells`, every one a value or empty.
 fn week(text: &str) -> Option<Grid> {
     let mut grid = Grid::EMPTY;
-    let cells = string(text, "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
+    let cells = string(text.trim(), "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
     let n = STANDARD.decode_slice(cells, &mut grid.0).ok()?;
     (n == schedule::CELLS && grid.0.iter().all(|&c| schedule::valid(c))).then_some(grid)
 }
@@ -369,6 +369,10 @@ mod tests {
         assert_eq!(c.schedule_version(2), 1, "the same week is no change");
         let read = answer(&mut c, r#"{"type":"read_week","id":4294967295,"zone":2}"#);
         assert_eq!(read["cells"], cells(&grid));
+        // White space around a message counts for nothing, as for every other ask (review, 21.12.2026).
+        let padded = format!(" {{\"type\":\"week\",\"id\":5,\"zone\":1,\"cells\":\"{}\"}}\n", cells(&grid));
+        assert_eq!(answer(&mut c, &padded)["error"], serde_json::Value::Null);
+        assert_eq!(c.config().zones[1].grid, grid);
     }
 
     #[test]
