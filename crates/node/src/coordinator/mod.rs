@@ -69,6 +69,7 @@ use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
+use crate::layout::Layout;
 use crate::name::NAME_REGISTERS;
 use crate::outputs::{Outputs, Valves};
 use crate::poll::Port;
@@ -237,37 +238,60 @@ impl Listing {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[must_use]
 pub struct Changes {
-    own: bool,
-    house: bool,
+    /// Which of the regions but the zones', as `Changes::OWN` to
+    /// `Changes::LAYOUT`.
+    regions: u8,
     zones: u64,
-    network: bool,
 }
 
 const _: () = assert!(ZONES <= u64::BITS as usize, "a zone's change is one bit");
 
 impl Changes {
     /// Nothing changed.
-    pub const NONE: Changes = Changes { own: false, house: false, zones: 0, network: false };
+    pub const NONE: Changes = Changes { regions: 0, zones: 0 };
+    /// The coordinator's own settings.
+    const OWN: Changes = Changes { regions: 1, zones: 0 };
+    /// The house's.
+    const HOUSE: Changes = Changes { regions: 1 << 1, zones: 0 };
+    /// The root's network's.
+    const NETWORK: Changes = Changes { regions: 1 << 2, zones: 0 };
+    /// The rooms' layout.
+    const LAYOUT: Changes = Changes { regions: 1 << 3, zones: 0 };
+
+    /// Zone `k`'s, one of [`ZONES`].
+    const fn of_zone(k: usize) -> Changes {
+        Changes { regions: 0, zones: 1 << k }
+    }
+
+    /// Whether any region of `other`'s changed.
+    const fn has(self, other: Changes) -> bool {
+        self.regions & other.regions != 0
+    }
 
     /// Whether nothing changed.
     pub const fn is_empty(&self) -> bool {
-        !self.own && !self.house && self.zones == 0 && !self.network
+        self.regions == 0 && self.zones == 0
     }
 
     /// Whether the root's network settings changed (§12.8 region 2).
     pub const fn network(&self) -> bool {
-        self.network
+        self.has(Changes::NETWORK)
+    }
+
+    /// Whether the rooms' layout changed (§12.8 region 3).
+    pub const fn layout(&self) -> bool {
+        self.has(Changes::LAYOUT)
     }
 
     /// Whether the coordinator's own settings changed: its ports' modes and
     /// zones, its channels (§12.8 region 0).
     pub const fn own(&self) -> bool {
-        self.own
+        self.has(Changes::OWN)
     }
 
     /// Whether the house's settings changed.
     pub const fn house(&self) -> bool {
-        self.house
+        self.has(Changes::HOUSE)
     }
 
     /// Whether zone `k`'s settings changed.
@@ -277,17 +301,12 @@ impl Changes {
 
     /// Everything either changed.
     pub const fn union(self, other: Changes) -> Changes {
-        Changes {
-            own: self.own || other.own,
-            house: self.house || other.house,
-            zones: self.zones | other.zones,
-            network: self.network || other.network,
-        }
+        Changes { regions: self.regions | other.regions, zones: self.zones | other.zones }
     }
 
     /// What of it goes down the tree, as `DownPending` bits.
     const fn down(self) -> u16 {
-        (if self.house { down_pending::HOUSE } else { 0 }) | (if self.zones != 0 { down_pending::ZONES } else { 0 })
+        (if self.house() { down_pending::HOUSE } else { 0 }) | (if self.zones != 0 { down_pending::ZONES } else { 0 })
     }
 }
 
@@ -413,7 +432,7 @@ impl Coordinator {
         self.config.ports.modes[i] = mode;
         self.config.ports.set = self.config.ports.set.with(i);
         self.config_version = self.config_version.wrapping_add(1);
-        self.changes = self.changes.union(Changes { own: true, ..Changes::NONE });
+        self.changes = self.changes.union(Changes::OWN);
         true
     }
 
@@ -562,7 +581,7 @@ impl Coordinator {
         change(zone);
         if *zone != before {
             self.config_version = self.config_version.wrapping_add(1);
-            self.record(Changes { zones: 1 << k, ..Changes::NONE });
+            self.record(Changes::of_zone(k));
         }
         true
     }
@@ -622,7 +641,17 @@ impl Coordinator {
         if *network != self.config.network {
             self.config.network = *network;
             self.config_version = self.config_version.wrapping_add(1);
-            self.record(Changes { network: true, ..Changes::NONE });
+            self.record(Changes::NETWORK);
+        }
+    }
+
+    /// Take `layout` as the rooms' layout on the admin page, where it
+    /// differs: the root's, stored and sent to every page, never down.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        if *layout != self.config.layout {
+            self.config.layout = *layout;
+            self.config_version = self.config_version.wrapping_add(1);
+            self.record(Changes::LAYOUT);
         }
     }
 
@@ -741,7 +770,7 @@ impl Coordinator {
         }
         if zones != 0 {
             self.config_version = self.config_version.wrapping_add(1);
-            self.changes = self.changes.union(Changes { zones, ..Changes::NONE });
+            self.changes = self.changes.union(Changes { regions: 0, zones });
         }
         // A port's first cycle is done once its device was read in full, or
         // found unreachable or of another kind, which it never reads in
@@ -1011,9 +1040,8 @@ impl Bank<'_> {
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
             return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
         }
-        if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) || co::RANGE_ADMIN.contains(addr) {
-            let c = &self.coordinator;
-            return Ok(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
+        if let Some(word) = self.root_word(addr) {
+            return Ok(word);
         }
         if !co::BLOCK.contains(addr) {
             return Err(Exception::IllegalDataAddress);
@@ -1264,6 +1292,16 @@ fn grid_offset(addr: u16) -> Option<usize> {
 }
 
 impl Bank<'_> {
+    /// Register `addr` of the root's own pages, its network's and the rooms'
+    /// layout; `None` elsewhere.
+    fn root_word(&self, addr: u16) -> Option<u16> {
+        let c = &self.coordinator;
+        if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) || co::RANGE_ADMIN.contains(addr) {
+            return Some(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
+        }
+        c.config.layout.word(addr)
+    }
+
     /// The setpoint command a write request carries, if any: `command_zone`
     /// and `setpoint_command` together (else 03), with the value and length
     /// the command takes (else 03), for a zone with a room unit (else 0A).
@@ -1294,13 +1332,15 @@ impl Bank<'_> {
         Some(told.map(|told| self.coordinator.above.give(told, self.now_ms)))
     }
 
-    /// A write to the selected zone's name or grid, which take bytes rather
-    /// than registers of the map; `None` for a write elsewhere.
+    /// A write to the selected zone's name or grid, the rooms' layout or the
+    /// network's texts, which take bytes rather than registers of the map; `None` for a write elsewhere.
     fn write_text_or_grid(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
         if grid_offset(start).is_some() {
             Some(self.write_grid(start, values))
         } else if name_offset(start).is_some() {
             Some(self.write_name(start, values))
+        } else if let Some(written) = self.coordinator.config.layout.written(start, values) {
+            Some(written.map(|layout| self.coordinator.set_layout(&layout)))
         } else {
             let written = self.coordinator.config.network.written(start, values)?;
             Some(written.map(|network| self.coordinator.set_network(&network)))
@@ -1321,7 +1361,7 @@ impl Bank<'_> {
         if name != zone.name {
             zone.name = name;
             c.config_version = c.config_version.wrapping_add(1);
-            c.record(Changes { zones: 1 << k, ..Changes::NONE });
+            c.record(Changes::of_zone(k));
         }
         Ok(())
     }
@@ -3742,6 +3782,28 @@ pub(crate) mod tests {
         assert_eq!(selection(&mut bank), [SelectorStatus::Ready.raw(), 0, 0]);
         let window = read(&mut bank, co::RANGE_WINDOW.first, 3).unwrap();
         assert_eq!(window, read(&mut bank, 0, 3).unwrap());
+    }
+
+    #[test]
+    fn the_rooms_layout_is_written_over_the_bus_and_goes_nowhere_else() {
+        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut wanted = Layout::DEFAULT;
+        wanted.set_group(0, Name::of("Ground floor").unwrap(), &[1, 0]).unwrap();
+        let before = c.config_version;
+        for part in crate::layout::parts() {
+            let words: Vec<u16> = part.clone().filter_map(|addr| wanted.word(addr)).collect();
+            c.bank(&[], 0).write(part.start, &words).unwrap();
+        }
+        assert_eq!(c.config().layout, wanted);
+        assert_eq!(c.config_version, before.wrapping_add(2), "a name, and the places");
+        assert_eq!(c.down_changed, 0, "nothing on its way down");
+        assert_eq!(c.take_changes(), Changes::LAYOUT);
+        let mut words = [0; crate::layout::REGISTERS];
+        c.bank(&[], 0).read(co::RANGE_LAYOUT.first, &mut words).unwrap();
+        assert_eq!(words[0], u16::from_be_bytes(*b"Gr"));
+        assert_eq!(words[96..98], [0x0101, 0x0100]);
+        assert_eq!(c.bank(&[], 0).write(co::RANGE_LAYOUT.first, &[0x0901]), Err(Exception::IllegalDataValue));
+        assert_eq!(c.config().layout, wanted);
     }
 
     #[test]

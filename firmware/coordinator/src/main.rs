@@ -111,6 +111,7 @@ use heatbus_node::clock::{Clock, RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
 use heatbus_node::errors::Condition;
+use heatbus_node::layout::Layout;
 use heatbus_node::led::Fault;
 use heatbus_node::network::starts::Starts;
 use heatbus_node::network::{self, Network};
@@ -283,6 +284,9 @@ const HOUSE: Region<1024> = Region::new(1);
 /// The root's network settings (§4.9): region 2, in 2 KiB slots, room for
 /// the MQTT broker's and the admin page's to come.
 const NETWORK: Region<2048> = Region::new(2);
+/// How the admin page lays the rooms out, the root's: region 3, in 1 KiB
+/// slots.
+const LAYOUT: Region<1024> = Region::new(3);
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
 const FIRST_ZONE: usize = 16;
@@ -517,6 +521,7 @@ struct Stores {
     own: Store<1024>,
     house: Store<1024>,
     network: Store<2048>,
+    layout: Store<1024>,
     zones: [Store<ZONE_SLOT>; ZONES],
 }
 
@@ -779,11 +784,16 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
     if let Some((network, seq)) = &network {
         info!("network: record {=u32}: {}", seq, network);
     }
+    let (layout_store, layout) = open::<_, Layout>(nvm, LAYOUT);
+    if let Some((_, seq)) = &layout {
+        info!("layout: record {=u32}", seq);
+    }
     let mut zones = None;
     coordinator.restore(|config| {
         (config.ports, config.manifold) = (own.ports, own.manifold);
         config.house = house.map_or(House::DEFAULT, |(house, _)| house);
         config.network = network.map_or(Network::DEFAULT, |(network, _)| network);
+        config.layout = layout.map_or(Layout::DEFAULT, |(layout, _)| layout);
         zones = Some(core::array::from_fn(|k| {
             let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
             if let Some((zone, seq)) = zone {
@@ -795,7 +805,7 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
     });
     info!("zones with no record: the defaults: {}", Zone::DEFAULT);
     let zones = zones.expect("restore calls its closure");
-    Stores { own: own_store, house: house_store, network: network_store, zones }
+    Stores { own: own_store, house: house_store, network: network_store, layout: layout_store, zones }
 }
 
 /// Zone `k`'s region.
@@ -820,6 +830,7 @@ enum Record {
     Own,
     House,
     Network,
+    Layout,
     Zone(usize),
 }
 
@@ -835,6 +846,9 @@ fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -
     }
     if changes.network() {
         ok &= report(Record::Network, nvm.save(&mut stores.network, &config.network));
+    }
+    if changes.layout() {
+        ok &= report(Record::Layout, nvm.save(&mut stores.layout, &config.layout));
     }
     for (k, store) in stores.zones.iter_mut().enumerate().filter(|&(k, _)| changes.zone(k)) {
         ok &= report(Record::Zone(k), nvm.save(store, &config.zones[k]));

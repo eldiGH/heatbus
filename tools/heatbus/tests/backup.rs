@@ -16,6 +16,8 @@ use heatbus_modbus_cli::{Master, week};
 use heatbus_node::config::{Actuators, Config, House, Zone};
 use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::errors::Condition;
+use heatbus_node::layout::Layout;
+use heatbus_node::name::Name;
 use heatbus_node::network;
 use heatbus_node::poll::Port as Polled;
 use heatbus_node::safe_mode::Guarded;
@@ -155,6 +157,10 @@ fn configure(net: &mut Network) {
     net.set_network_text(network::SSID, network::SSID_BYTES, "home", "the Wi-Fi's name").unwrap();
     net.set_network_text(network::ADMIN_FRAME, network::FRAME_BYTES, "https://ha.example", "the frame").unwrap();
     net.set_mqtt_ca(ROOT_CA).unwrap();
+    let mut layout = Layout::DEFAULT;
+    layout.set_group(0, Name::of("Ground floor").unwrap(), &[3, 0]).unwrap();
+    layout.set_group(1, Name::of("Piętro").unwrap(), &[47]).unwrap();
+    net.set_layout(&layout).unwrap();
 }
 
 /// A backup as a file holds it.
@@ -173,11 +179,16 @@ fn a_restore_makes_another_coordinator_the_same_though_the_line_loses_replies() 
 
     let mut net = to.net();
     net.name_zone(6, "old").unwrap();
+    let mut old = Layout::DEFAULT;
+    old.set_group(4, Name::of("Old").unwrap(), &[0, 9]).unwrap();
+    net.set_layout(&old).unwrap();
     to.drop_replies(co::ZONE_UNIT.addr, 1);
     backup::restore(&mut net, &Backup::parse(&text).unwrap(), |_| {}).unwrap();
     let (from, to) = (from.config(), to.config());
     assert_eq!(from.house, to.house);
     assert_eq!(from.network, to.network);
+    assert_eq!(from.layout, to.layout);
+    assert_eq!(from.layout.group_of(47), Some(1));
     assert_eq!((from.manifold.min_open_dm, to.manifold.min_open_dm), (300, 300));
     for (k, (from, to)) in from.zones.iter().zip(&to.zones).enumerate() {
         assert_eq!(from, to, "zone {k}");
@@ -206,6 +217,9 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         "[[zone]]\nnumber = 3\nname = \"One\"\n[[zone]]\nnumber = 3\nname = \"Two\"\n",
         "[network]\nmqtt_ca = \"rubbish\"\n",
         "[network]\nwifi = \"a name much longer than the 32 bytes of an SSID\"\n",
+        "[[group]]\nname = \"\"\n",
+        "[[group]]\nname = \"Up\"\nzones = [48]\n",
+        "[[group]]\nname = \"Up\"\nzones = [1]\n[[group]]\nname = \"Down\"\nzones = [2, 1]\n",
         "[ports.9]\nmode = \"room_unit\"\n",
         &long,
     ] {

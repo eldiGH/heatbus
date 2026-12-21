@@ -3917,12 +3917,12 @@ pub mod room_unit {
     }
 }
 
-/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.
+/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout.
 pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
     /// The block's length, in registers.
-    pub const LEN: u16 = 0x0d00;
+    pub const LEN: u16 = 0x0e00;
 
     /// `0x0000` `protocol_version`: u16, R.
     ///
@@ -7418,6 +7418,14 @@ pub mod coordinator {
         doc: "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then two texts, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it), stored in region 2 where set, as `network_set` bit 12; and the admin page's password at 0x0C60–0x0C7F (20.12.2026: 8 to 64 bytes, write-only, reading 0; all 0 sets none, and nobody can log in; only the root takes one, else 03, as only the root hashes it), never stored as written: the root keeps PBKDF2-HMAC-SHA-256 of it with a salt of its own, made on its network's core within a second of the write, and a new password logs everyone out. `network_set` bit 13 shows one is set. `admin_logout` 0x0C02. The key that signs the page's sessions is the root's own, from its TRNG, in region 2 beside the password's hash, neither read over the bus nor kept in a backup.",
     };
 
+    /// `0x0d00–0x0dff`: How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0.
+    pub const RANGE_LAYOUT: crate::RangeDef = crate::RangeDef {
+        name: "layout",
+        first: 0x0d00,
+        last: 0x0dff,
+        doc: "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0.",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
@@ -7430,13 +7438,14 @@ pub mod coordinator {
         RANGE_NETWORK,
         RANGE_MQTT_CA,
         RANGE_ADMIN,
+        RANGE_LAYOUT,
     ];
 
     /// The block as a whole, for tools that walk it.
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",
-        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout and the network.",
+        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

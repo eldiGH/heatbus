@@ -39,6 +39,7 @@ use heatbus_registers::enums::{ActuatorType, PortMode, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::layout::Layout;
 use crate::name::Name;
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
@@ -72,6 +73,9 @@ pub struct Config {
     pub zones: [Zone; ZONES],
     /// The root's network (§4.9), its own region (§12.8 region 2).
     pub network: Network,
+    /// How the admin page lays the rooms out, the root's, its own region
+    /// (§12.8 region 3).
+    pub layout: Layout,
 }
 
 impl Config {
@@ -86,6 +90,7 @@ impl Config {
         house: House::DEFAULT,
         zones: [Zone::DEFAULT; ZONES],
         network: Network::DEFAULT,
+        layout: Layout::DEFAULT,
     };
 }
 

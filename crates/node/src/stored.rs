@@ -94,6 +94,13 @@ pub const ADMIN_HASH: u16 = ITEMS + 20;
 /// network's region ([`crate::admin::session`]). Never read over the bus,
 /// nor kept in a backup.
 pub const SESSION_KEY: u16 = ITEMS + 21;
+/// Each zone's place in the admin page's layout ([`crate::layout`]): its
+/// group and its position, a byte each, zone 0 first. The root's layout
+/// region.
+pub const ZONE_PLACES: u16 = ITEMS + 22;
+/// The admin page's groups' names, a tag a group, the first group's first,
+/// each as [`NAME`]; stored only where it has one. The root's layout region.
+pub const GROUP_NAMES: core::ops::Range<u16> = ITEMS + 0x80..ITEMS + 0xA0;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

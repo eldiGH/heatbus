@@ -43,6 +43,8 @@
 //!   `error`, the image's `version` (`null` for none), how many bytes
 //!   of its `size` are `received`, and `trial`, for how many seconds it
 //!   has tried the image it runs (`null` when it does not).
+//! - `layout`, how the page lays the rooms out ([`feed::layout`],
+//!   `crate::layout`), whole; sent also where there are no groups.
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
 //!
@@ -68,6 +70,8 @@ use crate::outputs::Summary;
 use crate::poll::Port;
 use crate::update::Standing;
 use crate::update::rollout;
+
+use super::feed;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, UpdateState};
@@ -75,12 +79,12 @@ use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, Update
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
 
-/// The steps of a pass: the root, its rollout and its own update, the
-/// zones, the devices held, the rollouts of the coordinators among them,
+/// The steps of a pass: the root, its rollout, its own update and the
+/// rooms' layout, the zones, the devices held, the rollouts of the coordinators among them,
 /// then the devices no longer held.
 const STEPS: usize = OWN + ZONES + 3 * DEVICES;
 /// The root's own steps, the first.
-const OWN: usize = 3;
+const OWN: usize = 4;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -99,8 +103,8 @@ pub enum Step<'a> {
 pub struct Watcher {
     /// Each hash as last sent; [`UNSENT`] for none.
     root: u32,
-    /// The root's rollout, and its own update.
-    own: [u32; 2],
+    /// The root's rollout, its own update, and the rooms' layout.
+    own: [u32; 3],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
     devices: [(Path, u32); DEVICES],
@@ -127,7 +131,7 @@ impl Watcher {
     /// A feed that has sent nothing: its first pass sends everything.
     pub const NEW: Watcher = Watcher {
         root: UNSENT,
-        own: [UNSENT; 2],
+        own: [UNSENT; 3],
         zones: [UNSENT; ZONES],
         devices: [(Path::HERE, UNSENT); DEVICES],
         rollouts: [UNSENT; DEVICES],
@@ -158,6 +162,8 @@ impl Watcher {
             self.root_rollout(&v, out)
         } else if step == 2 {
             self.update(update, now_ms, out)
+        } else if step == 3 {
+            feed::layout(out, &c.config().layout).and_then(|text| changed(&mut self.own[2], text))
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
@@ -445,10 +451,17 @@ mod tests {
         let mut w = Watcher::NEW;
         let first = pass(&mut w, &c, &ports, 1_000);
         let types: Vec<_> = first.iter().map(|m| (m["type"].as_str().unwrap(), m["zone"].as_i64())).collect();
-        let all = [("device", None), ("rollout", None), ("update", None), ("zone", Some(0)), ("zone", Some(3))];
+        let all = [
+            ("device", None),
+            ("rollout", None),
+            ("update", None),
+            ("layout", None),
+            ("zone", Some(0)),
+            ("zone", Some(3)),
+        ];
         assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
-        let first = &first[2..];
+        let first = &first[3..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
@@ -457,6 +470,21 @@ mod tests {
         assert_eq!(first[2]["unit"], Value::Null);
         assert_eq!(first[2]["stale"], true);
         assert!(pass(&mut w, &c, &ports, 2_000).is_empty(), "nothing changed");
+    }
+
+    #[test]
+    fn the_layout_is_sent_again_when_it_changes() {
+        let mut c = named("Living room");
+        let ports = vec![Port::Off];
+        let mut w = Watcher::NEW;
+        pass(&mut w, &c, &ports, 1_000);
+        let mut layout = c.config().layout;
+        layout.set_group(0, Text::of("Ground floor").unwrap(), &[3, 0]).unwrap();
+        c.set_layout(&layout);
+        let next = pass(&mut w, &c, &ports, 2_000);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert_eq!(next[0]["type"], "layout");
+        assert!(pass(&mut w, &c, &ports, 3_000).is_empty());
     }
 
     #[test]

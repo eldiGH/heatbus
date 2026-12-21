@@ -3,7 +3,7 @@
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit, actuators and week, the
 //! coordinator's ports' modes and its minimum open pipe length, and the
-//! root's network without the Wi-Fi's
+//! rooms' groups on the admin page, and the root's network without the Wi-Fi's
 //! and the MQTT broker's passwords, which a restore leaves as they are (a
 //! file is no place for them).
 //!
@@ -21,12 +21,13 @@
 //! coordinator finds them (§4.9). What the actuator channels drive is the
 //! zones', so it is kept for every board of the tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::week;
 use heatbus_node::config::{Actuators, ZONES};
+use heatbus_node::layout::{GROUPS, Layout};
 use heatbus_node::name::{NAME_BYTES, Name};
 use heatbus_node::network;
 use heatbus_protocol::path::Path;
@@ -56,6 +57,9 @@ pub struct Backup {
     /// The root's network, where anything of it was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkBackup>,
+    /// The rooms' groups on the admin page, in the order it shows them.
+    #[serde(default, rename = "group", skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupBackup>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
@@ -125,6 +129,51 @@ impl NetworkBackup {
         }
         cert::from_pem(&self.mqtt_ca).and_then(cert::checked).context("mqtt_ca")
     }
+}
+
+/// A group of rooms in a backup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupBackup {
+    /// Its name.
+    pub name: String,
+    /// Its zones' numbers, in the order the page shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<usize>,
+}
+
+/// The groups of `layout`, as a backup lists them.
+fn groups_of(layout: &Layout) -> Vec<GroupBackup> {
+    let named = (0..GROUPS).filter_map(|g| Some((g, layout.name(g)?)));
+    named
+        .map(|(g, name)| {
+            let mut zones: Vec<usize> = (0..ZONES).filter(|&k| layout.group_of(k) == Some(g)).collect();
+            zones.sort_by_key(|&k| layout.position(k));
+            GroupBackup { name: name.as_str().to_owned(), zones }
+        })
+        .collect()
+}
+
+/// The layout with the groups a backup lists, checked.
+fn checked_groups(groups: &[GroupBackup]) -> Result<Layout> {
+    anyhow::ensure!(groups.len() <= GROUPS, "[[group]]: at most {GROUPS} groups");
+    let mut layout = Layout::DEFAULT;
+    let mut seen = BTreeSet::new();
+    for (g, group) in groups.iter().enumerate() {
+        let what = || format!("group {:?}", group.name);
+        let name = Name::of(&group.name)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("its name: 1 to {NAME_BYTES} bytes, without control characters"))
+            .with_context(what)?;
+        if let Some(twice) = group.zones.iter().find(|&&k| !seen.insert(k)) {
+            anyhow::bail!("{}: zone {twice} is in a group already", what());
+        }
+        layout
+            .set_group(g, name, &group.zones)
+            .with_context(|| format!("the zones are 0 to {}", ZONES - 1))
+            .with_context(what)?;
+    }
+    Ok(layout)
 }
 
 /// A port in a backup.
@@ -253,6 +302,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
     if wanted != NetworkBackup::default() {
         backup.network = Some(wanted);
     }
+    backup.groups = net.layout()?.as_ref().map(groups_of).unwrap_or_default();
     for page in net.all_zones(progress)? {
         let grid = net.grid(page.number)?;
         if !page.is_used() && grid == Grid::EMPTY {
@@ -365,12 +415,21 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     let min_open = backup.min_open.as_deref().map(|m| setting::MIN_OPEN.parse(m)).transpose().context("min_open")?;
     let network = backup.network.clone().unwrap_or_default();
     let ca = network.checked().context("[network]")?;
+    let layout = checked_groups(&backup.groups)?;
+    let laid_out = net.layout()?;
+    anyhow::ensure!(
+        laid_out.is_some() || backup.groups.is_empty(),
+        "[[group]]: this coordinator's firmware has no groups of rooms: update it first"
+    );
 
     net.set_house(house).context(STOPPED)?;
     restore_network(net, &network, &ca).context(STOPPED)?;
     for page in net.all_zones(|_| {}).context(STOPPED)? {
         restore_zone(net, &page, zones.get(&page.number)).context(STOPPED)?;
         progress(usize::from(page.number));
+    }
+    if laid_out.is_some_and(|held| groups_of(&held) != groups_of(&layout)) {
+        net.set_layout(&layout).context(STOPPED)?;
     }
     let wanted = min_open.unwrap_or(setting::NA_U16);
     if min_open.unwrap_or(0) != net.min_open_length().context(STOPPED)? {
@@ -486,6 +545,7 @@ mod tests {
         backup.ports.insert("1".into(), PortBackup { mode: Some("room_unit".into()) });
         backup.min_open = Some("30.0 m".into());
         backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ..NetworkBackup::default() });
+        backup.groups.push(GroupBackup { name: "Upstairs".into(), zones: vec![5, 4] });
         let mut settings = BTreeMap::new();
         settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
@@ -508,6 +568,7 @@ mod tests {
         assert!(text.contains("loop = \"42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
         assert!(text.contains("[network]\nroot = true\nwifi = \"home\"\n"), "{text}");
         assert!(text.contains("min_open = \"30.0 m\""), "{text}");
+        assert!(text.contains("[[group]]\nname = \"Upstairs\"\nzones = [5, 4]"), "{text}");
         let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
         assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());

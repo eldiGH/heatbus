@@ -286,8 +286,12 @@ impl Checked {
     /// chosen.
     pub(super) fn keep(self, config: &mut Config) -> (Changes, usize, usize) {
         let mut changes = Changes::NONE;
-        changes.house = self.house != config.house;
-        changes.own = self.ports != config.ports || self.manifold != config.manifold;
+        if self.house != config.house {
+            changes = changes.union(Changes::HOUSE);
+        }
+        if self.ports != config.ports || self.manifold != config.manifold {
+            changes = changes.union(Changes::OWN);
+        }
         config.house = self.house;
         config.ports = self.ports;
         config.manifold = self.manifold;

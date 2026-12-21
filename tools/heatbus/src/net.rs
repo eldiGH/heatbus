@@ -14,6 +14,7 @@ use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
 use heatbus_node::config::{Actuators, UNIT, ZONES};
 use heatbus_node::coordinator;
+use heatbus_node::layout::{self, Layout};
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_node::network::ca::{self, CA_BYTES, Ca};
@@ -599,6 +600,28 @@ impl Network {
         padded.resize(bytes, 0);
         let words: Vec<u16> = padded.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
         write_words(&mut self.master, start, &words).with_context(|| format!("writing {what}"))
+    }
+
+    /// How the admin page lays the rooms out; `None` where the
+    /// coordinator's release has no groups.
+    pub fn layout(&mut self) -> Result<Option<Layout>> {
+        let mut layout = Layout::DEFAULT;
+        for part in layout::parts() {
+            let count = u16::try_from(part.len())?;
+            let Some(words) = if_there(read(&mut self.master, part.start, count))? else { return Ok(None) };
+            let read = layout.written(part.start, &words).context("the rooms' groups lie elsewhere")?;
+            layout = read.map_err(|e| anyhow!("the coordinator's rooms' groups are not valid: {e}"))?;
+        }
+        Ok(Some(layout))
+    }
+
+    /// Lay the rooms out as `layout` says.
+    pub fn set_layout(&mut self, layout: &Layout) -> Result<()> {
+        for part in layout::parts() {
+            let words: Vec<u16> = part.clone().filter_map(|addr| layout.word(addr)).collect();
+            write_words(&mut self.master, part.start, &words).context("writing the rooms' groups")?;
+        }
+        Ok(())
     }
 
     /// Drop the admin page's HTTPS key: the root makes a new key and

@@ -25,12 +25,15 @@
 //!   one message, so a week is never half another. Nothing else edits a
 //!   week but a tool on the bus (§4.9; owner, 20.12.2026).
 //!
-//! And of the rollout (§12.7), with no `zone`:
+//! And of the rollout (§12.7) and the page itself, with no `zone`:
 //!
 //! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
 //!   it run, as a write of the root's `rollout_pause`;
 //! - `rollout_retry`: lifts a halted rollout, as a write that changes
 //!   `rollout_retry`;
+//! - `layout`: sets the rooms' groups and their order (`crate::layout`) to
+//!   the message's `layout`, whole as the watcher's `layout` message
+//!   carries it, so it is never half another;
 //! - `release_stop`: drops the release being uploaded
 //!   (`crate::update::upload`), `no_upload` where there is none to drop.
 //!
@@ -42,7 +45,7 @@
 //! answered and is dropped.
 //!
 //! An [`Ask`] is kept small, as the firmware's task holds it across a
-//! send: a week's cells are read from the message itself when it is
+//! send: a week's cells and a layout are read from the message itself when it is
 //! carried out.
 
 use base64::Engine as _;
@@ -54,6 +57,7 @@ use crate::baseline::ZoneCommand;
 use crate::clock::UNIX_2000_S;
 use crate::config::ZONES;
 use crate::coordinator::Coordinator;
+use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
@@ -72,6 +76,21 @@ pub const MAX_MESSAGE: usize = 576;
 /// to take.
 pub const WEEK_CHARS: usize = schedule::CELLS / 3 * 4;
 const _: () = assert!(schedule::CELLS.is_multiple_of(3), "a week's base64 has no padding");
+
+/// A layout's characters in a message: its bytes in base64, with no
+/// padding to take.
+pub const LAYOUT_CHARS: usize = layout::BYTES / 3 * 4;
+const _: () = assert!(layout::BYTES.is_multiple_of(3), "a layout's base64 has no padding");
+
+/// The rooms' groups and their order, whole, as the page sends it back: the
+/// message `layout`, sent as the feed opens and when it changes.
+pub fn layout<'a>(out: &'a mut [u8], layout: &Layout) -> Option<&'a [u8]> {
+    let mut text = [0; LAYOUT_CHARS];
+    let n = STANDARD.encode_slice(layout.bytes(), &mut text).ok()?;
+    let mut json = Json::new(out);
+    json.open().key("type").string("layout").key("layout").string(core::str::from_utf8(text.get(..n)?).ok()?).close();
+    json.finish()
+}
 
 /// The first message: the firmware (`fw_version`, `major.minor`), the
 /// protocol it speaks, and when the session's login was.
@@ -148,6 +167,8 @@ pub enum Asked {
     RetryRollout,
     /// The release being uploaded dropped.
     StopRelease,
+    /// The rooms' layout set to the message's `layout`.
+    Layout,
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -171,11 +192,21 @@ fn week(text: &str) -> Option<Grid> {
     (n == schedule::CELLS && grid.0.iter().all(|&c| schedule::valid(c))).then_some(grid)
 }
 
+/// The layout in the message `text`, as [`week`] reads its week: every
+/// name and place valid.
+fn layout_in(text: &str) -> Option<Layout> {
+    let mut bytes = [0; layout::BYTES];
+    let chars = string(text.trim(), "layout").filter(|chars| chars.len() == LAYOUT_CHARS)?;
+    let n = STANDARD.decode_slice(chars, &mut bytes).ok()?;
+    (n == layout::BYTES).then(|| Layout::from_bytes(&bytes))?
+}
+
 /// What the message `text` asks for.
 fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
     match kind {
+        "layout" => return Ok(Asked::Layout),
         "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
@@ -238,6 +269,11 @@ pub fn carry_out<'a>(
         }
         Asked::RetryRollout => {
             c.retry_rollout();
+            Ok(None)
+        }
+        Asked::Layout => {
+            let layout = core::str::from_utf8(message).ok().and_then(layout_in).ok_or(Refused::Payload)?;
+            c.set_layout(&layout);
             Ok(None)
         }
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
@@ -453,7 +489,42 @@ mod tests {
         assert_eq!(ask.asked, Err(Refused::Zone));
     }
 
-    /// The longest result: a week read under the longest `id`.
+    #[test]
+    fn the_layout_is_set_whole_and_told_as_it_was_sent() {
+        use crate::config::Config;
+        use crate::name::Name;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut told = [0; MAX_MESSAGE];
+        let mut wanted = Layout::DEFAULT;
+        wanted.set_group(0, Name::of("Parter \"A\", {dół}").unwrap(), &[3, 1]).unwrap();
+        let told: serde_json::Value = serde_json::from_slice(layout(&mut told, &wanted).unwrap()).unwrap();
+        assert_eq!(told["type"], "layout");
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let ask = ask(text).unwrap();
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
+        };
+        let chars = told["layout"].as_str().unwrap();
+        // The longest `id`: the page's longest message the root takes.
+        let text = format!(r#"{{"type":"layout","layout":"{chars}","id":4294967295}}"#);
+        assert!(text.len() <= MAX_MESSAGE);
+        assert_eq!(answer(&mut c, &text)["error"], serde_json::Value::Null);
+        assert_eq!(c.config().layout, wanted);
+        let changes = c.take_changes();
+        assert!(changes.layout() && !changes.network() && !changes.own() && !changes.house());
+        answer(&mut c, &text);
+        assert!(c.take_changes().is_empty(), "the same again is no change");
+        // Its last three bytes with zone 47 in a ninth group.
+        let ninth = format!("{}AAkA", &chars[..LAYOUT_CHARS - 4]);
+        for bad in [&chars[4..], &ninth, &chars.replace('A', "!"), ""] {
+            let text = format!(r#"{{"type":"layout","id":1,"layout":"{bad}"}}"#);
+            assert_eq!(answer(&mut c, &text)["error"], "invalid_payload", "{bad}");
+        }
+        assert_eq!(answer(&mut c, r#"{"type":"layout","id":1}"#)["error"], "invalid_payload");
+        assert_eq!(c.config().layout, wanted);
+    }
+
     #[test]
     fn the_rollout_is_held_let_run_and_tried_again_from_the_page() {
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
@@ -475,6 +546,7 @@ mod tests {
         assert_eq!(c.rollout_retry(), before.wrapping_add(1), "a change of the counter lifts a halt");
     }
 
+    /// The longest result: a week read under the longest `id`.
     #[test]
     fn a_week_read_fits_a_message() {
         use crate::config::Config;
