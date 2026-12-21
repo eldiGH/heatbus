@@ -171,7 +171,7 @@ impl Watcher {
         } else if step == 4 {
             feed::house(out, &c.config().house.appearance).and_then(|text| changed(&mut self.own[3], text))
         } else if step == 5 {
-            feed::network(out, &c.config().network, c.network_status(), c.wifi_trial())
+            feed::network(out, &c.config().network, c.network_status(), c.wifi_trial(), c.wifi_nearby())
                 .and_then(|text| changed(&mut self.own[4], text))
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)

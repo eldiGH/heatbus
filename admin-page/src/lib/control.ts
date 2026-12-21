@@ -8,6 +8,7 @@
 // was last asked for, and goes by that where it is the newer. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
 
 import type { Glass } from './messages.ts';
+import type { Nearby } from './nearby.ts';
 import type { ZoneSettings } from './settings.ts';
 
 /** What the page asks for. */
@@ -38,13 +39,16 @@ export type Command =
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }
+  /** Search for the networks around the root, and read those found from `place` on (`lib/nearby.ts`). */
+  | { type: 'wifi_scan' }
+  | { type: 'wifi_nearby'; place: number }
   /** Drop the release being uploaded (`lib/upload.ts`). */
   | { type: 'release_stop' };
 
 /** How an ask ended. */
 export type Outcome =
-  /** The root took it; `cells` is the week a `read_week` asked for. */
-  | { kind: 'done'; cells?: string }
+  /** The root took it; `cells` is the week a `read_week` asked for, `networks` those a `wifi_nearby` did. */
+  | { kind: 'done'; cells?: string; networks?: readonly Nearby[] }
   /** The root refused it; `reason` is its name for why (`Refused::name`). */
   | { kind: 'refused'; reason: string }
   /** No answer: the feed is not open, or ended or stayed silent before the result came. */

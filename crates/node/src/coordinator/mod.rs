@@ -54,6 +54,7 @@
 //!   [`Coordinator::take_refresh`]: the ports whose poller is to
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
+use crate::network::nearby::Nearby;
 use crate::network::trial::Trial;
 use crate::network::{self, Network, Wifi};
 use heatbus_control::schedule::{self, Ahead, Grid};
@@ -191,6 +192,7 @@ pub struct Coordinator {
     network: network::Status,
     /// Another Wi-Fi network tried from the admin page.
     wifi_trial: Trial,
+    wifi_nearby: Nearby,
 }
 
 /// The most ports a coordinator has (§4.3: a hop is 4 bits, and 0 ends a
@@ -356,6 +358,7 @@ impl Coordinator {
             rollout_go: 0,
             network: network::Status::OFF,
             wifi_trial: Trial::NONE,
+            wifi_nearby: Nearby::NONE,
         }
     }
 
@@ -431,6 +434,16 @@ impl Coordinator {
     /// trial (`crate::network::trial`, whose contract the caller keeps).
     pub fn wifi(&mut self, now_ms: u64) -> Option<Wifi> {
         self.wifi_trial.step(self.config.network.wifi(), now_ms)
+    }
+
+    /// The networks around the root, searched for from the admin page.
+    pub const fn wifi_nearby(&self) -> &Nearby {
+        &self.wifi_nearby
+    }
+
+    /// [`Self::wifi_nearby`], to ask for a search or to tell of one.
+    pub const fn wifi_nearby_mut(&mut self) -> &mut Nearby {
+        &mut self.wifi_nearby
     }
 
     /// The trial of another Wi-Fi network, and how the last one ended.

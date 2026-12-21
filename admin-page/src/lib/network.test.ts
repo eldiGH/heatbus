@@ -24,6 +24,7 @@ const HOME: Network = {
   ntp: null,
   ntp_source: 'dhcp',
   ntp_address: '192.0.2.1',
+  scans: 0,
   trying: false,
   tried: null,
 };

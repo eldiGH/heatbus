@@ -1,7 +1,7 @@
 <!-- The root's network, in the settings: the Wi-Fi it is on, another one tried (`lib/network.ts`, `WifiTrial`), and the
      time server. -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { fade } from 'svelte/transition';
 
   import { type Command, type Outcome, after } from '../lib/control.ts';
@@ -18,8 +18,10 @@
     triedWords,
     wifiPasswordError,
   } from '../lib/network.ts';
+  import { type Nearby as Found, Search } from '../lib/nearby.ts';
   import { countdown } from '../lib/time.ts';
   import DraftBar from './DraftBar.svelte';
+  import Nearby from './Nearby.svelte';
 
   let {
     network,
@@ -43,7 +45,7 @@
   let ssid = $state('');
   let password = $state('');
   let open = $state(false);
-  let first: HTMLInputElement | undefined = $state();
+  let secret: HTMLInputElement | undefined = $state();
 
   // Said once there is something to say it of.
   let wrongName = $derived(ssid ? ssidError(ssid) : null);
@@ -68,13 +70,29 @@
   let ntp = $derived($draft.shown?.ntp ?? '');
   let wrongNtp = $derived(ntpError(ntp));
 
-  async function begin() {
+  const search = new Search({ ask: (command) => ask(command), after });
+  onDestroy(() => {
+    search.drop();
+  });
+  $effect(() => {
+    if (network) search.feed(network);
+  });
+
+  function begin() {
     changing = true;
+    void search.start();
+  }
+
+  /** `found` is the one to try: its password is what is left to type. */
+  async function pick(found: Found) {
+    if (found.ssid !== ssid) password = '';
+    ({ ssid, open } = found);
     await tick();
-    first?.focus();
+    secret?.focus();
   }
 
   function cancel() {
+    search.drop();
     changing = false;
     ssid = '';
     password = '';
@@ -125,10 +143,31 @@
       </div>
     {:else if changing}
       <form onsubmit={submit}>
+        <div class="setting">
+          <span role="status">
+            {#if $search.searching}
+              Searching for networks…
+            {:else if $search.error}
+              {$search.error}
+            {:else}
+              {$search.found?.length ? 'Networks nearby' : 'No network was found.'}
+            {/if}
+          </span>
+          <button
+            type="button"
+            class="button"
+            disabled={!live || $search.searching || $wifi.asking}
+            onclick={() => search.start()}
+          >
+            Search again
+          </button>
+        </div>
+        {#if $search.found?.length}
+          <Nearby found={$search.found} chosen={ssid} current={network.wifi} disabled={$wifi.asking} onpick={pick} />
+        {/if}
         <label class="setting">
-          <span>New Wi-Fi’s name</span>
+          <span>Name, picked or typed</span>
           <input
-            bind:this={first}
             bind:value={ssid}
             class="input"
             type="text"
@@ -152,6 +191,7 @@
           <label class="setting">
             <span>Its password</span>
             <input
+              bind:this={secret}
               bind:value={password}
               class="input"
               type="text"

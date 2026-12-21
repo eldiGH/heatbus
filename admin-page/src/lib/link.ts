@@ -291,7 +291,10 @@ export class Link {
         const end = this.#asks.get(message.id);
         this.#asks.delete(message.id);
         if (message.error !== null) end?.({ kind: 'refused', reason: message.error });
-        else end?.(message.cells === null ? { kind: 'done' } : { kind: 'done', cells: message.cells });
+        else {
+          const { cells, networks } = message;
+          end?.({ kind: 'done', ...(cells === null ? {} : { cells }), ...(networks === null ? {} : { networks }) });
+        }
         break;
       }
       case 'unknown':

@@ -45,6 +45,7 @@ use embassy_rp::pio::{Common, Irq, StateMachine};
 use embassy_rp::trng::Trng;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_node::clock::sntp;
+use heatbus_node::network::nearby::List;
 use heatbus_node::network::{DEFAULT_NTP_SERVER, NTP_BYTES, Status, Wifi, dhcp};
 use heatbus_node::text::Text;
 use heatbus_registers::enums::{NtpSource, WifiState};
@@ -154,6 +155,8 @@ const JOIN_RETRY: Duration = Duration::from_secs(30);
 /// the chip's word on it without end, and one that never comes would leave
 /// Wi-Fi `joining` until a restart. Its join may be dropped while it waits.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a search for the networks around may take.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a join's link has to come up.
 const LINK_UP: Duration = Duration::from_secs(10);
 /// How often the signal is read while online.
@@ -334,8 +337,39 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
             rssi_at = now + RSSI_EVERY;
         }
         report(shared, |s| *s = Status { wifi: state, rssi_dbm: rssi.filter(|_| address.is_some()), address, ..*s });
+        if shared.lock(|s| s.borrow_mut().coordinator.wifi_nearby_mut().due()) {
+            let nearby = scan(&mut control).await;
+            shared.lock(|s| s.borrow_mut().coordinator.wifi_nearby_mut().found(nearby));
+        }
         Timer::at(Instant::from_millis(until).min(Instant::now() + Duration::from_secs(1))).await;
     }
+}
+
+/// Search for the networks around, joined to one or not: the chip hears the
+/// other channels in between.
+async fn scan(control: &mut cyw43::Control<'static>) -> List {
+    /// The bit of an access point's capabilities that says it encrypts.
+    const PRIVACY: u16 = 0x0010;
+    let mut list = List::EMPTY;
+    let mut heard = 0_u32;
+    let mut options = cyw43::ScanOptions::default();
+    options.scan_type = cyw43::ScanType::Active;
+    let search = async {
+        let mut scanner = control.scan(options).await;
+        while let Some(ap) = scanner.next().await {
+            let ssid = ap.ssid.get(..ap.ssid_len.into()).unwrap_or_default();
+            list.add(ssid, ap.rssi, ap.capability & PRIVACY == 0);
+            heard += 1;
+        }
+    };
+    let ended = with_timeout(SCAN_TIMEOUT, search).await.is_ok();
+    info!(
+        "wifi: searched: {=u32} access points, {=usize} networks, ended {=bool}",
+        heard,
+        list.as_slice().len(),
+        ended
+    );
+    list
 }
 
 /// Tell the root how joining `wifi` went, for a trial of it.

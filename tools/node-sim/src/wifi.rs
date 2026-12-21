@@ -4,10 +4,13 @@
 //! are [`HOME`], which it starts on, [`GARDEN`], which a page reaches as
 //! well, and [`FAR`], which can be joined but where no page is, so the
 //! root comes back; every one with the password [`PASSWORD`]. While the
+//! A search ([`Air::step`]) finds them, a neighbour's, and an open one
+//! ([`CAFE`], reached too). While the
 //! root is on none a page reaches, its server drops every connection
 //! ([`Air::reachable`]).
 
 use heatbus_node::coordinator::Coordinator;
+use heatbus_node::network::nearby::List;
 use heatbus_node::network::{Status, Wifi};
 use heatbus_node::text::Text;
 use heatbus_registers::enums::{NtpSource, WifiState};
@@ -18,12 +21,16 @@ pub const HOME: &str = "Home";
 pub const GARDEN: &str = "Garden";
 /// Another, no page there.
 pub const FAR: &str = "Far";
-/// Every network's password.
+/// An open one, a page there too.
+pub const CAFE: &str = "Café, open";
+/// Every other network's password.
 pub const PASSWORD: &str = "simulated";
 
 /// How long a join takes, and the wait after one that failed, ms.
 const JOIN_MS: u64 = 3_000;
 const RETRY_MS: u64 = 30_000;
+/// How long a search takes, ms.
+const SCAN_MS: u64 = 2_000;
 
 /// The network `ssid`, with [`PASSWORD`].
 pub fn network(ssid: &str) -> Wifi {
@@ -35,12 +42,14 @@ pub struct Air {
     /// The network it joins or is on, and when the join is done.
     on: Option<(Wifi, u64)>,
     state: WifiState,
+    /// When a search under way ends.
+    scan_ms: Option<u64>,
 }
 
 impl Air {
     /// On [`HOME`] since long.
     pub fn home() -> Air {
-        Air { on: Some((network(HOME), 0)), state: WifiState::Online }
+        Air { on: Some((network(HOME), 0)), state: WifiState::Online, scan_ms: None }
     }
 
     /// Whether a page reaches the root.
@@ -59,8 +68,9 @@ impl Air {
             && now_ms >= done_ms
         {
             self.state = match wifi.ssid.as_str() {
+                CAFE if wifi.password.is_empty() => WifiState::Online,
                 HOME | GARDEN | FAR if wifi == network(wifi.ssid.as_str()) => WifiState::Online,
-                HOME | GARDEN | FAR => WifiState::WrongPassword,
+                HOME | GARDEN | FAR | CAFE => WifiState::WrongPassword,
                 _ => WifiState::NotFound,
             };
             if self.state == WifiState::Online {
@@ -69,6 +79,20 @@ impl Air {
                 root.wifi_told(&wifi, Err(self.state), now_ms);
                 self.on = Some((wifi, now_ms + RETRY_MS + JOIN_MS));
             }
+        }
+        if root.wifi_nearby_mut().due() {
+            self.scan_ms = Some(now_ms + SCAN_MS);
+        }
+        if self.scan_ms.is_some_and(|at| now_ms >= at) {
+            self.scan_ms = None;
+            let mut list = List::EMPTY;
+            for (ssid, rssi, open) in
+                [(FAR, -83, false), (HOME, -74, false), (HOME, -61, false), (GARDEN, -48, false), (CAFE, -70, true)]
+            {
+                list.add(ssid.as_bytes(), rssi, open);
+            }
+            list.add("The neighbour\"s".as_bytes(), -88, false);
+            root.wifi_nearby_mut().found(list);
         }
         let online = self.state == WifiState::Online;
         let ntp = root.config().network.ntp_setting().map_or(NtpSource::Dhcp, |_| NtpSource::Setting);
@@ -108,6 +132,17 @@ mod tests {
         let (air, mut root) = tried(network(GARDEN), 6_000);
         assert!(air.reachable() && root.wifi_reached(6_000));
         assert_eq!(root.config().network.wifi(), Some(network(GARDEN)));
+    }
+
+    #[test]
+    fn a_search_finds_the_networks_and_an_open_one_is_joined() {
+        let (mut air, mut root) = tried(Wifi::of(Text::of(CAFE).unwrap(), Text::EMPTY).unwrap(), 6_000);
+        assert!(air.reachable() && root.wifi_reached(6_000));
+        root.wifi_nearby_mut().ask();
+        air.step(&mut root, 7_000);
+        air.step(&mut root, 9_000);
+        let names: Vec<&str> = root.wifi_nearby().list().iter().map(|f| f.ssid.as_str()).collect();
+        assert_eq!(names, [GARDEN, HOME, CAFE, FAR, "The neighbour\"s"]);
     }
 
     #[test]

@@ -48,6 +48,14 @@
 //!   where it is that network already. Done means that it leaves the
 //!   present one in a moment, and this feed ends.
 //!
+//! - `wifi_scan`: the root searches for the networks around it
+//!   (`crate::network::nearby`); once it has, the `network` message's
+//!   `scans` moves;
+//! - `wifi_nearby`: what the last search found, the strongest first, from
+//!   the one at `place` on, in the result's `networks`, as many as fit
+//!   ([`NEARBY_PAGE`]), each `[name, signal in dBm, whether open]`; none
+//!   past the last.
+//!
 //! And of the rollout (§12.7) and the page itself, with no `zone`:
 //!
 //! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
@@ -87,6 +95,7 @@ use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::name::{NAME_BYTES, Name};
+use crate::network::nearby::{Found, Nearby};
 use crate::network::trial::Trial;
 use crate::network::{NTP_BYTES, Network, PASSWORD_BYTES, SSID_BYTES, Status, Wifi};
 use crate::poll::Port;
@@ -165,10 +174,17 @@ pub fn layout<'a>(out: &'a mut [u8], layout: &Layout) -> Option<&'a [u8]> {
 /// whether it has no password; `state`, a `WifiState`'s name, and the
 /// `address` it gave; `ntp`, the NTP server set (`null` for none),
 /// `ntp_source`, an `NtpSource`'s name, and `ntp_address`, of the last one
-/// asked; `trying`, whether another network is on trial; and `tried`, the last network tried from the page since the root
+/// asked; `scans`, which moves with every search for the networks around;
+/// `trying`, whether another network is on trial; and `tried`, the last network tried from the page since the root
 /// started, its name as `wifi` and its `outcome`, else `null`. No password
 /// is ever told, only that there is one.
-pub fn network<'a>(out: &'a mut [u8], set: &Network, status: &Status, trial: &Trial) -> Option<&'a [u8]> {
+pub fn network<'a>(
+    out: &'a mut [u8],
+    set: &Network,
+    status: &Status,
+    trial: &Trial,
+    nearby: &Nearby,
+) -> Option<&'a [u8]> {
     let text_or_null = |json: &mut Json<'_>, text: Option<&str>| {
         match text {
             Some(text) => json.string(text),
@@ -190,7 +206,7 @@ pub fn network<'a>(out: &'a mut [u8], set: &Network, status: &Status, trial: &Tr
     let asked = status.ntp_server;
     json.key("ntp_source").string(asked.map_or(NtpSource::None, |(source, _)| source).name()).key("ntp_address");
     address_or_null(&mut json, asked.map(|(_, address)| address));
-    json.key("trying").bool(trial.running()).key("tried");
+    json.key("scans").int(nearby.scans().into()).key("trying").bool(trial.running()).key("tried");
     match trial.last() {
         Some((ssid, outcome)) => {
             json.open().key("wifi").string(ssid.as_str()).key("outcome").string(outcome.name()).close();
@@ -288,6 +304,10 @@ pub enum Asked {
     Ntp,
     /// The message's Wi-Fi network tried.
     TryWifi,
+    /// The networks around searched for.
+    ScanWifi,
+    /// Those found, from this place on, in the result.
+    Nearby(usize),
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -359,6 +379,20 @@ fn text_in<const N: usize>(message: &[u8], key: &str) -> Option<Text<N>> {
     Text::from_bytes(text)
 }
 
+/// The most networks one result carries: with the longest names it still
+/// fits [`MAX_MESSAGE`].
+const NEARBY_PAGE: usize = 6;
+
+/// What a result carries where the ask was done.
+enum Answer<'a> {
+    /// Nothing more.
+    Done,
+    /// A zone's week.
+    Week(&'a Grid),
+    /// Networks around the root.
+    Nearby(&'a [Found]),
+}
+
 /// The longest text taken in base64 by [`text_in`].
 const TEXT_BYTES: usize = 64;
 const _: () = assert!(SSID_BYTES <= TEXT_BYTES && PASSWORD_BYTES <= TEXT_BYTES && NTP_BYTES <= TEXT_BYTES);
@@ -388,6 +422,11 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "house_settings" => return Ok(Asked::HouseSettings),
         "ntp" => return Ok(Asked::Ntp),
         "try_wifi" => return Ok(Asked::TryWifi),
+        "wifi_scan" => return Ok(Asked::ScanWifi),
+        "wifi_nearby" => {
+            let place = field(text, "place").and_then(|place| place.parse().ok());
+            return place.map(Asked::Nearby).ok_or(Refused::Payload);
+        }
         "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
@@ -438,53 +477,68 @@ pub fn carry_out<'a>(
     now_ms: u64,
     out: &'a mut [u8],
 ) -> Option<&'a [u8]> {
-    let done = |done: bool, why| if done { Ok(None) } else { Err(why) };
-    let cells = ask.asked.and_then(|asked| match asked {
-        Asked::Command(command) => publish::carry_out(c, ports, command).map(|()| None),
-        Asked::ReadWeek(k) => c.config().zones.get(k).map(|zone| Some(&zone.grid)).ok_or(Refused::Zone),
+    let done = |done: bool, why| if done { Ok(Answer::Done) } else { Err(why) };
+    let answer = ask.asked.and_then(|asked| match asked {
+        Asked::Command(command) => publish::carry_out(c, ports, command).map(|()| Answer::Done),
+        Asked::ReadWeek(k) => c.config().zones.get(k).map(|zone| Answer::Week(&zone.grid)).ok_or(Refused::Zone),
         Asked::Week(k) => {
             let grid = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
             done(c.set_week(k, &grid), Refused::Zone)
         }
         Asked::PauseRollout(pause) => {
             c.pause_rollout(pause);
-            Ok(None)
+            Ok(Answer::Done)
         }
         Asked::RetryRollout => {
             c.retry_rollout();
-            Ok(None)
+            Ok(Answer::Done)
         }
         Asked::Layout => {
             let layout = core::str::from_utf8(message).ok().and_then(layout_in).ok_or(Refused::Payload)?;
             c.set_layout(&layout);
-            Ok(None)
+            Ok(Answer::Done)
         }
         Asked::ZoneSettings(k) => done(set_zone(c, k, message).is_some(), Refused::Payload),
         Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
-            Ok(None)
+            Ok(Answer::Done)
         }
         Asked::TryWifi => {
             let wifi = text_in(message, "ssid").zip(text_in(message, "password"));
             let wifi = wifi.and_then(|(ssid, password)| Wifi::of(ssid, password)).ok_or(Refused::Payload)?;
             done(c.try_wifi(wifi, now_ms), Refused::SameWifi)
         }
+        Asked::ScanWifi => {
+            c.wifi_nearby_mut().ask();
+            Ok(Answer::Done)
+        }
+        Asked::Nearby(place) => {
+            let rest = c.wifi_nearby().list().get(place..).unwrap_or_default();
+            Ok(Answer::Nearby(rest.get(..NEARBY_PAGE).unwrap_or(rest)))
+        }
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
     });
     let mut json = Json::new(out);
     json.open().key("type").string("result").key("id").int(ask.id.into()).key("error");
-    match cells {
+    match answer {
         Err(why) => {
             json.string(why.name());
         }
-        Ok(None) => {
+        Ok(Answer::Done) => {
             json.null();
         }
-        Ok(Some(grid)) => {
+        Ok(Answer::Week(grid)) => {
             let mut text = [0; WEEK_CHARS];
             let n = STANDARD.encode_slice(grid.0, &mut text).ok()?;
             json.null().key("cells").string(core::str::from_utf8(text.get(..n)?).ok()?);
+        }
+        Ok(Answer::Nearby(found)) => {
+            json.null().key("networks").open_array();
+            for f in found {
+                json.open_array().string(f.ssid.as_str()).int(f.rssi_dbm.into()).bool(f.open).close_array();
+            }
+            json.close_array();
         }
     }
     json.close();
@@ -863,12 +917,13 @@ mod tests {
         // Told, without a password.
         let told = |c: &Coordinator| -> serde_json::Value {
             let mut out = [0; MAX_MESSAGE];
-            let text = network(&mut out, &c.config().network, c.network_status(), c.wifi_trial()).unwrap();
+            let text =
+                network(&mut out, &c.config().network, c.network_status(), c.wifi_trial(), c.wifi_nearby()).unwrap();
             serde_json::from_slice(text).unwrap()
         };
         let before = serde_json::json!({
             "type": "network", "wifi": "home", "open": false, "state": "off", "address": null, "ntp": "ntp.example",
-            "ntp_source": "none", "ntp_address": null, "trying": true, "tried": null,
+            "ntp_source": "none", "ntp_address": null, "scans": 0, "trying": true, "tried": null,
         });
         assert_eq!(told(&c), before);
         c.wifi(3_000);
@@ -881,6 +936,40 @@ mod tests {
         assert_eq!(after["tried"], serde_json::json!({ "wifi": "open", "outcome": Outcome::Kept.name() }));
         assert_eq!(answer(&mut c, r#"{"type":"ntp","server":"","id":1}"#), serde_json::Value::Null);
         assert_eq!(told(&c)["ntp"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_networks_around_are_searched_for_and_read_in_pages() {
+        use crate::network::nearby::{List, NEARBY};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
+        let answer = |c: &mut Coordinator, text: &str| {
+            let mut out = [0; MAX_MESSAGE];
+            let ask = ask(text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).expect("it fits");
+            serde_json::from_slice::<serde_json::Value>(result).unwrap()
+        };
+        assert_eq!(answer(&mut c, r#"{"type":"wifi_nearby","place":0,"id":1}"#)["networks"], serde_json::json!([]));
+        assert_eq!(answer(&mut c, r#"{"type":"wifi_scan","id":1}"#)["error"], serde_json::Value::Null);
+        assert!(c.wifi_nearby_mut().due());
+        // Every name as long as it can be, and each byte two in JSON.
+        let mut list = List::EMPTY;
+        for i in 0..NEARBY {
+            let name = format!("{:\"<30}{i:02}", "");
+            list.add(name.as_bytes(), -100 - i16::try_from(i).unwrap(), false);
+        }
+        c.wifi_nearby_mut().found(list);
+        let mut read = Vec::new();
+        loop {
+            let text = format!(r#"{{"type":"wifi_nearby","place":{},"id":4294967295}}"#, read.len());
+            let page = answer(&mut c, &text)["networks"].as_array().unwrap().clone();
+            if page.is_empty() {
+                break;
+            }
+            read.extend(page);
+        }
+        assert_eq!(read.len(), NEARBY);
+        assert_eq!(read[17], serde_json::json!([format!("{:\"<30}17", ""), -117, false]));
+        assert_eq!(answer(&mut c, r#"{"type":"wifi_nearby","id":1}"#)["error"], "invalid_payload");
     }
 
     /// Every text at its longest, and each byte a quote, which JSON writes
@@ -896,10 +985,14 @@ mod tests {
         trial.step(None, 2_000);
         trial.online(&wifi, 2_000);
         trial.reached(3_000).unwrap();
+        let mut nearby = Nearby::NONE;
+        for _ in 0..u8::MAX {
+            nearby.found(crate::network::nearby::List::EMPTY);
+        }
         let address = [255; 4];
         let status = Status { address: Some(address), ntp_server: Some((NtpSource::Default, address)), ..Status::OFF };
         let mut out = [0; MAX_MESSAGE];
-        let text = network(&mut out, &set, &status, &trial).unwrap();
+        let text = network(&mut out, &set, &status, &trial, &nearby).unwrap();
         let more = "wrong_password".len() + "wrong_password".len();
         assert_eq!(Outcome::WrongPassword.name(), "wrong_password", "the longest outcome, and state");
         assert!(text.len() + more <= MAX_MESSAGE, "{} bytes", text.len());

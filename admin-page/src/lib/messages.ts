@@ -3,6 +3,7 @@
 // `type`. A type this page does not know is kept as `unknown`, so a newer root
 // does not break an older page. Each is checked whole: one malformed is dropped.
 
+import type { Nearby } from './nearby.ts';
 import { type Layout, decodeLayout } from './layout.ts';
 
 /** The first message, when the feed opens. */
@@ -198,6 +199,8 @@ export interface Network {
   /** Where the server last asked came from (`NtpSource`), and its address. */
   ntp_source: string;
   ntp_address: string | null;
+  /** Moves with every search for the networks around (`lib/nearby.ts`). */
+  scans: number;
   /** Whether another Wi-Fi is on trial. */
   trying: boolean;
   /** The last Wi-Fi tried from the page since the root started, and how that ended (`trial::Outcome`). */
@@ -220,6 +223,8 @@ export interface Result {
   error: string | null;
   /** The zone's week, where one was asked for (`lib/week.ts`); else `null`. */
   cells: string | null;
+  /** Networks around the root, where those were asked for; else `null`. */
+  networks: Nearby[] | null;
 }
 
 /** A message of a type this page does not know. */
@@ -454,10 +459,11 @@ function update(m: Record<string, unknown>): Update | null {
 function network(m: Record<string, unknown>): Network | null {
   const f = new Fields(m);
   const [wifi, address, ntp, ntp_address] = ['wifi', 'address', 'ntp', 'ntp_address'].map((key) => f.string(key));
-  const { open, state, ntp_source, trying } = m;
+  const { open, state, ntp_source, scans, trying } = m;
   if (
     !f.ok ||
     typeof trying !== 'boolean' ||
+    typeof scans !== 'number' ||
     typeof open !== 'boolean' ||
     typeof state !== 'string' ||
     typeof ntp_source !== 'string'
@@ -478,9 +484,23 @@ function network(m: Record<string, unknown>): Network | null {
     ntp: ntp ?? null,
     ntp_source,
     ntp_address: ntp_address ?? null,
+    scans,
     trying,
     tried,
   };
+}
+
+/** The networks a result lists, each `[name, signal, whether open]`; `null` for anything else. */
+function nearby(value: unknown): Nearby[] | null {
+  if (!Array.isArray(value)) return null;
+  const list: Nearby[] = [];
+  for (const entry of value as unknown[]) {
+    if (!Array.isArray(entry)) return null;
+    const [ssid, rssi, open] = entry as unknown[];
+    if (typeof ssid !== 'string' || typeof rssi !== 'number' || typeof open !== 'boolean') return null;
+    list.push({ ssid, rssi, open });
+  }
+  return list;
 }
 
 /** The message `text` holds, or `null` where it is not one the root sends. */
@@ -535,7 +555,10 @@ export function parse(text: string): Message | null {
       const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;
       if (cells !== undefined && typeof cells !== 'string') return null;
-      return error === null || typeof error === 'string' ? { type: 'result', id, error, cells: cells ?? null } : null;
+      const networks = m.networks === undefined ? null : nearby(m.networks);
+      if (m.networks !== undefined && networks === null) return null;
+      if (error !== null && typeof error !== 'string') return null;
+      return { type: 'result', id, error, cells: cells ?? null, networks };
     }
     default:
       return typeof m.type === 'string' ? { type: 'unknown', name: m.type } : null;

@@ -44,6 +44,7 @@ use crate::stored::{self, OWN, Set};
 
 pub mod ca;
 pub mod dhcp;
+pub mod nearby;
 pub mod starts;
 pub mod trial;
 use crate::text::Text;
