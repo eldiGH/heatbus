@@ -155,6 +155,24 @@ export interface Rollout {
   last: { device: string | null; outcome: string; error: string };
 }
 
+/** What a coordinator's port does (`PortMode`, docs/registers.md). */
+export type PortMode = 'unconfigured' | 'room_unit' | 'uplink_slave' | 'uplink_master' | 'actuator_out';
+
+/** A coordinator's own settings, its board's (`lib/board.ts`): one a coordinator, the root's under `"root"`. */
+export interface Board {
+  type: 'board';
+  /** The coordinator's path. */
+  path: string;
+  /** Each port's mode, port 1's first; `null` for one the root does not know. */
+  ports: (PortMode | null)[];
+  /** The ports that can take each mode, bit p − 1 for port p; every port can be `unconfigured`. */
+  takes: Record<Exclude<PortMode, 'unconfigured'>, number>;
+  /** The port its parent is on; `null` for the root, or while none has heard one. */
+  uplink: number | null;
+  /** The least length of loops its manifold keeps open, m, 0 for none; `null` where its firmware takes no settings. */
+  minOpen: number | null;
+}
+
 /** Where the root's own update stands (`UpdateState`): the image it takes itself. */
 export interface Update {
   type: 'update';
@@ -266,7 +284,19 @@ export interface Unknown {
 
 /** A message from the root. */
 export type Message =
-  Hello | Clock | Zone | Device | Rollout | Update | LaidOut | HouseSettings | Network | Gone | Result | Unknown;
+  | Hello
+  | Clock
+  | Zone
+  | Device
+  | Rollout
+  | Board
+  | Update
+  | LaidOut
+  | HouseSettings
+  | Network
+  | Gone
+  | Result
+  | Unknown;
 
 /** A `[major, minor]` pair, or `null`. */
 function version(value: unknown): [number, number] | null {
@@ -487,6 +517,38 @@ function rollout(m: Record<string, unknown>, path: string): Rollout | null {
   return { type: 'rollout', path, version, paused: m.paused, ports, last: { device, outcome, error } };
 }
 
+const PORT_MODES: readonly string[] = [
+  'unconfigured',
+  'room_unit',
+  'uplink_slave',
+  'uplink_master',
+  'actuator_out',
+] satisfies PortMode[];
+
+/** Whether `value` is a port's mode, or `null`. */
+function isPortMode(value: unknown): value is PortMode | null {
+  return value === null || (typeof value === 'string' && PORT_MODES.includes(value));
+}
+
+function board(m: Record<string, unknown>, path: string): Board | null {
+  const f = new Fields(m);
+  const uplink = f.number('uplink');
+  const minOpen = f.number('min_open');
+  const { room_unit, uplink_slave, uplink_master, actuator_out } = members(m.takes) ?? {};
+  if (!f.ok || !Array.isArray(m.ports)) return null;
+  if (!isMask(room_unit) || !isMask(uplink_slave) || !isMask(uplink_master) || !isMask(actuator_out)) return null;
+  const ports = m.ports as unknown[];
+  if (!ports.every(isPortMode)) return null;
+  return {
+    type: 'board',
+    path,
+    ports,
+    takes: { room_unit, uplink_slave, uplink_master, actuator_out },
+    uplink,
+    minOpen,
+  };
+}
+
 const UPDATE_STATES: readonly string[] = ['idle', 'receiving', 'ready', 'failed', 'trial'] satisfies Update['state'][];
 
 function update(m: Record<string, unknown>): Update | null {
@@ -581,6 +643,8 @@ export function parse(text: string): Message | null {
     }
     case 'rollout':
       return typeof m.path === 'string' && m.path !== '' ? rollout(m, m.path) : null;
+    case 'board':
+      return typeof m.path === 'string' && m.path !== '' ? board(m, m.path) : null;
     case 'update':
       return update(m);
     case 'layout': {

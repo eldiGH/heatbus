@@ -107,8 +107,10 @@ struct Room {
 
 /// The zone whose actuators are of the other type than the house's.
 const OTHER_TYPE: &str = "Guest room";
-/// The minimum open pipe length on the root's manifold, 0.1 m.
+/// The minimum open pipe length on the root's manifold, and on the child's,
+/// 0.1 m.
 const MIN_OPEN_DM: u16 = 300;
+const CHILD_MIN_OPEN_DM: u16 = 200;
 
 /// How far below a zone's manual setpoint its week's setback is, 0.1 °C.
 const SETBACK: i16 = 20;
@@ -371,11 +373,13 @@ impl House {
         let own = ROOMS.iter().filter(|room| room.unit.len() == 1).count();
         let root_modes = modes(own, &[PortMode::UplinkMaster, PortMode::UplinkSlave]);
         let child_modes = modes(below, &[PortMode::UplinkSlave]);
+        let mut own_child = Config::DEFAULT;
+        own_child.manifold.min_open_dm = CHILD_MIN_OPEN_DM;
         let units = own + below;
         let mut house = House {
             root: Coordinator::new(&BOARD, with_ports(root, &root_modes)),
             root_ports: pollers(&root_modes),
-            child: Coordinator::new(&BOARD, with_ports(Config::DEFAULT, &child_modes)),
+            child: Coordinator::new(&BOARD, with_ports(own_child, &child_modes)),
             child_ports: pollers(&child_modes),
             units: (0..units).map(|k| Sim::new(1, seed + k as u64)).collect(),
             rooms: ROOMS.iter().take(units).map(|room| room.start).collect(),
@@ -751,6 +755,47 @@ mod tests {
         let regulated = |k| house.root.zone_entry(&house.root_ports, k).is_some_and(|[f, ..]| f & REGULATED != 0);
         assert_eq!([4, 5, 9, 20].map(regulated), [false, false, true, true]);
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
+    }
+
+    /// The page sets the child's own settings through the root, which holds
+    /// what the child then shows; the port that answers the root stays.
+    #[test]
+    fn a_boards_settings_set_on_the_page_are_the_childs() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        let uplink = house.child_ports.len();
+        let mut ask = |text: &str| {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let House { root, root_ports, .. } = &mut house;
+            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
+            let result: serde_json::Value = serde_json::from_slice(result.unwrap()).unwrap();
+            result["error"].as_str().map(str::to_owned)
+        };
+        let settings = |path: &str, rest: &str| format!(r#"{{"type":"board_settings","id":1,"path":"{path}",{rest}}}"#);
+        // The simulation keeps polling the unit there all the same.
+        let last = uplink - 1;
+        for (path, rest, refused) in [
+            ("5", format!(r#""min_open":42.5,"port_{last}":"uplink_master""#), None),
+            ("root", r#""min_open":0"#.to_owned(), None),
+            ("5", format!(r#""min_open":10,"port_{uplink}":"room_unit""#), Some("invalid_payload")),
+            ("root", r#""min_open":1001"#.to_owned(), Some("invalid_payload")),
+            ("nowhere", r#""min_open":1"#.to_owned(), Some("invalid_payload")),
+            ("6", r#""min_open":1"#.to_owned(), Some("unreachable")),
+            ("5-1", r#""min_open":1"#.to_owned(), Some("unreachable")),
+        ] {
+            assert_eq!(ask(&settings(path, &rest)).as_deref(), refused, "{path}: {rest}");
+        }
+        for step in 1..=1_000 {
+            house.step(30_000 + step * STEP_MS as u64);
+        }
+        let own = house.child.config();
+        assert_eq!(own.manifold.min_open_dm, 425);
+        assert_eq!([uplink, last].map(|port| own.ports.mode(port)), [PortMode::UplinkSlave, PortMode::UplinkMaster]);
+        assert_eq!(house.root.config().manifold.min_open_dm, 0);
+        assert_eq!(house.root.down_pending(&house.root_ports, 40_000), 0, "nothing left on its way");
     }
 
     /// A week set from the admin page is what a zone heats to, on the root

@@ -49,6 +49,15 @@
 //! `dst_save`, `dst_start`, `dst_start_time`, `dst_end`, `dst_end_time`. The
 //! watcher's `house` message tells them ([`house`]).
 //!
+//! Of one board's own (`crate::board`), with no `zone`: `board_settings`,
+//! with the coordinator's `path` from the root (`"root"`, `"2"`) and any
+//! of `port_1` to `port_15`, that port's mode by its name (`PortMode`), and
+//! `min_open`, the least length of loops its manifold keeps open in m, 0
+//! for none. All are taken or none. The root's own are set at once; another
+//! coordinator's go down to it, `unreachable` where it does not answer and
+//! `busy` while too many are on their way, and the watcher's `board`
+//! message tells them once it has them.
+//!
 //! Of the root's network (`crate::network`), told by the watcher's
 //! `network` message ([`network`]):
 //!
@@ -100,8 +109,9 @@ use heatbus_registers::enums::{NtpSource, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co, na};
 
 use crate::baseline::ZoneCommand;
+use crate::board;
 use crate::clock::UNIX_2000_S;
-use crate::config::{House, ZONES};
+use crate::config::{House, Ports, ZONES};
 use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
@@ -331,6 +341,8 @@ pub enum Asked {
     ZoneSettings(usize),
     /// The house's settings set to those the message has.
     HouseSettings,
+    /// One board's own settings set to those the message has.
+    BoardSettings,
     /// The NTP server set to the message's `server`.
     Ntp,
     /// The message's Wi-Fi network tried.
@@ -371,6 +383,21 @@ fn layout_in(text: &str) -> Option<Layout> {
     (n == layout::BYTES).then(|| Layout::from_bytes(&bytes))?
 }
 
+/// One board's own settings in a message, each with its register there.
+const BOARD_SETTINGS: [Setting; board::SETTINGS] = {
+    let mut all = [("min_open", &co::MIN_OPEN_LENGTH); board::SETTINGS];
+    let names = [
+        "port_1", "port_2", "port_3", "port_4", "port_5", "port_6", "port_7", "port_8", "port_9", "port_10", "port_11",
+        "port_12", "port_13", "port_14", "port_15",
+    ];
+    let mut i = 0;
+    while i < names.len() {
+        all[i] = (names[i], Ports::SETTINGS[i]);
+        i += 1;
+    }
+    all
+};
+
 /// The registers that the message `text` sets of `settings`, each with its
 /// raw bits; an error for one whose value its register has not. A value is
 /// read as `Reg::parse` reads it, so an enum's number is taken as its name is,
@@ -378,7 +405,7 @@ fn layout_in(text: &str) -> Option<Layout> {
 fn settings_in<'a>(
     text: &'a str,
     settings: &'a [Setting],
-) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + 'a {
+) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + Clone + 'a {
     let text = text.trim();
     settings.iter().filter_map(move |&(key, reg)| {
         let value = field(text, key)?;
@@ -485,6 +512,17 @@ fn set_house(c: &mut Coordinator, message: &[u8]) -> Option<()> {
     c.set_house(settings_in(text, &HOUSE_SETTINGS)).ok()
 }
 
+/// Set what `message` has of one board's own settings, through `c`.
+fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Refused> {
+    let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?;
+    let path = field(text.trim(), "path").and_then(path_of).ok_or(Refused::Payload)?;
+    c.set_board(ports, path, settings_in(text, &BOARD_SETTINGS)).map_err(|why| match why {
+        Exception::GatewayPathUnavailable => Refused::Unreachable,
+        Exception::ServerDeviceBusy => Refused::Busy,
+        _ => Refused::Payload,
+    })
+}
+
 /// What the message `text` asks for.
 fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
@@ -492,6 +530,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     match kind {
         "layout" => return Ok(Asked::Layout),
         "house_settings" => return Ok(Asked::HouseSettings),
+        "board_settings" => return Ok(Asked::BoardSettings),
         "ntp" => return Ok(Asked::Ntp),
         "try_wifi" => return Ok(Asked::TryWifi),
         "wifi_scan" => return Ok(Asked::ScanWifi),
@@ -571,6 +610,7 @@ pub fn carry_out<'a>(
             Ok(Answer::Done)
         }
         Asked::ZoneSettings(k) => done(set_zone(c, k, message).is_some(), Refused::Payload),
+        Asked::BoardSettings => set_board(c, ports, message).map(|()| Answer::Done),
         Asked::HouseSettings => done(set_house(c, message).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);

@@ -297,6 +297,7 @@ export class Link {
       case 'zone':
       case 'device':
       case 'rollout':
+      case 'board':
       case 'update':
       case 'layout':
       case 'house':

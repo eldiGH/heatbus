@@ -11,7 +11,18 @@
 
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
 import type { Layout } from './layout.ts';
-import type { ActuatorType, Device, Glass, Message, Network, Rollout, TimeZone, Update, Zone } from './messages.ts';
+import type {
+  ActuatorType,
+  Board,
+  Device,
+  Glass,
+  Message,
+  Network,
+  Rollout,
+  TimeZone,
+  Update,
+  Zone,
+} from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
 export const HISTORY_MS = 30 * 60_000;
@@ -28,6 +39,8 @@ export interface House {
   devices: ReadonlyMap<string, Device>;
   /** Each coordinator's rollout, by its path (`lib/updates.ts`). */
   rollouts: ReadonlyMap<string, Rollout>;
+  /** Each coordinator's own settings, by its path (`lib/board.ts`). */
+  boards: ReadonlyMap<string, Board>;
   /** Where the root's own update stands; `null` before it was told. */
   update: Update | null;
   /** The rooms' groups, the house's own (`lib/layout.ts`); `null` before they were told. */
@@ -55,6 +68,7 @@ export const EMPTY: House = {
   zones: new Map(),
   devices: new Map(),
   rollouts: new Map(),
+  boards: new Map(),
   update: null,
   layout: null,
   glass: null,
@@ -117,9 +131,10 @@ export function apply(house: House, message: Message, at: number): House {
       // What a reading did while no feed told of it the page did not see: every mark starts anew.
       const kept = [...house.marks].filter(([key]) => (typeof key === 'number' ? zones.has(key) : devices.has(key)));
       const marks = new Map(kept.map(([key, of]) => [key, unseen(of, at)]));
-      // A coordinator's rollout goes with it; the root's own is sent in every pass.
+      // A coordinator's rollout and its settings go with it; the root's own are sent in every pass.
       const rollouts = new Map([...house.rollouts].filter(([p]) => devices.has(p)));
-      return { ...house, zones, devices, rollouts, history, marks, confirming: null };
+      const boards = new Map([...house.boards].filter(([p]) => devices.has(p)));
+      return { ...house, zones, devices, rollouts, boards, history, marks, confirming: null };
     }
     case 'zone': {
       const before = house.zones.get(message.zone);
@@ -155,6 +170,7 @@ export function apply(house: House, message: Message, at: number): House {
         ...house,
         devices: without(house.devices, message.what.path),
         rollouts: without(house.rollouts, message.what.path),
+        boards: without(house.boards, message.what.path),
         marks: without(house.marks, message.what.path),
       };
     case 'rollout': {
@@ -167,6 +183,8 @@ export function apply(house: House, message: Message, at: number): House {
       }
       return { ...house, rollouts: set(house.rollouts, message.path, message), trials };
     }
+    case 'board':
+      return { ...house, boards: set(house.boards, message.path, message) };
     case 'update': {
       // The root says for how long it has tried: the first telling fixes when it began.
       const trying = message.state === 'trial' && message.trial !== null;

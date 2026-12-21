@@ -46,6 +46,15 @@
 //!   `last`, its last offer: the `device`'s path from the root (`null`
 //!   before the first), the `outcome` and the `error`, as the rollout page
 //!   names them.
+//! - `board`, one a coordinator, the root's `path` `"root"`: its board's
+//!   own settings (`crate::board`; a child's as the root's mirror of its own
+//!   block holds them): `ports`, each port's mode by its name (`PortMode`),
+//!   port 1's first; `takes`, by each mode's name but `unconfigured`, which
+//!   every port takes, the ports that can take it, a mask, bit p − 1 for
+//!   port p; `uplink`, the port that answers its parent, `null` for none,
+//!   or for the root; and `min_open`, the least length of loops its
+//!   manifold keeps open (§10.6) in m, 0 for none, `null` for a coordinator
+//!   whose build does not tell, and takes no setting.
 //! - `update`, the root's own (`crate::update::Standing`): `state`,
 //!   `error`, the image's `version` (`null` for none), how many bytes
 //!   of its `size` are `received`, and `trial`, for how many seconds it
@@ -56,7 +65,8 @@
 //!   the house's time zone ([`feed::house`]).
 //! - `network`, the root's Wi-Fi and NTP server ([`feed::network`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
-//!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
+//!   `zone` with `"gone": true`. A coordinator's `rollout` and
+//!   `board` go with it.
 //!
 //! What was last sent of each is kept as a hash of its bytes, so that a
 //! watcher is small enough for every feed to have its own (a collision
@@ -71,7 +81,8 @@
 //! next of them is skipped until the next pass: a second late, or in a
 //! reconnected feed's first pass, missing from the page for a second.
 
-use crate::config::{CHANNELS, ZONES};
+use crate::board::Shown;
+use crate::config::{CHANNELS, PORTS, Ports, ZONES};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held};
 use crate::mqtt::json::Json;
@@ -84,17 +95,18 @@ use crate::update::rollout;
 use super::feed;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, UpdateState};
+use heatbus_registers::enums::{ActuatorType, PortMode, RolloutOutcome, UpdateError, UpdateState};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
 
 /// The steps of a pass: the root, its rollout, its own update, the
-/// rooms' layout, the house's settings and its network, the zones, the devices held, the rollouts of the
-/// coordinators among them, then the devices no longer held.
-const STEPS: usize = OWN + ZONES + 3 * DEVICES;
+/// rooms' layout, the house's settings, its network and its board, the zones,
+/// the devices held, the rollouts of the coordinators among them, their
+/// boards, then the devices no longer held.
+const STEPS: usize = OWN + ZONES + 4 * DEVICES;
 /// The root's own steps, the first.
-const OWN: usize = 6;
+const OWN: usize = 7;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -114,13 +126,15 @@ pub struct Watcher {
     /// Each hash as last sent; [`UNSENT`] for none.
     root: u32,
     /// The root's rollout, its own update, the rooms' layout, the house's
-    /// settings, and its network.
+    /// settings, its network, and its board.
     own: [u32; OWN - 1],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
     devices: [(Path, u32); DEVICES],
     /// The rollout of the coordinator in the same slot of `devices`.
     rollouts: [u32; DEVICES],
+    /// Its board, likewise.
+    boards: [u32; DEVICES],
     step: u16,
 }
 
@@ -146,6 +160,7 @@ impl Watcher {
         zones: [UNSENT; ZONES],
         devices: [(Path::HERE, UNSENT); DEVICES],
         rollouts: [UNSENT; DEVICES],
+        boards: [UNSENT; DEVICES],
         step: 0,
     };
 
@@ -180,14 +195,18 @@ impl Watcher {
         } else if step == 5 {
             feed::network(out, &c.config().network, c.network_status(), c.wifi_trial(), c.wifi_nearby())
                 .and_then(|text| changed(&mut self.own[4], text))
+        } else if step == 6 {
+            self.root_board(&v, out)
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
             v.held().nth(i).and_then(|device| self.device(&v, &device, out))
         } else if let Some(i) = step.checked_sub(OWN + ZONES + DEVICES).filter(|&i| i < DEVICES) {
             v.held().filter(|device| device.coordinator).nth(i).and_then(|device| self.rollout(&v, &device, out))
+        } else if let Some(i) = step.checked_sub(OWN + ZONES + 2 * DEVICES).filter(|&i| i < DEVICES) {
+            v.held().filter(|device| device.coordinator).nth(i).and_then(|device| self.board(&v, &device, out))
         } else {
-            self.gone(&v, step - OWN - ZONES - 2 * DEVICES, out)
+            self.gone(&v, step - OWN - ZONES - 3 * DEVICES, out)
         };
         match len {
             Some(len) => out.get(..len).map_or(Step::Quiet, Step::Send),
@@ -254,9 +273,36 @@ impl Watcher {
             ),
         };
         let text = told.write(device.path, out)?;
-        // Its place is its device's, which the pass has sent before.
-        let slot = self.devices.iter().position(|&(p, h)| h != UNSENT && p == device.path)?;
+        let slot = self.slot(device.path)?;
         changed(&mut self.rollouts[slot], text)
+    }
+
+    /// The place of the device at `path`, which the pass has sent before.
+    fn slot(&self, path: Path) -> Option<usize> {
+        self.devices.iter().position(|&(p, h)| h != UNSENT && p == path)
+    }
+
+    /// The root's own board, where it changed.
+    fn root_board(&mut self, v: &View<'_>, out: &mut [u8]) -> Option<usize> {
+        let modes = v.c.config().ports.modes.map(Some);
+        let ports = modes.get(..v.c.board().ports.len())?;
+        changed(&mut self.own[5], board(out, Path::HERE, ports, &v.c.board_shown(), 0)?)
+    }
+
+    /// The board of the coordinator `device`, as the root's mirror of its
+    /// own block holds it, where it changed.
+    fn board(&mut self, v: &View<'_>, device: &Held, out: &mut [u8]) -> Option<usize> {
+        let node = tree::at(v.ports, device.path)?;
+        let word = |addr: u16| node.word(addr).unwrap_or(0);
+        let modes = Ports::SETTINGS.map(|reg| PortMode::from_raw(word(reg.addr)));
+        let ports = modes.get(..usize::from(word(co::PORT_COUNT.addr)).min(PORTS))?;
+        let mut words = [0; Shown::WORDS];
+        for (addr, w) in (Shown::FIRST..).zip(&mut words) {
+            *w = word(addr);
+        }
+        let text = board(out, device.path, ports, &Shown::from_words(words), word(co::UPLINK_PORT.addr))?;
+        let slot = self.slot(device.path)?;
+        changed(&mut self.boards[slot], text)
     }
 
     /// Zone `k`'s message, where it changed; its end, where it is no
@@ -330,7 +376,7 @@ impl Watcher {
         if h == UNSENT || v.held().any(|d| d.path == path) {
             return None;
         }
-        (self.devices[i].1, self.rollouts[i]) = (UNSENT, UNSENT);
+        (self.devices[i].1, self.rollouts[i], self.boards[i]) = (UNSENT, UNSENT, UNSENT);
         let mut j = Json::new(out);
         j.open().key("type").string("device").key("path").string(publish::path_text(path).as_str()?);
         j.key("gone").bool(true).close();
@@ -364,6 +410,35 @@ fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: 
     j.close_array();
     j.key("nc").int(nc.into()).key("open").int(summary.open.into()).key("kept").int(summary.kept_open.into());
     j.key("fed").int(summary.fed.into()).key("waiting").int(summary.waiting.into()).close();
+}
+
+/// The `board` message of the coordinator at `path`, written into `out`: its
+/// `ports`' modes (`None` for one this build does not know), what it shows
+/// of its board's settings, and the port `uplink` that answers its parent,
+/// 0 for none.
+fn board<'a>(
+    out: &'a mut [u8],
+    path: Path,
+    ports: &[Option<PortMode>],
+    shown: &Shown,
+    uplink: u16,
+) -> Option<&'a [u8]> {
+    let mut j = Json::new(out);
+    j.open().key("type").string("board").key("path").string(publish::path_text(path).as_str()?);
+    j.key("ports").open_array();
+    for mode in ports {
+        match mode {
+            Some(mode) => j.string(mode.name()),
+            None => j.null(),
+        };
+    }
+    j.close_array().key("takes").open();
+    for mode in Shown::MODES {
+        j.key(mode.name()).int(shown.ports_of(mode).into());
+    }
+    j.close().key("uplink").fixed_or_null((uplink != 0).then_some(uplink.into()), 0);
+    j.key("min_open").fixed_or_null(shown.is_known().then_some(shown.min_open_dm.into()), 1).close();
+    j.finish()
 }
 
 /// A coordinator's rollout, as its `rollout` message tells it.
@@ -483,12 +558,13 @@ mod tests {
             ("layout", None),
             ("house", None),
             ("network", None),
+            ("board", None),
             ("zone", Some(0)),
             ("zone", Some(3)),
         ];
         assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
-        let first = &first[5..];
+        let first = &first[6..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
@@ -715,6 +791,49 @@ mod tests {
         assert!(gone.iter().any(|m| m["path"] == "1" && m["gone"] == true), "{gone:?}");
         let back = pass(&mut w, &c, &ports, 33_000);
         assert!(back.iter().any(|m| m["type"] == "rollout" && m["path"] == "1"), "{back:?}");
+    }
+
+    #[test]
+    fn a_boards_own_settings_are_told_as_they_change() {
+        let mut config = Config::DEFAULT;
+        config.ports.modes[1] = PortMode::UplinkMaster;
+        config.manifold.min_open_dm = 305;
+        let mut c = Coordinator::new(&BOARD, config);
+        let (child, _, _) = crate::poll::child::tests::online();
+        let ports = vec![Port::Off, Port::Coordinator(child)];
+        let mut w = Watcher::NEW;
+        let boards = |sent: Vec<Value>| sent.into_iter().filter(|m| m["type"] == "board").collect::<Vec<_>>();
+        let sent = boards(pass(&mut w, &c, &ports, 2_500));
+        let takes = serde_json::json!({ "room_unit": 3, "uplink_slave": 4, "uplink_master": 3, "actuator_out": 0 });
+        assert_eq!(
+            sent[0],
+            serde_json::json!({
+                "type": "board", "path": "root", "ports": ["unconfigured", "uplink_master", "unconfigured"],
+                "takes": takes, "uplink": null, "min_open": 30.5,
+            })
+        );
+        assert_eq!((sent.len(), &sent[1]["path"], &sent[1]["takes"]), (2, &"2".into(), &takes));
+        assert_eq!(sent[1]["min_open"].as_f64(), Some(0.0));
+        assert!(boards(pass(&mut w, &c, &ports, 3_500)).is_empty());
+        c.restore(|config| config.manifold.min_open_dm = 0);
+        let sent = boards(pass(&mut w, &c, &ports, 4_500));
+        assert_eq!((sent.len(), sent[0]["min_open"].as_f64()), (1, Some(0.0)));
+    }
+
+    #[test]
+    fn the_longest_board_fits() {
+        let longest = PortMode::DEF.values.iter().map(|v| v.name.len()).max().unwrap();
+        assert_eq!(longest, PortMode::UplinkMaster.name().len());
+        let shown = Shown::from_words([u16::MAX; Shown::WORDS]);
+        let mut out = [0; MAX_MESSAGE];
+        let path = Path::from_hops(&[15; 8]).unwrap();
+        let text = board(&mut out, path, &[Some(PortMode::UplinkMaster); PORTS], &shown, 15).expect("it fits");
+        assert_eq!(serde_json::from_slice::<Value>(text).unwrap()["min_open"], 6553.5);
+        // A coordinator of an older build.
+        let mut out = [0; MAX_MESSAGE];
+        let text = board(&mut out, path, &[None], &Shown::from_words([0; Shown::WORDS]), 0).unwrap();
+        let sent: Value = serde_json::from_slice(text).unwrap();
+        assert!(sent["min_open"].is_null() && sent["ports"][0].is_null() && sent["uplink"].is_null());
     }
 
     /// A rollout's message at its longest: every port a coordinator can

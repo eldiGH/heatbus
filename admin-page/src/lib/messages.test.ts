@@ -266,3 +266,27 @@ test('the root’s own update is read', () => {
     'update',
   );
 });
+
+test('a coordinator’s own settings are read, and none of an older build’s', () => {
+  const told =
+    '{"type":"board","path":"5","ports":["room_unit",null],"takes":{"room_unit":3,"uplink_slave":0,' +
+    '"uplink_master":3,"actuator_out":0},"uplink":2,"min_open":30.5}';
+  assert.deepEqual(parse(told), {
+    type: 'board',
+    path: '5',
+    ports: ['room_unit', null],
+    takes: { room_unit: 3, uplink_slave: 0, uplink_master: 3, actuator_out: 0 },
+    uplink: 2,
+    minOpen: 30.5,
+  });
+  const older = parse(told.replace('30.5', 'null').replace('"uplink":2', '"uplink":null'));
+  assert.ok(older?.type === 'board' && older.minOpen === null && older.uplink === null);
+  for (const [good, bad] of [
+    ['"room_unit",null', '"something"'],
+    ['"room_unit":3', '"room_unit":"3"'],
+    ['"path":"5"', '"path":""'],
+    ['"min_open":30.5', '"min_open":"30"'],
+  ] as const) {
+    assert.equal(parse(told.replace(good, bad)), null, bad);
+  }
+});

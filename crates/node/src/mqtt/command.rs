@@ -64,6 +64,10 @@ pub enum Refused {
     NoUpload,
     /// The Wi-Fi network to try is the one the root is on.
     SameWifi,
+    /// No coordinator answers at the path given.
+    Unreachable,
+    /// As much is on its way down already as there is room for.
+    Busy,
 }
 
 impl Refused {
@@ -77,6 +81,8 @@ impl Refused {
             Refused::Retained => "retained",
             Refused::NoUpload => "no_upload",
             Refused::SameWifi => "same_wifi",
+            Refused::Unreachable => "unreachable",
+            Refused::Busy => "busy",
         }
     }
 }
@@ -91,6 +97,8 @@ impl fmt::Display for Refused {
             Refused::Retained => "a command must not be retained",
             Refused::NoUpload => "no release is being uploaded",
             Refused::SameWifi => "the root is on that Wi-Fi network already",
+            Refused::Unreachable => "no coordinator answers there",
+            Refused::Busy => "earlier settings are still on their way down",
         })
     }
 }

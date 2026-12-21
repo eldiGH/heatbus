@@ -35,7 +35,7 @@ export function placeForm({ unit, board, channels, other, loops }: Zone): PlaceF
 }
 
 /** The length typed as `text`, m: `null` for none, `undefined` for what is no length. A comma is a point. */
-function metres(text: string): number | null | undefined {
+export function metres(text: string): number | null | undefined {
   const typed = text.trim().replace(',', '.');
   if (typed === '') return null;
   const length = /^\d{1,4}(\.\d?)?$/.test(typed) ? Number(typed) : NaN;

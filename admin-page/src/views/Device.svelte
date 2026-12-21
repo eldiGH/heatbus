@@ -1,6 +1,6 @@
 <!-- One device's page: whether it answers, or for how long it has not, its firmware and errors; a room unit's room
      and readings, each with when it last changed; a coordinator's actuator channels, its ports and the rooms it
-     regulates; the root's clock. -->
+     regulates, and its own settings; the root's clock. -->
 <script lang="ts">
   import { fade } from 'svelte/transition';
 
@@ -24,6 +24,7 @@
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
   import { progress, release, standing, standingWords } from '../lib/updates.ts';
 
+  import Board from './Board.svelte';
   import Channels from './Channels.svelte';
   import NewRoom from './NewRoom.svelte';
   import Progress from './Progress.svelte';
@@ -49,6 +50,8 @@
 
   let device = $derived(view.house.devices.get(path));
   let zone = $derived(zoneOf(view.house.zones, path));
+  /** Its board's own settings, a coordinator's whose firmware takes them. */
+  let board = $derived(view.house.boards.get(path));
   let ports = $derived(below(view.house.devices, path));
   let rooms = $derived(zonesInOrder(view.house.zones).filter((z) => z.unit !== null && parent(z.unit) === path));
   let rootTime = $derived(rootNow(view.clock, now));
@@ -209,6 +212,12 @@
           <p class="empty">None.</p>
         {/each}
       </section>
+
+      {#if board && board.minOpen !== null}
+        {#key path}
+          <Board {board} house={view.house} stale={device.stale} {live} {ask} />
+        {/key}
+      {/if}
     {/if}
   </div>
 {:else}

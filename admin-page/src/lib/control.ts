@@ -7,6 +7,7 @@
 // shows it. The feed tells of a change a second or two after the root took it, so a wish also keeps what the root
 // was last asked for, and goes by that where it is the newer. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
 
+import type { BoardSettings } from './board.ts';
 import type { ActuatorType, Glass, TimeZone } from './messages.ts';
 import type { Nearby } from './nearby.ts';
 import type { ZoneSettings } from './settings.ts';
@@ -36,6 +37,8 @@ export type Command =
   | ZoneSettings
   /** Set some of the house's settings: what every room unit's glass shows, its actuators' type, its time zone. */
   | ({ type: 'house_settings' } & Partial<Glass & TimeZone & { actuator_type: ActuatorType }>)
+  /** Set some of one coordinator's own settings (`lib/board.ts`, `boardSettings`). */
+  | BoardSettings
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }
@@ -88,6 +91,12 @@ export function outcomeWords(outcome: Exclude<Outcome, { kind: 'done' }>): strin
       return 'The root does not take that value.';
     case 'same_wifi':
       return 'The coordinator is on that Wi-Fi already, with that password.';
+    case 'unreachable':
+      return 'This coordinator does not answer: its settings are its own, and wait for it.';
+    case 'busy':
+      return 'Earlier settings are still on their way down. Try again in a moment.';
+    case 'not_seen':
+      return 'Sent, but the coordinator does not show it: it may not be set.';
     case 'unknown_topic':
       return 'This root’s firmware cannot do that yet.';
     default:
