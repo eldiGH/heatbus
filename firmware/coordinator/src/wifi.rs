@@ -305,6 +305,10 @@ async fn control(mut control: cyw43::Control<'static>, stack: Stack<'static>, sh
                     }
                     Ok(Err(e)) => {
                         warn!("wifi: joining {=str} failed: {}", wifi.ssid.as_str(), e);
+                        // Refused its password, the chip stays associated,
+                        // and the next join's first settings are an error to
+                        // it, on which the driver panics (bench, 21.12.2026).
+                        control.leave().await;
                         retry_at = Instant::now() + JOIN_RETRY;
                         failure = match e {
                             cyw43::JoinError::NetworkNotFound => WifiState::NotFound,

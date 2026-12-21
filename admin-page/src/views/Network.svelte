@@ -147,13 +147,19 @@
           <input type="checkbox" bind:checked={open} disabled={$wifi.asking} />
         </label>
         {#if !open}
+          <!-- Shown as it is typed: a typo costs a failed trial, and a password manager would take a hidden one for
+               the page's own, and may save it over that. -->
           <label class="setting">
             <span>Its password</span>
             <input
               bind:value={password}
               class="input"
-              type="password"
+              type="text"
               autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-1p-ignore
+              data-lpignore="true"
               aria-invalid={wrongPassword !== null}
               disabled={$wifi.asking}
             />
