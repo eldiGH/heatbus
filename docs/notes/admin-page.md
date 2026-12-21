@@ -389,6 +389,8 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **The page says "Restarting"** in its header with a spinner, and on every page a line that it finds the root again by itself (`link.ts`, `restarting` of a lost link); it was "Lost for 12 s" in red, as after a crash. It tries every 3 s meanwhile, and stays with it where the root answers but cannot take a session yet. After two minutes the root is lost after all.
 - **Not said:** a crash, a power cut, the watchdog, and an image on trial that goes back by itself: those still read as lost. A child's or a unit's restart is on Updates and Devices as before.
 - **node-sim** is out of reach for 8 s after an upload, with the same close.
+- **Tried 22.12.2026** in headless Chrome against node-sim's house with a signed release uploaded: "Restarting" within the second the image was whole, until the page was live again.
+- **On the bench (22.12.2026, release 0.171):** on every device 2 min 32 s after the PC began, no problems. K1's page in the owner's Chrome, `cmd = reboot` written over the bus: "Restarting" at the next look, live again by itself after 8.4 s. An upload's own restart is not tried there: 0.171 was booted by 0.170, which says no goodbye. The signs with it, on the Bedroom: a setpoint "Set" after 1.1 and 2.0 s, a limit "Saved" after 3.5 and 4.1 s, a draft kept over a look at Devices; no console message; put back (backup compared).
 
 ## node-sim's house (20.12.2026)
 
