@@ -17,6 +17,7 @@
     overview,
     phaseWords,
     progress,
+    rootFailure,
     standingWords,
     whileLost,
   } from '../lib/updates.ts';
@@ -47,6 +48,8 @@
   let pending = $derived(
     o.rows.filter(({ standing: { kind } }) => kind !== 'current' && kind !== 'refused' && kind !== 'back'),
   );
+  /** What failed on the root, where the rollout's own sentence is of something else. */
+  let failure = $derived(rootFailure(o));
   let root = $derived(o.rows.find((row) => row.device.path === 'root')?.standing);
   const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
   /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
@@ -90,6 +93,9 @@
 
 <section class="card release">
   <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
+  {#if failure !== null && o.phase !== 'refused'}
+    <p class="phase bad" transition:slide={{ duration: 200 }}>{failure}</p>
+  {/if}
   <p class="phase {TONE[o.phase]}">{phaseWords(o, live)}</p>
   {#if root && (root.kind === 'receiving' || root.kind === 'trying') && bar(root, 'root') !== null}
     <div transition:slide={{ duration: 200 }}>
@@ -107,13 +113,14 @@
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: false })}>
           Resume
         </button>
-      {:else if o.phase === 'refused'}
-        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'release_seen' })}>
-          Dismiss
-        </button>
-      {:else if o.phase !== 'halted'}
+      {:else if o.phase !== 'halted' && o.phase !== 'refused'}
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: true })}>
           Pause
+        </button>
+      {/if}
+      {#if failure !== null}
+        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'release_seen' })}>
+          Dismiss
         </button>
       {/if}
     </div>

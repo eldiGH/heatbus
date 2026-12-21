@@ -12,7 +12,7 @@
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Backups } from '../lib/restore.ts';
-  import { updateTrouble } from '../lib/updates.ts';
+  import { updateTroubles } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
@@ -75,8 +75,8 @@
 
   /** The same for the updates alone, on their own tab. */
   let updateAlarm = $derived.by(() => {
-    const trouble = updateTrouble(view.house);
-    return trouble && trouble.severity !== 'note' ? trouble.severity : null;
+    const severity = worst(updateTroubles(view.house));
+    return severity === 'note' ? null : severity;
   });
 
   const places = new Places();

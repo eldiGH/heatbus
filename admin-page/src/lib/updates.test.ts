@@ -11,10 +11,11 @@ import {
   overview,
   phaseWords,
   progress,
+  rootFailure,
   release,
   standing,
   standingWords,
-  updateTrouble,
+  updateTroubles,
   whileLost,
 } from './updates.ts';
 
@@ -168,7 +169,7 @@ test('a device given up on that runs the release after all is current, and the h
   const o = overview(h);
   assert.deepEqual([o.phase, o.current], ['halted', 4]);
   assert.match(phaseWords(o), /^Every device runs 0.2, but one was given up on/);
-  assert.equal(updateTrouble(h)?.severity, 'note');
+  assert.equal(updateTroubles(h)[0]?.severity, 'note');
 });
 
 // Bench, 21.12.2026: a unit was lost in its trial of 0.156, its last reading from it, and the page read "4 of 4 run
@@ -230,7 +231,7 @@ test('a halt of the release before says nothing of the one the root takes', () =
   const o = overview(next);
   assert.equal(o.phase, 'receiving');
   assert.deepEqual(o.failed, []);
-  assert.equal(updateTrouble(next), null);
+  assert.deepEqual(updateTroubles(next), []);
   assert.equal(standingWords(of(next, '3-1'), o.release), 'Not on 0.3');
   // The root runs it and sends it to the coordinator, whose own rollout is still the halted one.
   const sent = house(
@@ -260,7 +261,7 @@ test('a transfer that broke off says that it is sent again, not that the device 
     'Stopped answering while it was sent 0.2: it is sent again by itself within ten minutes',
   );
   assert.equal(overview(h).phase, 'rolling', 'another device is still sent it');
-  assert.equal(updateTrouble(h), null, 'the silent device is in the list itself');
+  assert.deepEqual(updateTroubles(h), [], 'the silent device is in the list itself');
   const alone = house({ '1': '0.1' }, rollout('root', [cut, null, port('done')]));
   assert.equal(overview(alone).phase, 'waiting');
   assert.equal(
@@ -287,9 +288,43 @@ test('a failed update is said once in what wants a look, whatever number of coor
       route: { view: 'updates' },
     },
   ]);
-  assert.equal(updateTrouble(house({})), null);
+  assert.deepEqual(updateTroubles(house({})), []);
   const paused = house({ '1': '0.1' }, rollout('root', [port('paused')], { paused: true }));
-  assert.deepEqual(updateTrouble(paused), { severity: 'note', text: 'The rollout of 0.2 is paused' });
+  assert.deepEqual(updateTroubles(paused), [{ severity: 'note', text: 'The rollout of 0.2 is paused' }]);
+});
+
+// Review, 21.12.2026: with 0.2 halted the owner installed 0.3, the root went back from it, and the page read as before.
+test('an image that failed on the root is told beside a halt or a pause of the rollout', () => {
+  const ports = [port('halted'), null, port('halted')];
+  const below = rollout('3', [failed('trial_reset')]);
+  for (const [state, error, words] of [
+    ['idle', 'trial_reset', /^The root tried 0.3 and went back: it restarted by itself/],
+    ['failed', 'signature', /^The root did not take 0.3: the image is not signed/],
+  ] as const) {
+    const h = house({ '3-1': '0.1' }, rollout('root', ports), below, update({ state, error, version: '0.3' }));
+    const o = overview(h);
+    assert.equal(o.phase, 'halted');
+    assert.match(rootFailure(o) ?? '', words);
+    assert.match(phaseWords(o), /^The room unit on port 3 › 1 did not take 0.2/);
+    const [first, second] = updateTroubles(h);
+    assert.match(first?.text ?? '', words);
+    assert.match(second?.text ?? '', /the rollout is halted$/);
+  }
+  const paused = house(
+    { '1': '0.1' },
+    rollout('root', [port('paused')], { paused: true }),
+    update({ state: 'failed', error: 'signature', version: '0.3' }),
+  );
+  assert.equal(updateTroubles(paused).length, 2);
+});
+
+test('a coordinator’s failed update is left out of the list only where a halt says it', () => {
+  const flagged = device('3', { kind: 'coordinator', firmware: '0.1', errors: ['update_failed'] });
+  const about = (...m: Parameters<typeof house>[1][]) =>
+    attention(house({}, flagged, ...m), null).filter((item) => item.route.view === 'device' && item.route.path === '3')
+      .length;
+  assert.equal(about(rollout('root', [port('paused'), null, port('paused')], { paused: true })), 1);
+  assert.equal(about(rollout('root', [port('halted'), null, port('halted')])), 0);
 });
 
 test('a held rollout says so while something waits, and not once every device runs the release', () => {
@@ -338,7 +373,7 @@ test('an image the root refused is named, and the release stays the one every de
     'The root did not take 0.3: the image is not signed with the release key. Every device stays on 0.2.',
   );
   assert.ok(isFailure(of(h, 'root')) && !isFailure(of(h, '1')));
-  assert.equal(updateTrouble(h)?.text, 'The root: did not take 0.3: the image is not signed with the release key');
+  assert.equal(updateTroubles(h)[0]?.text, 'The root did not take 0.3: the image is not signed with the release key');
 });
 
 // Review, 21.12.2026: back on its old image the root had no image's version to tell, and the page named the one

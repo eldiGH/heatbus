@@ -331,6 +331,19 @@ export function whileLost(house: House): House {
   return { ...house, update: { ...update, state: 'ready' } };
 }
 
+/**
+ * What became of an image that failed on the root, in a sentence; `null` for none. It is told whatever the rollout
+ * does: one halted or paused says nothing of the image the root was given since.
+ */
+export function rootFailure(o: Overview): string | null {
+  const root = o.rows.find((row) => row.device.path === 'root')?.standing;
+  if (root?.kind === 'back') {
+    return `The root tried ${root.version ?? 'a new release'} and went back: ${errorWords(root.error)}.`;
+  }
+  if (root?.kind !== 'refused') return null;
+  return `The root did not take ${root.version ?? 'a release'}: ${errorWords(root.error)}.`;
+}
+
 /** Whether a halt is left of a device that was given up on and runs the release after all. */
 function lateOnly(o: Overview): boolean {
   return o.current === o.rows.length;
@@ -356,14 +369,8 @@ export function phaseWords(o: Overview, live = true): string {
       return `The devices are taking ${name}.`;
     case 'paused':
       return `The rollout of ${name} is paused: nothing new is sent, and no device starts it.`;
-    case 'refused': {
-      const stays = `Every device stays on ${name}.`;
-      if (root?.kind === 'back') {
-        return `The root tried ${root.version ?? 'a new release'} and went back: ${errorWords(root.error)}. ${stays}`;
-      }
-      if (root?.kind !== 'refused') return stays;
-      return `The root did not take ${root.version ?? 'a release'}: ${errorWords(root.error)}. ${stays}`;
-    }
+    case 'refused':
+      return `${rootFailure(o) ?? ''} Every device stays on ${name}.`.trimStart();
     case 'halted': {
       if (lateOnly(o)) {
         return `Every device runs ${name}, but one was given up on before it answered, so the rollout still counts as halted. "Try again" ends that.`;
@@ -385,21 +392,23 @@ function listed(names: readonly string[]): string {
     : `${names.slice(0, -1).join(', ')} and ${(names.at(-1) ?? '').replace(/^The /, 'the ')}`;
 }
 
-/** What the rollout wants looked at from any page: a release that failed somewhere, or one held and forgotten. */
-export function updateTrouble(house: House): Trouble | null {
+/**
+ * What the updates want looked at from any page, the image that failed on the root first: a release that failed
+ * somewhere, or one held and forgotten.
+ */
+export function updateTroubles(house: House): Trouble[] {
   const o = overview(house);
+  const troubles: Trouble[] = [];
+  const failure = rootFailure(o);
+  if (failure !== null) troubles.push({ severity: 'wait', text: failure.replace(/\.$/, '') });
   const name = o.release ?? 'the release';
-  const root = o.rows.find((row) => row.device.path === 'root')?.standing;
   if (o.phase === 'halted' && lateOnly(o)) {
-    return { severity: 'note', text: `Every device runs ${name}, but the rollout still counts as halted` };
-  }
-  if (o.phase === 'halted') {
+    troubles.push({ severity: 'note', text: `Every device runs ${name}, but the rollout still counts as halted` });
+  } else if (o.phase === 'halted') {
     const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
-    return { severity: 'wait', text: `${who} did not take ${o.failedVersion ?? name}: the rollout is halted` };
+    troubles.push({ severity: 'wait', text: `${who} did not take ${o.failedVersion ?? name}: the rollout is halted` });
+  } else if (o.phase === 'paused') {
+    troubles.push({ severity: 'note', text: `The rollout of ${name} is paused` });
   }
-  if (o.phase === 'paused') return { severity: 'note', text: `The rollout of ${name} is paused` };
-  const words = o.phase === 'refused' && root ? standingWords(root, o.release) : null;
-  return words === null
-    ? null
-    : { severity: 'wait', text: `The root: ${words.charAt(0).toLowerCase()}${words.slice(1)}` };
+  return troubles;
 }

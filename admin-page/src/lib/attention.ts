@@ -9,7 +9,7 @@ import { mqttTrouble } from './mqtt.ts';
 import type { Route } from './route.ts';
 import { drift } from './time.ts';
 import { type House, ordered, zoneOf, zonesInOrder } from './tree.ts';
-import { updateTrouble } from './updates.ts';
+import { overview, updateTroubles } from './updates.ts';
 
 /** How much an entry matters: heating runs on a failsafe; something is off but heating is right; to be set up. */
 export type Severity = 'bad' | 'wait' | 'note';
@@ -83,12 +83,14 @@ export function attention(house: House, clock: { utc: number | null; at: number 
     const trouble = zoneTrouble(zone);
     if (trouble) items.push({ ...trouble, about: zoneName(zone), route: { view: 'room', zone: zone.zone } });
   }
-  const update = updateTrouble(house);
-  if (update) items.push({ ...update, about: 'Update', route: { view: 'updates' } });
+  for (const trouble of updateTroubles(house)) {
+    items.push({ ...trouble, about: 'Update', route: { view: 'updates' } });
+  }
+  const halted = overview(house).phase === 'halted';
   for (const { device } of ordered(house.devices)) {
     const zone = zoneOf(house.zones, device.path);
-    // A failed update raises a flag on every coordinator above it: said once, with the device's name.
-    const errors = update ? device.errors.filter((error) => error !== 'update_failed') : device.errors;
+    // A failed update raises a flag on every coordinator above it: the halt's line says it once, with the device's name.
+    const errors = halted ? device.errors.filter((error) => error !== 'update_failed') : device.errors;
     const trouble = deviceTrouble({ ...device, errors }, zone);
     if (trouble) {
       items.push({ ...trouble, about: deviceName(device, zone), route: { view: 'device', path: device.path } });
