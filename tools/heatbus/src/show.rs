@@ -343,6 +343,7 @@ const fn trial_failure(error: UpdateError) -> &'static str {
         UpdateError::Silent => "it has not answered since it restarted into the new image",
         UpdateError::Refused => "it refused the image",
         UpdateError::TrialLost => "it did not say why; perhaps it lost power during the trial",
+        UpdateError::OnTrial => "it still tries an earlier image; it gets this one after that",
     }
 }
 

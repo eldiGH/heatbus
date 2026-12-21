@@ -1714,7 +1714,7 @@ pub mod enums {
         TrialReset = 7,
         /// `update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional).
         Signature = 8,
-        /// Told by the parent, not the device (21.12.2026, provisional, as the three after it): the device stopped answering while the image was sent to it, or was busy with a trial of its own. No failure of the image: it is offered it again later, and nothing halts.
+        /// Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts.
         CutOff = 9,
         /// Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes.
         Silent = 10,
@@ -1722,6 +1722,8 @@ pub mod enums {
         Refused = 11,
         /// Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial.
         TrialLost = 12,
+        /// Told by the parent: the device still tries an image it got before, and takes no other meanwhile. No failure of the image: it is offered it again within a minute or so, and nothing halts.
+        OnTrial = 13,
     }
 
     impl UpdateError {
@@ -1740,10 +1742,11 @@ pub mod enums {
                 crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
                 crate::EnumValue { name: "trial_reset", value: 7, doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
                 crate::EnumValue { name: "signature", value: 8, doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
-                crate::EnumValue { name: "cut_off", value: 9, doc: "Told by the parent, not the device (21.12.2026, provisional, as the three after it): the device stopped answering while the image was sent to it, or was busy with a trial of its own. No failure of the image: it is offered it again later, and nothing halts." },
+                crate::EnumValue { name: "cut_off", value: 9, doc: "Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts." },
                 crate::EnumValue { name: "silent", value: 10, doc: "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
                 crate::EnumValue { name: "refused", value: 11, doc: "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
                 crate::EnumValue { name: "trial_lost", value: 12, doc: "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
+                crate::EnumValue { name: "on_trial", value: 13, doc: "Told by the parent: the device still tries an image it got before, and takes no other meanwhile. No failure of the image: it is offered it again within a minute or so, and nothing halts." },
             ],
         };
 
@@ -1763,6 +1766,7 @@ pub mod enums {
                 10 => Some(Self::Silent),
                 11 => Some(Self::Refused),
                 12 => Some(Self::TrialLost),
+                13 => Some(Self::OnTrial),
                 _ => None,
             }
         }
@@ -1788,6 +1792,7 @@ pub mod enums {
                 Self::Silent => "silent",
                 Self::Refused => "refused",
                 Self::TrialLost => "trial_lost",
+                Self::OnTrial => "on_trial",
             }
         }
     }
@@ -5566,7 +5571,7 @@ pub mod coordinator {
 
     /// `0x006b` `rollouts_error_1_8`: u32, R, since protocol 1.1, provisional.
     ///
-    /// Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off`: the transfer broke off, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).
+    /// Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off` or `on_trial`: the transfer broke off or could not begin, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).
     pub const ROLLOUTS_ERROR_1_8: crate::Reg = crate::Reg {
         name: "rollouts_error_1_8",
         addr: 0x006b,
@@ -5582,7 +5587,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off`: the transfer broke off, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).",
+        doc: "Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off` or `on_trial`: the transfer broke off or could not begin, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).",
     };
 
     /// `0x006d` `rollouts_error_9_15`: u32, R, since protocol 1.1, provisional.
@@ -7036,7 +7041,7 @@ pub mod coordinator {
 
     /// `0x080a` `rollout_error`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`). `none` where it did not fail.
+    /// Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`, `on_trial`). `none` where it did not fail.
     pub const ROLLOUT_ERROR: crate::Reg = crate::Reg {
         name: "rollout_error",
         addr: 0x080a,
@@ -7052,7 +7057,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`). `none` where it did not fail.",
+        doc: "Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`, `on_trial`). `none` where it did not fail.",
     };
 
     /// `0x0900` `root`: u16, R/W, since protocol 1.1, provisional.

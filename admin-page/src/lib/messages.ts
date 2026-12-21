@@ -138,7 +138,7 @@ export interface PortRollout {
   progress: number | null;
   /** Whether the device failed the image: not offered it again until a retry. */
   failed: boolean;
-  /** Why it did, by name (`UpdateError`), or `cut_off` where the transfer broke off; `null` where nothing did. */
+  /** Why it did, by name (`UpdateError`), or `cut_off` or `on_trial` where it is to get the image later; `null` where nothing did. */
   error: string | null;
 }
 

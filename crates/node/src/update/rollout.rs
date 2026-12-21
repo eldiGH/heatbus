@@ -426,13 +426,15 @@ impl Rollout {
 
     /// The offer to the device at `device` ended with `outcome` at
     /// `now_ms`: a failure of the image halts the rollout; a transfer cut
-    /// off waits [`RETRY_MS`]. The device is named, as each port runs its
+    /// off waits [`RETRY_MS`], a device still on trial of an earlier image
+    /// only [`SETTLE_MS`], as a trial lasts no longer. The device is named, as each port runs its
     /// own offer, so another may have started since.
     pub const fn ended(&mut self, now_ms: u64, device: Path, outcome: Outcome) {
         self.device = device;
         let error = why(outcome);
         let cut_off = matches!(error, UpdateError::CutOff);
-        let failed = !cut_off && !matches!(outcome, Outcome::Confirmed | Outcome::Current);
+        let put_off = cut_off || matches!(error, UpdateError::OnTrial);
+        let failed = !put_off && !matches!(outcome, Outcome::Confirmed | Outcome::Current);
         self.halted |= failed;
         if let Some(port) = device.first() {
             let aim = &mut self.aims[index(port)];
@@ -488,7 +490,8 @@ const fn why(outcome: Outcome) -> UpdateError {
         Outcome::RolledBack(UpdateError::None) => UpdateError::TrialLost,
         Outcome::RolledBack(why) => why,
         Outcome::Failed(e) => match e {
-            SendError::Unreachable(_) | SendError::OnTrial | SendError::Busy => UpdateError::CutOff,
+            SendError::Unreachable(_) | SendError::Busy => UpdateError::CutOff,
+            SendError::OnTrial => UpdateError::OnTrial,
             SendError::Unconfirmed => UpdateError::Silent,
             SendError::Failed(UpdateError::None)
             | SendError::NotUpdatable
@@ -676,6 +679,7 @@ mod tests {
             (Outcome::Failed(SendError::Refused(MasterError::Exception(3))), UpdateError::Refused, true),
             (Outcome::Failed(SendError::Failed(UpdateError::Hash)), UpdateError::Hash, true),
             (lost, UpdateError::CutOff, false),
+            (Outcome::Failed(SendError::OnTrial), UpdateError::OnTrial, false),
         ];
         let mut r = Rollout::new(0x0102);
         for (p, (outcome, _, _)) in (1..).zip(ends) {
@@ -698,7 +702,7 @@ mod tests {
     #[test]
     fn a_transfer_cut_off_is_tried_again_later_without_a_halt() {
         let failure = crate::poll::Failure::Timeout;
-        let cut_off = [SendError::Unreachable(failure), SendError::OnTrial, SendError::Busy];
+        let cut_off = [SendError::Unreachable(failure), SendError::Busy];
         for outcome in cut_off.map(Outcome::Failed) {
             let mut r = Rollout::new(0x0102);
             r.started(port(1));
@@ -708,6 +712,18 @@ mod tests {
             assert!(r.offer(RETRY_MS, 1, Some(0x0101), false));
             assert!(r.offer(SETTLE_MS, 2, Some(0x0101), false), "another port goes on");
         }
+    }
+
+    // Bench, 21.12.2026: a unit still trying 0.151 was offered 0.153, and was
+    // left for ten minutes as one that had stopped answering.
+    #[test]
+    fn a_device_still_on_trial_is_offered_the_image_once_the_trial_is_over() {
+        let mut r = Rollout::new(0x0102);
+        r.started(port(1));
+        r.ended(0, port(1), Outcome::Failed(SendError::OnTrial));
+        assert!(!r.halted() && !r.failed(1));
+        assert!(!r.offer(SETTLE_MS - 1, 1, Some(0x0101), false));
+        assert!(r.offer(SETTLE_MS, 1, Some(0x0101), false));
     }
 
     #[test]

@@ -66,7 +66,7 @@ test('the root taking an image is the release, and how far it is', () => {
   const taking = update({ state: 'receiving', version: '0.3', received: 300_000, size: 1_500_000 });
   const h = house({}, rollout('root', [port('done'), null, port('done')]), taking);
   assert.equal(release(h), '0.3');
-  assert.deepEqual(of(h, 'root'), { kind: 'receiving', progress: 20 });
+  assert.deepEqual(of(h, 'root'), { kind: 'receiving', progress: 20, version: '0.3' });
   const o = overview(h);
   assert.equal(o.phase, 'receiving');
   assert.equal(o.current, 0);
@@ -83,9 +83,9 @@ test('while the root tries the release, each device says what its coordinator do
     rollout('3', [port('settling')], { version: '0.1' }),
   );
   assert.equal(release(h), '0.2');
-  assert.deepEqual(of(h, 'root'), { kind: 'trying' });
-  assert.deepEqual(of(h, '1'), { kind: 'receiving', progress: 40 });
-  assert.deepEqual(of(h, '3'), { kind: 'holding' });
+  assert.deepEqual(of(h, 'root'), { kind: 'trying', version: '0.2' });
+  assert.deepEqual(of(h, '1'), { kind: 'receiving', progress: 40, version: '0.2' });
+  assert.deepEqual(of(h, '3'), { kind: 'holding', version: '0.2' });
   assert.deepEqual(of(h, '3-1'), { kind: 'settling' });
   const o = overview(h);
   assert.equal(o.phase, 'trial');
@@ -103,9 +103,9 @@ test('after the go a device at 100 % tries the release, and one that restarted o
     rollout('root', [port('sending', 100), null, port('settling')]),
     rollout('3', [port('sending', 12)]),
   );
-  assert.deepEqual(of(h, '1'), { kind: 'trying' });
+  assert.deepEqual(of(h, '1'), { kind: 'trying', version: '0.2' });
   assert.deepEqual(of(h, '3'), { kind: 'current' }, 'its coordinator still waits, and the feed already shows it');
-  assert.deepEqual(of(h, '3-1'), { kind: 'receiving', progress: 12 });
+  assert.deepEqual(of(h, '3-1'), { kind: 'receiving', progress: 12, version: '0.2' });
   assert.equal(overview(h).phase, 'rolling');
 });
 
@@ -148,8 +148,11 @@ test('two devices of one coordinator that failed each keep their own reason', ()
     standingWords(of(h, '3-2'), '0.2'),
     'Lost while it started 0.2: it has not answered since it restarted into it. Check its power and its cable',
   );
-  assert.deepEqual(overview(h).failed, ['Room unit', 'Room unit']);
-  assert.match(phaseWords(overview(h)), /^Room unit and Room unit did not take 0.2/);
+  assert.deepEqual(overview(h).failed, ['The room unit on port 3 › 1', 'The room unit on port 3 › 2']);
+  assert.match(
+    phaseWords(overview(h)),
+    /^The room unit on port 3 › 1 and the room unit on port 3 › 2 did not take 0.2/,
+  );
   // Nothing said why, or a reason this page does not know.
   assert.equal(standingWords({ kind: 'failed', error: null }, '0.2'), 'Did not take 0.2');
   assert.equal(standingWords({ kind: 'failed', error: 'some_new_reason' }, '0.2'), 'Did not take 0.2: some new reason');
@@ -175,6 +178,34 @@ test('below a coordinator that went back to its old release its units are held b
   assert.equal(standingWords(of(h, '3-1'), '0.2'), 'Held back from 0.2');
 });
 
+// Bench, 21.12.2026: K2, back on 0.151, sent its unit on 0.152 its own 0.151, and the page read "Receiving 0.152".
+test('a unit is sent its coordinator’s own release, which the page names', () => {
+  const at = (p: PortRollout) =>
+    house(
+      { '3': '0.1' },
+      rollout('root', [port('done'), null, port('sending', 6)]),
+      rollout('3', [p], { version: '0.1' }),
+    );
+  assert.equal(standingWords(of(at(port('sending', 21)), '3-1'), '0.2'), 'Receiving 0.1: 21 %');
+  assert.equal(standingWords(of(at(port('holding', 100)), '3-1'), '0.2'), 'Has 0.1, waiting for the go');
+  // For a moment after a retry the child still holds its own rollout: nobody paused it.
+  const child = house(
+    { '3-1': '0.1' },
+    rollout('root', [port('done')]),
+    rollout('3', [port('paused')], { paused: true }),
+  );
+  assert.deepEqual(of(child, '3-1'), { kind: 'halted' });
+});
+
+// Bench, 21.12.2026: a unit still trying 0.151 as 0.153 came read "Stopped answering".
+test('a unit still trying an earlier image did not stop answering', () => {
+  const busy: PortRollout = { state: 'settling', progress: null, failed: false, error: 'on_trial' };
+  const h = house({ '1': '0.1' }, rollout('root', [busy]));
+  assert.deepEqual(of(h, '1'), { kind: 'on_trial' });
+  assert.equal(standingWords(of(h, '1'), '0.2'), 'Finishing an earlier update; 0.2 comes next');
+  assert.equal(overview(h).phase, 'rolling');
+});
+
 test('a transfer that broke off says that it is sent again, not that the device restarts', () => {
   const cut: PortRollout = { state: 'settling', progress: null, failed: false, error: 'cut_off' };
   const h = house({ '1': '0.1', '3': '0.1' }, rollout('root', [cut, null, port('sending', 40)]));
@@ -187,6 +218,10 @@ test('a transfer that broke off says that it is sent again, not that the device 
   assert.equal(updateTrouble(h), null, 'the silent device is in the list itself');
   const alone = house({ '1': '0.1' }, rollout('root', [cut, null, port('done')]));
   assert.equal(overview(alone).phase, 'waiting');
+  assert.equal(
+    phaseWords(overview(alone)),
+    'The room unit on port 1 stopped answering while being sent 0.2, and gets it again within ten minutes.',
+  );
 });
 
 test('a failed update is said once in what wants a look, whatever number of coordinators raise it', () => {
@@ -203,7 +238,7 @@ test('a failed update is said once in what wants a look, whatever number of coor
     {
       severity: 'wait',
       about: 'Update',
-      text: 'Room unit did not take 0.2: the rollout is halted',
+      text: 'The room unit on port 3 › 1 did not take 0.2: the rollout is halted',
       route: { view: 'updates' },
     },
   ]);

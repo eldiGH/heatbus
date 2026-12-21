@@ -43,7 +43,7 @@
 //!   release is for, else `[state, progress, failed, error]`: a
 //!   `RolloutState`'s name, how much of the image the device has in %
 //!   (`null` but while it is sent or held), whether the device failed the
-//!   image, and an `UpdateError`'s name: why it did, or `cut_off` where the
+//!   image, and an `UpdateError`'s name: why it did, or `cut_off` or `on_trial` where the
 //!   transfer broke off and is to be tried again; `null` for none.
 //! - `board`, one a coordinator, the root's `path` `"root"`: its board's
 //!   own settings (`crate::board`; a child's as the root's mirror of its own

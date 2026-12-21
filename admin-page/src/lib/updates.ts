@@ -6,7 +6,7 @@
 // A child coordinator's rollout is as the root last read it, up to ten seconds old a level.
 
 import type { Trouble } from './attention.ts';
-import { deviceName } from './format.ts';
+import { deviceName, pathWords } from './format.ts';
 import type { Device, PortRollout, Update } from './messages.ts';
 import { type House, hops, ordered, parent, zoneOf } from './tree.ts';
 
@@ -18,12 +18,15 @@ export type Standing =
   | { kind: 'unknown' }
   /** It runs another version, and nothing is under way for it. */
   | { kind: 'behind' }
-  /** The image is being sent to it, `progress` % there. */
-  | { kind: 'receiving'; progress: number }
+  /**
+   * The image of `version` is being sent to it, `progress` % there. That is its coordinator's own release, which is
+   * not the house's where the coordinator went back to its old one.
+   */
+  | { kind: 'receiving'; progress: number; version: string | null }
   /** It holds the whole image and runs its old one, until the root's go. */
-  | { kind: 'holding' }
+  | { kind: 'holding'; version: string | null }
   /** It boots the image on trial, or runs it and has not confirmed it yet. */
-  | { kind: 'trying' }
+  | { kind: 'trying'; version: string | null }
   /** Its coordinator waits to see what it runs now. */
   | { kind: 'settling' }
   /** The rollout is held from the page or a tool. */
@@ -32,6 +35,8 @@ export type Standing =
   | { kind: 'halted' }
   /** The transfer to it broke off; it is sent the image again later by itself. */
   | { kind: 'cut_off' }
+  /** It still tries an image it got before, and is sent the release after that. */
+  | { kind: 'on_trial' }
   /** It failed the image: why, by its name (`UpdateError`), `null` where nothing says. */
   | { kind: 'failed'; error: string | null }
   /** The root did not take the image of `version`, and runs what it ran. */
@@ -58,11 +63,15 @@ export function release(house: House): string | null {
 function ownStanding(update: Update | null, firmware: string | null, to: string | null): Standing {
   switch (update?.state) {
     case 'receiving':
-      return { kind: 'receiving', progress: update.size > 0 ? Math.floor((update.received * 100) / update.size) : 0 };
+      return {
+        kind: 'receiving',
+        progress: update.size > 0 ? Math.floor((update.received * 100) / update.size) : 0,
+        version: update.version,
+      };
     case 'ready':
       return { kind: 'settling' };
     case 'trial':
-      return { kind: 'trying' };
+      return { kind: 'trying', version: firmware };
     case 'failed':
       return { kind: 'refused', error: update.error, version: update.version };
     case 'idle':
@@ -76,12 +85,13 @@ function ownStanding(update: Update | null, firmware: string | null, to: string 
   return firmware === to ? { kind: 'current' } : { kind: 'behind' };
 }
 
-/** What `device`'s port of its coordinator's rollout says of it. */
-function portOf(house: House, device: Device): PortRollout | null {
+/** What `device`'s port of its coordinator's rollout says of it, and the version of the image it is offered. */
+function portOf(house: House, device: Device): { port: PortRollout | null; version: string | null } {
   const above = parent(device.path);
   const rollout = above === null ? undefined : house.rollouts.get(above);
   const number = hops(device.path)?.at(-1);
-  return number === undefined ? null : (rollout?.ports[number - 1] ?? null);
+  const port = number === undefined ? null : (rollout?.ports[number - 1] ?? null);
+  return { port, version: rollout?.version ?? null };
 }
 
 /** Whether the house's rollout is halted: a failure anywhere halts the root's, and that every other. */
@@ -93,22 +103,25 @@ function halted(house: House): boolean {
 export function standing(house: House, device: Device): Standing {
   const to = release(house);
   if (device.path === 'root') return ownStanding(house.update, device.firmware, to);
-  const port = portOf(house, device);
+  const { port, version } = portOf(house, device);
   const current = device.firmware !== null && device.firmware === to;
   // One that was given up on may have come to run the release after all.
   if (port?.failed && !current) return { kind: 'failed', error: port.error };
   switch (port?.state) {
     case 'sending':
-      return (port.progress ?? 0) >= 100 ? { kind: 'trying' } : { kind: 'receiving', progress: port.progress ?? 0 };
+      return (port.progress ?? 0) >= 100
+        ? { kind: 'trying', version }
+        : { kind: 'receiving', progress: port.progress ?? 0, version };
     case 'holding':
-      return { kind: 'holding' };
+      return { kind: 'holding', version };
     case 'settling':
       if (current) return { kind: 'current' };
-      return port.error === 'cut_off' ? { kind: 'cut_off' } : { kind: 'settling' };
+      if (port.error === 'cut_off' || port.error === 'on_trial') return { kind: port.error };
+      return { kind: 'settling' };
     case 'paused':
       if (current) return { kind: 'current' };
-      // A coordinator below holds its own for a halt above it as for a pause.
-      return halted(house) ? { kind: 'halted' } : { kind: 'paused' };
+      // A coordinator below holds its own for a halt above it as for a pause: a pause is the root's alone.
+      return { kind: house.rollouts.get('root')?.paused ? 'paused' : 'halted' };
     case 'halted':
       return current ? { kind: 'current' } : { kind: 'halted' };
     case 'done':
@@ -161,9 +174,18 @@ export interface Overview {
   paused: boolean;
   /** The names of the devices that failed the release. */
   failed: string[];
+  /** The names of those whose transfer broke off. */
+  cutOff: string[];
 }
 
-const ACTIVE: readonly Standing['kind'][] = ['receiving', 'holding', 'trying', 'settling'];
+const ACTIVE: readonly Standing['kind'][] = ['receiving', 'holding', 'trying', 'settling', 'on_trial'];
+
+/** What a sentence calls `device`: its room's name, else what it is and where, as a house has several of either. */
+function called(house: House, device: Device): string {
+  const zone = zoneOf(house.zones, device.path);
+  if (zone && device.kind === 'room_unit') return deviceName(device, zone);
+  return `The ${device.kind === 'coordinator' ? 'coordinator' : 'room unit'} on ${pathWords(device.path)}`;
+}
 
 /** Where the house's rollout stands. */
 export function overview(house: House): Overview {
@@ -188,10 +210,9 @@ export function overview(house: House): Overview {
   else if (kinds.includes('behind') || kinds.includes('paused')) phase = 'behind';
   // A root that did not take an image, or went back from it, runs the release there is.
   const current = kinds.filter((kind) => kind === 'current' || kind === 'refused' || kind === 'back').length;
-  const failed = rows
-    .filter((row) => row.standing.kind === 'failed')
-    .map(({ device }) => deviceName(device, zoneOf(house.zones, device.path)));
-  return { release: release(house), phase, rows, current, paused, failed };
+  const named = (kind: Standing['kind']) =>
+    rows.filter((row) => row.standing.kind === kind).map(({ device }) => called(house, device));
+  return { release: release(house), phase, rows, current, paused, failed: named('failed'), cutOff: named('cut_off') };
 }
 
 /** Why an image failed, in words, from the root's name for it (`UpdateError`). */
@@ -233,13 +254,15 @@ export function standingWords(s: Standing, to: string | null): string | null {
     case 'behind':
       return `Not on ${name}`;
     case 'receiving':
-      return `Receiving ${name}: ${s.progress} %`;
+      return `Receiving ${s.version ?? name}: ${s.progress} %`;
     case 'holding':
-      return `Has ${name}, waiting for the go`;
+      return `Has ${s.version ?? name}, waiting for the go`;
     case 'trying':
-      return `Trying ${name}`;
+      return `Trying ${s.version ?? name}`;
     case 'settling':
       return 'Restarting';
+    case 'on_trial':
+      return `Finishing an earlier update; ${name} comes next`;
     case 'cut_off':
       return `Stopped answering while it was sent ${name}: it is sent again by itself within ten minutes`;
     case 'paused':
@@ -319,7 +342,7 @@ export function phaseWords(o: Overview, live = true): string {
       return `${who} did not take ${name}, so the rollout is halted: the other devices keep the version they run. Try again, or install another release.`;
     }
     case 'waiting':
-      return `A device stopped answering while it was sent ${name}. It is sent again by itself within ten minutes.`;
+      return `${listed(o.cutOff)} stopped answering while being sent ${name}, and gets it again within ten minutes.`;
     case 'behind':
       return `Not every device runs ${name}, and nothing is under way.`;
   }
@@ -327,7 +350,9 @@ export function phaseWords(o: Overview, live = true): string {
 
 /** `names` as a sentence lists them. */
 function listed(names: readonly string[]): string {
-  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
+  return names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${(names.at(-1) ?? '').replace(/^The /, 'the ')}`;
 }
 
 /** What the rollout wants looked at from any page: a release that failed somewhere, or one held and forgotten. */
