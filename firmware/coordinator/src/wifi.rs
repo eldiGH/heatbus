@@ -159,7 +159,10 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// access points send every 102.4 ms. Listening only: an active search with
 /// the driver's default times ends at once with nothing (bench, 21.12.2026).
 const SCAN_DWELL: Duration = Duration::from_millis(210);
-/// How long a search for the networks around may take.
+/// How long a search for the networks around may take. One takes 3.4–4.5 s
+/// (bench, 21.12.2026), so by then the chip has ended it, whatever became
+/// of its last event: giving up does not stop the chip, and a join during a
+/// search could fail a setting, on which the driver panics.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a join's link has to come up.
 const LINK_UP: Duration = Duration::from_secs(10);

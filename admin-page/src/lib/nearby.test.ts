@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { Outcome } from './control.ts';
 import type { Network } from './messages.ts';
-import { type Nearby, Search, type SearchState, bars, signalWords } from './nearby.ts';
+import { type Nearby, Search, type SearchState, bars, shifts, signalWords } from './nearby.ts';
 
 function network(scans: number): Network {
   return {
@@ -27,13 +27,14 @@ const AROUND: Nearby[] = ['a', 'b', 'c'].map((ssid, i) => ({ ssid, rssi: -50 - i
 class Root {
   asked: string[] = [];
   outcome: Outcome = { kind: 'done' };
+  around = AROUND;
   late: (() => void) | null = null;
   state: SearchState = { searching: false, found: null, error: null };
   search = new Search({
     ask: (command) => {
       this.asked.push(command.type === 'wifi_scan' ? 'scan' : String(command.place));
       if (command.type === 'wifi_scan' || this.outcome.kind !== 'done') return Promise.resolve(this.outcome);
-      return Promise.resolve({ kind: 'done', networks: AROUND.slice(command.place, command.place + 2) });
+      return Promise.resolve({ kind: 'done', networks: this.around.slice(command.place, command.place + 2) });
     },
     after: (_, f) => {
       this.late = f;
@@ -70,6 +71,19 @@ test('another page’s search is not read unasked', async () => {
   assert.deepEqual(r.asked, []);
 });
 
+test('a name read twice, as another page’s search ended between two pages, is listed once', async () => {
+  const r = new Root();
+  await r.search.start();
+  r.search.feed(network(5));
+  // The second page is of the other search, where `b` fell behind `a` and a new one.
+  r.around = ['x', 'a', 'b', 'c'].map((ssid) => ({ ssid, rssi: -60, open: false }));
+  await settle();
+  assert.deepEqual(
+    r.state.found?.map(({ ssid }) => ssid),
+    ['a', 'b', 'c'],
+  );
+});
+
 test('a search refused, or that never ends, is said', async () => {
   const r = new Root();
   r.outcome = { kind: 'lost' };
@@ -88,6 +102,19 @@ test('a view that went hears no more of its search', async () => {
   r.search.drop();
   await settle();
   assert.deepEqual([r.state.searching, r.state.found], [false, null]);
+});
+
+test('only networks in both lists that changed places shift', () => {
+  const list = (names: string) => names.split(' ').map((ssid) => ({ ssid, rssi: -50, open: false }));
+  const height = (ssid: string) => (ssid === 'b' ? 60 : 40);
+  const of = (before: string, now: string) => [...shifts(list(before), list(now), height)];
+  assert.deepEqual(of('x', 'a b c'), [], 'all new');
+  assert.deepEqual(of('a c', 'a b c'), [], 'one grows in between');
+  assert.deepEqual(of('a b c', 'c'), [], 'two gone');
+  assert.deepEqual(of('a b c', 'x b a c'), [
+    ['b', 40],
+    ['a', -60],
+  ]);
 });
 
 test('a signal in bars and words', () => {

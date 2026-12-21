@@ -31,6 +31,36 @@ export function signalWords(rssi: number): string {
   return { 4: 'Strong', 3: 'Good', 2: 'Weak', 1: 'Very weak' }[bars(rssi)];
 }
 
+/**
+ * How far above (negative) or below its place in `now` each network of both lists would stand, had those in both kept
+ * their order of `before`; only those that would. Networks in one list alone do not count: they grow in or close up,
+ * and push the rest as they do. `height` is a row's height.
+ */
+export function shifts(
+  before: readonly Nearby[],
+  now: readonly Nearby[],
+  height: (ssid: string) => number,
+): Map<string, number> {
+  const tops = (list: readonly Nearby[], other: readonly Nearby[]) => {
+    const kept = new Set(other.map(({ ssid }) => ssid));
+    const places = new Map<string, number>();
+    let top = 0;
+    for (const { ssid } of list) {
+      if (!kept.has(ssid)) continue;
+      places.set(ssid, top);
+      top += height(ssid);
+    }
+    return places;
+  };
+  const old = tops(before, now);
+  const moved = new Map<string, number>();
+  for (const [ssid, top] of tops(now, before)) {
+    const by = (old.get(ssid) ?? top) - top;
+    if (by !== 0) moved.set(ssid, by);
+  }
+  return moved;
+}
+
 /** What a search shows. */
 export interface SearchState {
   searching: boolean;
@@ -97,18 +127,21 @@ export class Search {
   async #read(): Promise<void> {
     this.#generation += 1;
     const generation = this.#generation;
-    const found: Nearby[] = [];
-    while (found.length < MOST) {
-      const outcome = await this.#effects.ask({ type: 'wifi_nearby', place: found.length });
+    // By name: where another page's search ends between two pages, the second may tell of a network again.
+    const found = new Map<string, Nearby>();
+    let place = 0;
+    while (place < MOST) {
+      const outcome = await this.#effects.ask({ type: 'wifi_nearby', place });
       if (generation !== this.#generation) return;
       if (outcome.kind !== 'done') {
         this.#end({ error: outcomeWords(outcome) });
         return;
       }
       if (!outcome.networks?.length) break;
-      found.push(...outcome.networks);
+      place += outcome.networks.length;
+      for (const network of outcome.networks) if (!found.has(network.ssid)) found.set(network.ssid, network);
     }
-    this.#end({ found });
+    this.#end({ found: [...found.values()] });
   }
 
   #end(change: Partial<SearchState>): void {

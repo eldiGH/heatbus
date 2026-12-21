@@ -18,7 +18,8 @@
 //!
 //! **The platform's contract:** the task that joins asks for the network
 //! with [`Trial::step`] before each try and at least every second while
-//! joined, and tells of each failed join and, while it has an address, of
+//! joined (a search for the networks around holds it for some seconds: a
+//! trial then ends that much later), and tells of each failed join and, while it has an address, of
 //! the network it is on, each with the network it means: what it tells of
 //! another than the one on trial counts for nothing.
 

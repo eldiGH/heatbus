@@ -3,10 +3,11 @@
 //! few seconds a try, and tells the root how it went. The networks around
 //! are [`HOME`], which it starts on, [`GARDEN`], which a page reaches as
 //! well, and [`FAR`], which can be joined but where no page is, so the
-//! root comes back; every one with the password [`PASSWORD`]. While the
-//! A search ([`Air::step`]) finds them, a neighbour's, and an open one
-//! ([`CAFE`], reached too). While the
-//! root is on none a page reaches, its server drops every connection
+//! root comes back; every one with the password [`PASSWORD`]. A search
+//! ([`Air::step`]) finds them, a neighbour's, and an open one ([`CAFE`],
+//! reached too); every second one misses the last two and hears [`HOME`]
+//! best, as on the bench the weak ones come and go. While the root is on
+//! none a page reaches, its server drops every connection
 //! ([`Air::reachable`]).
 
 use heatbus_node::coordinator::Coordinator;
@@ -86,12 +87,16 @@ impl Air {
         if self.scan_ms.is_some_and(|at| now_ms >= at) {
             self.scan_ms = None;
             let mut list = List::EMPTY;
-            for (ssid, rssi, open) in
-                [(FAR, -83, false), (HOME, -74, false), (HOME, -61, false), (GARDEN, -48, false), (CAFE, -70, true)]
+            let whole = root.wifi_nearby().scans().is_multiple_of(2);
+            let home = if whole { -61 } else { -45 };
+            for (ssid, rssi, open) in [(FAR, -83, false), (HOME, -74, false), (HOME, home, false), (GARDEN, -48, false)]
             {
                 list.add(ssid.as_bytes(), rssi, open);
             }
-            list.add("The neighbour\"s".as_bytes(), -88, false);
+            if whole {
+                list.add(CAFE.as_bytes(), -70, true);
+                list.add("The neighbour\"s".as_bytes(), -88, false);
+            }
             root.wifi_nearby_mut().found(list);
         }
         let online = self.state == WifiState::Online;
