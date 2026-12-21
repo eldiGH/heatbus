@@ -2,7 +2,11 @@
 //! floors, a coordinator each. The root, K1, has a room unit on each of
 //! its ports 1 to 4 and the child coordinator, K2, on its port 5; K2 has a
 //! room unit on each of its ports 1 to 5. Ten zones: nine rooms, and one
-//! with a name and no unit yet. Every device runs the firmware's own
+//! with a name and no unit yet. Each zone's loops are on a channel of its
+//! floor's coordinator, the living room's two on two; the upper bathroom's
+//! are on the root's, the guest room's actuators of the other type than
+//! the house's, and the root's manifold has a minimum open pipe length, so
+//! the page has every kind of channel to show. Every device runs the firmware's own
 //! model: the coordinators `heatbus_node::coordinator`, the units [`Sim`].
 //! The links are in memory, a transaction a port every step: each request
 //! goes through the poller's master codec, `serve` and back, as on a wire.
@@ -14,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
 use heatbus_node::clock::UNIX_2000_S;
-use heatbus_node::config::Config;
+use heatbus_node::config::{Actuators, Config};
 use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::poll::{Failure, Port};
 use heatbus_node::stored::Set;
@@ -79,7 +83,19 @@ struct Room {
     week: Week,
     /// Its room's temperature at the start, °C.
     start: f64,
+    /// Whether its actuators are on the root's channels, else on the
+    /// child's.
+    on_root: bool,
+    /// Its channels there, bit c for channel c.
+    channels: u32,
+    /// Its loops' length together, 0.1 m.
+    loops_dm: u16,
 }
+
+/// The zone whose actuators are of the other type than the house's.
+const OTHER_TYPE: &str = "Guest room";
+/// The minimum open pipe length on the root's manifold, 0.1 m.
+const MIN_OPEN_DM: u16 = 300;
 
 /// How far below a zone's manual setpoint its week's setback is, 0.1 °C.
 const SETBACK: i16 = 20;
@@ -87,16 +103,106 @@ const SETBACK: i16 = 20;
 /// The zones: the ground floor's on the root's ports, the upper floor's
 /// on the child's, and one with no unit yet.
 const ROOMS: [Room; 10] = [
-    Room { name: "Living room", unit: &[1], setpoint: 215, week: Week::Night, start: 20.6 },
-    Room { name: "Kitchen", unit: &[2], setpoint: 205, week: Week::Day, start: 20.9 },
-    Room { name: "Hall", unit: &[3], setpoint: 190, week: Week::Empty, start: 19.3 },
-    Room { name: "Bathroom", unit: &[4], setpoint: 230, week: Week::Day, start: 22.1 },
-    Room { name: "Bedroom", unit: &[CHILD_PORT, 1], setpoint: 190, week: Week::Manual, start: 19.4 },
-    Room { name: "Study", unit: &[CHILD_PORT, 2], setpoint: 210, week: Week::Day, start: 20.2 },
-    Room { name: "Children's room", unit: &[CHILD_PORT, 3], setpoint: 210, week: Week::Night, start: 21.3 },
-    Room { name: "Guest room", unit: &[CHILD_PORT, 4], setpoint: 180, week: Week::Manual, start: 17.6 },
-    Room { name: "Upper bathroom", unit: &[CHILD_PORT, 5], setpoint: 225, week: Week::Night, start: 22.4 },
-    Room { name: "Garage", unit: &[], setpoint: 120, week: Week::Empty, start: 0.0 },
+    Room {
+        name: "Living room",
+        unit: &[1],
+        setpoint: 215,
+        week: Week::Night,
+        start: 20.6,
+        on_root: true,
+        channels: 0b11,
+        loops_dm: 1200,
+    },
+    Room {
+        name: "Kitchen",
+        unit: &[2],
+        setpoint: 205,
+        week: Week::Day,
+        start: 20.9,
+        on_root: true,
+        channels: 0b100,
+        loops_dm: 700,
+    },
+    Room {
+        name: "Hall",
+        unit: &[3],
+        setpoint: 190,
+        week: Week::Empty,
+        start: 19.3,
+        on_root: true,
+        channels: 0b1000,
+        loops_dm: 400,
+    },
+    Room {
+        name: "Bathroom",
+        unit: &[4],
+        setpoint: 230,
+        week: Week::Day,
+        start: 22.1,
+        on_root: true,
+        channels: 0b1_0000,
+        loops_dm: 350,
+    },
+    Room {
+        name: "Bedroom",
+        unit: &[CHILD_PORT, 1],
+        setpoint: 190,
+        week: Week::Manual,
+        start: 19.4,
+        on_root: false,
+        channels: 0b1,
+        loops_dm: 800,
+    },
+    Room {
+        name: "Study",
+        unit: &[CHILD_PORT, 2],
+        setpoint: 210,
+        week: Week::Day,
+        start: 20.2,
+        on_root: false,
+        channels: 0b10,
+        loops_dm: 600,
+    },
+    Room {
+        name: "Children's room",
+        unit: &[CHILD_PORT, 3],
+        setpoint: 210,
+        week: Week::Night,
+        start: 21.3,
+        on_root: false,
+        channels: 0b100,
+        loops_dm: 750,
+    },
+    Room {
+        name: "Guest room",
+        unit: &[CHILD_PORT, 4],
+        setpoint: 180,
+        week: Week::Manual,
+        start: 17.6,
+        on_root: false,
+        channels: 0b1000,
+        loops_dm: 650,
+    },
+    Room {
+        name: "Upper bathroom",
+        unit: &[CHILD_PORT, 5],
+        setpoint: 225,
+        week: Week::Night,
+        start: 22.4,
+        on_root: true,
+        channels: 0b10_0000,
+        loops_dm: 300,
+    },
+    Room {
+        name: "Garage",
+        unit: &[],
+        setpoint: 120,
+        week: Week::Empty,
+        start: 0.0,
+        on_root: true,
+        channels: 0b100_0000,
+        loops_dm: 500,
+    },
 ];
 
 /// How fast a room warms while its zone is open, °C a second: 3.6 °C an
@@ -179,7 +285,15 @@ impl House {
     pub fn at(seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
         root.network = root.network.with_root(1);
+        root.manifold.min_open_dm = MIN_OPEN_DM;
+        let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
         for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
+            zone.set_actuators(Actuators {
+                board: if room.on_root { Path::HERE } else { child },
+                channels: room.channels,
+                other: if room.name == OTHER_TYPE { room.channels } else { 0 },
+            });
+            zone.set_loop_length(Some(room.loops_dm));
             zone.name = Text::of(room.name).expect("a short name");
             if !room.unit.is_empty() {
                 zone.set_unit(Path::from_hops(room.unit).expect("a short path"));
@@ -494,6 +608,28 @@ mod tests {
     #[test]
     fn the_root_holds_every_device_and_its_zones_are_regulated_by_night() {
         the_house_is_regulated(wednesday(23), true);
+    }
+
+    #[test]
+    fn the_root_holds_what_the_childs_channels_do() {
+        use heatbus_node::outputs::Summary;
+        use heatbus_registers::coordinator as co;
+        let house = run(House::at(1, wednesday(11)), 40_000);
+        // The upper floor's zones went down to the child with their channels.
+        let zones: Vec<_> = (0..5).map(|ch| house.child.config().channel_zone(ch)).collect();
+        assert_eq!(zones, [Some(4), Some(5), Some(6), Some(7), None]);
+        let theirs = house.child.outputs().summary();
+        assert_ne!(theirs.open, 0, "a room upstairs heats");
+        let mirror = tree::at(&house.root_ports, Path::from_hops(&[CHILD_PORT]).unwrap()).unwrap();
+        let word = |addr: u16| mirror.word(addr).unwrap();
+        assert_eq!(usize::from(word(co::CHANNELS_COUNT.addr)), BOARD.channels);
+        let mut words = [0; Summary::WORDS];
+        for (addr, w) in (Summary::FIRST..).zip(&mut words) {
+            *w = word(addr);
+        }
+        assert_eq!(Summary::from_words(words), theirs, "as the root's mirror of the child holds them");
+        // The root's own: the garage, regulated nowhere, is open.
+        assert_ne!(house.root.outputs().summary().open & ROOMS[9].channels, 0);
     }
 
     #[test]

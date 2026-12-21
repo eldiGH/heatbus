@@ -5142,6 +5142,132 @@ pub mod coordinator {
         doc: "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.",
     };
 
+    /// `0x0061` `channels_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Moves whenever what 0x0062–0x006A show changes: what every actuator channel of this board does now (§6.2), at once and within the first 125 registers, which a parent mirrors, so the root can show every board's channels (a proposal, 21.12.2026). A parent reads this block again when the hot block's copy moves. From 0 after a boot; wraps.
+    pub const CHANNELS_VERSION: crate::Reg = crate::Reg {
+        name: "channels_version",
+        addr: 0x0061,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Moves whenever what 0x0062–0x006A show changes: what every actuator channel of this board does now (§6.2), at once and within the first 125 registers, which a parent mirrors, so the root can show every board's channels (a proposal, 21.12.2026). A parent reads this block again when the hot block's copy moves. From 0 after a boot; wraps.",
+    };
+
+    /// `0x0062` `channels_count`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Alias of `channel_count`, where a parent's mirror holds it.
+    pub const CHANNELS_COUNT: crate::Reg = crate::Reg {
+        name: "channels_count",
+        addr: 0x0062,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&CHANNEL_COUNT),
+        since_minor: 1,
+        provisional: true,
+        doc: "Alias of `channel_count`, where a parent's mirror holds it.",
+    };
+
+    /// `0x0063` `channels_open`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The channels whose loop is to be open, bit c for channel c: `channel_valve` `open` or `kept_open`.
+    pub const CHANNELS_OPEN: crate::Reg = crate::Reg {
+        name: "channels_open",
+        addr: 0x0063,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The channels whose loop is to be open, bit c for channel c: `channel_valve` `open` or `kept_open`.",
+    };
+
+    /// `0x0065` `channels_kept_open`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// Those of `channels_open` that only the minimum open pipe length holds open (`channel_valve` `kept_open`, §10.6).
+    pub const CHANNELS_KEPT_OPEN: crate::Reg = crate::Reg {
+        name: "channels_kept_open",
+        addr: 0x0065,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Those of `channels_open` that only the minimum open pipe length holds open (`channel_valve` `kept_open`, §10.6).",
+    };
+
+    /// `0x0067` `channels_fed`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The channels whose actuators are fed now (`channel_feed` `on`), bit c for channel c.
+    pub const CHANNELS_FED: crate::Reg = crate::Reg {
+        name: "channels_fed",
+        addr: 0x0067,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The channels whose actuators are fed now (`channel_feed` `on`), bit c for channel c.",
+    };
+
+    /// `0x0069` `channels_waiting`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c.
+    pub const CHANNELS_WAITING: crate::Reg = crate::Reg {
+        name: "channels_waiting",
+        addr: 0x0069,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c.",
+    };
+
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
     ///
     /// Hot block: alias of `config_version`.
@@ -5371,6 +5497,27 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none.",
+    };
+
+    /// `0x007c` `hot_channels_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again.
+    pub const HOT_CHANNELS_VERSION: crate::Reg = crate::Reg {
+        name: "hot_channels_version",
+        addr: 0x007c,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&CHANNELS_VERSION),
+        since_minor: 1,
+        provisional: true,
+        doc: "Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again.",
     };
 
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
@@ -6882,6 +7029,12 @@ pub mod coordinator {
         LAST_ERROR_CODE,
         LAST_ERROR_AGE,
         CMD,
+        CHANNELS_VERSION,
+        CHANNELS_COUNT,
+        CHANNELS_OPEN,
+        CHANNELS_KEPT_OPEN,
+        CHANNELS_FED,
+        CHANNELS_WAITING,
         HOT_CONFIG_VERSION,
         HOT_INVENTORY_VERSION,
         HOT_ZONE_STATE_VERSION,
@@ -6893,6 +7046,7 @@ pub mod coordinator {
         HOT_ROLLOUT_GO,
         ZONE_CHANGES,
         RECENT_ZONES,
+        HOT_CHANNELS_VERSION,
         CHANNEL,
         CHANNEL_COUNT,
         CHANNEL_ZONE,
@@ -6964,12 +7118,12 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

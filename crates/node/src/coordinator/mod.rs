@@ -87,7 +87,7 @@ pub mod tree;
 use tree::{Held, Node};
 
 /// The hot block's registers (§5.4), each a copy of another.
-const HOT: [&Reg; 9] = [
+const HOT: [&Reg; 10] = [
     &co::HOT_CONFIG_VERSION,
     &co::HOT_INVENTORY_VERSION,
     &co::HOT_ZONE_STATE_VERSION,
@@ -97,6 +97,7 @@ const HOT: [&Reg; 9] = [
     &co::HOT_ROLLOUT_PAUSE,
     &co::HOT_ROLLOUT_RETRY,
     &co::HOT_ROLLOUT_GO,
+    &co::HOT_CHANNELS_VERSION,
 ];
 
 /// What a coordinator's board is and can do.
@@ -421,6 +422,11 @@ impl Coordinator {
     /// board drives.
     pub const fn outputs(&self) -> &Outputs {
         &self.outputs
+    }
+
+    /// Register `addr` of what every channel of its board does at once.
+    fn channels_word(&self, addr: u16) -> Option<u16> {
+        self.outputs.word(addr, self.board.channels)
     }
 
     /// Zone `k`'s entry in the zone state (§10.3), with `ports`: its own
@@ -964,7 +970,7 @@ impl Bank<'_> {
             return Err(Exception::IllegalDataAddress);
         }
         let c = &self.coordinator;
-        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr) {
+        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.channels_word(addr)) {
             return Ok(word);
         }
         let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
@@ -2791,6 +2797,14 @@ pub(crate) mod tests {
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
         assert_eq!(read(&mut bank, co::CHANNEL_VALVE.addr, 2).unwrap(), [Valve::Closed.raw(), Feed::Off.raw()]);
+        // Every channel at once, where a parent's mirror holds it.
+        let channels = u16::try_from(BOARD.channels).unwrap();
+        assert_eq!(
+            read(&mut bank, co::CHANNELS_VERSION.addr, 10).unwrap(),
+            [1, channels, 0, 0b10, 0, 0, 0, 0b10, 0, 0],
+            "its version, the count, then open, kept open, fed and waiting"
+        );
+        assert_eq!(read(&mut bank, co::HOT_CHANNELS_VERSION.addr, 1).unwrap(), [1], "and in the hot block");
     }
 
     /// The valve of `c`'s channel `ch`.

@@ -37,6 +37,8 @@ test('words for sources, devices and paths', () => {
     firmware: null,
     errors: [],
     readings: null,
+    since: null,
+    channels: null,
   };
   assert.equal(deviceName(unit, undefined), 'Room unit');
   assert.equal(deviceName({ ...unit, path: 'root', kind: 'coordinator' }, undefined), 'Root coordinator');

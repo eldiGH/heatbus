@@ -79,6 +79,22 @@ export interface Device {
   errors: string[];
   /** Its readings, a room unit's; each `null` where it has none. */
   readings: Readings | null;
+  /** When it last answered, in ms since the Unix epoch, while it is stale; `null` while it answers or that is not known. */
+  since: number | null;
+  /** Its board's actuator channels in their order, a coordinator's; `null` for a room unit, or a root that tells none. */
+  channels: Channel[] | null;
+}
+
+/** What one actuator channel of a coordinator's board does (§6.2). */
+export interface Channel {
+  /** The zone whose loops it opens and closes, by number; `null` for none. */
+  zone: number | null;
+  /** Whether its actuators are normally closed, fed to open; else normally open, fed to close. */
+  nc: boolean;
+  /** Whether its loop is to be open: `kept_open` where only the minimum open pipe length holds it open (§10.6). */
+  valve: 'closed' | 'open' | 'kept_open';
+  /** Whether its actuators are fed: `waiting` where they are to be, one channel switched on at a time. */
+  feed: 'off' | 'on' | 'waiting';
 }
 
 /** A room unit's readings. */
@@ -237,6 +253,30 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   };
 }
 
+/** The channels of a coordinator's `channels` member; `null` where it is malformed. */
+function channels(value: unknown): Channel[] | null {
+  const m = members(value);
+  if (!m || !Array.isArray(m.zones)) return null;
+  const { nc, open, kept, fed, waiting } = m;
+  const masks = [nc, open, kept, fed, waiting];
+  if (!masks.every((mask): mask is number => typeof mask === 'number' && Number.isInteger(mask) && mask >= 0)) {
+    return null;
+  }
+  // A mask has 32 bits, so `>>>`, not a division.
+  const has = (mask: unknown, channel: number) => (((mask as number) >>> channel) & 1) === 1;
+  const list: Channel[] = [];
+  for (const [channel, zone] of (m.zones as unknown[]).entries()) {
+    if (zone !== null && !(typeof zone === 'number' && Number.isInteger(zone) && zone >= 0)) return null;
+    list.push({
+      zone,
+      nc: has(nc, channel),
+      valve: has(kept, channel) ? 'kept_open' : has(open, channel) ? 'open' : 'closed',
+      feed: has(fed, channel) ? 'on' : has(waiting, channel) ? 'waiting' : 'off',
+    });
+  }
+  return list;
+}
+
 function device(m: Record<string, unknown>, path: string): Device | null {
   const { kind, stale, errors } = m;
   const f = new Fields(m);
@@ -255,7 +295,14 @@ function device(m: Record<string, unknown>, path: string): Device | null {
         }
       : null;
   if (!f.ok) return null;
-  return { type: 'device', path, kind, stale, firmware, errors, readings };
+  // The root's own has no `since`; a root of an earlier build tells neither.
+  const silent = m.since ?? null;
+  const since = silent === null ? null : time(silent);
+  if (silent !== null && since === null) return null;
+  const told = kind === 'coordinator' ? m.channels : undefined;
+  const board = told === undefined ? null : channels(told);
+  if (told !== undefined && board === null) return null;
+  return { type: 'device', path, kind, stale, firmware, errors, readings, since, channels: board };
 }
 
 /** The message `text` holds, or `null` where it is not one the root sends. */

@@ -9,7 +9,17 @@
 //!   `v_supply`, and its readings: `temperature`, `humidity`, `co2`, `voc`,
 //!   `nox`, `pressure`, `lux`, `sensors_ok`). The root's are its own
 //!   (`wifi_rssi`, `clock`). Not its uptime or age, which change each
-//!   second: the page counts from when a message came.
+//!   second: the page counts from when a message came. A device that is
+//!   stale says `since` when, the time it last answered (`null` while it
+//!   answers, or the root's clock is not set), once, so the page can say
+//!   for how long. A coordinator's, and the root's, carries `channels`,
+//!   what its board's actuator channels do (§6.2, [`Summary`]; a child's
+//!   as the root's mirror of its own block holds it): `zones`, an entry a
+//!   channel, the zone whose loops it opens and closes as the root's
+//!   configuration has it, `null` for none; then masks, bit c for
+//!   channel c: `nc`, those whose actuators are normally closed, `open`,
+//!   `kept` (held open by the minimum open pipe length alone), `fed` and
+//!   `waiting` (to be fed, waiting for its turn).
 //! - `zone`: its number `zone`, its room unit's path `unit` (`null` for
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
 //!   within, `week`, a number that moves whenever its week changes (its
@@ -32,13 +42,16 @@
 //! next of them is skipped until the next pass: a second late, or in a
 //! reconnected feed's first pass, missing from the page for a second.
 
-use crate::config::ZONES;
+use crate::config::{CHANNELS, ZONES};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
+use crate::outputs::Summary;
 use crate::poll::Port;
 use heatbus_protocol::path::Path;
+use heatbus_registers::coordinator as co;
+use heatbus_registers::enums::ActuatorType;
 
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
@@ -120,6 +133,7 @@ impl Watcher {
         j.open().key("type").string("device").key("path").string("root").key("stale").bool(false);
         j.key("kind").string("coordinator");
         publish::root_fields(&mut j, v)?;
+        channels(&mut j, v, Path::HERE, v.c.board().channels, v.c.outputs().summary());
         j.close();
         changed(&mut self.root, j.finish()?)
     }
@@ -154,8 +168,19 @@ impl Watcher {
         let mut j = Json::new(out);
         j.open().key("type").string("device").key("path").string(publish::path_text(device.path).as_str()?);
         j.key("stale").bool(device.stale).key("kind").string(publish::kind(device));
+        // When it last answered: the same at every pass while it is silent.
+        let since = device.age_ms.filter(|_| device.stale).and_then(|age| v.utc_ms()?.checked_sub(age));
+        j.key("since").time_or_null(since);
         publish::device_fields(&mut j, device, node);
-        if !device.coordinator {
+        if device.coordinator {
+            let word = |addr: u16| node.and_then(|n| n.word(addr)).unwrap_or(0);
+            let mut words = [0; Summary::WORDS];
+            for (addr, w) in (Summary::FIRST..).zip(&mut words) {
+                *w = word(addr);
+            }
+            let summary = Summary::from_words(words);
+            channels(&mut j, v, device.path, usize::from(word(co::CHANNELS_COUNT.addr)), summary);
+        } else {
             publish::measurement_fields(&mut j, node);
         }
         j.close();
@@ -181,6 +206,34 @@ impl Watcher {
         j.key("gone").bool(true).close();
         Some(j.finish()?.len())
     }
+}
+
+/// What the `count` actuator channels of the coordinator at `board` do, as
+/// the member `channels` of an object open in `j`: each one's zone and
+/// type from this coordinator's configuration, the rest from `summary`.
+fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: Summary) {
+    let config = v.c.config();
+    let on_board = |z: &&crate::config::Zone| z.actuators.board == board;
+    let (held, other) = config
+        .zones
+        .iter()
+        .filter(on_board)
+        .fold((0, 0), |(c, o), z| (c | z.actuators.channels, o | z.actuators.other));
+    // The house's type, or the other where the channel's zone says so.
+    let nc = match config.house.actuator_type() {
+        ActuatorType::NormallyOpen => held & other,
+        ActuatorType::NormallyClosed => held & !other,
+    };
+    j.key("channels").open().key("zones").open_array();
+    for bit in (0..count.min(CHANNELS)).map(|ch| 1u32 << ch) {
+        match config.zones.iter().position(|z| on_board(&z) && z.actuators.channels & bit != 0) {
+            Some(k) => j.int(i64::try_from(k).unwrap_or(i64::MAX)),
+            None => j.null(),
+        };
+    }
+    j.close_array();
+    j.key("nc").int(nc.into()).key("open").int(summary.open.into()).key("kept").int(summary.kept_open.into());
+    j.key("fed").int(summary.fed.into()).key("waiting").int(summary.waiting.into()).close();
 }
 
 /// `text`'s length where its hash differs from `last`, which then holds it.
@@ -276,6 +329,64 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_device_says_once_when_it_last_answered() {
+        let mut b = bench();
+        let mut c = named("Living room");
+        c.clock_mut().set(0, 1_000);
+        b.run_until(3_000);
+        let mut w = Watcher::NEW;
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        let first = pass(&mut w, &c, &ports, 3_000);
+        let unit = first.iter().find(|m| m["path"] == "1").unwrap();
+        assert_eq!((&unit["stale"], &unit["since"]), (&false.into(), &Value::Null), "it answers");
+        let Some(Port::RoomUnit(poller)) = ports.pop() else { unreachable!() };
+        b.poller = poller;
+        b.line = crate::poll::tests::Line::Drop;
+        b.run_until(9_000);
+        assert!(b.poller.is_stale());
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let next = pass(&mut w, &c, &ports, 9_000);
+        let unit = next.iter().find(|m| m["path"] == "1").expect("sent again, stale");
+        assert_eq!(unit["stale"], true);
+        // The root's clock was 1000 s past 2000 at 0 ms, and the unit last
+        // answered within its third second.
+        let since = unit["since"].as_str().expect("the time it last answered");
+        assert!(since.starts_with("2000-01-01T00:16:4") && since.ends_with('Z'), "{since}");
+        assert!(pass(&mut w, &c, &ports, 10_000).iter().all(|m| m["path"] != "1"), "the same a second later");
+    }
+
+    #[test]
+    fn a_coordinators_message_says_what_its_channels_do() {
+        use crate::config::Actuators;
+        let (mut child, mut k2, mut k2_ports) = crate::poll::child::tests::online();
+        // On the child's board: zone 5, regulated nowhere, on its channel 2.
+        let below = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, other: 0 };
+        k2.restore(|config| config.zones[5].set_actuators(Actuators { board: Path::HERE, ..below }));
+        k2.advance(2_500, &mut k2_ports);
+        crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (2_500, 5_000), |_| false);
+        // On the root's own: zone 7 on channels 0 and 1, the second of the
+        // other type than the house's, which is normally open.
+        let mut config = Config::DEFAULT;
+        config.zones[7].set_actuators(Actuators { board: Path::HERE, channels: 0b11, other: 0b10 });
+        config.zones[5].set_actuators(below);
+        let mut c = Coordinator::new(&BOARD, config);
+        let mut ports = vec![Port::Coordinator(child)];
+        c.advance(5_000, &mut ports);
+        let mut w = Watcher::NEW;
+        let sent = pass(&mut w, &c, &ports, 5_000);
+        let root = &sent.iter().find(|m| m["path"] == "root").unwrap()["channels"];
+        assert_eq!(root["zones"], serde_json::json!([7, 7, null, null, null, null, null, null]));
+        // Zone 7 is regulated nowhere: open, so only its NC channel is fed.
+        assert_eq!((&root["nc"], &root["open"], &root["kept"]), (&0b10.into(), &0b11.into(), &0.into()));
+        assert_eq!((&root["fed"], &root["waiting"]), (&0b10.into(), &0.into()));
+        let child = &sent.iter().find(|m| m["path"] == "1").unwrap()["channels"];
+        assert_eq!(child["zones"], serde_json::json!([null, null, 5, null, null, null, null, null]));
+        assert_eq!((&child["nc"], &child["open"], &child["fed"]), (&0.into(), &0b100.into(), &0.into()));
+        let unit = sent.iter().find(|m| m["path"] == "1-1").unwrap();
+        assert!(unit.get("channels").is_none(), "a room unit has none");
+    }
+
+    #[test]
     fn a_zone_out_of_use_is_sent_gone_once() {
         let mut c = named("Living room");
         let ports = vec![Port::Off];
@@ -314,5 +425,37 @@ mod tests {
         assert!(longest.0 + 2 * 60 + 2 * 3 + 4 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
+    }
+
+    /// A coordinator's message at its longest: every channel a board can
+    /// have, each in zone 47, and each mask of ten digits; every error flag
+    /// raised; then the longest path and the time it went silent for the
+    /// root's `"root"` and `null`, or the root's own longest signal and
+    /// clock status.
+    #[test]
+    fn the_longest_coordinator_fits() {
+        static WIDE: crate::coordinator::Board = crate::coordinator::Board { channels: CHANNELS, ..BOARD };
+        let mut config = Config::DEFAULT;
+        config.zones[ZONES - 1].set_actuators(crate::config::Actuators {
+            board: Path::HERE,
+            channels: u32::MAX,
+            other: u32::MAX,
+        });
+        let c = Coordinator::new(&WIDE, config);
+        let mut out = [0; MAX_MESSAGE];
+        let mut w = Watcher::NEW;
+        let Step::Send(root) = w.step(&c, &[], 0, &mut out) else { panic!("the root's is sent first") };
+        let sent: Value = serde_json::from_slice(root).unwrap();
+        assert_eq!(sent["channels"]["zones"].as_array().unwrap().len(), CHANNELS);
+        assert_eq!(sent["channels"]["nc"], u32::MAX);
+        // `open`, `kept`, `fed` and `waiting` are each a digit here.
+        let masks = 4 * 9;
+        let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
+        let path = "15-15-15-15-15-15-15-15".len() - "root".len();
+        let since = r#","since":"2000-01-01T00:00:00Z""#.len();
+        let count = r#","error_count":65535"#.len();
+        let own = r#""wifi_rssi":-128,"clock":"#.len() + 24;
+        let longest = root.len() + masks + flags + (path + since + count).max(own);
+        assert!(longest <= MAX_MESSAGE, "a coordinator of {longest} bytes: {} here, {flags} of flags", root.len());
     }
 }

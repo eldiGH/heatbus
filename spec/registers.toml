@@ -1833,6 +1833,61 @@ enum = "Command"
 doc = "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves."
 
 [[block.register]]
+addr = 0x0061
+name = "channels_version"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Moves whenever what 0x0062–0x006A show changes: what every actuator channel of this board does now (§6.2), at once and within the first 125 registers, which a parent mirrors, so the root can show every board's channels (a proposal, 21.12.2026). A parent reads this block again when the hot block's copy moves. From 0 after a boot; wraps."
+
+[[block.register]]
+addr = 0x0062
+name = "channels_count"
+type = "u16"
+access = "r"
+alias_of = "channel_count"
+since_minor = 1
+provisional = true
+doc = "Alias of `channel_count`, where a parent's mirror holds it."
+
+[[block.register]]
+addr = 0x0063
+name = "channels_open"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The channels whose loop is to be open, bit c for channel c: `channel_valve` `open` or `kept_open`."
+
+[[block.register]]
+addr = 0x0065
+name = "channels_kept_open"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Those of `channels_open` that only the minimum open pipe length holds open (`channel_valve` `kept_open`, §10.6)."
+
+[[block.register]]
+addr = 0x0067
+name = "channels_fed"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The channels whose actuators are fed now (`channel_feed` `on`), bit c for channel c."
+
+[[block.register]]
+addr = 0x0069
+name = "channels_waiting"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c."
+
+[[block.register]]
 addr = 0x0070
 name = "hot_config_version"
 type = "u16"
@@ -1942,6 +1997,16 @@ access = "r"
 since_minor = 1
 provisional = true
 doc = "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none."
+
+[[block.register]]
+addr = 0x007C
+name = "hot_channels_version"
+type = "u16"
+access = "r"
+alias_of = "channels_version"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `channels_version`, its last register, after `recent_zones`: where it moved, the parent reads this coordinator's own block again."
 
 [[block.register]]
 addr = 0x0100
@@ -2559,7 +2624,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, the hot block 0x0070–0x0078. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
+doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
 
 [[block.range]]
 first = 0x0100

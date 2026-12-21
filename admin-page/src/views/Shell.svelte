@@ -95,7 +95,16 @@
         {#if route.view === 'rooms'}
           <Rooms {view} />
         {:else if route.view === 'room'}
-          <Room zone={room} unit={roomUnit} history={view.house.history.get(route.zone) ?? []} {now} {live} {ask} />
+          <Room
+            zone={room}
+            unit={roomUnit}
+            history={view.house.history.get(route.zone) ?? []}
+            marks={view.house.marks.get(route.zone)}
+            unitMarks={roomUnit && view.house.marks.get(roomUnit.path)}
+            {now}
+            {live}
+            {ask}
+          />
         {:else if route.view === 'devices'}
           <Devices house={view.house} />
         {:else if route.view === 'device'}

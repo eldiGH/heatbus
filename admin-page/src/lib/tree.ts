@@ -9,6 +9,7 @@
 // at the second clock (one comes before the pass and one after), and then drops
 // whatever the pass did not send.
 
+import { type Marks, type Values, marked } from './fresh.ts';
 import type { Device, Message, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
@@ -26,12 +27,30 @@ export interface House {
   devices: ReadonlyMap<string, Device>;
   /** Each zone's temperatures, oldest first. */
   history: ReadonlyMap<number, readonly Sample[]>;
+  /** When each reading last changed (`lib/fresh.ts`): a zone's under its number, a device's under its path. */
+  marks: ReadonlyMap<number | string, Marks>;
   /** Since a feed's `hello`, until its first pass is over: what it sent, and the clocks it sent. */
   confirming: { zones: ReadonlySet<number>; devices: ReadonlySet<string>; clocks: number } | null;
 }
 
 /** Nothing told yet. */
-export const EMPTY: House = { zones: new Map(), devices: new Map(), history: new Map(), confirming: null };
+export const EMPTY: House = {
+  zones: new Map(),
+  devices: new Map(),
+  history: new Map(),
+  marks: new Map(),
+  confirming: null,
+};
+
+/** A zone's readings that are marked. */
+function zoneValues(zone: Zone): Values {
+  return { current: zone.current, humidity: zone.humidity };
+}
+
+/** A device's readings that are marked; none for a coordinator. */
+function deviceValues(device: Device): Values {
+  return { ...device.readings };
+}
 
 /** `map` with `key` set to `value`. */
 function set<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): Map<K, V> {
@@ -70,30 +89,46 @@ export function apply(house: House, message: Message, at: number): House {
       const zones = new Map([...house.zones].filter(([k]) => c.zones.has(k)));
       const devices = new Map([...house.devices].filter(([p]) => c.devices.has(p)));
       const history = new Map([...house.history].filter(([k]) => zones.has(k)));
-      return { zones, devices, history, confirming: null };
+      const marks = new Map(
+        [...house.marks].filter(([key]) => (typeof key === 'number' ? zones.has(key) : devices.has(key))),
+      );
+      return { zones, devices, history, marks, confirming: null };
     }
-    case 'zone':
+    case 'zone': {
+      const before = house.zones.get(message.zone);
+      const marks = marked(house.marks.get(message.zone), before && zoneValues(before), zoneValues(message), at);
       return {
         ...house,
         zones: set(house.zones, message.zone, message),
         history: record(house.history, message, at),
+        marks: set(house.marks, message.zone, marks),
         confirming: c && { ...c, zones: new Set(c.zones).add(message.zone) },
       };
-    case 'device':
+    }
+    case 'device': {
+      const before = house.devices.get(message.path);
+      const marks = marked(house.marks.get(message.path), before && deviceValues(before), deviceValues(message), at);
       return {
         ...house,
         devices: set(house.devices, message.path, message),
+        marks: set(house.marks, message.path, marks),
         confirming: c && { ...c, devices: new Set(c.devices).add(message.path) },
       };
+    }
     case 'gone':
       if ('zone' in message.what) {
         return {
           ...house,
           zones: without(house.zones, message.what.zone),
           history: without(house.history, message.what.zone),
+          marks: without(house.marks, message.what.zone),
         };
       }
-      return { ...house, devices: without(house.devices, message.what.path) };
+      return {
+        ...house,
+        devices: without(house.devices, message.what.path),
+        marks: without(house.marks, message.what.path),
+      };
     case 'result':
     case 'unknown':
       return house;

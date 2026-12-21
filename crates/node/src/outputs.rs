@@ -26,6 +26,7 @@
 use heatbus_control::actuator::{self, ActuatorType};
 use heatbus_control::failsafe::SwitchOnLimiter;
 use heatbus_control::min_open;
+use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{self, Feed, Valve};
 
 use crate::config::{CHANNELS, Config, ZONES};
@@ -40,6 +41,13 @@ pub type Valves = [Option<Valve>; ZONES];
 
 const _: () = assert!(CHANNELS <= min_open::MAX_ZONES, "a board has a zone a channel at most");
 
+const _: () = assert!(
+    co::CHANNELS_KEPT_OPEN.addr == Summary::FIRST + 2
+        && co::CHANNELS_FED.addr == Summary::FIRST + 4
+        && co::CHANNELS_WAITING.addr == Summary::FIRST + 6,
+    "the summary's masks follow each other"
+);
+
 /// What each of a board's channels does now.
 #[derive(Clone, Copy, Debug)]
 pub struct Outputs {
@@ -50,6 +58,46 @@ pub struct Outputs {
     wanted: [bool; CHANNELS],
     /// Whether each channel is fed.
     fed: [bool; CHANNELS],
+    /// How often what the channels do changed (`channels_version`).
+    version: u16,
+}
+
+/// What every channel does now, bit c for channel c (`channels_open` to
+/// `channels_waiting`): what a parent's mirror holds of a board's channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Those whose loop is to be open, held open or not.
+    pub open: u32,
+    /// Those of `open` that only the minimum open pipe length holds open.
+    pub kept_open: u32,
+    /// Those fed.
+    pub fed: u32,
+    /// Those to be fed that wait for their turn.
+    pub waiting: u32,
+}
+
+impl Summary {
+    /// Its registers: four masks of two words each.
+    pub const WORDS: usize = 8;
+    /// The first of its registers.
+    pub const FIRST: u16 = co::CHANNELS_OPEN.addr;
+
+    /// The summary its registers hold, from [`Summary::FIRST`] on: what a
+    /// parent read of a board.
+    pub fn from_words(words: [u16; Summary::WORDS]) -> Summary {
+        let mask = |i: usize| u32::from(words[i]) << 16 | u32::from(words[i + 1]);
+        Summary { open: mask(0), kept_open: mask(2), fed: mask(4), waiting: mask(6) }
+    }
+
+    /// As the channels' registers show it, from [`Summary::FIRST`] on.
+    pub fn words(&self) -> [u16; Summary::WORDS] {
+        let mut words = [0; Summary::WORDS];
+        for (pair, mask) in words.chunks_exact_mut(2).zip([self.open, self.kept_open, self.fed, self.waiting]) {
+            let [a, b, c, d] = mask.to_be_bytes();
+            pair.copy_from_slice(&[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]);
+        }
+        words
+    }
 }
 
 impl Default for Outputs {
@@ -66,6 +114,7 @@ impl Outputs {
             valves: [Valve::Closed; CHANNELS],
             wanted: [false; CHANNELS],
             fed: [false; CHANNELS],
+            version: 0,
         }
     }
 
@@ -73,6 +122,7 @@ impl Outputs {
     /// (at most [`CHANNELS`]), from the zones in `config` and what their
     /// loops are to do, `zones`.
     pub fn step(&mut self, now_s: u32, channels: usize, config: &Config, zones: &Valves) {
+        let before = self.summary();
         let held = kept_open(channels, config, zones);
         for ch in 0..CHANNELS {
             let zone = if ch < channels { config.channel_zone(ch) } else { None };
@@ -86,6 +136,47 @@ impl Outputs {
             self.wanted[ch] = zone.is_some() && actuator::energise(open, actuator_type(config.channel_type(ch)));
         }
         self.limiter.apply(now_s, &self.wanted, &mut self.fed);
+        if self.summary() != before {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
+    /// What every channel does now.
+    pub fn summary(&self) -> Summary {
+        let mut summary = Summary::default();
+        for (bit, ch) in (0..CHANNELS).map(|ch| (1 << ch, ch)) {
+            match self.valve(ch) {
+                Valve::Closed => {}
+                Valve::Open => summary.open |= bit,
+                Valve::KeptOpen => {
+                    summary.open |= bit;
+                    summary.kept_open |= bit;
+                }
+            }
+            match self.feed(ch) {
+                Feed::Off => {}
+                Feed::On => summary.fed |= bit,
+                Feed::Waiting => summary.waiting |= bit,
+            }
+        }
+        summary
+    }
+
+    /// Register `addr` of what every channel does at once
+    /// (`channels_version` to `channels_waiting`), on a board of `channels`
+    /// channels; `None` for any other register.
+    pub fn word(&self, addr: u16, channels: usize) -> Option<u16> {
+        match addr {
+            a if a == co::CHANNELS_VERSION.addr => Some(self.version),
+            a if a == co::CHANNELS_COUNT.addr => Some(u16::try_from(channels).unwrap_or(u16::MAX)),
+            a => self.summary().words().get(usize::from(a.checked_sub(Summary::FIRST)?)).copied(),
+        }
+    }
+
+    /// How often what the channels do changed since boot, wrapping
+    /// (`channels_version`).
+    pub const fn version(&self) -> u16 {
+        self.version
     }
 
     /// The channels fed now, bit c for channel c.
@@ -281,5 +372,33 @@ mod tests {
         let mut o = Outputs::new();
         o.step(0, 8, &c, &z);
         assert_eq!(valves(&o), [Valve::Closed, Valve::KeptOpen, Valve::Closed, Valve::Closed], "7.0 m, zones 1 and 2");
+    }
+
+    #[test]
+    fn the_summary_names_each_channel_and_its_version_moves_with_it() {
+        let (config, mut zones) = manifold(50);
+        let mut o = Outputs::new();
+        o.step(0, 4, &config, &zones);
+        let first = o.summary();
+        for ch in 0..4 {
+            let bit = 1 << ch;
+            assert_eq!(first.open & bit != 0, o.valve(ch) != Valve::Closed, "channel {ch}");
+            assert_eq!(first.kept_open & bit != 0, o.valve(ch) == Valve::KeptOpen, "channel {ch}");
+            assert_eq!(first.fed & bit != 0, o.feed(ch) == Feed::On, "channel {ch}");
+            assert_eq!(first.waiting & bit != 0, o.feed(ch) == Feed::Waiting, "channel {ch}");
+        }
+        assert_ne!(first.kept_open, 0, "the minimum open length holds one");
+        assert_eq!(first.kept_open & !first.open, 0, "one held open is open");
+        let version = o.version();
+        assert_ne!(version, 0, "the first step changed them");
+        o.step(1, 4, &config, &zones);
+        assert_eq!(o.version(), version, "nothing changed");
+        zones[0] = Some(Valve::Open);
+        o.step(2, 4, &config, &zones);
+        assert_ne!(o.summary(), first);
+        assert_eq!(o.version(), version + 1);
+        assert_eq!(Summary::from_words(o.summary().words()), o.summary());
+        let [open_hi, open_lo, ..] = o.summary().words();
+        assert_eq!(u32::from(open_hi) << 16 | u32::from(open_lo), o.summary().open, "the high word first");
     }
 }

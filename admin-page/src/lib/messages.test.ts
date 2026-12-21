@@ -75,6 +75,8 @@ test('a zone, a device and what went', () => {
     firmware: '0.1',
     errors: ['sensor'],
     readings: { temperature: 20.5, humidity: 45.02, co2: 647, pressure: 98300, lux: 150 },
+    since: null,
+    channels: null,
   });
   const root = parse(
     '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +
@@ -83,6 +85,39 @@ test('a zone, a device and what went', () => {
   assert.equal(root?.type === 'device' && root.readings, null);
   assert.deepEqual(parse('{"type":"zone","zone":3,"gone":true}'), { type: 'gone', what: { zone: 3 } });
   assert.deepEqual(parse('{"type":"device","path":"1","gone":true}'), { type: 'gone', what: { path: '1' } });
+});
+
+test('a coordinator’s channels are told one by one, and a silent device since when', () => {
+  // Channel 0 open and fed (NC), 1 held open by the minimum length, 2 closed and waiting to be fed, 3 in no zone.
+  const k = parse(
+    '{"type":"device","path":"5","stale":true,"kind":"coordinator","since":"2026-12-21T10:00:00Z",' +
+      '"fw_version":"0.1","errors":[],"error_count":0,' +
+      '"channels":{"zones":[4,5,47,null],"nc":1,"open":3,"kept":2,"fed":1,"waiting":4}}',
+  );
+  assert.equal(k?.type, 'device');
+  assert.equal(k.since, Date.parse('2026-12-21T10:00:00Z'));
+  assert.deepEqual(k.channels, [
+    { zone: 4, nc: true, valve: 'open', feed: 'on' },
+    { zone: 5, nc: false, valve: 'kept_open', feed: 'off' },
+    { zone: 47, nc: false, valve: 'closed', feed: 'waiting' },
+    { zone: null, nc: false, valve: 'closed', feed: 'off' },
+  ]);
+  // The last channel a board can have: bit 31.
+  const wide = parse(
+    '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +
+      `"channels":{"zones":[${'null,'.repeat(31)}3],"nc":0,"open":2147483648,"kept":0,"fed":4294967295,"waiting":0}}`,
+  );
+  assert.equal(wide?.type, 'device');
+  assert.deepEqual(wide.channels?.[31], { zone: 3, nc: false, valve: 'open', feed: 'on' });
+  assert.equal(wide.since, null, 'the root’s own tells none');
+  for (const bad of ['{"zones":[1.5],"nc":0,"open":0,"kept":0,"fed":0,"waiting":0}', '{"zones":[],"nc":0}', '7']) {
+    const text = `{"type":"device","path":"5","stale":false,"kind":"coordinator","fw_version":null,"errors":[],"channels":${bad}}`;
+    assert.equal(parse(text), null, bad);
+  }
+  assert.equal(
+    parse('{"type":"device","path":"1","stale":true,"kind":"room_unit","fw_version":null,"errors":[],"since":"then"}'),
+    null,
+  );
 });
 
 test('a zone or device the root never sends is refused', () => {

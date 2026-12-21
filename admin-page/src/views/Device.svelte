@@ -1,5 +1,6 @@
-<!-- One device's page: whether it answers, its firmware and errors; a room unit's room and readings; a
-     coordinator's ports and the rooms it regulates; the root's clock. -->
+<!-- One device's page: whether it answers, or for how long it has not, its firmware and errors; a room unit's room
+     and readings, each with when it last changed; a coordinator's actuator channels, its ports and the rooms it
+     regulates; the root's clock. -->
 <script lang="ts">
   import { fade } from 'svelte/transition';
 
@@ -15,10 +16,13 @@
     whole,
     zoneName,
   } from '../lib/format.ts';
+  import { ageWords, measuredWords, silentWords } from '../lib/fresh.ts';
   import type { View } from '../lib/link.ts';
   import { href } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
+
+  import Channels from './Channels.svelte';
 
   let { path, view, now }: { path: string; view: View; now: number } = $props();
 
@@ -31,7 +35,28 @@
   let rooms = $derived(zonesInOrder(view.house.zones).filter((z) => z.unit !== null && parent(z.unit) === path));
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
+  let marks = $derived(view.house.marks.get(path));
+
+  const DAY_MS = 24 * 3_600_000;
+  const day = new Intl.DateTimeFormat(undefined, {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  /** When the device last answered: the time, with its day where that is not within the last one. */
+  function answered(since: number): string {
+    return (rootTime !== null && rootTime - since < DAY_MS ? time : day).format(since);
+  }
 </script>
+
+{#snippet reading(label: string, value: string, name: string)}
+  <div>
+    <dt>{label}</dt>
+    <dd class="figures">{value}</dd>
+    {#if ageWords(marks?.[name], now)}<dd class="age">{ageWords(marks?.[name], now)}</dd>{/if}
+  </div>
+{/snippet}
 
 <a class="back" href={href({ view: 'devices' })}><span aria-hidden="true">‹</span> Devices</a>
 
@@ -49,8 +74,11 @@
           <dt>Link</dt>
           <dd class="health">
             <span class="dot {device.stale ? 'stale' : 'ok'}" aria-hidden="true"></span>
-            {device.stale ? 'Does not answer' : 'Answers'}
+            {device.stale ? silentWords(device.since, rootTime) : 'Answers'}
           </dd>
+          {#if device.stale && device.since !== null}
+            <dd class="age">Last answered at {answered(device.since)}</dd>
+          {/if}
         </div>
         <div>
           <dt>Firmware</dt>
@@ -100,29 +128,18 @@
       <section class="card">
         <div class="label">Readings</div>
         <dl class="facts">
-          <div>
-            <dt>Temperature</dt>
-            <dd class="figures">{degrees(device.readings?.temperature ?? null)}</dd>
-          </div>
-          <div>
-            <dt>Humidity</dt>
-            <dd class="figures">{whole(device.readings?.humidity ?? null, '%')}</dd>
-          </div>
-          <div>
-            <dt>CO₂</dt>
-            <dd class="figures">{whole(device.readings?.co2 ?? null, 'ppm')}</dd>
-          </div>
-          <div>
-            <dt>Pressure</dt>
-            <dd class="figures">{hectopascals(device.readings?.pressure ?? null)}</dd>
-          </div>
-          <div>
-            <dt>Light</dt>
-            <dd class="figures">{whole(device.readings?.lux ?? null, 'lx')}</dd>
-          </div>
+          {@render reading('Temperature', degrees(device.readings?.temperature ?? null), 'temperature')}
+          {@render reading('Humidity', whole(device.readings?.humidity ?? null, '%'), 'humidity')}
+          {@render reading('CO₂', whole(device.readings?.co2 ?? null, 'ppm'), 'co2')}
+          {@render reading('Pressure', hectopascals(device.readings?.pressure ?? null), 'pressure')}
+          {@render reading('Light', whole(device.readings?.lux ?? null, 'lx'), 'lux')}
         </dl>
+        <p class="sub measured">{measuredWords(device.path)}</p>
       </section>
     {:else}
+      {#if device.channels}
+        <Channels channels={device.channels} zones={view.house.zones} stale={device.stale} />
+      {/if}
       <section class="card list">
         <div class="label">On its ports</div>
         {#each ports as other (other.path)}
@@ -200,6 +217,9 @@
     color: var(--wait);
     background: color-mix(in srgb, var(--wait) 10%, transparent);
     border-radius: 8px;
+  }
+  .measured {
+    margin-top: 14px;
   }
   .list .label {
     margin-bottom: 6px;

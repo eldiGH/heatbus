@@ -53,8 +53,10 @@ use crate::poll::Port;
 use super::session::Session;
 use super::websocket::{Close, Frame, Opcode};
 
-/// The longest message the root sends.
-pub const MAX_MESSAGE: usize = 512;
+/// The longest message the root sends: a coordinator with every channel a
+/// board can have, every error flag and the longest path is the longest
+/// (`watch`'s `the_longest_coordinator_fits`), then a week read.
+pub const MAX_MESSAGE: usize = 576;
 
 /// A week's characters in a message: its cells in base64, with no padding
 /// to take.

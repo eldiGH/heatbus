@@ -137,6 +137,14 @@ a {
   font-weight: 550;
 }
 
+/* Under a fact: how fresh it is. */
+.facts dd.age {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
 .dot {
   flex: none;
   width: 9px;

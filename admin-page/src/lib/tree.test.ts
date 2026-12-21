@@ -23,6 +23,18 @@ test('zones and devices are kept by number and path, and gone removes them', () 
   assert.deepEqual([...h.devices.keys()], ['root']);
 });
 
+test('each reading is marked when it last changed, a zone’s and a device’s', () => {
+  const readings = { temperature: 20, humidity: 45, co2: 600, pressure: null, lux: 10 };
+  let h = run(EMPTY, 0, zone({ current: 20, humidity: 45 }), device('1', { readings }));
+  h = run(h, 3000, zone({ current: 20.1, humidity: 45 }), device('1', { readings: { ...readings, co2: 610 } }));
+  assert.deepEqual(h.marks.get(0), { current: { at: 3000, seen: true }, humidity: { at: 0, seen: false } });
+  assert.deepEqual(h.marks.get('1')?.co2, { at: 3000, seen: true });
+  assert.deepEqual(h.marks.get('1')?.lux, { at: 0, seen: false });
+  assert.equal(h.marks.get('1')?.pressure, undefined, 'no reading, no mark');
+  h = run(h, 4000, { type: 'gone', what: { zone: 0 } }, { type: 'gone', what: { path: '1' } });
+  assert.equal(h.marks.size, 0);
+});
+
 test('a zone’s temperatures are kept as they change, for half an hour', () => {
   let h = run(EMPTY, 0, zone({ current: 20 }));
   h = run(h, 1000, zone({ current: 20, duty: 50 }));

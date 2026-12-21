@@ -51,6 +51,10 @@ struct Args {
     /// the page (0 the first zone's, as `0,6`).
     #[arg(long, value_name = "UNITS", value_delimiter = ',', requires = "root")]
     silent: Vec<usize>,
+    /// With --silent: they answer for this many seconds first, so the root
+    /// holds them and the page shows since when they are silent.
+    #[arg(long, value_name = "SECONDS", default_value_t = 0, requires = "silent")]
+    silent_after: u64,
 }
 
 fn main() -> Result<()> {
@@ -112,11 +116,9 @@ fn main() -> Result<()> {
 
 /// The simulated house, its root serving the admin page at `address`.
 fn root(address: &str, args: &Args) -> Result<()> {
-    let mut simulated = Root::new(args.seed, &args.password)?;
-    for &unit in &args.silent {
-        if !simulated.house.silence(unit) {
-            bail!("--silent {unit}: the house has no such room unit");
-        }
+    let simulated = Root::new(args.seed, &args.password)?;
+    if let Some(unit) = args.silent.iter().find(|&&unit| unit >= simulated.house.units.len()) {
+        bail!("--silent {unit}: the house has no such room unit");
     }
     let root = Arc::new(Mutex::new(simulated));
     let listener = TcpListener::bind(address).with_context(|| format!("listening on {address}"))?;
@@ -132,8 +134,14 @@ fn root(address: &str, args: &Args) -> Result<()> {
     println!("  the password: {}", args.password);
     {
         let root = root.clone();
+        let (mut silent, after) = (args.silent.clone(), Duration::from_secs(args.silent_after));
         std::thread::spawn(move || {
             loop {
+                if started.elapsed() >= after {
+                    for unit in silent.drain(..) {
+                        admin::lock(&root).house.silence(unit);
+                    }
+                }
                 admin::lock(&root).step();
                 std::thread::sleep(Duration::from_millis(10));
             }

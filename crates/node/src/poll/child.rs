@@ -7,14 +7,17 @@
 //! - read the header first while the child is not identified: it must be a
 //!   coordinator of this map's major; then set its `window_base` to 0, as
 //!   its one master, so its window starts at each device's first register;
-//! - read the child's hot block (`0x0070`, 12 registers: its configuration's,
+//! - read the child's hot block (`0x0070`, 13 registers: its configuration's,
 //!   inventory's and zone state's versions, error flags, clock status,
-//!   what waits on its way down, its rollout, and the zones that changed
-//!   last);
+//!   what waits on its way down, its rollout, the zones that changed
+//!   last, and its channels' version);
 //!   when the inventory's version moved, read its count and entries again,
 //!   up to 31 entries a request; when its zone state's version moved, read
 //!   the zone state (§10.3), in two requests, so the parent shows the
-//!   zones regulated below it ([`ChildPoller::zone_state`]);
+//!   zones regulated below it ([`ChildPoller::zone_state`]); when its
+//!   channels' version moved, the sweep below starts at once, so what the
+//!   child's actuator channels do (`channels_open` and after, in its own
+//!   block) shows above within the cycle;
 //! - every [`SWEEP_MS`], and at once when there is no mirror yet or the
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
@@ -311,7 +314,7 @@ const _: () = assert!(
         && co::SELECTOR_STATUS.addr == co::SELECTOR.addr + 2
         && co::DATA_AGE.addr == co::SELECTOR_STATUS.addr + 1
         && co::HOT_INVENTORY_VERSION.addr == co::HOT_CONFIG_VERSION.addr + 1
-        && co::RECENT_ZONES.addr + 1 == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
+        && co::HOT_CHANNELS_VERSION.addr == co::HOT_CONFIG_VERSION.addr + HOT_LEN - 1
         && co::HOT_ROLLOUT_RETRY.addr == co::HOT_ROLLOUT_PAUSE.addr + 1
         && co::HOT_ROLLOUT_GO.addr == co::HOT_ROLLOUT_PAUSE.addr + 2
         && co::ROLLOUT_RETRY.addr == co::ROLLOUT_PAUSE.addr + 1
@@ -322,12 +325,13 @@ const _: () = assert!(
 
 /// Registers in the child's hot block. A child of an earlier 1.1 build
 /// has fewer; the rest then read 0, gaps.
-const HOT_LEN: u16 = 12;
+const HOT_LEN: u16 = 13;
 /// Where registers are in the hot block.
 const HOT_ERRORS: usize = (co::HOT_ERROR_FLAGS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_CLOCK: usize = (co::HOT_CLOCK_STATUS.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PENDING: usize = (co::HOT_DOWN_PENDING.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const HOT_PAUSE: usize = (co::HOT_ROLLOUT_PAUSE.addr - co::HOT_CONFIG_VERSION.addr) as usize;
+const HOT_CHANNELS: usize = (co::HOT_CHANNELS_VERSION.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 
 /// How much of a unit's block [`ChildPoller::read_first`] reads: from its
 /// first register to `change_counter`, its setpoint, hold and policy among
@@ -338,8 +342,8 @@ const CHANGES_LEN: u16 = 3;
 const HOT_CHANGES: usize = (co::ZONE_CHANGES.addr - co::HOT_CONFIG_VERSION.addr) as usize;
 const _: () = assert!(
     co::RECENT_ZONES.addr == co::ZONE_CHANGES.addr + 1
-        && co::ZONE_CHANGES.addr + CHANGES_LEN == co::HOT_CONFIG_VERSION.addr + HOT_LEN,
-    "a look is one read, and the hot block's end"
+        && co::ZONE_CHANGES.addr + CHANGES_LEN == co::HOT_CHANNELS_VERSION.addr,
+    "a look is one read, and the hot block's end but for the channels' version"
 );
 const _: () = assert!(MAX_DEVICES <= u64::BITS as usize, "a device's first read is one bit");
 
@@ -579,6 +583,8 @@ pub struct ChildPoller {
     house_verify: bool,
     /// The child's `config_version` as the last hot block showed it.
     hot_config_version: Option<u16>,
+    /// The child's `channels_version`, as the hot block last showed it.
+    hot_channels_version: Option<u16>,
     /// The `config_version` the round of zones under way started from.
     round_config_version: Option<u16>,
     /// Zones still to check in this round, bit k for zone k.
@@ -691,6 +697,7 @@ impl ChildPoller {
             house_written_ms: None,
             house_verify: false,
             hot_config_version: None,
+            hot_channels_version: None,
             round_config_version: None,
             zone_check: 0,
             page_for: None,
@@ -1216,6 +1223,11 @@ impl ChildPoller {
             self.refresh = true;
         }
         self.hot_config_version = Some(word(0));
+        // What its actuator channels do changed: it is in its own block.
+        if self.hot_channels_version.is_some_and(|v| v != word(HOT_CHANNELS)) {
+            self.refresh = true;
+        }
+        self.hot_channels_version = Some(word(HOT_CHANNELS));
         // What it still passes down, as it shows after every write
         // made before this read.
         self.hot_down_pending = word(HOT_PENDING);
@@ -1998,8 +2010,10 @@ const fn compatible(protocol_version: u16, device_type: u16) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config::Actuators;
     use crate::coordinator::Coordinator;
     use crate::coordinator::tests::{BOARD, adu, bus, mapped};
+    use crate::outputs::Summary;
     use crate::poll::Port;
     use crate::poll::tests::bench;
 
@@ -2007,7 +2021,7 @@ pub(crate) mod tests {
     /// request; a request `lost` says yes to gets no reply for 100 ms more.
     /// Returns what was sent, and when. A poller that is due without
     /// sending or waiting is stuck: its task would spin.
-    fn run(
+    pub(crate) fn run(
         child: &mut ChildPoller,
         k2: &mut Coordinator,
         ports: &[Port],
@@ -2046,6 +2060,24 @@ pub(crate) mod tests {
         run(&mut child, &mut k2, &ports, (0, 2_500), |_| false);
         assert_eq!(child.devices().count(), 1);
         (child, k2, ports)
+    }
+
+    #[test]
+    fn what_a_childs_channels_do_is_read_as_soon_as_it_changes() {
+        let (mut child, mut k2, mut ports) = online();
+        run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
+        assert_eq!(child.own().unwrap()[usize::from(Summary::FIRST)..][..2], [0, 0], "none open");
+        // Zone 5, regulated nowhere, on the child's channel 2: open.
+        k2.restore(|config| {
+            config.zones[5].set_actuators(Actuators { board: Path::HERE, channels: 0b100, other: 0 });
+        });
+        k2.advance(4_000, &mut ports);
+        let sent = run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);
+        let read = sent.iter().find(|(_, request)| *request == Request::Own).expect("its own block is read again");
+        assert!(read.0 < 5_100, "within the cycle, not at the next sweep: {}", read.0);
+        assert_eq!(child.own().unwrap()[usize::from(Summary::FIRST)..][..2], [0, 0b100]);
+        let own = sent.iter().filter(|(_, request)| *request == Request::Own).count();
+        assert!(own <= 2, "once for the change, and once for the configuration's: {own}");
     }
 
     #[test]

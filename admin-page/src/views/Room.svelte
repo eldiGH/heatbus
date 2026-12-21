@@ -1,5 +1,5 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
-     its unit reads it, and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
+     its unit reads it, each with when it last changed (`lib/fresh.ts`), and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
      normal temperature, its mode; under them its week (`Week.svelte`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
@@ -17,6 +17,7 @@
     whole,
     zoneName,
   } from '../lib/format.ts';
+  import { type Marks, ageWords, measuredWords } from '../lib/fresh.ts';
   import type { Device, Zone } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
@@ -30,6 +31,8 @@
     zone,
     unit,
     history,
+    marks,
+    unitMarks,
     now,
     live,
     ask,
@@ -37,6 +40,9 @@
     zone: Zone | undefined;
     unit: Device | undefined;
     history: readonly Sample[];
+    /** When the zone's readings, and its unit's, last changed. */
+    marks: Marks | undefined;
+    unitMarks: Marks | undefined;
     now: number;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
@@ -98,7 +104,16 @@
   let since = $derived(history[0] ? Math.min(now - history[0].at, HISTORY_MS) : null);
   let low = $derived(history.length > 0 ? Math.min(...history.map((s) => s.value)) : null);
   let high = $derived(history.length > 0 ? Math.max(...history.map((s) => s.value)) : null);
+  let measured = $derived(ageWords(marks?.current, now));
 </script>
+
+{#snippet reading(label: string, value: string, mark: Marks[string] | undefined)}
+  <div>
+    <dt>{label}</dt>
+    <dd class="figures">{value}</dd>
+    {#if ageWords(mark, now)}<dd class="age">{ageWords(mark, now)}</dd>{/if}
+  </div>
+{/snippet}
 
 <a class="back" href={href({ view: 'rooms' })}><span aria-hidden="true">‹</span> Rooms</a>
 
@@ -145,6 +160,7 @@
               Normally {degrees(zone.normal)}
             {/if}
           </div>
+          {#if measured}<div class="measured">Temperature {measured}</div>{/if}
         </div>
       </div>
 
@@ -261,23 +277,12 @@
       <section class="card">
         <div class="label">Air</div>
         <dl class="facts">
-          <div>
-            <dt>Humidity</dt>
-            <dd class="figures">{whole(zone.humidity, '%')}</dd>
-          </div>
-          <div>
-            <dt>CO₂</dt>
-            <dd class="figures">{whole(unit?.readings?.co2 ?? null, 'ppm')}</dd>
-          </div>
-          <div>
-            <dt>Pressure</dt>
-            <dd class="figures">{hectopascals(unit?.readings?.pressure ?? null)}</dd>
-          </div>
-          <div>
-            <dt>Light</dt>
-            <dd class="figures">{whole(unit?.readings?.lux ?? null, 'lx')}</dd>
-          </div>
+          {@render reading('Humidity', whole(zone.humidity, '%'), marks?.humidity)}
+          {@render reading('CO₂', whole(unit?.readings?.co2 ?? null, 'ppm'), unitMarks?.co2)}
+          {@render reading('Pressure', hectopascals(unit?.readings?.pressure ?? null), unitMarks?.pressure)}
+          {@render reading('Light', whole(unit?.readings?.lux ?? null, 'lx'), unitMarks?.lux)}
         </dl>
+        {#if unit}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
       </section>
 
       <section class="card unit">
@@ -286,7 +291,11 @@
           <a class="row-link" href={href({ view: 'device', path: unit.path })}>
             <span class="dot {health(unit)}" aria-hidden="true"></span>
             <span class="what">
-              <span class="name">{HEALTH_WORDS[health(unit)]}</span>
+              <span class="name">
+                {unit.stale && unit.since !== null
+                  ? `Silent since ${clock.format(unit.since)}`
+                  : HEALTH_WORDS[health(unit)]}
+              </span>
               <span class="sub">{pathWords(unit.path)}{unit.firmware ? ` · ${unit.firmware}` : ''}</span>
             </span>
             <span class="chevron" aria-hidden="true">›</span>
@@ -488,6 +497,14 @@
   }
   .target {
     color: var(--muted);
+  }
+  .measured {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .card > .measured {
+    margin-top: 14px;
   }
   .target strong {
     color: var(--text);

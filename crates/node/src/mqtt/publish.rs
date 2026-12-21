@@ -243,7 +243,7 @@ pub(crate) struct View<'a> {
 }
 
 impl View<'_> {
-    const fn utc_ms(&self) -> Option<u64> {
+    pub(crate) const fn utc_ms(&self) -> Option<u64> {
         self.c.clock().utc_ms(self.now_ms)
     }
 

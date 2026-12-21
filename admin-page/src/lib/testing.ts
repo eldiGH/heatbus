@@ -28,6 +28,8 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     firmware: '0.1',
     errors: [],
     readings: null,
+    since: null,
+    channels: null,
     ...change,
   };
 }
