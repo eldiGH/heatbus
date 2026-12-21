@@ -74,7 +74,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   nvm_fault: 'Cannot keep its settings: runs on defaults',
   supply_low: 'Its supply voltage is low',
   bus_errors: 'Garbled data on its line in the last minute',
-  port_link: 'A device on one of its ports does not answer',
+  port_link: 'Nothing answers on one of its ports',
   port_incompatible: 'A device on one of its ports has firmware it cannot work with',
   update_failed: 'A firmware update failed at or below it',
   safe_mode: 'Kept restarting: in safe mode, on defaults',
@@ -82,7 +82,7 @@ const ERRORS: Readonly<Record<string, string>> = {
 
 /** A device's error flags as sentences; a flag this page does not know by its name. */
 export function errorWords(errors: readonly string[]): string {
-  return errors.map((name) => ERRORS[name] ?? name.replaceAll('_', ' ')).join('; ');
+  return errors.map((name) => ERRORS[name] ?? name.replaceAll('_', ' ')).join('. ');
 }
 
 /** What the failsafe does with a zone that has no reading to regulate on (§10.5); `null` where it regulates. */
