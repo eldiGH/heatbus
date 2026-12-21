@@ -23,6 +23,19 @@ export type LoginResult =
   | { kind: 'refused'; reason: string }
   | { kind: 'unreachable' };
 
+/** The longest a certificate may take: the root stores it once its lines are quiet, within 20 s. */
+const CERTIFICATE_TIMEOUT_MS = 30_000;
+
+/** What a certificate sent, or taken back, came to. */
+export type CertificateResult =
+  | { kind: 'ok' }
+  /** 401: the session ended, and nothing changed. */
+  | { kind: 'ended' }
+  /** Any other refusal, with the root's own text. */
+  | { kind: 'refused'; reason: string }
+  /** No answer: it may have changed or not. */
+  | { kind: 'unreachable' };
+
 /** What a change of the password came to. */
 export type PasswordResult =
   | { kind: 'ok' }
@@ -140,6 +153,17 @@ export async function changePassword(current: string, next: string): Promise<Pas
     default:
       return { kind: 'refused', reason: await reason(response) };
   }
+}
+
+/** Send `pem` as the root's own certificate, or have it forget the one it has (`POST /certificate`, `/remove`). */
+export async function setCertificate(pem: string | null): Promise<CertificateResult> {
+  const response = await (pem === null
+    ? send('/certificate/remove', { method: 'POST' })
+    : send('/certificate', { method: 'POST', body: pem, signal: AbortSignal.timeout(CERTIFICATE_TIMEOUT_MS) }));
+  if (!response) return { kind: 'unreachable' };
+  if (response.status === 204) return { kind: 'ok' };
+  if (response.status === 401) return { kind: 'ended' };
+  return { kind: 'refused', reason: await reason(response) };
 }
 
 /** What `response` to a release, or to its head, says; none is a connection that broke. */

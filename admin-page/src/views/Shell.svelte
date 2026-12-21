@@ -6,7 +6,7 @@
   import { fade } from 'svelte/transition';
 
   import { attention, worst } from '../lib/attention.ts';
-  import type { LogoutResult, PasswordResult } from '../lib/api.ts';
+  import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { View } from '../lib/link.ts';
   import type { WifiTrial } from '../lib/network.ts';
@@ -34,6 +34,7 @@
     backups,
     logOut,
     setPassword,
+    setCertificate,
     onretry,
     onpasswordchanged,
     onloggedout,
@@ -52,6 +53,8 @@
     logOut: (everywhere: boolean) => Promise<LogoutResult>;
     /** Change the password from `current` to `next` (`lib/api.ts`). */
     setPassword: (current: string, next: string) => Promise<PasswordResult>;
+    /** Send the page's certificate, or go back to the root's own (`lib/api.ts`). */
+    setCertificate: (pem: string | null) => Promise<CertificateResult>;
     onretry: () => void;
     onpasswordchanged: () => void;
     onloggedout: () => void;
@@ -146,6 +149,7 @@
           <Settings
             hello={view.hello}
             house={view.house}
+            clock={view.clock}
             {now}
             {live}
             {ask}
@@ -153,6 +157,7 @@
             {backups}
             {logOut}
             {setPassword}
+            {setCertificate}
             {onpasswordchanged}
             {onloggedout}
           />

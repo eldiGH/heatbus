@@ -4,7 +4,14 @@
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
 
-  import { changePassword, checkRelease, logout, sendRelease, session } from './lib/api.ts';
+  import {
+    changePassword,
+    checkRelease,
+    logout,
+    sendRelease,
+    session,
+    setCertificate as sendCertificate,
+  } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
   import { Link, MAX_WAIT_MS } from './lib/link.ts';
   import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
@@ -43,6 +50,12 @@
     link.apart(
       () => changePassword(current, next),
       ({ kind }) => kind !== 'ok' && kind !== 'ended',
+    );
+  // A certificate just changed may keep the feed from opening again: the card says so.
+  const setCertificate = (pem: string | null) =>
+    link.apart(
+      () => sendCertificate(pem),
+      ({ kind }) => kind !== 'ended',
     );
   const upload = new Upload({
     check: checkRelease,
@@ -162,6 +175,7 @@
         {trial}
         {logOut}
         {setPassword}
+        {setCertificate}
         onretry={() => {
           link.retryNow();
         }}

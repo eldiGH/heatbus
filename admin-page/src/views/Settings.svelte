@@ -1,16 +1,18 @@
 <!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), its MQTT
-     broker (`Mqtt.svelte`), backups (`Backup.svelte`), the page's password
+     broker (`Mqtt.svelte`), the page's certificate (`Certificate.svelte`), backups (`Backup.svelte`), the page's password
      (`Password.svelte`), this browser's session and how it ends (docs/notes/admin-page.md). -->
 <script lang="ts">
-  import type { LogoutResult, PasswordResult } from '../lib/api.ts';
+  import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
+  import type { View } from '../lib/link.ts';
   import type { Hello } from '../lib/messages.ts';
-  import { span } from '../lib/time.ts';
+  import { rootNow, span } from '../lib/time.ts';
   import type { WifiTrial } from '../lib/network.ts';
   import type { Backups } from '../lib/restore.ts';
   import type { House } from '../lib/tree.ts';
   import Actuators from './Actuators.svelte';
   import Backup from './Backup.svelte';
+  import Certificate from './Certificate.svelte';
   import Clock from './Clock.svelte';
   import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
@@ -21,6 +23,7 @@
   let {
     hello,
     house,
+    clock,
     now,
     live,
     ask,
@@ -28,11 +31,14 @@
     backups,
     logOut,
     setPassword,
+    setCertificate,
     onpasswordchanged,
     onloggedout,
   }: {
     hello: Hello;
     house: House;
+    /** The root's clock as it last came. */
+    clock: View['clock'];
     now: number;
     /** Whether the feed is open. */
     live: boolean;
@@ -46,6 +52,8 @@
     logOut: (everywhere: boolean) => Promise<LogoutResult>;
     /** Change the password from `current` to `next` (`lib/api.ts`). */
     setPassword: (current: string, next: string) => Promise<PasswordResult>;
+    /** Send the page's certificate, or go back to the root's own (`lib/api.ts`). */
+    setCertificate: (pem: string | null) => Promise<CertificateResult>;
     onpasswordchanged: () => void;
     onloggedout: () => void;
   } = $props();
@@ -80,6 +88,7 @@
 <Clock timeZone={house.timeZone} {live} {ask} />
 <Network network={house.network} {trial} {now} {live} {ask} />
 <Mqtt mqtt={house.mqtt} {live} {ask} />
+<Certificate certificate={house.certificate} rootNow={rootNow(clock, now)} {live} {setCertificate} {onloggedout} />
 <Backup {backups} {live} />
 <Password {now} {setPassword} {live} onchanged={onpasswordchanged} {onloggedout} />
 

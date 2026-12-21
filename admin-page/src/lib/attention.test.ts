@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
 import type { Device, Zone } from './messages.ts';
-import { BROKER, device, zone } from './testing.ts';
+import { BROKER, OWN_CERTIFICATE, device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 
 function house(zones: Zone[], devices: Device[]): House {
@@ -97,4 +97,13 @@ test('a silent unit of a zone is the zone’s trouble, one of no zone its own', 
   assert.equal(health(device('1', { stale: true, errors: ['sensor_fault'] })), 'stale');
   assert.equal(health(device('1', { errors: ['sensor_fault'] })), 'errors');
   assert.equal(health(device('1')), 'ok');
+});
+
+test('a certificate of the owner’s that ends soon wants a look', () => {
+  const h = (until: number) => ({ ...house([], []), certificate: { ...OWN_CERTIFICATE, until } });
+  assert.deepEqual(attention(h(CLOCK.utc + 15 * 86_400_000), CLOCK), []);
+  assert.deepEqual(
+    attention(h(CLOCK.utc + 3 * 86_400_000), CLOCK).map((i) => [i.severity, i.about, i.route]),
+    [['wait', 'Certificate', { view: 'settings' }]],
+  );
 });

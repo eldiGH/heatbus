@@ -278,6 +278,21 @@ export interface Mqtt {
   failed: string | null;
 }
 
+/** What the page is served under (`lib/certificate.ts`): as the feed opens, and when it changes. */
+export interface Certificate {
+  type: 'certificate';
+  /** Whether it is the owner's own rather than the root's, self-signed. */
+  own: boolean;
+  /** The names it is for, where it is the owner's: domain names, wildcards and addresses. */
+  names: string[];
+  /** How many more there are. */
+  more: number;
+  /** When it ends, in ms, where it is the owner's. */
+  until: number | null;
+  /** Its SHA-256 in hex; `null` while there is none. */
+  fingerprint: string | null;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -320,6 +335,7 @@ export type Message =
   | HouseSettings
   | Network
   | Mqtt
+  | Certificate
   | Gone
   | Result
   | Unknown;
@@ -649,6 +665,23 @@ function mqtt(m: Record<string, unknown>): Mqtt | null {
   };
 }
 
+function certificate(m: Record<string, unknown>): Certificate | null {
+  const f = new Fields(m);
+  const [names, fingerprint] = ['names', 'fingerprint'].map((key) => f.string(key));
+  const { own, more } = m;
+  const until = m.until === null ? null : time(m.until);
+  if (!f.ok || typeof own !== 'boolean' || typeof more !== 'number') return null;
+  if (own && until === null) return null;
+  return {
+    type: 'certificate',
+    own,
+    names: names ? names.split(' ') : [],
+    more,
+    until,
+    fingerprint: fingerprint ?? null,
+  };
+}
+
 /** The networks a result lists, each `[name, signal, whether open]`; `null` for anything else. */
 function nearby(value: unknown): Nearby[] | null {
   if (!Array.isArray(value)) return null;
@@ -720,6 +753,8 @@ export function parse(text: string): Message | null {
       return network(m);
     case 'mqtt':
       return mqtt(m);
+    case 'certificate':
+      return certificate(m);
     case 'result': {
       const { id, error, cells, networks: found } = m;
       const known = ['type', 'id', 'error', 'cells', 'networks'];

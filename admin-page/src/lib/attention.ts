@@ -3,6 +3,7 @@
 // (docs/notes/admin-page.md, "The structure"). Each entry leads to the page
 // that shows more.
 
+import { certificateTrouble } from './certificate.ts';
 import { errorWords, deviceName, failsafeWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
 import { mqttTrouble } from './mqtt.ts';
@@ -110,6 +111,8 @@ export function attention(house: House, clock: { utc: number | null; at: number 
   }
   const mqtt = house.mqtt && mqttTrouble(house.mqtt);
   if (mqtt) items.push({ severity: 'wait', about: 'MQTT', text: mqtt, route: { view: 'settings' } });
+  const certificate = house.certificate && certificateTrouble(house.certificate, clock?.utc ?? null);
+  if (certificate) items.push({ ...certificate, about: 'Certificate', route: { view: 'settings' } });
   // A stable sort: within a severity, the order above.
   return items.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
 }

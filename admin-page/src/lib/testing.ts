@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 
-import { type Device, type Mqtt, type Zone, parse } from './messages.ts';
+import { type Certificate, type Device, type Mqtt, type Zone, parse } from './messages.ts';
 
 const ZONE =
   '{"type":"zone","zone":0,"unit":"1","name":"Living room","min":5,"max":30,"guard":true,"guard_margin":5,"guard_max":22,"wall_hold":0,"wall_forever":false,"board":"root","channels":0,"channels_other":0,"loops":null,"week":0,"mode":"auto","normal":21.5,"setpoint":21.5,' +
@@ -47,4 +47,14 @@ export const BROKER: Mqtt = {
   prefix: 'heatbus',
   state: 'online',
   failed: null,
+};
+
+/** A certificate of the owner's own that the page is served under. */
+export const OWN_CERTIFICATE: Certificate = {
+  type: 'certificate',
+  own: true,
+  names: ['heatbus.example.com', '192.0.2.7'],
+  more: 0,
+  until: Date.UTC(2027, 2, 1),
+  fingerprint: 'a7'.repeat(32),
 };

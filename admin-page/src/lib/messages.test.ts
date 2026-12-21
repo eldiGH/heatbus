@@ -35,6 +35,16 @@ test('the network is read whole, or not at all', () => {
 });
 
 test('the broker is read whole, or not at all', () => {
+  // As `feed::certificate`'s test has it.
+  const served = { type: 'certificate', own: false, names: null, more: 0, until: null, fingerprint: null };
+  assert.deepEqual(parse(JSON.stringify(served)), { ...served, names: [] });
+  const own = { ...served, own: true, names: 'a.example 192.0.2.7', until: '2027-01-15T08:00:00Z' };
+  assert.deepEqual(parse(JSON.stringify(own)), {
+    ...own,
+    names: ['a.example', '192.0.2.7'],
+    until: Date.UTC(2027, 0, 15, 8),
+  });
+  assert.equal(parse(JSON.stringify({ ...own, until: null })), null);
   // As `feed::mqtt`'s test has it.
   const told = {
     type: 'mqtt',
