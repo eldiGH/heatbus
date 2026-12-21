@@ -50,6 +50,12 @@ export interface ZoneSettings {
   guard_max?: number;
   wall_hold?: number;
   wall_forever?: boolean;
+  /** Where it is (`lib/place.ts`): its unit's path, its loops' coordinator and channels, and their length, m. */
+  unit?: string | null;
+  board?: string;
+  channels?: number;
+  channels_other?: number;
+  loops?: number | null;
 }
 
 /** The message that sets the fields of `change` for the zone numbered `zone`. */

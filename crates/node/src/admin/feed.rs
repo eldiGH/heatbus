@@ -29,15 +29,23 @@
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
 //!   `guard_max` in °C, what a change at its wall does (§9.4): `wall_hold`,
 //!   for how many seconds it is held, 0 for good, and `wall_forever`,
-//!   whether it may be kept for good where it is held; and its `name`, its 24 bytes, padded with 0 bytes,
+//!   whether it may be kept for good where it is held; its `name`, its 24 bytes, padded with 0 bytes,
 //!   in base64 ([`NAME_CHARS`] characters), as a name may hold what this
-//!   flat JSON cannot. All are set or none, as by one write on the bus;
-//!   what the message leaves out stays as it is.
+//!   flat JSON cannot; and where it is (§10.2): `unit`, its room unit's
+//!   path from the root (`"2-1"`), `null` for none, which leaves any other
+//!   zone that has it; `board`, the coordinator whose actuator channels are
+//!   its loops' (`"root"`, `"2"`), `channels`, those, and
+//!   `channels_other`, those of them whose actuators are of the other type
+//!   than the house's, both masks, bit c for channel c, which leave any
+//!   other zone of that board's; and `loops`, its loops' length together in
+//!   m, `null` for unknown. All are set or none, as by one write on the bus;
+//!   what the message leaves out stays as it is. A zone out of use is taken
+//!   into use so, by a `unit` or a `name`.
 //!
 //! Of the house, with no `zone`: `house_settings`, any of what every room
 //! unit's glass shows, each by its value's name in the register map:
-//! `language`, `clock_show`, `time_format`, `date_format`, `accent`; and
-//! any of its time zone's (§8.1), each its register's number: `tz_offset`,
+//! `language`, `clock_show`, `time_format`, `date_format`, `accent`; which
+//! way its actuators work, `actuator_type`; and any of its time zone's (§8.1), each its register's number: `tz_offset`,
 //! `dst_save`, `dst_start`, `dst_start_time`, `dst_end`, `dst_end_time`. The
 //! watcher's `house` message tells them ([`house`]).
 //!
@@ -87,8 +95,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use heatbus_control::schedule::{self, Grid};
 use heatbus_protocol::Exception;
+use heatbus_protocol::path::{MAX_HOPS, Path};
 use heatbus_registers::enums::{NtpSource, ZoneMode};
-use heatbus_registers::{Reg, coordinator as co};
+use heatbus_registers::{Reg, coordinator as co, na};
 
 use crate::baseline::ZoneCommand;
 use crate::clock::UNIX_2000_S;
@@ -113,7 +122,7 @@ use super::websocket::{Close, Frame, Opcode};
 /// and a next change is the longest (`watch`'s
 /// `the_longest_zone_and_device_fit`), then a coordinator with every
 /// channel a board can have, every error flag and the longest path.
-pub const MAX_MESSAGE: usize = 640;
+pub const MAX_MESSAGE: usize = 768;
 
 /// A week's characters in a message: its cells in base64, with no padding
 /// to take.
@@ -134,8 +143,9 @@ const _: () = assert!(NAME_BYTES.is_multiple_of(3), "a name's base64 has no padd
 /// register it is.
 type Setting = (&'static str, &'static Reg);
 
-/// A zone's, in `zone_settings`.
-const ZONE_SETTINGS: [Setting; 7] = [
+/// A zone's, in `zone_settings`; the others, which are no plain number, are
+/// [`places_in`]'s.
+const ZONE_SETTINGS: [Setting; 9] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
@@ -143,15 +153,18 @@ const ZONE_SETTINGS: [Setting; 7] = [
     ("guard_max", &co::CONDENSATION_MAX),
     ("wall_hold", &co::OVERRIDE_DURATION),
     ("wall_forever", &co::OVERRIDE_PERMANENT),
+    ("channels", &co::ZONE_CHANNELS),
+    ("channels_other", &co::ZONE_CHANNELS_OTHER),
 ];
 
 /// The house's, in `house_settings`.
-const HOUSE_SETTINGS: [Setting; 11] = [
+const HOUSE_SETTINGS: [Setting; 12] = [
     ("language", &co::LANGUAGE),
     ("clock_show", &co::CLOCK_SHOW),
     ("time_format", &co::TIME_FORMAT),
     ("date_format", &co::DATE_FORMAT),
     ("accent", &co::ACCENT),
+    ("actuator_type", &co::ACTUATOR_TYPE),
     ("tz_offset", &co::TZ_OFFSET),
     ("dst_save", &co::DST_SAVE),
     ("dst_start", &co::DST_START),
@@ -160,8 +173,8 @@ const HOUSE_SETTINGS: [Setting; 11] = [
     ("dst_end_time", &co::DST_END_TIME),
 ];
 
-/// What every room unit's glass shows (§9.5) and the house's time zone
-/// (§8.1): the message `house`, sent as the feed opens and when it changes.
+/// What every room unit's glass shows (§9.5), which way the house's
+/// actuators work (§6.2) and its time zone (§8.1): the message `house`, sent as the feed opens and when it changes.
 pub fn house<'a>(out: &'a mut [u8], house: &House) -> Option<&'a [u8]> {
     let glass = &house.appearance;
     let mut json = Json::new(out);
@@ -169,6 +182,7 @@ pub fn house<'a>(out: &'a mut [u8], house: &House) -> Option<&'a [u8]> {
     json.key("language").string(glass.language.name()).key("clock_show").string(glass.clock_show.name());
     json.key("time_format").string(glass.time_format.name()).key("date_format").string(glass.date_format.name());
     json.key("accent").string(glass.accent.name());
+    json.key("actuator_type").string(house.actuator_type().name());
     let [offset, save, start, start_time, end, end_time] = house.time_zone_words();
     json.key("tz_offset").int(offset.cast_signed().into()).key("dst_save").int(save.into());
     json.key("dst_start").int(start.into()).key("dst_start_time").int(start_time.into());
@@ -378,6 +392,43 @@ fn settings_in<'a>(
     })
 }
 
+/// The path from the root that the JSON string `value` writes as the feed
+/// does: `"root"`, `"2-1"`.
+fn path_of(value: &str) -> Option<Path> {
+    let text = value.strip_prefix('"')?.strip_suffix('"')?;
+    if text == "root" {
+        return Some(Path::HERE);
+    }
+    let mut hops = [0; MAX_HOPS];
+    let mut n = 0;
+    for hop in text.split('-') {
+        *hops.get_mut(n)? = hop.parse().ok()?;
+        n += 1;
+    }
+    Path::from_hops(hops.get(..n)?).ok()
+}
+
+/// Where the message `text` puts a zone, as [`settings_in`] gives its
+/// settings: its `unit`, its `board` and its `loops`.
+fn places_in(text: &str) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> {
+    let text = text.trim();
+    // `None` for a member the message has not; its bits where they are valid.
+    let unit = field(text, "unit").map(|value| match value {
+        "null" => Some(Path::HERE.raw()),
+        _ => path_of(value).filter(|unit| !unit.is_here()).map(Path::raw),
+    });
+    let board = field(text, "board").map(|value| path_of(value).map(Path::raw));
+    let loops = field(text, "loops").map(|value| match value {
+        "null" => Some(u32::from(na::U16)),
+        _ => co::ZONE_LOOP_LENGTH.parse(value).ok().filter(|&bits| bits != u32::from(na::U16)),
+    });
+    // A path of eight hops 15 is `zone_unit`'s and `zone_board`'s "not available" value, a reset.
+    let path = |bits: Option<u32>| bits.filter(|&bits| bits != na::U32);
+    [(&co::ZONE_UNIT, unit.map(path)), (&co::ZONE_BOARD, board.map(path)), (&co::ZONE_LOOP_LENGTH, loops)]
+        .into_iter()
+        .filter_map(|(reg, bits)| Some(bits?.map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue)))
+}
+
 /// The name written as `chars`, a JSON string, in a message.
 fn name_of(chars: &str) -> Option<Name> {
     let mut bytes = [0; NAME_BYTES];
@@ -421,7 +472,7 @@ fn set_zone(c: &mut Coordinator, k: usize, message: &[u8]) -> Option<()> {
         Some(chars) => Some(name_of(chars)?),
         None => None,
     };
-    c.set_zone(k, name, settings_in(text, &ZONE_SETTINGS)).ok()
+    c.set_zone(k, name, settings_in(text, &ZONE_SETTINGS).chain(places_in(text))).ok()
 }
 
 /// Set what `message` has of the house's settings on `c`.
@@ -859,6 +910,64 @@ mod tests {
     }
 
     #[test]
+    fn where_a_zone_is_is_set_from_the_page_and_leaves_the_zone_that_had_it() {
+        use crate::config::{Actuators, Config};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, members: &str| -> serde_json::Value {
+            let text = format!(r#"{{"type":"zone_settings",{members},"id":1}}"#);
+            let ask = ask(&text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 0, &mut out).unwrap();
+            serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
+        };
+        let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
+        let whole = r#""zone":2,"unit":"1-2","board":"1","channels":6,"channels_other":4,"loops":80.5"#;
+        assert_eq!(answer(&mut c, whole), serde_json::Value::Null);
+        let zone = c.config().zones[2];
+        assert_eq!(zone.unit, path(&[1, 2]));
+        assert_eq!(zone.actuators, Actuators { board: path(&[1]), channels: 0b110, other: 0b100 });
+        assert_eq!(zone.loop_length_dm, Some(805));
+        assert!(c.has_news() && c.take_changes().zone(2));
+        // Another zone takes its unit and one of its channels.
+        assert_eq!(answer(&mut c, r#""zone":3,"unit":"1-2","board":"1","channels":4"#), serde_json::Value::Null);
+        let [had, has] = [2, 3].map(|k| c.config().zones[k]);
+        assert_eq!((had.unit, has.unit), (Path::HERE, path(&[1, 2])));
+        assert_eq!((had.actuators.channels, had.actuators.other, has.actuators.channels), (0b10, 0, 0b100));
+        let changes = c.take_changes();
+        assert!(changes.zone(2) && changes.zone(3));
+        for bad in [
+            r#""unit":"root""#,
+            r#""unit":"""#,
+            r#""unit":"16""#,
+            r#""unit":"0""#,
+            r#""unit":"1-""#,
+            r#""unit":7"#,
+            r#""unit":"9-1""#,
+            r#""unit":"15-15-15-15-15-15-15-15""#,
+            r#""unit":"1-1-1-1-1-1-1-1-1""#,
+            r#""board":null"#,
+            r#""board":"9""#,
+            r#""board":"15-15-15-15-15-15-15-15""#,
+            r#""board":"root","channels":1073741824"#,
+            r#""channels":-1"#,
+            r#""channels":4294967296"#,
+            r#""channels_other":1"#,
+            r#""loops":1000.1"#,
+            r#""loops":"far""#,
+            r#""loops":6553.5"#,
+        ] {
+            assert_eq!(answer(&mut c, &format!(r#""zone":3,"min":16,{bad}"#)), "invalid_payload", "{bad}");
+        }
+        assert_eq!(c.config().zones[3], has);
+        // None of each, which is set: a child that still holds one gives it up.
+        let none = r#""zone":3,"unit":null,"board":"root","channels":0,"loops":null"#;
+        assert_eq!(answer(&mut c, none), serde_json::Value::Null);
+        let zone = c.config().zones[3];
+        assert!(zone.unit.is_here() && zone.unit_set() && zone.actuators_set());
+        assert_eq!((zone.actuators, zone.loop_length_dm), (Actuators::NONE, None));
+    }
+
+    #[test]
     fn the_houses_settings_are_told_and_set_by_name() {
         use crate::config::Config;
         use heatbus_registers::enums::{Accent, DateFormat, Language};
@@ -888,7 +997,7 @@ mod tests {
         let told: serde_json::Value = serde_json::from_slice(house(&mut told, &c.config().house).unwrap()).unwrap();
         let wanted = serde_json::json!({
             "type": "house", "language": "english", "clock_show": "date_and_time", "time_format": "by_language",
-            "date_format": "iso", "accent": "amber", "tz_offset": 60, "dst_save": 60,
+            "date_format": "iso", "accent": "amber", "actuator_type": "normally_open", "tz_offset": 60, "dst_save": 60,
             "dst_start": 350, "dst_start_time": 120, "dst_end": 1050, "dst_end_time": 180,
         });
         assert_eq!(told, wanted);

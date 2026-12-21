@@ -115,6 +115,7 @@
           <Room
             zone={room}
             unit={roomUnit}
+            house={view.house}
             history={view.house.history.get(route.zone) ?? []}
             marks={view.house.marks.get(route.zone)}
             unitMarks={roomUnit && view.house.marks.get(roomUnit.path)}
@@ -125,7 +126,7 @@
         {:else if route.view === 'devices'}
           <Devices house={view.house} {now} />
         {:else if route.view === 'device'}
-          <Device path={route.path} {view} {now} />
+          <Device path={route.path} {view} {now} {live} {ask} />
         {:else if route.view === 'updates'}
           <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}

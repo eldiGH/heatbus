@@ -1,7 +1,7 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
      its unit reads it, each with when it last changed (`lib/fresh.ts`), and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
      normal temperature, its mode; under them its week (`Week.svelte`) and its
-     settings (`RoomSettings.svelte`). -->
+     settings (`RoomSettings.svelte`), then its room unit and its loops (`Place.svelte`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
@@ -23,7 +23,8 @@
   import { href } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
   import { span } from '../lib/time.ts';
-  import { HISTORY_MS, type Sample } from '../lib/tree.ts';
+  import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
+  import Place from './Place.svelte';
   import RoomSettings from './RoomSettings.svelte';
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
@@ -32,6 +33,7 @@
   let {
     zone,
     unit,
+    house,
     history,
     marks,
     unitMarks,
@@ -41,6 +43,7 @@
   }: {
     zone: Zone | undefined;
     unit: Device | undefined;
+    house: House;
     history: readonly Sample[];
     /** When the zone's readings, and its unit's, last changed. */
     marks: Marks | undefined;
@@ -348,6 +351,7 @@
 
   <Week {zone} {live} {ask} />
   <RoomSettings {zone} {live} {ask} />
+  <Place {zone} {house} {live} {ask} />
 {:else}
   <h1 class="page-title">No such room</h1>
   <p class="empty">This zone is not in use.</p>

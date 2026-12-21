@@ -7,7 +7,7 @@
 // shows it. The feed tells of a change a second or two after the root took it, so a wish also keeps what the root
 // was last asked for, and goes by that where it is the newer. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
 
-import type { Glass, TimeZone } from './messages.ts';
+import type { ActuatorType, Glass, TimeZone } from './messages.ts';
 import type { Nearby } from './nearby.ts';
 import type { ZoneSettings } from './settings.ts';
 
@@ -34,8 +34,8 @@ export type Command =
   | { type: 'layout'; layout: string }
   /** Set some of a room's settings (`lib/settings.ts`, `zoneSettings`). */
   | ZoneSettings
-  /** Set some of what every room unit's glass shows. */
-  | ({ type: 'house_settings' } & Partial<Glass & TimeZone>)
+  /** Set some of the house's settings: what every room unit's glass shows, its actuators' type, its time zone. */
+  | ({ type: 'house_settings' } & Partial<Glass & TimeZone & { actuator_type: ActuatorType }>)
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }

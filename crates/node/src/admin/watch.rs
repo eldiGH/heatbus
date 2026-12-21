@@ -26,7 +26,11 @@
 //!   within, its condensation guard (§10.5): `guard`, whether it runs,
 //!   `guard_margin` in K and `guard_max` in °C, what a change at the wall
 //!   does (§9.4): `wall_hold`, for how many seconds it is held, 0 for good,
-//!   and `wall_forever`, whether it may be kept for good all the same, `week`, a number that moves whenever its week changes (its
+//!   and `wall_forever`, whether it may be kept for good all the same, where
+//!   its loops are (§10.2): the coordinator `board` (`"root"`, `"2"`), its
+//!   `channels` and those `channels_other` of the other type than the
+//!   house's, masks, bit c for channel c, `channels` 0 for none; `loops`,
+//!   their length together in m, `null` while unknown; `week`, a number that moves whenever its week changes (its
 //!   `schedule_version`: the page then reads the week again,
 //!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
@@ -48,8 +52,8 @@
 //!   has tried the image it runs (`null` when it does not).
 //! - `layout`, how the page lays the rooms out ([`feed::layout`],
 //!   `crate::layout`), whole; sent also where there are no groups.
-//! - `house`, what every room unit's glass shows and the house's time
-//!   zone ([`feed::house`]).
+//! - `house`, what every room unit's glass shows, the actuators' type and
+//!   the house's time zone ([`feed::house`]).
 //! - `network`, the root's Wi-Fi and NTP server ([`feed::network`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` goes with it.
@@ -278,6 +282,10 @@ impl Watcher {
         j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
         j.key("wall_hold").int(zone.policy.override_duration_s.into());
         j.key("wall_forever").bool(zone.policy.override_permanent);
+        let loops = &zone.actuators;
+        j.key("board").string(publish::path_text(loops.board).as_str()?);
+        j.key("channels").int(loops.channels.into()).key("channels_other").int(loops.other.into());
+        j.key("loops").fixed_or_null(zone.loop_length_dm.map(i64::from), 1);
         j.key("week").int(v.c.schedule_version(k).into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
@@ -485,6 +493,8 @@ mod tests {
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
         assert_eq!(first[1]["week"], 0);
+        let loops = ["board", "channels", "channels_other", "loops"].map(|key| first[1][key].clone());
+        assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, null]));
         let guard = ["guard", "guard_margin", "guard_max"].map(|key| first[1][key].clone());
         assert_eq!(serde_json::json!(guard), serde_json::json!([true, 5, 22]));
         assert_eq!(first[2]["name"], "Attic");
@@ -755,7 +765,9 @@ mod tests {
     /// at its longest, `65535` for `0`, four more; `false` for the guard's
     /// `true`, and its limits and margin a digit and a tenth each, `22.5`
     /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
-    /// longest, `65534` for `0`, four more; and a
+    /// longest, `65534` for `0`, four more; the paths of its unit and its
+    /// loops' board at theirs for `1` and `root`, the board's channels, two masks of ten
+    /// digits for `0`, and the loops' length, `999.9` for `null`; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -775,7 +787,9 @@ mod tests {
                 Step::Done => break,
             }
         }
-        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        let path = "15-15-15-15-15-15-15-15".len();
+        let loops = (path - "1".len()) + (path - "root".len()) + 2 * 9 + 1;
+        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }

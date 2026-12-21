@@ -45,6 +45,13 @@ export interface Zone {
   /** For how long a change at its wall is held, s, 0 for good (§9.4); and whether it may be kept for good all the same. */
   wallHold: number;
   wallForever: boolean;
+  /** Where its loops are (§10.2): the coordinator whose actuator channels they are on, those channels, bit c for
+   * channel c, 0 for none, and those of them whose actuators are of the other type than the house's. */
+  board: string;
+  channels: number;
+  other: number;
+  /** Its loops' length together, m; `null` while unknown. */
+  loops: number | null;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
   week: number;
   mode: 'auto' | 'manual';
@@ -194,10 +201,15 @@ export interface TimeZone {
   dst_end_time: number;
 }
 
+/** Which way an actuator works without power (`ActuatorType`, docs/registers.md). */
+export type ActuatorType = 'normally_open' | 'normally_closed';
+
 /** The house's settings: as the feed opens, and when they change. */
 export interface HouseSettings {
   type: 'house';
   glass: Glass;
+  /** Which way its actuators work, but where a channel's are of the other type. */
+  actuators: ActuatorType;
   timeZone: TimeZone;
 }
 
@@ -318,6 +330,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const humidity = f.number('humidity');
   const floor = f.number('condensation_floor');
   const regulation = f.string('regulation');
+  const loops = f.number('loops');
   const { mode, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
   if (!f.ok) return null;
   if (mode !== 'auto' && mode !== 'manual') return null;
@@ -328,6 +341,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
   const { wall_hold: wallHold, wall_forever: wallForever } = m;
   if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
+  const { board, channels, channels_other: other } = m;
+  if (typeof board !== 'string' || !isMask(channels) || !isMask(other)) return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
@@ -359,6 +374,10 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     guardMax,
     wallHold,
     wallForever,
+    board,
+    channels,
+    other,
+    loops,
     week,
     mode,
     normal,
@@ -379,15 +398,18 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   };
 }
 
+/** Whether `value` is a mask of a board's channels. */
+function isMask(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
 /** The channels of a coordinator's `channels` member; `null` where it is malformed. */
 function channels(value: unknown): Channel[] | null {
   const m = members(value);
   if (!m || !Array.isArray(m.zones)) return null;
   const { nc, open, kept, fed, waiting } = m;
   const masks = [nc, open, kept, fed, waiting];
-  if (!masks.every((mask): mask is number => typeof mask === 'number' && Number.isInteger(mask) && mask >= 0)) {
-    return null;
-  }
+  if (!masks.every(isMask)) return null;
   // A mask has 32 bits, so `>>>`, not a division.
   const has = (mask: unknown, channel: number) => (((mask as number) >>> channel) & 1) === 1;
   const list: Channel[] = [];
@@ -573,7 +595,9 @@ export function parse(text: string): Message | null {
       const zone = { tz_offset, dst_save, dst_start, dst_start_time, dst_end, dst_end_time };
       if (!Object.values(zone).every((n) => Number.isInteger(n))) return null;
       const glass = { language, clock_show, time_format, date_format, accent } as Glass;
-      return { type: 'house', glass, timeZone: zone as TimeZone };
+      const { actuator_type: actuators } = m;
+      if (actuators !== 'normally_open' && actuators !== 'normally_closed') return null;
+      return { type: 'house', glass, actuators, timeZone: zone as TimeZone };
     }
     case 'network':
       return network(m);

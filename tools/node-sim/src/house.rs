@@ -719,6 +719,40 @@ mod tests {
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
     }
 
+    /// A unit and channels given to another room on the admin page: the
+    /// board they are on, below the root, has them so too, the room left
+    /// without a unit is regulated no more, and a room taken into use is.
+    #[test]
+    fn a_unit_and_channels_moved_on_the_page_move_on_the_child() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        for text in [
+            // The study's unit and channel to the garage; the bedroom's unit to a zone not in use.
+            r#"{"type":"zone_settings","id":1,"zone":9,"unit":"5-2","board":"5","channels":2,"channels_other":2,"loops":61.5}"#,
+            r#"{"type":"zone_settings","id":2,"zone":4,"unit":null}"#,
+            r#"{"type":"zone_settings","id":3,"zone":20,"unit":"5-1"}"#,
+        ] {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let House { root, root_ports, .. } = &mut house;
+            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
+            assert!(result.unwrap().ends_with(br#""error":null}"#), "{text}");
+        }
+        for step in 1..=3_000 {
+            house.step(30_000 + step * STEP_MS as u64);
+        }
+        let below = house.child.config();
+        assert_eq!([1, 2].map(|port| below.zone_on(port)), [Some(20), Some(9)]);
+        assert_eq!(below.channel_zone(1), Some(9));
+        assert_eq!(below.zones[5].actuators.channels, 0, "the study's");
+        assert_eq!((below.zones[9].actuators.other, below.zones[9].loop_length_dm), (0b10, Some(615)));
+        let regulated = |k| house.root.zone_entry(&house.root_ports, k).is_some_and(|[f, ..]| f & REGULATED != 0);
+        assert_eq!([4, 5, 9, 20].map(regulated), [false, false, true, true]);
+        assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
+    }
+
     /// A week set from the admin page is what a zone heats to, on the root
     /// and below the child, which gets it from the root.
     #[test]

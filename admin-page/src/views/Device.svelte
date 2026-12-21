@@ -5,6 +5,7 @@
   import { fade } from 'svelte/transition';
 
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
+  import type { Command, Outcome } from '../lib/control.ts';
   import {
     NONE,
     degrees,
@@ -24,9 +25,24 @@
   import { progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Channels from './Channels.svelte';
+  import NewRoom from './NewRoom.svelte';
   import Progress from './Progress.svelte';
 
-  let { path, view, now }: { path: string; view: View; now: number } = $props();
+  let {
+    path,
+    view,
+    now,
+    live,
+    ask,
+  }: {
+    path: string;
+    view: View;
+    now: number;
+    /** Whether the feed is open: nothing can be asked while it is not. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
+  } = $props();
 
   const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -139,7 +155,7 @@
             <span class="chevron" aria-hidden="true">›</span>
           </a>
         {:else}
-          <p class="empty">In no room yet.</p>
+          <NewRoom unit={device.path} house={view.house} {live} {ask} />
         {/if}
       </section>
 

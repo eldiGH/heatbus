@@ -11,7 +11,7 @@
 
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
 import type { Layout } from './layout.ts';
-import type { Device, Glass, Message, Network, Rollout, TimeZone, Update, Zone } from './messages.ts';
+import type { ActuatorType, Device, Glass, Message, Network, Rollout, TimeZone, Update, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
 export const HISTORY_MS = 30 * 60_000;
@@ -34,6 +34,8 @@ export interface House {
   layout: Layout | null;
   /** What every room unit's glass shows, the house's setting; `null` before it was told. */
   glass: Glass | null;
+  /** Which way the house's actuators work; `null` before it was told. */
+  actuators: ActuatorType | null;
   /** The house's time zone; `null` before it was told. */
   timeZone: TimeZone | null;
   /** The root's Wi-Fi and time server; `null` before they were told. */
@@ -56,6 +58,7 @@ export const EMPTY: House = {
   update: null,
   layout: null,
   glass: null,
+  actuators: null,
   timeZone: null,
   network: null,
   trials: new Map(),
@@ -176,7 +179,7 @@ export function apply(house: House, message: Message, at: number): House {
     case 'layout':
       return { ...house, layout: message.layout };
     case 'house':
-      return { ...house, glass: message.glass, timeZone: message.timeZone };
+      return { ...house, glass: message.glass, actuators: message.actuators, timeZone: message.timeZone };
     case 'network':
       return { ...house, network: message };
     case 'result':
