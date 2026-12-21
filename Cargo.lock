@@ -570,6 +570,7 @@ dependencies = [
  "heatbus-control",
  "heatbus-modbus-cli",
  "heatbus-node",
+ "heatbus-node-sim",
  "heatbus-protocol",
  "heatbus-registers",
  "heatbus-serial",

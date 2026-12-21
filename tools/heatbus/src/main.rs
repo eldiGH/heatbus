@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use heatbus::backup::{self, Backup};
+use heatbus::backup::{self, Backup, Taken};
 use heatbus::cert;
 use heatbus::net::{Network, split_unit};
 use heatbus::setting;
@@ -947,7 +947,7 @@ fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Res
 /// Save the configuration to `file`.
 fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
     eprint!("reading the zones ");
-    let backup = backup::take(net, |_| eprint!("."))?;
+    let Taken { backup, untold } = backup::take(net, |_| eprint!("."))?;
     eprintln!();
     let text = format!(
         "# heatbus configuration, {}\n{}",
@@ -955,6 +955,9 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
         toml::to_string(&backup).context("writing the backup as TOML")?
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
+    for (path, why) in untold {
+        eprintln!("not in it: the minimum open length of the coordinator at {path}: {why:#}");
+    }
     println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
     if backup.network.as_ref().is_some_and(|n| !n.wifi.is_empty() || !n.mqtt.is_empty()) {
         println!("the passwords are not in it: a restore leaves the coordinator's as they are");
@@ -967,9 +970,13 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let backup = Backup::parse(&text).with_context(|| format!("{} is not a backup", file.display()))?;
     eprint!("writing the zones ");
-    backup::restore(net, &backup, |_| eprint!("."))?;
+    let missed = backup::restore(net, &backup, |_| eprint!("."))?;
     eprintln!();
     wait_down(net)?;
+    for (path, why) in missed {
+        eprintln!("not restored: the coordinator at {path}, whose minimum open length is its own: {why:#}");
+        eprintln!("restore again once `heatbus status` shows it");
+    }
     println!("restored from {}", file.display());
     Ok(())
 }

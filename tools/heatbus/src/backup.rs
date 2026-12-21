@@ -19,7 +19,15 @@
 //!
 //! The modes of ports below the coordinator at the port are not kept: each
 //! coordinator finds them (§4.9). What the actuator channels drive is the
-//! zones', so it is kept for every board of the tree.
+//! zones', so it is kept for every board of the tree. The minimum open pipe
+//! length of each coordinator below is its own, so it is read from it, 0
+//! included, and a restore sets it there; one that the file does not name
+//! keeps its own, and one that does not answer is told
+//! ([`Taken::untold`], [`restore`]) rather than ending the backup.
+//!
+//! The root's admin page writes and reads the same file
+//! (`admin-page/src/lib/backup.ts`): `tests/data/house.toml` is one that
+//! both are tested on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +41,7 @@ use heatbus_node::network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{error_flags, network_set};
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::PortMode;
+use heatbus_registers::enums::{DeviceType, PortMode};
 use serde::{Deserialize, Serialize};
 
 use crate::cert;
@@ -60,6 +68,9 @@ pub struct Backup {
     /// The rooms' groups on the admin page, in the order it shows them.
     #[serde(default, rename = "group", skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupBackup>,
+    /// The coordinators below, each with what is its own.
+    #[serde(default, rename = "board", skip_serializing_if = "Vec::is_empty")]
+    pub boards: Vec<BoardBackup>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
@@ -129,6 +140,29 @@ impl NetworkBackup {
         }
         cert::from_pem(&self.mqtt_ca).and_then(cert::checked).context("mqtt_ca")
     }
+}
+
+/// A coordinator below the one at the port, in a backup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardBackup {
+    /// Its path from the coordinator at the port: "2,1".
+    pub path: String,
+    /// Its minimum open pipe length (§10.6): "30.0 m".
+    pub min_open: String,
+}
+
+/// The boards of a backup, checked: where each is, and its length.
+fn checked_boards(boards: &[BoardBackup]) -> Result<Vec<(Path, u16)>> {
+    let mut out: Vec<(Path, u16)> = Vec::new();
+    for board in boards {
+        let what = || format!("board {:?}", board.path);
+        let path = board.path.parse::<Path>().with_context(what)?;
+        anyhow::ensure!(!path.is_here(), "{}: a coordinator below, as 2,1", what());
+        anyhow::ensure!(out.iter().all(|&(p, _)| p != path), "{}: in it twice", what());
+        out.push((path, setting::MIN_OPEN.parse(&board.min_open).with_context(what)?));
+    }
+    Ok(out)
 }
 
 /// A group of rooms in a backup.
@@ -265,9 +299,38 @@ fn not_in_safe_mode(net: &mut Network) -> Result<()> {
     Ok(())
 }
 
+/// A backup as [`take`] read it.
+#[derive(Debug)]
+pub struct Taken {
+    /// The backup.
+    pub backup: Backup,
+    /// The coordinators below whose own settings could not be read, and so
+    /// are not in it, each with why.
+    pub untold: Vec<(Path, anyhow::Error)>,
+}
+
+/// The minimum open pipe length of each coordinator below, and those that
+/// did not tell it.
+fn take_boards(net: &mut Network, taken: &mut Taken) -> Result<()> {
+    for device in net.devices()? {
+        let path = device.entry.path;
+        if path.is_here() || device.kind != Some(DeviceType::Coordinator) {
+            continue;
+        }
+        match net.min_open_length_of(path) {
+            Ok(word) => {
+                let min_open = setting::MIN_OPEN.show(word);
+                taken.backup.boards.push(BoardBackup { path: unit_text(path), min_open });
+            }
+            Err(why) => taken.untold.push((path, why)),
+        }
+    }
+    Ok(())
+}
+
 /// Read the backup of the coordinator behind `net`, `progress` called
 /// after each zone.
-pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
+pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
     not_in_safe_mode(net)?;
     let house = net.house()?;
     let mut backup = Backup { house: set_settings(&setting::HOUSE, &house.words, house.set), ..Backup::default() };
@@ -318,7 +381,9 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Backup> {
             settings: set_settings(&setting::ZONE, &page.words, page.set),
         });
     }
-    Ok(backup)
+    let mut taken = Taken { backup, untold: Vec::new() };
+    take_boards(net, &mut taken)?;
+    Ok(taken)
 }
 
 /// The words `values` stand for, and the resets of what `set` holds that
@@ -403,8 +468,15 @@ fn checked_ports(ports: &BTreeMap<String, PortBackup>, there: &[u16]) -> Result<
 }
 
 /// Make the coordinator behind `net` hold what `backup` says, `progress`
-/// called after each zone.
-pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usize)) -> Result<()> {
+/// called after each zone. Returns the coordinators below that the file
+/// names and that did not take their settings, each with why: they may be
+/// away, or a new root may not have found them yet, and nothing else of the
+/// restore waits for them.
+pub fn restore(
+    net: &mut Network,
+    backup: &Backup,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<(Path, anyhow::Error)>> {
     not_in_safe_mode(net)?;
     // Check the whole file before writing anything.
     let house_set = net.house()?.set;
@@ -413,6 +485,7 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     let there: Vec<u16> = net.ports()?.iter().map(|port| port.number).collect();
     let ports = checked_ports(&backup.ports, &there)?;
     let min_open = backup.min_open.as_deref().map(|m| setting::MIN_OPEN.parse(m)).transpose().context("min_open")?;
+    let boards = checked_boards(&backup.boards)?;
     let network = backup.network.clone().unwrap_or_default();
     let ca = network.checked().context("[network]")?;
     let layout = checked_groups(&backup.groups)?;
@@ -437,6 +510,20 @@ pub fn restore(net: &mut Network, backup: &Backup, mut progress: impl FnMut(usiz
     }
     for (number, mode) in ports {
         net.set_port_mode(number, mode).context(STOPPED)?;
+    }
+    let mut missed = Vec::new();
+    for (path, length) in boards {
+        if let Err(why) = restore_board(net, path, length) {
+            missed.push((path, why));
+        }
+    }
+    Ok(missed)
+}
+
+/// Make the coordinator at `path` below keep `length` open, unless it does.
+fn restore_board(net: &mut Network, path: Path, length: u16) -> Result<()> {
+    if net.min_open_length_of(path)? != length {
+        net.set_board(path, &co::MIN_OPEN_LENGTH, length)?;
     }
     Ok(())
 }

@@ -1,0 +1,94 @@
+min_open = "30.0 m"
+
+[house]
+accent = "blue"
+actuators = "normally_open"
+clock = "time"
+language = "english"
+summer-from = "M3.5.0"
+summer-from-time = "02:00"
+utc-offset = "-03:30"
+
+[ports.1]
+mode = "room_unit"
+
+[ports.3]
+mode = "uplink_slave"
+
+[network]
+root = true
+wifi = 'home "2"'
+ntp = "ntp.example"
+mqtt = "broker.example"
+mqtt_port = 8884
+mqtt_tls = true
+mqtt_tls_check = false
+mqtt_ca = """
+-----BEGIN CERTIFICATE-----
+MIIBujCCAT+gAwIBAgIUfdlENfRTHMe6QOwBANW9O4KFNPcwCgYIKoZIzj0EAwMw
+HDEaMBgGA1UEAwwRaGVhdGJ1cyB0ZXN0IHJvb3QwHhcNMjYxMjE2MTYwNTIzWhcN
+MzYxMjEzMTYwNTIzWjAcMRowGAYDVQQDDBFoZWF0YnVzIHRlc3Qgcm9vdDB2MBAG
+ByqGSM49AgEGBSuBBAAiA2IABCaYddG4NL+kJgvTX5GEWZ6hTQiHor18XXbbPaGO
+qhReyHZxyRYKpaSN6QAw9/nGL7BY1Cq+kZwUXmSJ124zMoV6YuQS7C7ADcTbTsPa
+/Kb5Jmpf0fzkBzKcmwZ/Lm7rgqNCMEAwHQYDVR0OBBYEFNyjMaJJg2Mg8l2jtL82
+cbxlNyuoMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49
+BAMDA2kAMGYCMQD9PAm1ORZwZJyLCgU05RIM/vKEbBTqeLT6KGFLI106nHhAqbio
+bY9C0Qfugd6N4IYCMQDyA1Ab8Ixy6JTfcrBbpub1zzbM9+NNxCOK9mLHWx60zNjN
+OgTrKfEhbwV/zxTqQmg=
+-----END CERTIFICATE-----
+"""
+mqtt_user = 'heat\bus'
+mqtt_prefix = "house"
+admin_frame = "https://ha.example"
+
+[[group]]
+name = "Ground floor"
+zones = [3, 0]
+
+[[group]]
+name = "Piętro"
+
+[[board]]
+path = "1"
+min_open = "0.0 m"
+
+[[board]]
+path = "2,1"
+min_open = "42.5 m"
+
+[[zone]]
+number = 0
+name = "Living room"
+unit = "1"
+loop = "42.5 m"
+week = """
+mon 06:30-08:00 21.0  22:00-24:00 18.5
+sat 00:00-24:00 21.5
+"""
+guard = "off"
+hold = "1h30m"
+margin = "3.5 K"
+max = "24.0 °C"
+min = "16.0 °C"
+mode = "auto"
+setpoint = "21.5 °C"
+
+[zone.actuators]
+board = "here"
+channels = "0,2"
+other = "2"
+
+[[zone]]
+number = 3
+unit = "none"
+forever = "on"
+guard-max = "23.0 °C"
+hold = "forever"
+
+[zone.actuators]
+board = "2,1"
+channels = "none"
+
+[[zone]]
+number = 47
+name = 'Attic "north"'

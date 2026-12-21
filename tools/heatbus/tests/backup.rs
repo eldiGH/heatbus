@@ -9,18 +9,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use heatbus::backup::{self, Backup};
+use heatbus::backup::{self, Backup, BoardBackup};
 use heatbus::net::Network;
 use heatbus::{cert, setting};
 use heatbus_modbus_cli::{Master, week};
-use heatbus_node::config::{Actuators, Config, House, Zone};
+use heatbus_node::config::{self, Actuators, Config, Zone};
 use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::layout::Layout;
 use heatbus_node::name::Name;
 use heatbus_node::network;
-use heatbus_node::poll::Port as Polled;
 use heatbus_node::safe_mode::Guarded;
+use heatbus_node_sim::house::House;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::Request;
 use heatbus_protocol::rtu::{Direction, MAX_ADU, Receiver};
@@ -45,9 +45,37 @@ struct Drops {
     left: u32,
 }
 
+/// What the pseudo-terminal leads to.
+enum Served {
+    /// A coordinator with nothing on its ports.
+    Alone(Box<Coordinator>),
+    /// The root of the simulated house, with a coordinator below it, and
+    /// the house's time in ms.
+    House(Box<House>, u64),
+}
+
+impl Served {
+    fn coordinator(&mut self) -> &mut Coordinator {
+        match self {
+            Served::Alone(coordinator) => coordinator,
+            Served::House(house, _) => &mut house.root,
+        }
+    }
+
+    /// Run the house on by `ms`.
+    fn run(&mut self, ms: u64) {
+        if let Served::House(house, now) = self {
+            for _ in 0..ms / 20 {
+                *now += 20;
+                house.step(*now);
+            }
+        }
+    }
+}
+
 /// What the test and the coordinator's thread share.
 struct Shared {
-    coordinator: Mutex<Box<Coordinator>>,
+    served: Mutex<Served>,
     drops: Mutex<Drops>,
     stop: AtomicBool,
     /// Whether the coordinator runs in safe mode.
@@ -63,10 +91,21 @@ struct Rig {
 
 impl Rig {
     fn start() -> Rig {
+        Rig::of(Served::Alone(Box::new(Coordinator::new(&BOARD, Config::DEFAULT))))
+    }
+
+    /// The simulated house, run until its root holds the coordinator below.
+    fn house() -> Rig {
+        let mut house = Served::House(Box::new(House::new(1)), 0);
+        house.run(30_000);
+        Rig::of(house)
+    }
+
+    fn of(what: Served) -> Rig {
         let port = Port::pty().unwrap();
         let path = port.name().to_path_buf();
         let shared = Arc::new(Shared {
-            coordinator: Mutex::new(Box::new(Coordinator::new(&BOARD, Config::DEFAULT))),
+            served: Mutex::new(what),
             drops: Mutex::new(Drops::default()),
             stop: AtomicBool::new(false),
             safe: AtomicBool::new(false),
@@ -78,14 +117,15 @@ impl Rig {
     }
 
     fn serve(mut port: Port, shared: &Shared) {
-        let Shared { coordinator, drops, stop, safe } = shared;
-        let ports: Vec<Polled> = Vec::new();
+        let Shared { served, drops, stop, safe } = shared;
         let started = Instant::now();
         let mut rx = Receiver::new(Direction::Request);
         let (mut buf, mut out) = ([0u8; 256], [0u8; MAX_ADU]);
         while !stop.load(Ordering::Relaxed) {
             let now = u64::try_from(started.elapsed().as_millis()).unwrap();
             let n = port.read_timeout(&mut buf, Duration::from_millis(5)).unwrap();
+            // Faster than the clock on the wall, so that a test need not wait.
+            served.lock().unwrap().run(200);
             for &byte in &buf[..n] {
                 let Some(frame) = rx.push(byte) else { continue };
                 let adu = frame.unwrap();
@@ -93,10 +133,14 @@ impl Rig {
                     Request::ReadHolding { start, .. } | Request::WriteMultiple { start, .. } => start,
                     Request::WriteSingle { addr, .. } => addr,
                 };
-                let mut coordinator = coordinator.lock().unwrap();
+                let mut held = served.lock().unwrap();
                 let safe = safe.load(Ordering::Relaxed);
-                coordinator.set_condition(Condition::SafeMode, safe);
-                let served = serve(1, adu, &mut Guarded { device: &mut coordinator.bank(&ports, now), safe }, &mut out);
+                held.coordinator().set_condition(Condition::SafeMode, safe);
+                let mut bank = match &mut *held {
+                    Served::Alone(coordinator) => coordinator.bank(&[], now),
+                    Served::House(house, now) => house.root.bank(&house.root_ports, *now),
+                };
+                let served = serve(1, adu, &mut Guarded { device: &mut bank, safe }, &mut out);
                 let mut drops = drops.lock().unwrap();
                 if drops.left > 0 && drops.start == start {
                     drops.left -= 1;
@@ -113,7 +157,7 @@ impl Rig {
     }
 
     fn config(&self) -> Box<Config> {
-        Box::new(*self.shared.coordinator.lock().unwrap().config())
+        Box::new(*self.shared.served.lock().unwrap().coordinator().config())
     }
 
     fn drop_replies(&self, start: u16, left: u32) {
@@ -165,7 +209,7 @@ fn configure(net: &mut Network) {
 
 /// A backup as a file holds it.
 fn file(net: &mut Network) -> String {
-    toml::to_string(&backup::take(net, |_| {}).unwrap()).unwrap()
+    toml::to_string(&backup::take(net, |_| {}).unwrap().backup).unwrap()
 }
 
 #[test]
@@ -221,13 +265,16 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         "[[group]]\nname = \"Up\"\nzones = [48]\n",
         "[[group]]\nname = \"Up\"\nzones = [1]\n[[group]]\nname = \"Down\"\nzones = [2, 1]\n",
         "[ports.9]\nmode = \"room_unit\"\n",
+        "[[board]]\npath = \"0\"\nmin_open = \"30 m\"\n",
+        "[[board]]\npath = \"1\"\nmin_open = \"far\"\n",
+        "[[board]]\npath = \"1\"\nmin_open = \"30 m\"\n[[board]]\npath = \"1\"\nmin_open = \"20 m\"\n",
         &long,
     ] {
         let backup = Backup::parse(text).unwrap();
         assert!(backup::restore(&mut net, &backup, |_| {}).is_err(), "{text}");
         assert_eq!(rig.config(), before, "{text}");
     }
-    assert!(before.house != House::DEFAULT && before.zones[0] != Zone::DEFAULT);
+    assert!(before.house != config::House::DEFAULT && before.zones[0] != Zone::DEFAULT);
 }
 
 #[test]
@@ -246,11 +293,55 @@ fn a_coordinator_in_safe_mode_is_neither_backed_up_nor_restored() {
     let rig = Rig::start();
     let mut net = rig.net();
     configure(&mut net);
-    let backup = backup::take(&mut net, |_| {}).unwrap();
+    let backup = backup::take(&mut net, |_| {}).unwrap().backup;
     rig.shared.safe.store(true, Ordering::Relaxed);
-    let refused =
-        [backup::take(&mut net, |_| {}).unwrap_err(), backup::restore(&mut net, &backup, |_| {}).unwrap_err()];
-    for error in refused {
+    let taken = backup::take(&mut net, |_| {}).unwrap_err();
+    let restored = backup::restore(&mut net, &backup, |_| {}).unwrap_err();
+    for error in [taken, restored] {
         assert!(error.to_string().contains("safe mode"), "{error:#}");
     }
+}
+
+#[test]
+fn a_coordinator_below_has_its_own_length_kept() {
+    let rig = Rig::house();
+    let mut net = rig.net();
+    let taken = backup::take(&mut net, |_| {}).unwrap();
+    assert!(taken.untold.is_empty(), "{:?}", taken.untold);
+    let mut backup = taken.backup;
+    let [board] = &mut backup.boards[..] else { panic!("one coordinator below: {:?}", backup.boards) };
+    let path: Path = board.path.parse().unwrap();
+    assert_ne!(net.min_open_length_of(path).unwrap(), 123);
+    board.min_open = "12.3 m".to_owned();
+    // One that nothing answers for ends no restore.
+    backup.boards.insert(0, BoardBackup { path: "9".to_owned(), min_open: "5 m".to_owned() });
+    let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
+    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]"]);
+    let started = Instant::now();
+    while net.min_open_length_of(path).unwrap() != 123 {
+        assert!(started.elapsed() < Duration::from_secs(20), "it never held it");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A file that does not name it leaves it.
+    backup.boards.clear();
+    assert!(backup::restore(&mut net, &backup, |_| {}).unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(net.min_open_length_of(path).unwrap(), 123);
+}
+
+/// The file that the admin page's tests read and write too
+/// (`admin-page/src/lib/backup.test.ts`): what this tool makes of it, word
+/// for word, is what the page must make of the same house.
+#[test]
+fn the_shared_file_is_restored_and_written_back_word_for_word() {
+    let shared = include_str!("data/house.toml");
+    let rig = Rig::start();
+    let mut net = rig.net();
+    let backup = Backup::parse(shared).unwrap();
+    let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
+    assert_eq!(missed.len(), backup.boards.len(), "nothing is on its ports");
+    let mut taken = backup::take(&mut net, |_| {}).unwrap().backup;
+    taken.boards.clone_from(&backup.boards);
+    let written = toml::to_string(&taken).unwrap();
+    assert_eq!(written, shared, "the tool writes:\n{written}");
 }
