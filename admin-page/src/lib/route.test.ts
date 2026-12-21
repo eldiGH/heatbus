@@ -53,5 +53,5 @@ test('a page is opened from a view that lists it, and closed to one', () => {
   assert.deepEqual(between('#/devices/root', '#/devices/5-3'), both(null), 'on another’s port');
   assert.deepEqual(between('#/rooms/1', '#/rooms/3'), both(null));
   assert.deepEqual(between('#/rooms', '#/devices'), both(null));
-  assert.deepEqual(between('#/rooms/3', '#/devices/5-3'), both(null), 'another section slides');
+  assert.deepEqual(between('#/rooms/3', '#/devices/5-3'), both(null), 'another section');
 });

@@ -90,7 +90,6 @@
       grid-template-columns: repeat(4, 1fr);
     }
     .mark {
-      /* Along with the page, which slides under it here (`app.css`). */
       background: color-mix(in srgb, var(--warm) 11%, transparent);
       border-radius: 12px;
       box-shadow: none;

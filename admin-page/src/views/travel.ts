@@ -107,7 +107,7 @@ export function go({ way, item, change }: Travel): void {
     if (current !== transition) return;
     // The page may have scrolled: its old view stays where it stood on the screen (`app.css`).
     root.style.setProperty('--old-top', `${top - pageTop()}px`);
-    // Its card is not on the next view after all: that slides in, then.
+    // Its card is not on the next view after all: that comes in as a section does, then.
     if (item !== null && grows && !name(item)) root.dataset.way = side;
   });
   current = transition;
