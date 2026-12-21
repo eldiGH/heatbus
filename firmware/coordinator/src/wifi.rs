@@ -155,6 +155,10 @@ const JOIN_RETRY: Duration = Duration::from_secs(30);
 /// the chip's word on it without end, and one that never comes would leave
 /// Wi-Fi `joining` until a restart. Its join may be dropped while it waits.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a search listens on each channel: two beacons, which most
+/// access points send every 102.4 ms. Listening only: an active search with
+/// the driver's default times ends at once with nothing (bench, 21.12.2026).
+const SCAN_DWELL: Duration = Duration::from_millis(210);
 /// How long a search for the networks around may take.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a join's link has to come up.
@@ -353,7 +357,8 @@ async fn scan(control: &mut cyw43::Control<'static>) -> List {
     let mut list = List::EMPTY;
     let mut heard = 0_u32;
     let mut options = cyw43::ScanOptions::default();
-    options.scan_type = cyw43::ScanType::Active;
+    options.scan_type = cyw43::ScanType::Passive;
+    options.dwell_time = Some(SCAN_DWELL);
     let search = async {
         let mut scanner = control.scan(options).await;
         while let Some(ap) = scanner.next().await {
