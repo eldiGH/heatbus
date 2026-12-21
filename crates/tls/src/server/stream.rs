@@ -36,6 +36,9 @@ pub const INCOMING: usize = 5 + (1 << 14) + 256;
 pub const OUTGOING: usize = 4096;
 /// What a record adds to its plaintext: header 5, content type 1, tag 16.
 const OVERHEAD: usize = 22;
+/// The longest record rustls is to make, as it counts one: with its header,
+/// without what encryption adds. Encrypted, it fills [`OUTGOING`].
+pub(super) const FRAGMENT: usize = OUTGOING - OVERHEAD + 5;
 /// The most a connection with an [`INCOMING`] buffer takes from the heap,
 /// with a margin: measured 55 KB with a full record from the peer (bench,
 /// 16.12.2026; another record behind it adds nothing), 31 KB with a hello at
@@ -433,6 +436,32 @@ mod tests {
         let mut rest = Vec::new();
         c.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty());
+        server.join().unwrap();
+    }
+
+    /// A chain as long as a public CA's, three certificates of 1.2 KB: the
+    /// handshake's flight is longer than [`OUTGOING`], and goes out in
+    /// several records.
+    #[test]
+    fn a_chain_longer_than_a_record_going_out_still_shakes_hands() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let config = Arc::new(crate::server::tests::server_config_padded(3 * 1200));
+            let mut tls = TlsStream::new(config, Blocking(socket), INCOMING).unwrap();
+            embassy_futures::block_on(async {
+                tls.handshake().await.unwrap();
+                tls.write_all(&alloc::vec![b'x'; 10_000]).await.unwrap();
+                tls.close().await.unwrap();
+            });
+        });
+        let name = ServerName::try_from("heatbus.example.test").unwrap();
+        let conn = rustls::ClientConnection::new(Arc::new(client_config()), name).unwrap();
+        let mut c = rustls::StreamOwned::new(conn, TcpStream::connect(addr).unwrap());
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).unwrap();
+        assert_eq!(got.len(), 10_000);
         server.join().unwrap();
     }
 

@@ -12,7 +12,8 @@
 //! its certificate's key. The roots trusted are in [`roots`].
 //!
 //! [`release`] checks a release's signature with the same P-256, for the
-//! root (§12.7).
+//! root (§12.7). [`own`] reads a certificate of the owner's own for the
+//! admin page, and its key.
 //!
 //! The contract with the platform:
 //!
@@ -28,6 +29,7 @@
 extern crate alloc;
 
 pub mod ecdsa;
+pub mod own;
 pub mod release;
 pub mod roots;
 #[cfg(feature = "server")]

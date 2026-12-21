@@ -6,6 +6,10 @@
 #   intermediate.der  a CA under it, P-384, ECDSA with SHA-384
 #   leaf.der          *.example.test under the intermediate, P-256;
 #                     its key's scalar in leaf.key (32 bytes)
+#   leaf.sec1.der     that key as SEC1; leaf.pkcs8.der, as PKCS#8
+#   p384.pkcs8.der    another key, P-384
+#   named.der         self-signed with leaf.key, for two names, two addresses
+#                     and an e-mail address, until 2050-01-01
 #   attacker.der      mallory.test under the intermediate, not a CA
 #   forged.der        *.example.test signed by attacker.der's key
 #   other-root.der    a root nothing here is under
@@ -49,3 +53,10 @@ sign forged '*.example.test' 'DNS:*.example.test' attacker.der "$t/attacker.pem"
 
 # The leaf's private scalar: SEC1 DER is 30 77 02 01 01 04 20, then it.
 openssl ec -in "$t/leaf.pem" -outform DER 2>/dev/null | tail -c +8 | head -c 32 > leaf.key
+
+openssl ec -in "$t/leaf.pem" -outform DER -out leaf.sec1.der
+openssl pkcs8 -topk8 -nocrypt -in "$t/leaf.pem" -outform DER -out leaf.pkcs8.der
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -outform DER -out p384.pkcs8.der
+openssl req -x509 -new -key "$t/leaf.pem" -subj /CN=heatbus.example.test \
+  -not_before 20250101000000Z -not_after 20500101000000Z -outform DER -out named.der \
+  -addext "subjectAltName=DNS:heatbus.example.test,DNS:heatbus.local,IP:192.0.2.7,IP:2001:db8::7,email:a@example.test"

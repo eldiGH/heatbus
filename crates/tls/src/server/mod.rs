@@ -44,6 +44,9 @@ pub fn config(
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));
     config.send_tls13_tickets = 0;
+    // A chain of the owner's own makes the handshake's flight longer than the
+    // stream's buffer for records going out.
+    config.max_fragment_size = Some(stream::FRAGMENT);
     config.alpn_protocols = alloc::vec![ALPN.to_vec()];
     Ok(config)
 }
@@ -85,6 +88,21 @@ pub(crate) mod tests {
     /// The test chain's leaf, *.example.test, with its intermediate, and its key.
     pub(crate) fn server_config() -> ServerConfig {
         let chain = alloc::vec![CertificateDer::from(data("leaf.der")), CertificateDer::from(data("intermediate.der"))];
+        let key = p256::ecdsa::SigningKey::from_slice(&data("leaf.key")).unwrap();
+        config(&KX, Arc::new(Now), chain, crypto::P256Signing(key)).unwrap()
+    }
+
+    /// [`server_config`] with `more` bytes of certificates behind its chain,
+    /// roots nothing here is under, which a client leaves aside.
+    pub(crate) fn server_config_padded(more: usize) -> ServerConfig {
+        let mut chain =
+            alloc::vec![CertificateDer::from(data("leaf.der")), CertificateDer::from(data("intermediate.der"))];
+        let mut added = 0;
+        while added < more {
+            let der = data("other-root.der");
+            added += der.len();
+            chain.push(CertificateDer::from(der));
+        }
         let key = p256::ecdsa::SigningKey::from_slice(&data("leaf.key")).unwrap();
         config(&KX, Arc::new(Now), chain, crypto::P256Signing(key)).unwrap()
     }
