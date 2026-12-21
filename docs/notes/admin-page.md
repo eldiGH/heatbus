@@ -203,6 +203,7 @@ Step 5's second half: a release chosen in the browser, sent to the root, and rol
 - **The session must still hold when the image is whole,** or the upload is dropped with 401.
 - **An upload takes the second of the root's two connections,** the feed the first: another browser finds the root busy meanwhile.
 - **Tried 21.12.2026** in Chrome against node-sim's house, with release 0.127's own signed file: a forged signature refused by its words; a release sent, Rooms opened and Updates again meanwhile, the progress going on; "Stop" at 23 %, the root back on its release; a whole upload, then the rollout; the empty card at 340 px wide; no console message.
+- **On the bench** (21.12.2026, 0.128 sent over the line, then 0.129 uploaded from K1's page in Chrome): the numbers are in [`updates.md`](updates.md), "A release from the admin page". A forged signature refused in words, "Stop" ten seconds in, then the whole release: the progress every second, the page back by itself after the root's restart, the trial, K2's transfer, "Every device runs 0.129"; no console message.
 - **Not seen in the simulated house:** the uploaded release's own version after the restart, as its rollout is a script that plays 0.1.
 
 ## node-sim's house (20.12.2026)

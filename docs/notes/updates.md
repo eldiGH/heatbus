@@ -77,6 +77,13 @@ On the bench (20.12.2026):
 - **One transfer at a time:** an upload does not take over a line's transfer that still moves (watched for 1 s) nor another upload; a `begin` or `abort` on the line takes over an upload, so the cable always wins.
 - **Whole and checked, it is booted** even if the answer never reached the browser; anything less leaves the root on the release it runs.
 
+On the bench (21.12.2026), 0.129 uploaded to K1 on 0.128, 1.6 MB over Wi-Fi:
+
+- 27.4 s from the head to the restart, about 59 KB a second; every device on 0.129 about 2 min after "Install"; the configuration as before. Every transaction of port 1 went through while the release came in (K1's log); its sector writes stretched the longest gap between two polls from 0.37 s to 0.71 s.
+- A forged signature refused 91 ms after the handshake, before anything was sent. A release stopped after 9 s left K1 on 0.128, with nothing raised.
+- The TLS heap peaked at 87 KB, with 119 KB reserved for the two connections. Core 0's stack kept its 6.9 KB never used.
+- Not tried on the bench: a browser gone in the middle (the root gives it up after 10 s without a byte), or a transfer on the line beside an upload (tested on the host, in the model).
+
 ## A release in one command
 
 **`heatbus-release build --fw-version X.Y` (built 20.12.2026, a proposal; `tools/release`, `make` and `archive`):** the build, objcopy, embedding and signing steps that `firmware/coordinator/README.md` listed by hand, in one command run from the repository's root.
