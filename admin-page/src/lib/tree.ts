@@ -9,7 +9,7 @@
 // at the second clock (one comes before the pass and one after), and then drops
 // whatever the pass did not send.
 
-import { type Marks, type Values, marked } from './fresh.ts';
+import { type Marks, type Values, marked, unseen } from './fresh.ts';
 import type { Device, Message, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
@@ -89,9 +89,9 @@ export function apply(house: House, message: Message, at: number): House {
       const zones = new Map([...house.zones].filter(([k]) => c.zones.has(k)));
       const devices = new Map([...house.devices].filter(([p]) => c.devices.has(p)));
       const history = new Map([...house.history].filter(([k]) => zones.has(k)));
-      const marks = new Map(
-        [...house.marks].filter(([key]) => (typeof key === 'number' ? zones.has(key) : devices.has(key))),
-      );
+      // What a reading did while no feed told of it the page did not see: every mark starts anew.
+      const kept = [...house.marks].filter(([key]) => (typeof key === 'number' ? zones.has(key) : devices.has(key)));
+      const marks = new Map(kept.map(([key, of]) => [key, unseen(of, at)]));
       return { zones, devices, history, marks, confirming: null };
     }
     case 'zone': {

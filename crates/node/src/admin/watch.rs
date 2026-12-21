@@ -10,9 +10,10 @@
 //!   `nox`, `pressure`, `lux`, `sensors_ok`). The root's are its own
 //!   (`wifi_rssi`, `clock`). Not its uptime or age, which change each
 //!   second: the page counts from when a message came. A device that is
-//!   stale says `since` when, the time it last answered (`null` while it
-//!   answers, or the root's clock is not set), once, so the page can say
-//!   for how long. A coordinator's, and the root's, carries `channels`,
+//!   stale says `since` when, the time its copy was last read (`null` while
+//!   it answers, or the root's clock is not set), once, so the page can
+//!   say for how long: a child coordinator's own block, read every sweep,
+//!   so up to 10 s before it went silent. A coordinator's, and the root's, carries `channels`,
 //!   what its board's actuator channels do (§6.2, [`Summary`]; a child's
 //!   as the root's mirror of its own block holds it): `zones`, an entry a
 //!   channel, the zone whose loops it opens and closes as the root's
@@ -168,7 +169,7 @@ impl Watcher {
         let mut j = Json::new(out);
         j.open().key("type").string("device").key("path").string(publish::path_text(device.path).as_str()?);
         j.key("stale").bool(device.stale).key("kind").string(publish::kind(device));
-        // When it last answered: the same at every pass while it is silent.
+        // When its copy was last read: the same at every pass while it is silent.
         let since = device.age_ms.filter(|_| device.stale).and_then(|age| v.utc_ms()?.checked_sub(age));
         j.key("since").time_or_null(since);
         publish::device_fields(&mut j, device, node);

@@ -35,6 +35,7 @@ test('the failsafe, the minimum length and a zone nobody regulates are each said
   );
   assert.equal(channelWords(channel({ valve: 'closed' }), zone({ regulation: 'lost' })).flow, 'closed');
   assert.equal(channelWords(channel(), zone({ regulation: 'boot' })).why, 'Starting: open until the first readings');
+  assert.equal(channelWords(channel({ valve: 'closed' }), zone({ regulation: 'boot' })).why, null);
   const kept = channelWords(channel({ valve: 'kept_open', nc: true, feed: 'waiting' }), zone());
   assert.deepEqual(kept, {
     flow: 'kept',

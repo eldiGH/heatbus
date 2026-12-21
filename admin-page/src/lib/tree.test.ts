@@ -35,6 +35,18 @@ test('each reading is marked when it last changed, a zone’s and a device’s',
   assert.equal(h.marks.size, 0);
 });
 
+test('a feed lost and back starts every mark anew: the page did not see the gap', () => {
+  let h = run(EMPTY, 0, hello, clock, zone({ current: 20 }), clock);
+  h = run(h, 5000, zone({ current: 20.1 }));
+  assert.deepEqual(h.marks.get(0)?.current, { at: 5000, seen: true });
+  // Twelve minutes with no feed, then the same value and another.
+  const back = 5000 + 12 * 60_000;
+  h = run(h, back, hello, clock, zone({ current: 20.1, humidity: 50 }), clock);
+  assert.deepEqual(h.marks.get(0), { current: { at: back, seen: false }, humidity: { at: back, seen: false } });
+  h = run(h, back + 1000, zone({ current: 20.2, humidity: 50 }));
+  assert.deepEqual(h.marks.get(0)?.current, { at: back + 1000, seen: true });
+});
+
 test('a zone’s temperatures are kept as they change, for half an hour', () => {
   let h = run(EMPTY, 0, zone({ current: 20 }));
   h = run(h, 1000, zone({ current: 20, duty: 50 }));

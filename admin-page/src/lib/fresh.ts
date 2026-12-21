@@ -32,6 +32,11 @@ export function marked(marks: Marks | undefined, before: Values | undefined, aft
   return next;
 }
 
+/** `marks` as if each reading were first got at `at`: what it did before, the page does not claim to know. */
+export function unseen(marks: Marks, at: number): Marks {
+  return Object.fromEntries(Object.keys(marks).map((name) => [name, { at, seen: false }]));
+}
+
 /** How long ago the reading of `mark` changed, in words; `null` with no mark, or one the page just got. */
 export function ageWords(mark: Mark | undefined, now: number): string | null {
   if (!mark) return null;

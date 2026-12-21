@@ -15,9 +15,9 @@
 //!   up to 31 entries a request; when its zone state's version moved, read
 //!   the zone state (§10.3), in two requests, so the parent shows the
 //!   zones regulated below it ([`ChildPoller::zone_state`]); when its
-//!   channels' version moved, the sweep below starts at once, so what the
-//!   child's actuator channels do (`channels_open` and after, in its own
-//!   block) shows above within the cycle;
+//!   channels' version moved, its own block is read at the cycle's end, so
+//!   what the child's actuator channels do (`channels_open` and after)
+//!   shows above within the cycle; a sweep under way goes on where it was;
 //! - every [`SWEEP_MS`], and at once when there is no mirror yet or the
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
@@ -585,6 +585,11 @@ pub struct ChildPoller {
     hot_config_version: Option<u16>,
     /// The child's `channels_version`, as the hot block last showed it.
     hot_channels_version: Option<u16>,
+    /// The child's own block is to be read for what its channels do, the
+    /// sweep left as it is.
+    own_due: bool,
+    /// The own block's read on the wire is that one: no sweep follows it.
+    own_alone: bool,
     /// The `config_version` the round of zones under way started from.
     round_config_version: Option<u16>,
     /// Zones still to check in this round, bit k for zone k.
@@ -698,6 +703,8 @@ impl ChildPoller {
             house_verify: false,
             hot_config_version: None,
             hot_channels_version: None,
+            own_due: false,
+            own_alone: false,
             round_config_version: None,
             zone_check: 0,
             page_for: None,
@@ -937,8 +944,14 @@ impl ChildPoller {
                 }
                 bump(&mut self.link.counters.full_reads);
                 let not_held = core::mem::take(&mut self.house_verify) && self.house_differs();
-                self.step =
-                    if self.house_due(now_ms) { Step::Send(Request::House) } else { self.next_device(0, now_ms) };
+                // Read for the channels alone, a sweep under way goes on
+                // from where it was.
+                let first = if core::mem::take(&mut self.own_alone) { self.sweep_next } else { Some(0) };
+                self.step = match first {
+                    _ if self.house_due(now_ms) => Step::Send(Request::House),
+                    Some(i) => self.next_device(i, now_ms),
+                    None => Step::Wait,
+                };
                 self.link.online().or_else(|| not_held.then_some(Event::ChildNotHeld(Kept::House)))
             }
             Request::House => {
@@ -1225,7 +1238,7 @@ impl ChildPoller {
         self.hot_config_version = Some(word(0));
         // What its actuator channels do changed: it is in its own block.
         if self.hot_channels_version.is_some_and(|v| v != word(HOT_CHANNELS)) {
-            self.refresh = true;
+            self.own_due = true;
         }
         self.hot_channels_version = Some(word(HOT_CHANNELS));
         // What it still passes down, as it shows after every write
@@ -1818,6 +1831,14 @@ impl ChildPoller {
     fn sweep_or_wait(&mut self, now_ms: u64) -> Step {
         if self.refresh || self.own_ms.is_none() || self.link.is_stale() {
             self.sweep_next = None;
+        } else if self.own_due {
+            // What its channels do changed: its own block alone, once
+            // nothing waits to go down.
+            if self.waits(now_ms) {
+                return Step::Wait;
+            }
+            (self.own_due, self.own_alone) = (false, true);
+            return Step::Send(Request::Own);
         } else if let Some(i) = self.sweep_next {
             return self.next_device(i, now_ms);
         } else if now_ms < self.next_sweep_ms {
@@ -1826,7 +1847,8 @@ impl ChildPoller {
         if self.own_ms.is_some() && !self.link.is_stale() && self.waits(now_ms) {
             return Step::Wait;
         }
-        self.refresh = false;
+        // The sweep's own read shows the channels too.
+        (self.refresh, self.own_due, self.own_alone) = (false, false, false);
         self.next_sweep_ms = now_ms + SWEEP_MS;
         Step::Send(Request::Own)
     }
@@ -2077,7 +2099,10 @@ pub(crate) mod tests {
         assert!(read.0 < 5_100, "within the cycle, not at the next sweep: {}", read.0);
         assert_eq!(child.own().unwrap()[usize::from(Summary::FIRST)..][..2], [0, 0b100]);
         let own = sent.iter().filter(|(_, request)| *request == Request::Own).count();
-        assert!(own <= 2, "once for the change, and once for the configuration's: {own}");
+        assert_eq!(own, 1, "once, for the change");
+        // Review, 21.12.2026: the change restarted the sweep, every device's
+        // selector, status and window again, for the sake of this one read.
+        assert!(sent.iter().all(|(_, request)| !matches!(request, Request::Select(_))), "no sweep for it: {sent:?}");
     }
 
     #[test]

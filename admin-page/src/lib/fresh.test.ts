@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ageWords, marked, measuredWords, silentWords } from './fresh.ts';
+import { ageWords, marked, measuredWords, silentWords, unseen } from './fresh.ts';
 
 test('a reading is marked when it changes, and the first the page got is not seen to', () => {
   let marks = marked(undefined, undefined, { co2: 600, lux: null }, 1000);
@@ -12,6 +12,13 @@ test('a reading is marked when it changes, and the first the page got is not see
   assert.deepEqual(marks, { co2: { at: 3000, seen: true }, lux: { at: 3000, seen: true } });
   marks = marked(marks, { co2: 612, lux: 40 }, { co2: null, lux: 40 }, 4000);
   assert.deepEqual(marks, { lux: { at: 3000, seen: true } }, 'a reading that went has none');
+});
+
+test('marks started anew keep their readings, none seen to change', () => {
+  assert.deepEqual(unseen({ co2: { at: 1000, seen: true }, lux: { at: 0, seen: false } }, 9000), {
+    co2: { at: 9000, seen: false },
+    lux: { at: 9000, seen: false },
+  });
 });
 
 test('a reading’s age is said from when it changed, or for how long it has not', () => {

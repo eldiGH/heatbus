@@ -46,7 +46,7 @@
     hour: '2-digit',
     minute: '2-digit',
   });
-  /** When the device last answered: the time, with its day where that is not within the last one. */
+  /** When the device was last read: the time, with its day where that is not within the last one. */
   function answered(since: number): string {
     return (rootTime !== null && rootTime - since < DAY_MS ? time : day).format(since);
   }
@@ -79,7 +79,7 @@
             {device.stale ? silentWords(device.since, rootTime) : 'Answers'}
           </dd>
           {#if device.stale && device.since !== null}
-            <dd class="age">Last answered at {answered(device.since)}</dd>
+            <dd class="age">Last read at {answered(device.since)}</dd>
           {/if}
         </div>
         <div>

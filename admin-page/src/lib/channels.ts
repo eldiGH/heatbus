@@ -29,7 +29,8 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
     case 'holding':
       return 'No reading for 5 min: regulating on the last one';
     case 'boot':
-      return 'Starting: open until the first readings';
+      // One closed all the same is driven from another board, which has not heard of the zone's start yet.
+      return open ? 'Starting: open until the first readings' : null;
     case 'ok':
       break;
   }

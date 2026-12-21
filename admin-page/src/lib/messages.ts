@@ -79,7 +79,7 @@ export interface Device {
   errors: string[];
   /** Its readings, a room unit's; each `null` where it has none. */
   readings: Readings | null;
-  /** When it last answered, in ms since the Unix epoch, while it is stale; `null` while it answers or that is not known. */
+  /** When the root last read it, in ms since the Unix epoch, while it is stale; `null` while it answers or that is not known. */
   since: number | null;
   /** Its board's actuator channels in their order, a coordinator's; `null` for a room unit, or a root that tells none. */
   channels: Channel[] | null;
