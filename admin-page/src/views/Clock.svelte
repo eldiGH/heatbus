@@ -72,6 +72,12 @@
     draft.edit(named(chosen));
   }
 
+  /** Send the changes; once they are taken, a named one's are shown by its name again. */
+  async function save() {
+    await draft.save();
+    if ($draft.error === null) another = false;
+  }
+
   /** Change part of the day summer time starts or ends. */
   function move(key: 'dst_start' | 'dst_end', change: Partial<Day>) {
     if (form) draft.edit({ [key]: dayValue({ ...dayOf(form[key]), ...change }) });
@@ -217,7 +223,7 @@
           another = false;
           draft.discard();
         }}
-        onsave={() => draft.save()}
+        onsave={save}
       />
     {/if}
   </section>
