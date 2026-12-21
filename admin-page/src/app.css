@@ -33,7 +33,7 @@
   --radius: 18px;
   --radius-small: 10px;
   /* The one curve, Svelte's `cubicOut`, and the durations: what answers a press, what moves, what changes by itself.
-     The first two are also in `lib/motion.ts`. */
+     `--move` is also in `lib/motion.ts`. */
   --ease: cubic-bezier(0.33, 1, 0.68, 1);
   --quick: 160ms;
   --move: 280ms;
@@ -183,10 +183,15 @@ a {
 }
 
 .facts {
-  margin: 14px 0 0;
+  margin: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 14px 16px;
+  column-gap: 16px;
+}
+
+/* The room above each, its own and not the grid's gap: a fact that folds away takes it along. */
+.facts > div {
+  padding-top: 14px;
 }
 
 .facts dt {

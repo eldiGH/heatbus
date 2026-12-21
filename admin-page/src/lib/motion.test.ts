@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { MOVE_MS, Pace, shifts } from './motion.ts';
@@ -8,6 +9,11 @@ function paced(...figures: [value: number, at: number][]): number[] {
   const pace = new Pace();
   return figures.map(([value, at]) => Math.round(pace.next(value, at)));
 }
+
+test('the stylesheet moves for as long as the script', () => {
+  const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+  assert.match(css, new RegExp(`--move: ${MOVE_MS}ms;`));
+});
 
 test('a bar takes a little longer to a figure than the next takes to come', () => {
   assert.deepEqual(paced([10, 5000], [11, 6000], [12, 7000]), [0, 1150, 1150]);

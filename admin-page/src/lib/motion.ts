@@ -2,8 +2,6 @@
 // places. The curve is one, `cubicOut` here and `--ease` in `app.css`, and the durations are there too. What the
 // views hang on their elements is `views/moves.ts`.
 
-/** What answers a press or the pointer, ms (`--quick`). */
-export const QUICK_MS = 160;
 /** What appears, goes or changes places, ms (`--move`). */
 export const MOVE_MS = 280;
 
