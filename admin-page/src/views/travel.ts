@@ -50,6 +50,13 @@ function pageTop(): number {
 
 /** From this width on, the new view comes in piece by piece; under it the page slides whole (`app.css`). */
 const WIDE = '(width >= 720px)';
+/** What comes in by itself: each child of what a view marks `data-pieces`, but for one that is marked or holds one. */
+const PIECES = '[data-pieces] > :not([data-pieces], :has([data-pieces]))';
+/** How long a piece takes, ms, and how long after the change the first begins. */
+const PIECE_MS = 380;
+const FIRST = 40;
+/** Off at once and long in settling. */
+const PIECE_EASE = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
 /** How far a piece comes from, px. */
 const STEP = 150;
 /** How long after the one before it a piece begins, ms, and after how many of them the rest begin together. */
@@ -59,9 +66,7 @@ const LAGGING = 10;
 /** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
 function stagger(way: number): void {
   if (!window.matchMedia(WIDE).matches) return;
-  const pieces = document.querySelectorAll<HTMLElement>(
-    '.view > :not(:has(.grid)), .view > :has(.grid) > :not(.grid), .view .grid > *',
-  );
+  const pieces = document.querySelectorAll<HTMLElement>(PIECES);
   const seen = [...pieces].filter((piece) => {
     const { top, bottom } = piece.getBoundingClientRect();
     return bottom > 0 && top < window.innerHeight;
@@ -74,9 +79,9 @@ function stagger(way: number): void {
         { translate: '0', opacity: 1 },
       ],
       {
-        duration: 380,
-        delay: 40 + Math.min(index, LAGGING) * LAG,
-        easing: 'cubic-bezier(0.22, 0.8, 0.3, 1)',
+        duration: PIECE_MS,
+        delay: FIRST + Math.min(index, LAGGING) * LAG,
+        easing: PIECE_EASE,
         fill: 'backwards',
       },
     );

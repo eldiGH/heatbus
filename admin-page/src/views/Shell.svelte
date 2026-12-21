@@ -129,7 +129,7 @@
 <main class={{ stale: !live }}>
   {#if view.hello}
     {#key href(route)}
-      <div class="view">
+      <div class="view" data-pieces>
         {#if route.view === 'rooms'}
           <Rooms {view} />
         {:else if route.view === 'room'}

@@ -27,11 +27,11 @@
 <Attention {items} />
 
 {#each groups as group (group.key)}
-  <section animate:glide>
+  <section data-pieces animate:glide>
     {#if groups.length > 1}
       <h2 class="label">{group.title}</h2>
     {/if}
-    <div class="grid">
+    <div class="grid" data-pieces>
       {#each group.zones as zone (zone.zone)}
         <div animate:glide transition:appear>
           <RoomTile {zone} />
