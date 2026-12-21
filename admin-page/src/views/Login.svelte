@@ -225,14 +225,6 @@
     color: var(--bad);
     text-align: center;
   }
-  .spinner {
-    width: 14px;
-    height: 14px;
-    border: 2px solid rgb(255 255 255 / 40%);
-    border-top-color: #fff;
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-  }
   @keyframes rise {
     from {
       opacity: 0;
@@ -255,11 +247,6 @@
     }
     80% {
       transform: translateX(2px);
-    }
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(1turn);
     }
   }
 </style>

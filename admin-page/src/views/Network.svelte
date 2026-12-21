@@ -145,21 +145,26 @@
       <form onsubmit={submit}>
         <div class="setting">
           <span role="status">
-            {#if $search.searching}
-              Searching for networks…
-            {:else if $search.error}
+            {#if $search.error}
               {$search.error}
+            {:else if $search.searching || $search.found?.length}
+              Networks nearby
             {:else}
-              {$search.found?.length ? 'Networks nearby' : 'No network was found.'}
+              No network was found.
             {/if}
           </span>
           <button
             type="button"
             class="button"
+            aria-busy={$search.searching}
             disabled={!live || $search.searching || $wifi.asking}
             onclick={() => search.start()}
           >
-            Search again
+            {#if $search.searching}
+              <span class="spinner" aria-hidden="true"></span> Searching…
+            {:else}
+              Search again
+            {/if}
           </button>
         </div>
         {#if $search.found?.length}

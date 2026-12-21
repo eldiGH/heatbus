@@ -96,6 +96,23 @@ input {
   }
 }
 
+/* Something under way, beside the words that say what: inside the button that began it. */
+.spinner {
+  display: inline-block;
+  vertical-align: -2px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentcolor 35%, transparent);
+  border-top-color: currentcolor;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 /* What the views share: a card, a small heading above its content, a list of facts, a dot for how something is,
    and the link back from a room's or a device's page. */
 
