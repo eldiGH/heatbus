@@ -555,7 +555,7 @@ async fn connection(
             Ok(Ok(Some(lengths))) => lengths,
         };
         let head = http::Head::parse(&request[..head_end]).ok_or(Ended::Request)?;
-        let (close, page) = (head.close || body.is_err(), head.method != "HEAD");
+        let (close, page) = (Server::closes(&head), head.method != "HEAD");
         let answer = match body {
             Ok(n) => {
                 let body = &request[head_end..head_end + n];

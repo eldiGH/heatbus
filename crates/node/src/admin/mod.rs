@@ -298,6 +298,15 @@ impl Server {
         if head.content_length > MAX_BODY { Err(Error::TooLarge) } else { Ok(head.content_length) }
     }
 
+    /// Whether the connection ends with the answer to `head`: where it asks
+    /// for that, and where not all of its body is read ([`Server::body`]).
+    /// What is left of a body would be read as the next request, one that
+    /// another site's page could write whole, its `Origin` included
+    /// (review, 21.12.2026).
+    pub fn closes(head: &Head<'_>) -> bool {
+        head.close || Server::body(head) != Ok(head.content_length)
+    }
+
     /// The answer to `head` with its `body`, in `cx`.
     pub fn answer(&mut self, head: &Head<'_>, body: &[u8], cx: &Context<'_>) -> Answer {
         let route = Route::of(head);
@@ -553,6 +562,21 @@ mod tests {
             ));
             assert_eq!(status(&response), "HTTP/1.1 403 Forbidden", "the feed, {origin}");
         }
+    }
+
+    #[test]
+    fn a_body_not_read_is_never_the_next_request() {
+        let closes = |text: &str| Server::closes(&Head::parse(text.as_bytes()).unwrap());
+        // Refused before its body is read, whoever sends it: another site, or a session that ended.
+        for origin in ["https://evil.example", "https://heatbus"] {
+            let release =
+                format!("POST /release HTTP/1.1\r\nHost: heatbus\r\nOrigin: {origin}\r\nContent-Length: 90\r\n\r\n");
+            assert!(closes(&release), "{origin}");
+        }
+        assert!(closes("POST /login HTTP/1.1\r\nContent-Length: 100000\r\n\r\n"), "too long to read");
+        assert!(closes("GET / HTTP/1.1\r\nConnection: close\r\n\r\n"), "asked for");
+        assert!(!closes("POST /login HTTP/1.1\r\nContent-Length: 17\r\n\r\n"), "read whole");
+        assert!(!closes("GET / HTTP/1.1\r\n\r\n"), "no body");
     }
 
     #[test]
