@@ -53,8 +53,8 @@
     border-radius: 999px;
     box-shadow: 0 0 0 1px var(--line);
     transition:
-      translate var(--travel) var(--slide-ease),
-      width var(--travel) var(--slide-ease);
+      translate var(--move) var(--ease),
+      width var(--move) var(--ease);
   }
   a {
     position: relative;
@@ -90,6 +90,9 @@
       grid-template-columns: repeat(4, 1fr);
     }
     .mark {
+      /* Along with the page, which slides under it here (`app.css`). */
+      transition-duration: var(--travel);
+      transition-timing-function: var(--travel-ease);
       background: color-mix(in srgb, var(--warm) 11%, transparent);
       border-radius: 12px;
       box-shadow: none;

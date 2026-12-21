@@ -48,6 +48,41 @@ function pageTop(): number {
   return document.querySelector('main')?.getBoundingClientRect().top ?? 0;
 }
 
+/** From this width on, the new view comes in piece by piece; under it the page slides whole (`app.css`). */
+const WIDE = '(width >= 720px)';
+/** How far a piece comes from, px. */
+const STEP = 150;
+/** How long after the one before it a piece begins, ms, and after how many of them the rest begin together. */
+const LAG = 30;
+const LAGGING = 10;
+
+/** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
+function stagger(way: number): void {
+  if (!window.matchMedia(WIDE).matches) return;
+  const pieces = document.querySelectorAll<HTMLElement>(
+    '.view > :not(:has(.grid)), .view > :has(.grid) > :not(.grid), .view .grid > *',
+  );
+  const seen = [...pieces].filter((piece) => {
+    const { top, bottom } = piece.getBoundingClientRect();
+    return bottom > 0 && top < window.innerHeight;
+  });
+  for (const [index, piece] of seen.entries()) {
+    piece.animate(
+      [
+        { translate: `${way * STEP}px`, opacity: 0 },
+        { opacity: 1, offset: 0.6 },
+        { translate: '0', opacity: 1 },
+      ],
+      {
+        duration: 380,
+        delay: 40 + Math.min(index, LAGGING) * LAG,
+        easing: 'cubic-bezier(0.22, 0.8, 0.3, 1)',
+        fill: 'backwards',
+      },
+    );
+  }
+}
+
 /** Changes the view as `travel` says. */
 export function go({ way, item, change }: Travel): void {
   const root = document.documentElement;
@@ -79,7 +114,11 @@ export function go({ way, item, change }: Travel): void {
     delete root.dataset.way;
     root.style.removeProperty('--old-top');
   };
+  // Not before: the pieces would show in their places for a frame.
+  const begun = () => {
+    if (current === transition && root.dataset.way !== 'grow') stagger(way);
+  };
   // One that is cut short, by the next or by a page out of sight, has changed the view all the same.
-  transition.ready.catch(() => undefined);
+  transition.ready.then(begun, () => undefined);
   transition.finished.then(over, over);
 }

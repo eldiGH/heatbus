@@ -22,7 +22,18 @@ class Page {
   /** The transitions begun, each with what the browser calls once it has its picture. */
   readonly begun: { update: () => Promise<void>; skipped: boolean }[] = [];
 
+  /** What the new view holds, by where it begins on the screen, px, and how it was told to come in. */
+  readonly pieces = [-50, 0, 40, 200].map((top) => ({
+    delay: null as number | null,
+    getBoundingClientRect: () => ({ top, bottom: top + 30 }),
+    animate(_: unknown, { delay }: { delay: number }) {
+      this.delay = delay;
+    },
+  }));
+  wide = true;
+
   readonly document = {
+    querySelectorAll: () => this.pieces,
     documentElement: this.root,
     querySelector: (selector: string) => this.cards.get(selector) ?? null,
     startViewTransition: (update: () => Promise<void>) => {
@@ -47,7 +58,10 @@ let page: Page;
 
 beforeEach(() => {
   page = new Page();
-  Object.assign(globalThis, { document: page.document, window: { innerHeight: 100 } });
+  Object.assign(globalThis, {
+    document: page.document,
+    window: { innerHeight: 100, matchMedia: () => ({ matches: page.wide }) },
+  });
 });
 
 const nothing = () => Promise.resolve();
@@ -59,6 +73,24 @@ test('a change overtaken before the browser had its picture leaves the next one 
   await page.begun[0]?.update();
   assert.deepEqual(page.named(), ['room-7/card']);
   assert.equal(page.root.dataset.way, 'grow');
+});
+
+test('on a wide window what is on the screen comes in piece by piece, on a phone as one', async () => {
+  const delays = async () => {
+    go({ way: 1, item: null, change: nothing });
+    await nothing();
+    return page.pieces.map(({ delay }) => delay);
+  };
+  page.wide = false;
+  assert.deepEqual(await delays(), [null, null, null, null]);
+  page.wide = true;
+  assert.deepEqual(await delays(), [null, 40, 70, null]);
+});
+
+test('a page that grows out of its tile does not come in piece by piece', async () => {
+  go({ way: 1, item: 'room-3', change: nothing });
+  await nothing();
+  assert.ok(page.pieces.every(({ delay }) => delay === null));
 });
 
 test('a change without motion ends the one under way', () => {
