@@ -54,7 +54,7 @@
   let type = $derived(house.actuators);
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
-  let noUnit = $derived(form && unitError(form.unit, zone));
+  let noUnit = $derived(form && unitError(house, zone, form.unit));
   let noLength = $derived(form && loopsError(form.loops));
   let channels = $derived(form ? channelChoices(house, zone, form) : []);
   let lost = $derived(form && $draft.changed ? losses(house, zone, form) : []);

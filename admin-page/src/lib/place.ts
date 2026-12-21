@@ -53,21 +53,32 @@ export function loopsError(text: string): string | null {
   return metres(text) === undefined ? `A length in metres, up to ${MOST_LOOPS}, such as 82.5.` : null;
 }
 
-/** Why `zone` cannot have `unit`; `null` where it can. With neither a unit nor a name it would be gone from the page. */
-export function unitError(unit: string, zone: Zone): string | null {
-  return unit === '' && zone.name === null ? 'A room without a unit needs a name: give it one first.' : null;
+/** The other room that has `unit` now. */
+function holderOf(house: House, zone: Zone, unit: string): Zone | undefined {
+  return unit === '' ? undefined : zonesInOrder(house.zones).find((z) => z.zone !== zone.zone && z.unit === unit);
 }
 
-/** The message that sets the fields of `change` for the zone numbered `zone`. */
+/** Why `zone` cannot have `unit`; `null` where it can. A room left with neither a unit nor a name, this one or the one
+ * that has the unit now, would be gone from the page, its week and limits waiting for the next of its number. */
+export function unitError(house: House, zone: Zone, unit: string): string | null {
+  if (unit === '' && zone.name === null) return 'A room without a unit needs a name: give it one first.';
+  const holder = holderOf(house, zone, unit);
+  return holder?.name === null
+    ? `${zoneName(holder)} would be left with neither a unit nor a name: give it a name first.`
+    : null;
+}
+
+/** The message that sets the fields of `change` for the zone numbered `zone`. A length that is none is left out. */
 export function placeSettings(zone: number, change: Partial<PlaceForm>): ZoneSettings {
   const { unit, other, loops, ...same } = change;
+  const length = loops === undefined ? undefined : metres(loops);
   return {
     type: 'zone_settings',
     zone,
     ...same,
     ...(unit === undefined ? {} : { unit: unit === '' ? null : unit }),
     ...(other === undefined ? {} : { channels_other: other }),
-    ...(loops === undefined ? {} : { loops: metres(loops) ?? null }),
+    ...(length === undefined ? {} : { loops: length }),
   };
 }
 
@@ -180,7 +191,7 @@ export const TYPES: readonly (readonly [ActuatorType, string])[] = [
 /** What saving `form` takes from other rooms, a sentence each. */
 export function losses(house: House, zone: Zone, form: PlaceForm): string[] {
   const said: string[] = [];
-  const had = zonesInOrder(house.zones).find((z) => z.zone !== zone.zone && form.unit !== '' && z.unit === form.unit);
+  const had = holderOf(house, zone, form.unit);
   if (had) said.push(`${zoneName(had)} is left without a room unit.`);
   const taken = new Map<string, number[]>();
   for (const { channel, chosen, taken: from } of channelChoices(house, zone, form)) {

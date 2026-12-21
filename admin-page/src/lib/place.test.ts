@@ -67,6 +67,7 @@ test('where a room is, and only what changed of it in the message', () => {
     loops: null,
   });
   assert.equal(placeSettings(3, { loops: '61,5' }).loops, 61.5);
+  assert.ok(!('loops' in placeSettings(3, { loops: 'far' })), 'no length is not an unknown one');
 });
 
 test('a length is metres to a tenth, a comma or a point', () => {
@@ -127,8 +128,19 @@ test('what another room loses is said before it is saved', () => {
     'Hall loses channels 1 and 2.',
     'Zone 8 loses channel 3.',
   ]);
-  assert.equal(unitError('', ATTIC), null);
-  assert.match(unitError('', zone({ name: null })) ?? '', /needs a name/);
+});
+
+test('no room is left with neither a unit nor a name', () => {
+  const nameless = zone({ zone: 5, name: null, unit: '5-1' });
+  const all = { ...HOUSE, zones: new Map([...HOUSE.zones, [5, nameless]]) };
+  assert.equal(unitError(all, ATTIC, ''), null);
+  assert.equal(unitError(all, ATTIC, '5-2'), null, 'the Study keeps its name');
+  assert.match(unitError(all, nameless, '') ?? '', /needs a name/);
+  assert.equal(unitError(all, nameless, '5-1'), null, 'its own unit');
+  assert.equal(
+    unitError(all, ATTIC, '5-1'),
+    'Zone 6 would be left with neither a unit nor a name: give it a name first.',
+  );
 });
 
 test('a unit in no room goes to a room without one, or to a new one', () => {

@@ -402,6 +402,10 @@ fn path_of(value: &str) -> Option<Path> {
     let mut hops = [0; MAX_HOPS];
     let mut n = 0;
     for hop in text.split('-') {
+        // `parse` would take "+1" and "01" too.
+        if !hop.starts_with(|first| matches!(first, '1'..='9')) {
+            return None;
+        }
         *hops.get_mut(n)? = hop.parse().ok()?;
         n += 1;
     }
@@ -941,6 +945,8 @@ mod tests {
             r#""unit":"16""#,
             r#""unit":"0""#,
             r#""unit":"1-""#,
+            r#""unit":"+1-2""#,
+            r#""unit":"01""#,
             r#""unit":7"#,
             r#""unit":"9-1""#,
             r#""unit":"15-15-15-15-15-15-15-15""#,
