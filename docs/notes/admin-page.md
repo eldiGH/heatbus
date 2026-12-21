@@ -218,6 +218,7 @@ Step 6's first half: groups of the owner's own in Settings, and Rooms laid out b
 - **A zone no longer in use leaves its group** at the next save, so its number does not come back in it as another room. The editor waits for a feed's first pass, before which not every room is told.
 - **A backup holds them** (`heatbus backup`: `[[group]]` with `name` and `zones`), and a restore sets them; a coordinator whose firmware has no groups refuses a file that has some, before anything is written.
 - **Tried 21.12.2026** in Chrome against node-sim's house: two groups made, named with a space and Polish letters, filled, reordered and saved, Rooms laid out by them at once and in a new feed; at 340 px wide, where a room's name takes a line above its buttons; no console message.
+- **On the bench 21.12.2026,** release 0.131, from the root in the owner's Chrome: two groups made and saved, Rooms laid out by them, no console message; in a backup, and there still after the root's restart; a restore of the backup made before them took them out, and the open page followed. No poll failed. Core 0's stack had 6,568 of 42,420 B never used, against 7,848 of 43,668 in 0.113.
 
 ## node-sim's house (20.12.2026)
 
