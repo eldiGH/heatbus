@@ -193,6 +193,8 @@
 <style>
   .screen {
     min-height: 100dvh;
+    /* What comes in from the right would make the page wider for the while. */
+    overflow-x: clip;
   }
   .center {
     min-height: 100dvh;

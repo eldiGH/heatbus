@@ -48,8 +48,6 @@ function pageTop(): number {
   return document.querySelector('main')?.getBoundingClientRect().top ?? 0;
 }
 
-/** From this width on, the new view comes in piece by piece; under it the page slides whole (`app.css`). */
-const WIDE = '(width >= 720px)';
 /** What comes in by itself: each child of what a view marks `data-pieces`, but for one that is marked or holds one. */
 const PIECES = '[data-pieces] > :not([data-pieces], :has([data-pieces]))';
 /** How long a piece takes, ms, and how long after the change the first begins. */
@@ -57,24 +55,25 @@ const PIECE_MS = 380;
 const FIRST = 40;
 /** Off at once and long in settling. */
 const PIECE_EASE = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
-/** How far a piece comes from, px. */
+/** How far a piece comes from, px, and at most what share of the window's width. */
 const STEP = 150;
+const STEP_SHARE = 0.25;
 /** How long after the one before it a piece begins, ms, and after how many of them the rest begin together. */
 const LAG = 30;
 const LAGGING = 10;
 
 /** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
 function stagger(way: number): void {
-  if (!window.matchMedia(WIDE).matches) return;
   const pieces = document.querySelectorAll<HTMLElement>(PIECES);
   const seen = [...pieces].filter((piece) => {
     const { top, bottom } = piece.getBoundingClientRect();
     return bottom > 0 && top < window.innerHeight;
   });
+  const from = way * Math.min(STEP, window.innerWidth * STEP_SHARE);
   for (const [index, piece] of seen.entries()) {
     piece.animate(
       [
-        { translate: `${way * STEP}px`, opacity: 0 },
+        { translate: `${from}px`, opacity: 0 },
         { opacity: 1, offset: 0.6 },
         { translate: '0', opacity: 1 },
       ],

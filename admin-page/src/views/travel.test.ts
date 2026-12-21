@@ -24,13 +24,13 @@ class Page {
 
   /** What the new view holds, by where it begins on the screen, px, and how it was told to come in. */
   readonly pieces = [-50, 0, 40, 200].map((top) => ({
-    delay: null as number | null,
+    told: null as string | null,
     getBoundingClientRect: () => ({ top, bottom: top + 30 }),
-    animate(_: unknown, { delay }: { delay: number }) {
-      this.delay = delay;
+    animate([first]: { translate: string }[], { delay }: { delay: number }) {
+      this.told = `${first?.translate} after ${delay}`;
     },
   }));
-  wide = true;
+  readonly window = { innerHeight: 100, innerWidth: 1400 };
 
   readonly document = {
     querySelectorAll: () => this.pieces,
@@ -60,7 +60,7 @@ beforeEach(() => {
   page = new Page();
   Object.assign(globalThis, {
     document: page.document,
-    window: { innerHeight: 100, matchMedia: () => ({ matches: page.wide }) },
+    window: page.window,
   });
 });
 
@@ -75,22 +75,21 @@ test('a change overtaken before the browser had its picture leaves the next one 
   assert.equal(page.root.dataset.way, 'grow');
 });
 
-test('on a wide window what is on the screen comes in piece by piece, on a phone as one', async () => {
-  const delays = async () => {
+test('what is on the screen comes in piece by piece, on a phone from less far', async () => {
+  const told = async () => {
     go({ way: 1, item: null, change: nothing });
     await nothing();
-    return page.pieces.map(({ delay }) => delay);
+    return page.pieces.map(({ told }) => told);
   };
-  page.wide = false;
-  assert.deepEqual(await delays(), [null, null, null, null]);
-  page.wide = true;
-  assert.deepEqual(await delays(), [null, 40, 70, null]);
+  assert.deepEqual(await told(), [null, '150px after 40', '150px after 70', null]);
+  page.window.innerWidth = 400;
+  assert.deepEqual(await told(), [null, '100px after 40', '100px after 70', null]);
 });
 
 test('a page that grows out of its tile does not come in piece by piece', async () => {
   go({ way: 1, item: 'room-3', change: nothing });
   await nothing();
-  assert.ok(page.pieces.every(({ delay }) => delay === null));
+  assert.ok(page.pieces.every(({ told }) => told === null));
 });
 
 test('a change without motion ends the one under way', () => {

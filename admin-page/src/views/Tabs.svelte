@@ -91,8 +91,6 @@
     }
     .mark {
       /* Along with the page, which slides under it here (`app.css`). */
-      transition-duration: var(--travel);
-      transition-timing-function: var(--travel-ease);
       background: color-mix(in srgb, var(--warm) 11%, transparent);
       border-radius: 12px;
       box-shadow: none;

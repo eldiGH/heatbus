@@ -89,9 +89,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* A change of view (`views/travel.ts`): the page slides by the window's whole width, over the background and under the
-   header and the bottom's navigation. Into a room's or a device's page the old view fades, and its card grows out of
-   the tile or the row it had there, with the name and the temperature; back out, into it. */
+/* A change of view (`views/travel.ts`). Between the sections the old page goes a short way and fades, over the background
+   and under the header and the bottom's navigation, and what is on the new one comes in piece by piece (`stagger`
+   there). Into a room's or a device's page the old view fades, and its card grows out of the tile or the row it had
+   there, with the name and the temperature; back out, into it. */
 
 ::view-transition-group(*) {
   animation-duration: var(--travel);
@@ -125,56 +126,24 @@ body {
 ::view-transition-old(page),
 ::view-transition-new(page) {
   height: auto;
-  animation: var(--travel) var(--travel-ease) both;
   mix-blend-mode: normal;
+}
+
+::view-transition-new(page) {
+  animation: none;
 }
 
 ::view-transition-old(page) {
   top: var(--old-top, 0);
+  animation: var(--quick) ease-in both;
 }
 
 [data-way='right']::view-transition-old(page) {
-  animation-name: to-left;
-}
-
-[data-way='right']::view-transition-new(page) {
-  animation-name: from-right;
+  animation-name: off-left;
 }
 
 [data-way='left']::view-transition-old(page) {
-  animation-name: to-right;
-}
-
-[data-way='left']::view-transition-new(page) {
-  animation-name: from-left;
-}
-
-/* On a wide window that is too far for the eye to follow in the time: the old page goes a short way and fades, and what
-   is on the new one comes in piece by piece (`stagger` in `views/travel.ts`). */
-@media (width >= 720px) {
-  /* What comes in from the right would make the page wider for the while. */
-  body {
-    overflow-x: clip;
-  }
-
-  [data-way='left']::view-transition-new(page),
-  [data-way='right']::view-transition-new(page) {
-    animation: none;
-  }
-
-  [data-way='left']::view-transition-old(page),
-  [data-way='right']::view-transition-old(page) {
-    animation-duration: var(--quick);
-    animation-timing-function: ease-in;
-  }
-
-  [data-way='right']::view-transition-old(page) {
-    animation-name: off-left;
-  }
-
-  [data-way='left']::view-transition-old(page) {
-    animation-name: off-right;
-  }
+  animation-name: off-right;
 }
 
 @keyframes off-left {
@@ -197,30 +166,6 @@ body {
 
 [data-way='grow']::view-transition-new(page) {
   animation: fade-in calc(var(--travel) * 0.6) calc(var(--travel) * 0.25) linear both;
-}
-
-@keyframes to-left {
-  to {
-    translate: -100vw;
-  }
-}
-
-@keyframes from-right {
-  from {
-    translate: 100vw;
-  }
-}
-
-@keyframes to-right {
-  to {
-    translate: 100vw;
-  }
-}
-
-@keyframes from-left {
-  from {
-    translate: -100vw;
-  }
 }
 
 /* The card's box grows; what is in it keeps its size and gives way. */
