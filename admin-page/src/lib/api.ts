@@ -66,14 +66,18 @@ async function send(path: string, init?: RequestInit): Promise<Response | null> 
   }
 }
 
+/** Why the root is busy: it serves two connections at once, and a page open anywhere keeps one. */
+export const BUSY = 'The page is open in too many places at once. Close it in another tab or on another device.';
+
 /**
  * The root's text for a refusal: its body where that is plain text, as the
- * admin page's answers are, else its status (the busy answer is a whole HTML
- * page).
+ * admin page's answers are. A 503 that is not is the busy answer, a whole HTML
+ * page; any other, its status.
  */
 export async function reason(response: Response): Promise<string> {
   const plain = response.headers.get('Content-Type')?.startsWith('text/plain') ?? false;
   const text = plain ? (await response.text().catch(() => '')).trim() : '';
+  if (!plain && response.status === 503) return BUSY;
   return text || `${response.status} ${response.statusText}`.trim();
 }
 

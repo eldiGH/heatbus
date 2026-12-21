@@ -16,6 +16,8 @@
 //   repeats. One with no result in `ASK_MS`, or whose feed ends first, is lost: the page then does not know
 //   whether the root took it, and says so.
 //
+// - A request that goes over HTTP while the feed is open takes its place for that long (`Link.apart`).
+//
 // It is plain TypeScript, with its effects passed in, so `node --test` runs it.
 // It is a Svelte store: `$link` in a component is its current `View`.
 
@@ -152,6 +154,21 @@ export class Link {
     this.#checking = false;
     this.#drop();
     this.#set({ status: { kind: 'login' }, hello: null, clock: null, house: EMPTY });
+  }
+
+  /**
+   * Run `request`, one that goes over HTTP, with the feed closed: the root serves two connections, so with this page
+   * and another open there is none left for it. The feed is opened again where `stays` says of its result that the
+   * page goes on as it was; else the caller goes on, with `loggedIn` or `loggedOut`.
+   */
+  async apart<T>(request: () => Promise<T>, stays: (result: T) => boolean): Promise<T> {
+    this.#generation += 1;
+    const generation = this.#generation;
+    this.#checking = false;
+    this.#drop();
+    const result = await request();
+    if (generation === this.#generation && stays(result)) this.#openFeed();
+    return result;
   }
 
   /** From the next wait on, wait at most `ms` between tries: while the root is expected back at any moment. */

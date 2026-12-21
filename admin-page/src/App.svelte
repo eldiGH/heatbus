@@ -4,7 +4,7 @@
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
 
-  import { checkRelease, sendRelease, session } from './lib/api.ts';
+  import { changePassword, checkRelease, logout, sendRelease, session } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
   import { Link, MAX_WAIT_MS } from './lib/link.ts';
   import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
@@ -32,6 +32,17 @@
   });
   link.start();
   const ask = (command: Command) => link.ask(command);
+  // Both over HTTP, for the cookie: in the feed's place.
+  const logOut = (everywhere: boolean) =>
+    link.apart(
+      () => logout(everywhere),
+      ({ kind }) => kind === 'failed',
+    );
+  const setPassword = (current: string, next: string) =>
+    link.apart(
+      () => changePassword(current, next),
+      ({ kind }) => kind !== 'ok' && kind !== 'ended',
+    );
   const upload = new Upload({
     check: checkRelease,
     send: sendRelease,
@@ -127,6 +138,8 @@
         {ask}
         {upload}
         {trial}
+        {logOut}
+        {setPassword}
         onretry={() => {
           link.retryNow();
         }}

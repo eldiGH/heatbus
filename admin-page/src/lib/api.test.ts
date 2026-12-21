@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { changePassword, checkRelease, logout, reason, sendRelease, session } from './api.ts';
+import { BUSY, changePassword, checkRelease, logout, reason, sendRelease, session } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -28,7 +28,8 @@ test('a refusal’s plain text is its reason; the busy page’s HTML is not', as
     statusText: 'Service Unavailable',
     headers: { 'Content-Type': 'text/html; charset=utf-8' },
   });
-  assert.equal(await reason(busy), '503 Service Unavailable');
+  assert.equal(await reason(busy), BUSY);
+  assert.equal(await reason(new Response('', { status: 502, statusText: 'Bad Gateway' })), '502 Bad Gateway');
 });
 
 test('every request has a time limit', async () => {

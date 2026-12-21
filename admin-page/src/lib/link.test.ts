@@ -321,6 +321,35 @@ test('logging out closes the feed', async () => {
   assert.equal(w.status().kind, 'login', 'the silence timer was cancelled');
 });
 
+test('a request apart from the feed has its connection, and the feed comes back where the page stays', async () => {
+  const w = new World();
+  w.sessions = [{ kind: 'held' }];
+  w.link.start();
+  await w.pass(0);
+  w.sockets[0]?.tell(HELLO);
+  // Refused: the feed again, under the session that still holds.
+  const refused = await w.link.apart(
+    () => {
+      assert.equal(w.sockets[0]?.closed, true, 'its connection is free before the request goes');
+      return Promise.resolve('refused');
+    },
+    (result) => result === 'refused',
+  );
+  assert.equal(refused, 'refused');
+  assert.equal(w.sockets.length, 2);
+  w.sockets[1]?.tell(HELLO);
+  assert.equal(w.status().kind, 'live');
+  // Done: the caller goes on, to the login or under a new cookie.
+  await w.link.apart(
+    () => Promise.resolve('done'),
+    (result) => result === 'refused',
+  );
+  assert.equal(w.sockets.length, 2);
+  w.link.loggedOut();
+  await w.pass(MAX_WAIT_MS);
+  assert.deepEqual([w.status().kind, w.sockets.length], ['login', 2]);
+});
+
 test('a retry asked for while a check waits starts no second chain of checks', async () => {
   const w = new World();
   w.held = [];

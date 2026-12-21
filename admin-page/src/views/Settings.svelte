@@ -1,7 +1,7 @@
 <!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), the page's password
      (`Password.svelte`), this browser's session and how it ends. Backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
-  import { logout } from '../lib/api.ts';
+  import type { LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Hello } from '../lib/messages.ts';
   import { span } from '../lib/time.ts';
@@ -20,6 +20,8 @@
     live,
     ask,
     trial,
+    logOut,
+    setPassword,
     onpasswordchanged,
     onloggedout,
   }: {
@@ -32,6 +34,10 @@
     ask: (command: Command) => Promise<Outcome>;
     /** The page's one trial of another Wi-Fi. */
     trial: WifiTrial;
+    /** Log this browser out, or every one (`lib/api.ts`). */
+    logOut: (everywhere: boolean) => Promise<LogoutResult>;
+    /** Change the password from `current` to `next` (`lib/api.ts`). */
+    setPassword: (current: string, next: string) => Promise<PasswordResult>;
     onpasswordchanged: () => void;
     onloggedout: () => void;
   } = $props();
@@ -46,7 +52,7 @@
   async function out(everywhere: boolean) {
     leaving = true;
     failed = null;
-    const result = await logout(everywhere);
+    const result = await logOut(everywhere);
     leaving = false;
     if (result.kind === 'failed') {
       // Nobody was logged out: say so rather than show the login as if it had worked.
@@ -64,7 +70,7 @@
 <Glass glass={house.glass} {live} {ask} />
 <Clock timeZone={house.timeZone} {live} {ask} />
 <Network network={house.network} {trial} {now} {live} {ask} />
-<Password {now} {live} onchanged={onpasswordchanged} {onloggedout} />
+<Password {now} {setPassword} {live} onchanged={onpasswordchanged} {onloggedout} />
 
 <section class="card">
   <div class="label">This session</div>

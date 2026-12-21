@@ -6,6 +6,7 @@
   import { fade } from 'svelte/transition';
 
   import { attention, worst } from '../lib/attention.ts';
+  import type { LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { View } from '../lib/link.ts';
   import type { WifiTrial } from '../lib/network.ts';
@@ -28,6 +29,8 @@
     ask,
     upload,
     trial,
+    logOut,
+    setPassword,
     onretry,
     onpasswordchanged,
     onloggedout,
@@ -40,6 +43,10 @@
     upload: Upload;
     /** The page's one trial of another Wi-Fi, kept there too. */
     trial: WifiTrial;
+    /** Log this browser out, or every one (`lib/api.ts`). */
+    logOut: (everywhere: boolean) => Promise<LogoutResult>;
+    /** Change the password from `current` to `next` (`lib/api.ts`). */
+    setPassword: (current: string, next: string) => Promise<PasswordResult>;
     onretry: () => void;
     onpasswordchanged: () => void;
     onloggedout: () => void;
@@ -129,6 +136,8 @@
             {live}
             {ask}
             {trial}
+            {logOut}
+            {setPassword}
             {onpasswordchanged}
             {onloggedout}
           />

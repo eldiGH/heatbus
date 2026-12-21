@@ -3,19 +3,22 @@
 <script lang="ts">
   import { tick } from 'svelte';
 
-  import { changePassword } from '../lib/api.ts';
+  import type { PasswordResult } from '../lib/api.ts';
   import { passwordError } from '../lib/password.ts';
   import { countdown } from '../lib/time.ts';
 
   let {
     now,
     live,
+    setPassword,
     onchanged,
     onloggedout,
   }: {
     now: number;
     /** Whether the feed is open: nothing is changed while it is not. */
     live: boolean;
+    /** Change the password from `current` to `next` (`lib/api.ts`). */
+    setPassword: (current: string, next: string) => Promise<PasswordResult>;
     /** The password is changed, and this browser has its new session's cookie. */
     onchanged: () => void;
     onloggedout: () => void;
@@ -67,7 +70,7 @@
     busy = true;
     shown = false;
     error = null;
-    const result = await changePassword(current, next);
+    const result = await setPassword(current, next);
     busy = false;
     switch (result.kind) {
       case 'ok':
