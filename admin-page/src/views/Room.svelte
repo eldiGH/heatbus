@@ -1,6 +1,7 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
      its unit reads it, each with when it last changed (`lib/fresh.ts`), and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
-     normal temperature, its mode; under them its week (`Week.svelte`). -->
+     normal temperature, its mode; under them its week (`Week.svelte`) and its
+     settings (`RoomSettings.svelte`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
@@ -23,6 +24,7 @@
   import { spark } from '../lib/spark.ts';
   import { span } from '../lib/time.ts';
   import { HISTORY_MS, type Sample } from '../lib/tree.ts';
+  import RoomSettings from './RoomSettings.svelte';
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
@@ -310,6 +312,7 @@
   </div>
 
   <Week {zone} {live} {ask} />
+  <RoomSettings {zone} {live} {ask} />
 {:else}
   <h1 class="page-title">No such room</h1>
   <p class="empty">This zone is not in use.</p>

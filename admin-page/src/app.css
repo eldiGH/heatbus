@@ -282,6 +282,83 @@ a {
   border-radius: 999px;
 }
 
+/* A form of settings: its heading with "Saved" at the right, then a row a setting, its name and its control. */
+
+.card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting {
+  min-height: 48px;
+  padding: 7px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.setting + .setting {
+  border-top: 1px solid var(--line);
+}
+
+.setting > .input {
+  width: 55%;
+  max-width: 260px;
+}
+
+.input {
+  padding: 7px 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.input:disabled {
+  opacity: 0.5;
+}
+
+[role='switch'] {
+  flex: none;
+  appearance: none;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  background: var(--faint);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+[role='switch']::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 20px;
+  height: 20px;
+  background: #fff;
+  border-radius: 50%;
+  transition: translate 0.2s var(--ease);
+}
+
+[role='switch']:checked {
+  background: var(--warm);
+}
+
+[role='switch']:checked::before {
+  translate: 18px;
+}
+
+[role='switch']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* A list of rows, each a link: a name, a line under it, and what stands at its right. */
 
 .rows {

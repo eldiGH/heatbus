@@ -11,7 +11,7 @@
 
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
 import type { Layout } from './layout.ts';
-import type { Device, Message, Rollout, Update, Zone } from './messages.ts';
+import type { Device, Glass, Message, Rollout, Update, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
 export const HISTORY_MS = 30 * 60_000;
@@ -32,6 +32,8 @@ export interface House {
   update: Update | null;
   /** The rooms' groups, the house's own (`lib/layout.ts`); `null` before they were told. */
   layout: Layout | null;
+  /** What every room unit's glass shows, the house's setting; `null` before it was told. */
+  glass: Glass | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
@@ -49,6 +51,7 @@ export const EMPTY: House = {
   rollouts: new Map(),
   update: null,
   layout: null,
+  glass: null,
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
@@ -166,6 +169,8 @@ export function apply(house: House, message: Message, at: number): House {
     }
     case 'layout':
       return { ...house, layout: message.layout };
+    case 'house':
+      return { ...house, glass: message.glass };
     case 'result':
     case 'unknown':
       return house;

@@ -1,4 +1,4 @@
-<!-- The settings: the rooms' groups (`Groups.svelte`), this browser's session and how it ends. The network, the
+<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), this browser's session and how it ends. The network, the
      password and backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
   import { logout } from '../lib/api.ts';
@@ -6,6 +6,7 @@
   import type { Hello } from '../lib/messages.ts';
   import { span } from '../lib/time.ts';
   import type { House } from '../lib/tree.ts';
+  import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
 
   let {
@@ -51,6 +52,7 @@
 <h1 class="page-title">Settings</h1>
 
 <Groups {house} {live} {ask} />
+<Glass glass={house.glass} {live} {ask} />
 
 <section class="card">
   <div class="label">This session</div>

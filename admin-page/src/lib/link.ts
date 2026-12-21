@@ -271,6 +271,7 @@ export class Link {
       case 'rollout':
       case 'update':
       case 'layout':
+      case 'house':
       case 'gone':
         this.#set({ house });
         break;

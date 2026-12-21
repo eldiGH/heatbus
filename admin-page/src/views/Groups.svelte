@@ -114,7 +114,7 @@
 
 {#if layout}
   <section class="card" bind:this={card}>
-    <div class="top">
+    <div class="card-top">
       <div>
         <div class="label">Groups of rooms</div>
         <p class="hint">
@@ -222,12 +222,6 @@
 <style>
   .card {
     max-width: 640px;
-  }
-  .top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
   }
   .group {
     margin-top: 14px;

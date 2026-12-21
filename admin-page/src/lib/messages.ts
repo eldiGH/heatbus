@@ -37,6 +37,10 @@ export interface Zone {
   /** Its limits, °C: a setpoint is kept within them. */
   min: number;
   max: number;
+  /** Whether its condensation guard runs (§10.5), how far above the dew point it keeps the room, K, and the most it heats to for that, °C. */
+  guard: boolean;
+  guardMargin: number;
+  guardMax: number;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
   week: number;
   mode: 'auto' | 'manual';
@@ -161,6 +165,23 @@ export interface LaidOut {
   layout: Layout;
 }
 
+/** What every room unit's glass shows (§9.5), each by its value's name in the register map. */
+export interface Glass {
+  language: string;
+  /** What the top of its screens shows. */
+  clock_show: string;
+  time_format: string;
+  date_format: string;
+  /** The colour of what can be set. */
+  accent: string;
+}
+
+/** The house's settings: as the feed opens, and when they change. */
+export interface HouseSettings {
+  type: 'house';
+  glass: Glass;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -187,7 +208,8 @@ export interface Unknown {
 }
 
 /** A message from the root. */
-export type Message = Hello | Clock | Zone | Device | Rollout | Update | LaidOut | Gone | Result | Unknown;
+export type Message =
+  Hello | Clock | Zone | Device | Rollout | Update | LaidOut | HouseSettings | Gone | Result | Unknown;
 
 /** A `[major, minor]` pair, or `null`. */
 function version(value: unknown): [number, number] | null {
@@ -257,6 +279,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof normal !== 'number' || typeof duty !== 'number') return null;
   if (typeof min !== 'number' || typeof max !== 'number') return null;
   if (typeof week !== 'number') return null;
+  const { guard, guard_margin: guardMargin, guard_max: guardMax } = m;
+  if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
@@ -283,6 +307,9 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     name,
     min,
     max,
+    guard,
+    guardMargin,
+    guardMax,
     week,
     mode,
     normal,
@@ -441,6 +468,12 @@ export function parse(text: string): Message | null {
     case 'layout': {
       const layout = typeof m.layout === 'string' ? decodeLayout(m.layout) : null;
       return layout && { type: 'layout', layout };
+    }
+    case 'house': {
+      const { language, clock_show, time_format, date_format, accent } = m;
+      const names = [language, clock_show, time_format, date_format, accent];
+      if (!names.every((name) => typeof name === 'string')) return null;
+      return { type: 'house', glass: { language, clock_show, time_format, date_format, accent } as Glass };
     }
     case 'result': {
       const { id, error, cells } = m;

@@ -1,11 +1,14 @@
 // What the page asks of the root on its feed (`heatbus_node::admin::feed`): a room's everyday control, the
-// setpoint, a hold, the normal temperature, the mode; and its week, read and set whole (`lib/week.ts`). Each is a flat JSON object with a `type`, the zone's number
+// setpoint, a hold, the normal temperature, the mode; and its week, read and set whole (`lib/week.ts`), and settings (`lib/settings.ts`). Each is a flat JSON object with a `type`, the zone's number
 // and an `id`, which the root's `result` repeats; done means taken, and what it changed comes with the zone's next
 // message, once its room unit has it.
 //
 // A `Wish` is one value being changed by hand: shown at once, sent once the hand rests, and kept until the feed
 // shows it. The feed tells of a change a second or two after the root took it, so a wish also keeps what the root
 // was last asked for, and goes by that where it is the newer. Plain TypeScript with its effects passed in, and a Svelte store: `$wish` is its `WishState`.
+
+import type { Glass } from './messages.ts';
+import type { ZoneSettings } from './settings.ts';
 
 /** What the page asks for. */
 export type Command =
@@ -28,6 +31,10 @@ export type Command =
   | { type: 'rollout_retry' }
   /** Set the rooms' groups and their order (`lib/layout.ts`, `encodeLayout`). */
   | { type: 'layout'; layout: string }
+  /** Set some of a room's settings (`lib/settings.ts`, `zoneSettings`). */
+  | ZoneSettings
+  /** Set some of what every room unit's glass shows. */
+  | ({ type: 'house_settings' } & Partial<Glass>)
   /** Drop the release being uploaded (`lib/upload.ts`). */
   | { type: 'release_stop' };
 

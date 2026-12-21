@@ -8,11 +8,10 @@
 // `$editor` is its `LayoutState`.
 
 import { type Outcome, outcomeWords } from './control.ts';
+import { NAME_BYTES, nameBytes, nameFault } from './name.ts';
 
 /** The most groups the root holds. */
 export const GROUPS = 8;
-/** The bytes of a group's name, in UTF-8. */
-export const NAME_BYTES = 24;
 /** The zones a house can have. */
 const ZONES = 48;
 /** The bytes of a layout. */
@@ -57,7 +56,7 @@ export function decodeLayout(text: string): Layout | null {
 export function encodeLayout(layout: Layout): string {
   const bytes = new Uint8Array(BYTES);
   for (const [g, group] of layout.slice(0, GROUPS).entries()) {
-    bytes.set(new TextEncoder().encode(group.name.trim()).subarray(0, NAME_BYTES), g * NAME_BYTES);
+    bytes.set(nameBytes(group.name), g * NAME_BYTES);
     for (const [position, zone] of group.zones.entries()) {
       if (zone < ZONES) bytes.set([g + 1, position], GROUPS * NAME_BYTES + 2 * zone);
     }
@@ -67,13 +66,7 @@ export function encodeLayout(layout: Layout): string {
 
 /** Why the root would not take the group's name; `null` where it would. */
 export function nameError(name: string): string | null {
-  const trimmed = name.trim();
-  if (trimmed === '') return 'A group needs a name.';
-  if (/\p{Cc}/u.test(trimmed)) return 'A name is plain text, on one line.';
-  if (new TextEncoder().encode(trimmed).length > NAME_BYTES) {
-    return `Too long: at most ${NAME_BYTES} letters, and one with an accent counts as two.`;
-  }
-  return null;
+  return name.trim() === '' ? 'A group needs a name.' : nameFault(name);
 }
 
 /** Whether every group of `layout` has a name the root takes. */

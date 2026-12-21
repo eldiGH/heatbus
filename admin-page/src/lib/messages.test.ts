@@ -51,7 +51,7 @@ test('Retry-After in seconds, at least one', () => {
 // As `heatbus_node::admin::watch`'s tests and the simulated house send them.
 test('a zone, a device and what went', () => {
   const zone = parse(
-    '{"type":"zone","zone":3,"unit":null,"min":5,"max":24.5,"week":3,"name":"Hall","mode":"auto","normal":18,"setpoint":null,"target":null,' +
+    '{"type":"zone","zone":3,"unit":null,"min":5,"max":24.5,"guard":false,"guard_margin":3.5,"guard_max":21,"week":3,"name":"Hall","mode":"auto","normal":18,"setpoint":null,"target":null,' +
       '"source":null,"hold":{"until":"2026-12-20T18:00:00Z","then":20},"next":{"at":"2026-12-21T06:00:00Z",' +
       '"setpoint":21},"current":null,"humidity":null,"duty":0,"open":false,"action":"idle","regulation":null,' +
       '"condensation_floor":null,"condensation_capped":false,"clamped":false,"stale":true}',
@@ -60,6 +60,7 @@ test('a zone, a device and what went', () => {
   assert.equal(zone.name, 'Hall');
   assert.equal(zone.unit, null);
   assert.deepEqual([zone.min, zone.max, zone.week], [5, 24.5, 3]);
+  assert.deepEqual([zone.guard, zone.guardMargin, zone.guardMax], [false, 3.5, 21]);
   assert.deepEqual(zone.hold, { until: Date.parse('2026-12-20T18:00:00Z'), then: 20 });
   assert.deepEqual(zone.next, { at: Date.parse('2026-12-21T06:00:00Z'), setpoint: 21 });
   const unit = parse(
@@ -130,6 +131,16 @@ test('a zone or device the root never sends is refused', () => {
   ]) {
     assert.equal(parse(text), null, text);
   }
+});
+
+test('what the glass shows', () => {
+  const text =
+    '{"type":"house","language":"polish","clock_show":"time","time_format":"h24","date_format":"iso","accent":"amber"}';
+  assert.deepEqual(parse(text), {
+    type: 'house',
+    glass: { language: 'polish', clock_show: 'time', time_format: 'h24', date_format: 'iso', accent: 'amber' },
+  });
+  assert.equal(parse(text.replace('"amber"', '3')), null);
 });
 
 test('a result names its ask and why it was refused, if it was', () => {
