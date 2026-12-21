@@ -395,6 +395,61 @@ async fn pass_on(shared: &'static SharedCell) -> ! {
     }
 }
 
+/// Something of a release uploaded waits for this core ([`uploads`]).
+static UPLOADED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Core 0's part of a release uploaded through the admin page
+/// (`heatbus_node::update::upload`): core 1 takes its bytes in, and only
+/// this core may write the flash. A sector at a time, each while no port
+/// waits for a reply and the upstream line is quiet, as a save is, the
+/// ports' tasks let in between two; and the boot into it once it is told.
+#[embassy_executor::task]
+async fn uploads(shared: &'static SharedCell) -> ! {
+    loop {
+        UPLOADED.wait().await;
+        loop {
+            let idle = port::idle() && upstream::quiet(Instant::now(), QUIET);
+            let due = shared.lock(|s| {
+                let s = &mut *s.borrow_mut();
+                if idle && s.update.upload_due() {
+                    let before = s.update.state();
+                    s.update.write_upload(&mut Other::new(&mut s.nvm, s.slot));
+                    if s.update.state() != before {
+                        info!("update: the upload is {}, {}", s.update.state(), s.update.error());
+                    }
+                }
+                s.update.upload_due()
+            });
+            boot_applied(shared);
+            if !due {
+                break;
+            }
+            Timer::after_millis(1).await;
+        }
+    }
+}
+
+/// Spawn the tasks that only wait for a signal of another's.
+fn spawn_signalled(spawner: Spawner, shared: &'static SharedCell) {
+    spawner.spawn(pass_on(shared).expect("spawned once"));
+    spawner.spawn(uploads(shared).expect("spawned once"));
+}
+
+/// Boot the image received, where whoever sent it said so: what waits to be
+/// saved is saved first.
+fn boot_applied(shared: &'static SharedCell) {
+    let slot = shared.lock(|s| {
+        let s = &mut *s.borrow_mut();
+        s.update.take_apply().then(|| {
+            s.save_waiting();
+            s.slot
+        })
+    });
+    if let Some(slot) = slot {
+        heatbus_rp::update::reboot_into(slot);
+    }
+}
+
 /// Wake port `port`'s task, where it is a master port.
 fn wake(port: usize) {
     if let Some(m) = master(port) {
@@ -534,7 +589,7 @@ async fn main_task(spawner: Spawner) {
         spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
     }
     spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
-    spawner.spawn(pass_on(shared).expect("spawned once"));
+    spawn_signalled(spawner, shared);
 
     // The Wi-Fi chip, where the board has one, and the status LED: the
     // chip's, or GP25. Safe mode leaves the chip off, and its LED dark.
@@ -671,11 +726,11 @@ fn log_update((before, unsigned): (UpdateState, u32), update: &Receiver, root: b
     }
 }
 
-/// The release key's check, for the root's `begin`: it takes releases from
-/// outside the tree, signed only, while below it a coordinator trusts its
+/// The release key's check, for the root's `begin` and for a release
+/// uploaded to it (`https`): it takes releases from outside the tree, signed only, while below it a coordinator trusts its
 /// parent (§12.7): ECDSA by
 /// `heatbus_tls`, which only a coordinator links.
-struct ReleaseKey;
+pub(crate) struct ReleaseKey;
 
 impl Checker for ReleaseKey {
     fn signed(&self, image: &Announced, signature: &[u8; SIGNATURE_LEN]) -> bool {
@@ -901,13 +956,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             Some(other) => warn!("command {} not supported", other),
             None => {}
         }
-        if let Some(slot) = shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.update.take_apply().then_some(s.slot)
-        }) {
-            shared.lock(|s| s.borrow_mut().save_waiting());
-            heatbus_rp::update::reboot_into(slot);
-        }
+        boot_applied(shared);
     }
 }
 

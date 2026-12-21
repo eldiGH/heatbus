@@ -30,7 +30,9 @@
 //! - `rollout_pause`: `pause`, `true` to hold the rollout, `false` to let
 //!   it run, as a write of the root's `rollout_pause`;
 //! - `rollout_retry`: lifts a halted rollout, as a write that changes
-//!   `rollout_retry`.
+//!   `rollout_retry`;
+//! - `release_stop`: drops the release being uploaded
+//!   (`crate::update::upload`), `no_upload` where there is none to drop.
 //!
 //! The answer is [`carry_out`]'s `{"type":"result","id":…,"error":…}`,
 //! `error` `null` where it was done, else why not, a
@@ -56,6 +58,7 @@ use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish;
 use crate::poll::Port;
+use crate::update::Receiver;
 
 use super::session::Session;
 use super::websocket::{Close, Frame, Opcode};
@@ -143,6 +146,8 @@ pub enum Asked {
     PauseRollout(bool),
     /// A halted rollout lifted.
     RetryRollout,
+    /// The release being uploaded dropped.
+    StopRelease,
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
@@ -171,6 +176,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
     match kind {
+        "release_stop" => return Ok(Asked::StopRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
             return match field(text, "pause") {
@@ -205,7 +211,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     }))
 }
 
-/// Carry out what `ask` asks on `c` with its `ports`, and write its
+/// Carry out what `ask` asks on `c` with its `ports` and its `update`, and write its
 /// `result` into `out` (at least [`MAX_MESSAGE`]). `message` is the
 /// frame's payload the ask was read from ([`incoming`]). The caller then
 /// has [`Coordinator::advance`] called where the coordinator
@@ -215,6 +221,7 @@ pub fn carry_out<'a>(
     message: &[u8],
     c: &mut Coordinator,
     ports: &[Port],
+    update: &mut Receiver,
     out: &'a mut [u8],
 ) -> Option<&'a [u8]> {
     let done = |done: bool, why| if done { Ok(None) } else { Err(why) };
@@ -233,6 +240,7 @@ pub fn carry_out<'a>(
             c.retry_rollout();
             Ok(None)
         }
+        Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
     });
     let mut json = Json::new(out);
     json.open().key("type").string("result").key("id").int(ask.id.into()).key("error");
@@ -355,7 +363,8 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
         };
         let done = answer(&mut c, r#"{"type":"normal","id":7,"zone":2,"value":19.5}"#);
         assert_eq!(done, serde_json::json!({ "type": "result", "id": 7, "error": null }));
@@ -367,6 +376,19 @@ mod tests {
         let refused = answer(&mut c, r#"{"type":"setpoint","id":9,"zone":2,"value":21}"#);
         assert_eq!(refused, serde_json::json!({ "type": "result", "id": 9, "error": "no_unit" }));
         assert_eq!(answer(&mut c, r#"{"type":"setpoint","id":10,"zone":2}"#)["error"], "invalid_payload");
+    }
+
+    #[test]
+    fn an_upload_is_stopped_from_the_feed_and_none_is_refused() {
+        use crate::config::Config;
+        use crate::coordinator::tests::BOARD;
+        let (mut c, mut update) = (Coordinator::new(&BOARD, Config::DEFAULT), Receiver::new());
+        let mut out = [0; MAX_MESSAGE];
+        let text = r#"{"type":"release_stop","id":4}"#;
+        let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
+        assert_eq!(ask.asked, Ok(Asked::StopRelease));
+        let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut update, &mut out).unwrap();
+        assert_eq!(result, br#"{"type":"result","id":4,"error":"no_upload"}"#);
     }
 
     /// A week as the page sends it.
@@ -384,7 +406,8 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
         };
         let empty = answer(&mut c, r#"{"type":"read_week","id":1,"zone":2}"#);
         assert_eq!(empty, serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "/".repeat(448) }));
@@ -417,8 +440,10 @@ mod tests {
         for bad in [&cells(&reserved), &whole[4..], &format!("{whole}AAAA"), &whole.replace('/', "!"), ""] {
             let text = format!(r#"{{"type":"week","id":3,"zone":0,"cells":"{bad}"}}"#);
             let Incoming::Ask(ask) = asks(&text) else { panic!("{text}") };
-            let result: serde_json::Value =
-                serde_json::from_slice(carry_out(&ask, text.as_bytes(), &mut c, &[], &mut out).unwrap()).unwrap();
+            let result: serde_json::Value = serde_json::from_slice(
+                carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), &mut out).unwrap(),
+            )
+            .unwrap();
             assert_eq!(result["error"], "invalid_payload", "{bad}");
         }
         let Incoming::Ask(ask) = asks(r#"{"type":"week","id":3,"zone":0}"#) else { panic!() };
@@ -435,7 +460,8 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut send = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let ask = ask(text).unwrap();
-            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), &mut out).unwrap())
+                .unwrap()
         };
         let done = serde_json::json!({ "type": "result", "id": 1, "error": null });
         assert_eq!(send(&mut c, r#"{"type":"rollout_pause","pause":true,"id":1}"#), done);
@@ -456,7 +482,7 @@ mod tests {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
         let ask = Ask { id: u32::MAX, asked: Ok(Asked::ReadWeek(47)) };
-        let text = carry_out(&ask, b"", &mut c, &[], &mut out).expect("it fits");
+        let text = carry_out(&ask, b"", &mut c, &[], &mut Receiver::new(), &mut out).expect("it fits");
         assert!(text.len() <= MAX_MESSAGE && text.len() > WEEK_CHARS);
     }
 }

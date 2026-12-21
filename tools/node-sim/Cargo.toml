@@ -13,11 +13,13 @@ heatbus-protocol.workspace = true
 heatbus-control.workspace = true
 heatbus-node.workspace = true
 heatbus-serial.workspace = true
+heatbus-tls.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -12,7 +12,9 @@
 //! 3. The coordinator is built with the same version and those images
 //!    inside (`firmware/coordinator/build.rs`), and made the release file,
 //!    `heatbus-<version>.bin`.
-//! 4. The release is signed, `heatbus-<version>.bin.sig` beside it.
+//! 4. The release is signed, `heatbus-<version>.bin.sig` beside it, and
+//!    both are put in one file for the admin page to upload
+//!    ([`upload_file`]), `heatbus-<version>.release`.
 //! 5. The archive keeps, beside them, the room units' images, the three
 //!    ELF files (a device's defmt log is read with its own), the firmware's
 //!    `Cargo.lock`, `rust-toolchain.toml`, the toolchain's versions and the
@@ -71,6 +73,22 @@ pub struct RoomUnit {
 /// The release file of `version`, as the archive names it.
 pub fn release_file(version: u16) -> String {
     format!("heatbus-{}.bin", version_name(version))
+}
+
+/// The file the admin page uploads, beside the release file `release`:
+/// `heatbus-0.128.release` for `heatbus-0.128.bin`.
+pub fn upload_path(release: &Path) -> PathBuf {
+    release.with_extension("release")
+}
+
+/// The release `bytes`, signed as `signed`, as the one file the admin page
+/// uploads (`heatbus_node::update::upload`): the signature's text, a blank
+/// line, and the image as it is sent.
+pub fn upload_file(bytes: &[u8], signed: &Signed) -> Result<Vec<u8>> {
+    let image = heatbus_modbus_cli::firmware_image(bytes)?;
+    let mut file = format!("{signed}\n").into_bytes();
+    file.extend((0..image.len()).map(|i| image.byte(i)));
+    Ok(file)
 }
 
 /// What a release is made from.
@@ -152,6 +170,9 @@ pub fn make(plan: &Plan) -> Result<Made> {
     key::verify(&bytes, &signed, &trusted)?;
     let signature = heatbus_modbus_cli::signature_path(&release);
     fs::write(&signature, signed.to_string()).with_context(|| format!("writing {}", signature.display()))?;
+
+    let upload = upload_path(&release);
+    fs::write(&upload, upload_file(&bytes, &signed)?).with_context(|| format!("writing {}", upload.display()))?;
 
     copy(&firmware.join("Cargo.lock"), &staged.join("Cargo.lock"))?;
     copy(&plan.repo.join("rust-toolchain.toml"), &staged.join("rust-toolchain.toml"))?;
@@ -483,6 +504,24 @@ mod tests {
         for unit in &ROOM_UNITS {
             assert!(build.contains(&format!("(\"{}\", \"{}\")", unit.variable, unit.file)), "{unit:?}");
         }
+    }
+
+    #[test]
+    fn the_uploaded_file_is_read_back_by_the_root_as_what_was_signed() {
+        use heatbus_node::update::upload::file_head;
+        let key = key::new_key();
+        let bytes = key::tests::image(5001);
+        let signed = key::sign(&bytes, 0x0080, &key, &key::public(&key)).unwrap();
+        let file = upload_file(&bytes, &signed).unwrap();
+        let (head, len) = file_head(&file).unwrap().unwrap();
+        assert_eq!(head, signed);
+        let image = &file[len..];
+        assert_eq!(image.len(), 5002, "padded to even");
+        assert_eq!(image[..4], bytes[..4]);
+        // Announced again as it lies in the file, it is the same image:
+        // flagged and padded already.
+        assert_eq!(key::announced(image, 0x0080).unwrap(), signed.image);
+        assert_eq!(upload_path(Path::new("0.128/heatbus-0.128.bin")), Path::new("0.128/heatbus-0.128.release"));
     }
 
     #[test]

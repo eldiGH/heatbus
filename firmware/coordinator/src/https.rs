@@ -2,7 +2,9 @@
 //! 1.3 by rustls (`heatbus_tls::server`) on a heap of its own, answering as
 //! `heatbus_node::admin` says: the login, the session's cookie, and the
 //! live feed's WebSocket ([`feed`]), and the page's files, the app's bundle
-//! that `build.rs` embeds ([`PAGE`], `heatbus_node::admin::page`).
+//! that `build.rs` embeds ([`PAGE`], `heatbus_node::admin::page`); and
+//! taking a release sent from it ([`take_release`]), whose flash core 0
+//! writes (`crate::uploads`).
 //!
 //! Its keys are this core's to make ([`keys`]): the certificate's, the
 //! session key, and the password's hash, which takes 0.59 s
@@ -46,6 +48,7 @@ use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{self, Answer, Context, Server, feed as messages};
 use heatbus_node::http;
 use heatbus_node::network::{self, KEY_BYTES};
+use heatbus_node::update::upload::{Checked, Refused, Ticket};
 use heatbus_registers::PROTOCOL_VERSION;
 use heatbus_registers::enums::HttpsState;
 use heatbus_tls::server::cert;
@@ -554,9 +557,28 @@ async fn connection(
         let head = http::Head::parse(&request[..head_end]).ok_or(Ended::Request)?;
         let (close, page) = (head.close || body.is_err(), head.method != "HEAD");
         let answer = match body {
-            Ok(n) => answer(shared, &head, &request[head_end..head_end + n]),
+            Ok(n) => {
+                let body = &request[head_end..head_end + n];
+                match answer(shared, &head, body) {
+                    Answer::CheckRelease => check_release(shared, body).await,
+                    answer => answer,
+                }
+            }
             Err(e) => Answer::Error(e),
         };
+        if let Answer::TakeRelease { session, size } = answer {
+            // What came of the file with the head, to the front.
+            request.copy_within(head_end..len, 0);
+            let (ticket, answered) =
+                release(&mut tls, shared, frame, &session, size, &mut request, len - head_end).await;
+            let ended = if answered.is_ok() { end(tls).await } else { answered };
+            // Whether or not its sender still heard the answer: it was asked
+            // for, and nothing more is needed.
+            if let Some(ticket) = ticket {
+                boot_release(shared, ticket);
+            }
+            return ended;
+        }
         // Found while the head is there: the buffer is the answer's after.
         let file = page::find(PAGE, head.target);
         // What came of the next request goes to the front; the rest is the
@@ -728,17 +750,219 @@ fn carry_out(
     shared.lock(|s| {
         let mut s = s.borrow_mut();
         let s = &mut *s;
-        let same_key = s.coordinator.config().network.session_key() == key;
-        let unix_s = s.coordinator.clock().unix_s(now_ms);
-        if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
+        if !holds(s, session, key, now_ms) {
             return None;
         }
-        let n = messages::carry_out(ask, message, s.coordinator, &s.ports[..], out).map(<[u8]>::len);
+        let n = messages::carry_out(ask, message, s.coordinator, &s.ports[..], s.update, out).map(<[u8]>::len);
         if s.coordinator.has_news() {
             crate::NEWS.signal(());
         }
         Some(n.ok_or(Ended::Request))
     })
+}
+
+/// Whether `session`, opened under `key`, still holds: not once everyone
+/// was logged out or the password changed.
+fn holds(s: &crate::Shared, session: &Session, key: Option<&[u8; session::KEY_BYTES]>, now_ms: u64) -> bool {
+    let same_key = s.coordinator.config().network.session_key() == key;
+    same_key && s.coordinator.clock().unix_s(now_ms).is_none_or(|unix_s| session.holds(unix_s))
+}
+
+/// How long the root watches an image the line is bringing, to tell a
+/// transfer under way from one whose sender went away: many chunks' time,
+/// at 9600 baud too.
+const LINE_WATCH: Duration = Duration::from_secs(1);
+/// How often an upload looks whether core 0 has made room, or is done.
+const ROOM_POLL: Duration = Duration::from_millis(5);
+/// How long an upload waits for that at most: core 0 writes a sector as
+/// soon as its ports are idle, within a transaction's time.
+const ROOM_WAIT: Duration = Duration::from_secs(20);
+
+/// The bytes an image the line is bringing has: seen [`LINE_WATCH`] ago,
+/// for `Receiver::begin_upload` to tell whether it still moves.
+async fn stalled(shared: &'static SharedCell) -> Option<u32> {
+    let seen = shared.lock(|s| s.borrow().update.line_transfer());
+    if seen.is_some() {
+        Timer::after(LINE_WATCH).await;
+    }
+    seen
+}
+
+/// Whether the root would take the release whose file's head is `head`.
+/// Its signature's check takes 90 ms of this core.
+async fn check_release(shared: &'static SharedCell, head: &[u8]) -> Answer {
+    let result = match Checked::read(head, &crate::ReleaseKey) {
+        Ok(Some((release, _))) => {
+            let seen = stalled(shared).await;
+            shared.lock(|s| {
+                let s = s.borrow();
+                s.update.may_upload(&release, s.slot.size, seen)
+            })
+        }
+        Ok(None) => Err(Refused::NotRelease),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => Answer::Taken,
+        Err(e) => {
+            info!("admin: a release not taken: {}", e);
+            Answer::Error(admin::Error::Release(e))
+        }
+    }
+}
+
+/// Take the release file of `size` bytes that `session` sends, the first
+/// `filled` of them in `buf`, and answer: the release where it is whole and
+/// checked, to boot once the connection has ended, and whether the answer
+/// went out.
+async fn release<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    shared: &'static SharedCell,
+    frame: &str,
+    session: &Session,
+    size: usize,
+    buf: &mut [u8; REQUEST_BYTES],
+    filled: usize,
+) -> (Option<Ticket>, Result<(), Ended>) {
+    let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
+    let started = Instant::now();
+    let taken = match take_release(tls, shared, size, buf, filled).await {
+        Err(ended) => return (None, Err(ended)),
+        Ok(Err(e)) => Err(admin::Error::Release(e)),
+        Ok(Ok(ticket)) => shared.lock(|s| {
+            let mut s = s.borrow_mut();
+            if holds(&s, session, key.as_ref(), Instant::now().as_millis()) {
+                Ok(ticket)
+            } else {
+                s.update.abort_upload(ticket);
+                Err(admin::Error::Unauthorized)
+            }
+        }),
+    };
+    let answer = match taken {
+        Ok(_) => {
+            info!("admin: a release of {=usize} B taken in {=u64} ms", size, started.elapsed().as_millis());
+            Answer::Taken
+        }
+        Err(e) => {
+            info!("admin: a release not taken: {}", e);
+            Answer::Error(e)
+        }
+    };
+    (taken.ok(), write_answer(tls, buf, frame, &answer, true).await)
+}
+
+/// Have core 0 boot the release of `ticket`.
+fn boot_release(shared: &'static SharedCell, ticket: Ticket) {
+    match shared.lock(|s| s.borrow_mut().update.apply_upload(ticket)) {
+        Ok(()) => crate::UPLOADED.signal(()),
+        Err(e) => warn!("admin: the release taken is not booted: {}", e),
+    }
+}
+
+/// Take the release file into the partition: its head checked, then its
+/// image as fast as core 0 writes it. `Ok` once it is whole in flash and is
+/// what was signed. A connection that ends early takes the upload with it.
+async fn take_release<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    shared: &'static SharedCell,
+    size: usize,
+    buf: &mut [u8; REQUEST_BYTES],
+    filled: usize,
+) -> Result<Result<Ticket, Refused>, Ended> {
+    // Nothing past the file, should the client send more behind it.
+    let mut filled = filled.min(size);
+    let (release, head) = loop {
+        match Checked::read(&buf[..filled], &crate::ReleaseKey) {
+            Ok(Some(read)) => break read,
+            Ok(None) if filled < size => filled += read_some(tls, buf, filled, size).await?,
+            Ok(None) => return Ok(Err(Refused::NotRelease)),
+            Err(e) => return Ok(Err(e)),
+        }
+    };
+    if let Err(e) = release.whole(head, size) {
+        return Ok(Err(e));
+    }
+    let seen = stalled(shared).await;
+    let begun = shared.lock(|s| {
+        let mut s = s.borrow_mut();
+        let capacity = s.slot.size;
+        s.update.begin_upload(&release, capacity, seen)
+    });
+    let ticket = match begun {
+        Ok(ticket) => ticket,
+        Err(e) => return Ok(Err(e)),
+    };
+    let image = release.image();
+    info!("admin: taking release {=u16:#06x}, {=u32} B", image.version, image.size);
+    let result = take_image(tls, shared, ticket, size, buf, (head, filled)).await;
+    if result.is_err() {
+        shared.lock(|s| s.borrow_mut().update.abort_upload(ticket));
+        info!("admin: the release's sender went away");
+    }
+    Ok(result?.map(|()| ticket))
+}
+
+/// The image of `ticket`, of a file of `size` bytes: those of `buf` within
+/// `held` first, then the rest as it comes.
+async fn take_image<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    shared: &'static SharedCell,
+    ticket: Ticket,
+    size: usize,
+    buf: &mut [u8; REQUEST_BYTES],
+    held: (usize, usize),
+) -> Result<Result<(), Refused>, Ended> {
+    let (mut from, mut to) = held;
+    // The file's bytes read so far.
+    let mut read = to;
+    let mut waiting_since = Instant::now();
+    loop {
+        if from == to && read < size {
+            let n = read_some(tls, buf, 0, size - read).await?;
+            (from, to, read) = (0, n, read + n);
+            waiting_since = Instant::now();
+        }
+        let step = shared.lock(|s| {
+            let update = &mut *s.borrow_mut().update;
+            let taken = if from < to { update.take_upload(ticket, &buf[from..to])? } else { 0 };
+            Ok((taken, update.upload_ready(ticket)?, update.upload_due()))
+        });
+        let (taken, ready, due) = match step {
+            Ok(step) => step,
+            Err(e) => return Ok(Err(e)),
+        };
+        if ready {
+            return Ok(Ok(()));
+        }
+        if due {
+            crate::UPLOADED.signal(());
+        }
+        from += taken;
+        if from < to || read == size {
+            if waiting_since.elapsed() > ROOM_WAIT {
+                return Err(Ended::Timeout);
+            }
+            Timer::after(ROOM_POLL).await;
+        }
+    }
+}
+
+/// Read what comes next into `buf` from `at` on, up to `end`: how many
+/// bytes, at least one.
+async fn read_some<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    buf: &mut [u8; REQUEST_BYTES],
+    at: usize,
+    end: usize,
+) -> Result<usize, Ended> {
+    let end = end.min(buf.len());
+    match with_timeout(TIMEOUT, tls.read(&mut buf[at..end])).await {
+        Err(_) => Err(Ended::Timeout),
+        Ok(Err(_)) => Err(Ended::Tls),
+        Ok(Ok(0)) => Err(Ended::Request),
+        Ok(Ok(n)) => Ok(n),
+    }
 }
 
 /// The live feed (`heatbus_node::admin::feed`), for `session`, opened under
@@ -813,16 +1037,11 @@ async fn feed<T: Read + Write + ReadReady>(
         if Instant::now() >= tick {
             tick += FEED_TICK;
             let now_ms = Instant::now().as_millis();
-            let (utc_ms, unix_s, same_key) = shared.lock(|s| {
+            let (utc_ms, holds) = shared.lock(|s| {
                 let s = s.borrow();
-                let clock = s.coordinator.clock();
-                (
-                    clock.utc_ms(now_ms),
-                    clock.unix_s(now_ms),
-                    s.coordinator.config().network.session_key().copied() == key,
-                )
+                (s.coordinator.clock().utc_ms(now_ms), holds(&s, &session, key.as_ref(), now_ms))
             });
-            if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
+            if !holds {
                 info!("admin: the session ended, the feed with it");
                 return close_feed(tls, out, Close::SessionEnded).await;
             }

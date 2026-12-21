@@ -8,7 +8,10 @@
 //! plain HTTP, not TLS; the password given on the command line, a
 //! session key from the standard library's hasher's seed, not a TRNG; a
 //! connection a thread, each ended after its answer; the page's files are
-//! not served (Vite serves them).
+//! not served (Vite serves them). A release uploaded goes through the
+//! firmware's own receiver, signature and all, into a partition in memory
+//! as slow as flash; the house does not run it, but plays its rollout
+//! ([`House::play_rollout`]).
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -25,7 +28,11 @@ use heatbus_node::admin::watch::{Step, Watcher};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{Answer, Context, Error, Server};
 use heatbus_node::http::{self, Cache, Head, Security};
+use heatbus_node::update::signature::{self, Checker, RELEASE_KEY, SIGNATURE_LEN};
+use heatbus_node::update::upload::{Checked, Refused, Ticket};
+use heatbus_node::update::{Announced, Partition, PartitionError, Receiver, SECTOR};
 use heatbus_registers::PROTOCOL_VERSION;
+use heatbus_registers::enums::UpdateState;
 
 use crate::house::{BOARD, House};
 
@@ -33,10 +40,56 @@ use crate::house::{BOARD, House};
 const REQUEST_BYTES: usize = 2048;
 /// How long a request may take to arrive, as on the root.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection takes in what its client sends after the answer,
+/// as on the root.
+const LINGER: Duration = Duration::from_millis(500);
 /// How often the feed looks for what the page sent.
 const FEED_POLL: Duration = Duration::from_millis(50);
 /// The headers every answer carries.
 const SECURITY: Security<'static> = Security { frame_ancestors: "'self'", cache: Cache::NoStore };
+
+/// The bytes the partition holds: the bench's, in 4 KiB sectors.
+const PARTITION: usize = 1788 * 1024;
+/// How long a sector's erase and programming take, ms, as on the RP2350.
+const SECTOR_MS: u64 = 40;
+/// How often an upload looks whether there is room, or it is done.
+const ROOM_POLL: Duration = Duration::from_millis(5);
+
+/// The release key's check, as the coordinator's firmware makes it.
+struct ReleaseKey;
+
+impl Checker for ReleaseKey {
+    fn signed(&self, image: &Announced, signature: &[u8; SIGNATURE_LEN]) -> bool {
+        heatbus_tls::release::verify(RELEASE_KEY.bytes(), &signature::message(image), signature).is_ok()
+    }
+}
+
+/// The partition an image goes to, in memory.
+struct Memory(Vec<u8>);
+
+impl Memory {
+    /// The `len` bytes from `offset` on.
+    fn part(&mut self, offset: u32, len: usize) -> Option<&mut [u8]> {
+        let at = usize::try_from(offset).ok()?;
+        self.0.get_mut(at..at.checked_add(len)?)
+    }
+}
+
+impl Partition for Memory {
+    fn capacity(&self) -> u32 {
+        u32::try_from(self.0.len()).unwrap_or(u32::MAX)
+    }
+
+    fn erase(&mut self, offset: u32) -> Result<(), PartitionError> {
+        self.part(offset, SECTOR as usize).ok_or(PartitionError::Erase)?.fill(0xFF);
+        Ok(())
+    }
+
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), PartitionError> {
+        self.part(offset, bytes.len()).ok_or(PartitionError::Program)?.copy_from_slice(bytes);
+        Ok(())
+    }
+}
 
 /// The simulated root: the house, and what the admin page's server keeps.
 pub struct Root {
@@ -46,6 +99,13 @@ pub struct Root {
     key: [u8; KEY_BYTES],
     hash: PasswordHash,
     started: Instant,
+    /// What takes a release uploaded, and where to.
+    update: Receiver,
+    partition: Memory,
+    /// When the flash takes the next sector.
+    flash_free_ms: u64,
+    /// What a release's signature is checked with.
+    checker: Arc<dyn Checker + Send + Sync>,
 }
 
 /// A fresh session key: not a secret worth the name, on a PC's loopback.
@@ -72,6 +132,10 @@ impl Root {
             key: session_key(),
             hash: PasswordHash::new(password.as_bytes(), salt, password::ITERATIONS),
             started: Instant::now(),
+            update: Receiver::new(),
+            partition: Memory(vec![0xFF; PARTITION]),
+            flash_free_ms: 0,
+            checker: Arc::new(ReleaseKey),
         })
     }
 
@@ -84,6 +148,27 @@ impl Root {
     pub fn step(&mut self) {
         let now_ms = self.now_ms();
         self.house.step(now_ms);
+        if self.update.upload_due() && now_ms >= self.flash_free_ms {
+            self.update.write_upload(&mut self.partition);
+            self.flash_free_ms = now_ms + SECTOR_MS;
+        }
+        if self.update.take_apply() {
+            // Booted: the receiver starts anew, on trial as the house plays it.
+            self.update = Receiver::new();
+            self.house.play_rollout(None);
+        }
+        // The trial is the house's to play; the rest is the receiver's.
+        let trial = self.house.update.state == UpdateState::Trial;
+        self.update.set_trial(trial);
+        if !trial {
+            self.house.update = self.update.standing();
+        }
+    }
+
+    /// Whether `session`, opened under the session key `key`, still holds.
+    fn holds(&self, session: &Session, key: &[u8; KEY_BYTES]) -> bool {
+        let unix_s = self.house.root.clock().unix_s(self.now_ms());
+        self.key == *key && unix_s.is_none_or(|s| session.holds(s))
     }
 
     /// What `head` with its `body` is answered with, as the root answers it.
@@ -135,8 +220,10 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
         if let Some(end) = http::end_of_head(&buf[..filled]) {
             break end;
         }
-        let n = stream.read(buf.get_mut(filled..).unwrap_or_default()).context("reading a request")?;
-        if n == 0 || filled + n == buf.len() {
+        // 0 where the client closed, and where the head fills the buffer
+        // without ending.
+        let n = stream.read(&mut buf[filled..]).context("reading a request")?;
+        if n == 0 {
             return Ok(());
         }
         filled += n;
@@ -158,6 +245,30 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
     };
     log(format!("admin: {} {} → {}", head.method, head.target, status(&answer)));
     match answer {
+        Answer::CheckRelease => {
+            let answer = check_release(root, &body[..len]);
+            log(format!("admin: the release's check: {}", status(&answer)));
+            write_answer(&mut stream, &answer)
+        }
+        Answer::TakeRelease { session, size } => {
+            let answer = match take_release(&mut stream, root, size, &buf[end..filled])? {
+                Err(e) => Answer::Error(Error::Release(e)),
+                Ok(ticket) => {
+                    let mut root = lock(root);
+                    if root.holds(&session, &key) {
+                        root.update
+                            .apply_upload(ticket)
+                            .map_or_else(|e| Answer::Error(Error::Release(e)), |()| Answer::Taken)
+                    } else {
+                        root.update.abort_upload(ticket);
+                        Answer::Error(Error::Unauthorized)
+                    }
+                }
+            };
+            log(format!("admin: the release: {}", status(&answer)));
+            write_answer(&mut stream, &answer)?;
+            linger(&mut stream)
+        }
         // Vite serves the page's files.
         Answer::Page => write_answer(&mut stream, &Answer::Error(Error::NotFound)),
         Answer::Feed { session, .. } => {
@@ -165,6 +276,92 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
             serve_feed(&mut stream, root, session, key)
         }
         answer => write_answer(&mut stream, &answer),
+    }
+}
+
+/// Take in what the client still sends, unread, for as long as the root
+/// does: a socket closed on unread data resets the connection, and the
+/// answer with it.
+fn linger(stream: &mut TcpStream) -> Result<()> {
+    stream.shutdown(std::net::Shutdown::Write).context("ending an answer")?;
+    stream.set_read_timeout(Some(LINGER)).context("setting the read timeout")?;
+    let until = Instant::now() + LINGER;
+    let mut sink = [0; REQUEST_BYTES];
+    while Instant::now() < until && stream.read(&mut sink).is_ok_and(|n| n > 0) {}
+    Ok(())
+}
+
+/// Whether the root would take the release whose file's head is `head`.
+fn check_release(root: &Mutex<Root>, head: &[u8]) -> Answer {
+    let root = lock(root);
+    let result = Checked::read(head, &*root.checker)
+        .and_then(|read| read.ok_or(Refused::NotRelease))
+        .and_then(|(release, _)| root.update.may_upload(&release, root.partition.capacity(), None));
+    result.map_or_else(|e| Answer::Error(Error::Release(e)), |()| Answer::Taken)
+}
+
+/// Take the release file of `size` bytes from `stream`, `carried` its first,
+/// as the root does: into the partition as fast as the flash takes it, and
+/// dropped where the sender goes away.
+fn take_release(
+    stream: &mut TcpStream,
+    root: &Mutex<Root>,
+    size: usize,
+    carried: &[u8],
+) -> Result<Result<Ticket, Refused>> {
+    let key = lock(root).checker.clone();
+    let mut waiting = carried[..carried.len().min(size)].to_vec();
+    let mut more = |waiting: &mut Vec<u8>, left: usize| -> Result<usize> {
+        let mut some = [0; REQUEST_BYTES];
+        let n = stream.read(&mut some[..left.min(REQUEST_BYTES)]).context("reading a release")?;
+        if n == 0 {
+            bail!("the release's sender went away");
+        }
+        waiting.extend_from_slice(&some[..n]);
+        Ok(n)
+    };
+    let mut read = waiting.len();
+    let (release, head) = loop {
+        match Checked::read(&waiting, &*key) {
+            Ok(Some(read)) => break read,
+            Ok(None) if read < size => read += more(&mut waiting, size - read)?,
+            Ok(None) => return Ok(Err(Refused::NotRelease)),
+            Err(e) => return Ok(Err(e)),
+        }
+    };
+    let begun = release.whole(head, size).and_then(|()| {
+        let mut root = lock(root);
+        let capacity = root.partition.capacity();
+        root.update.begin_upload(&release, capacity, None)
+    });
+    let ticket = match begun {
+        Ok(ticket) => ticket,
+        Err(e) => return Ok(Err(e)),
+    };
+    waiting.drain(..head);
+    loop {
+        if waiting.is_empty() && read < size {
+            match more(&mut waiting, size - read) {
+                Ok(n) => read += n,
+                Err(e) => {
+                    lock(root).update.abort_upload(ticket);
+                    return Err(e);
+                }
+            }
+        }
+        let step = {
+            let update = &mut lock(root).update;
+            let taken = if waiting.is_empty() { Ok(0) } else { update.take_upload(ticket, &waiting) };
+            taken.and_then(|taken| Ok((taken, update.upload_ready(ticket)?)))
+        };
+        match step {
+            Err(e) => return Ok(Err(e)),
+            Ok((_, true)) => return Ok(Ok(ticket)),
+            Ok((taken, false)) => drop(waiting.drain(..taken)),
+        }
+        if !waiting.is_empty() || read == size {
+            std::thread::sleep(ROOM_POLL);
+        }
     }
 }
 
@@ -177,6 +374,9 @@ const fn status(answer: &Answer) -> &'static str {
         Answer::LoggedOutEverywhere => "logged out everywhere",
         Answer::Session(_) => "the session holds",
         Answer::Feed { .. } => "the feed",
+        Answer::CheckRelease => "a release's head, to check",
+        Answer::TakeRelease { .. } => "a release, to take",
+        Answer::Taken => "taken",
         Answer::Error(e) => e.status(),
     }
 }
@@ -227,14 +427,14 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
                     // house's next step advances the root on what this changed.
                     let len = {
                         let mut root = lock(root);
-                        let unix_s = root.house.root.clock().unix_s(root.now_ms());
-                        if root.key != key || unix_s.is_some_and(|s| !session.holds(s)) {
-                            None
-                        } else {
-                            let house = &mut root.house;
+                        if root.holds(&session, &key) {
+                            let Root { house, update, .. } = &mut *root;
                             let message = &incoming[frame.payload.0..frame.payload.1];
-                            let result = feed::carry_out(&ask, message, &mut house.root, &house.root_ports, &mut out);
+                            let result =
+                                feed::carry_out(&ask, message, &mut house.root, &house.root_ports, update, &mut out);
                             Some(result.map(<[u8]>::len))
+                        } else {
+                            None
                         }
                     };
                     let Some(len) = len else { return close(stream, Close::SessionEnded) };
@@ -250,13 +450,11 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
             continue;
         }
         tick += Duration::from_secs(1);
-        let (utc_ms, unix_s, same_key) = {
+        let (utc_ms, holds) = {
             let root = lock(root);
-            let now_ms = root.now_ms();
-            let clock = root.house.root.clock();
-            (clock.utc_ms(now_ms), clock.unix_s(now_ms), root.key == key)
+            (root.house.root.clock().utc_ms(root.now_ms()), root.holds(&session, &key))
         };
-        if !same_key || unix_s.is_some_and(|s| !session.holds(s)) {
+        if !holds {
             return close(stream, Close::SessionEnded);
         }
         send(stream, Opcode::Text, feed::clock(&mut out, utc_ms).context("the clock")?)?;
@@ -367,6 +565,80 @@ mod tests {
         assert!(all.ends_with(&[0x88, 2, 0x0F, 0xA1]), "closed with 4001");
         assert!(!all.windows(8).any(|w| w == b"\"result\""), "no result");
         assert_ne!(lock(&root).house.root.config().zones[0].manual_setpoint.0, 250);
+    }
+
+    /// Takes any signature whose bytes are all 1.
+    struct Ones;
+
+    impl Checker for Ones {
+        fn signed(&self, _: &Announced, signature: &[u8; SIGNATURE_LEN]) -> bool {
+            *signature == [1; SIGNATURE_LEN]
+        }
+    }
+
+    /// A release uploaded through the routes: refused by its head alone,
+    /// dropped where its sender goes away, taken where it is whole, and its
+    /// rollout then played on the house.
+    #[test]
+    fn a_release_uploaded_is_checked_taken_and_rolled_out() {
+        use heatbus_node::update::signature::Signed;
+        let root = Arc::new(Mutex::new(Root::new(1, "simulated").unwrap()));
+        lock(&root).checker = Arc::new(Ones);
+        lock(&root).step();
+        let login = exchange(
+            &root,
+            "POST /login HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nContent-Length: 18\r\n\r\npassword=simulated",
+        );
+        let cookie = login.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap();
+        let post = |path: &str, length: usize, body: &str| {
+            exchange(
+                &root,
+                &format!(
+                    "POST {path} HTTP/1.1\r\nHost: h\r\nOrigin: https://h\r\nCookie: {cookie}\r\n\
+                     Content-Length: {length}\r\n\r\n{body}"
+                ),
+            )
+        };
+        // Text, so that a request is a string; its SHA-256 by the receiver's
+        // own hasher.
+        let image = "heatbus ".repeat(1200);
+        let sha256 = <sha2::Sha256 as sha2::Digest>::digest(image.as_bytes()).into();
+        let announced = Announced { size: 9600, version: 0x0080, sha256 };
+        let head = |signature| format!("{}\n", Signed { image: announced, signature });
+        let (good, forged) = (head([1; SIGNATURE_LEN]), head([2; SIGNATURE_LEN]));
+
+        let refused = post("/release/check", forged.len(), &forged);
+        assert!(refused.starts_with("HTTP/1.1 422"), "{refused}");
+        assert!(post("/release/check", good.len(), &good).starts_with("HTTP/1.1 204"));
+        assert_eq!(lock(&root).update.standing().state, UpdateState::Idle, "a check begins nothing");
+        let short = format!("{good}{}", &image[1..]);
+        assert!(post("/release", short.len(), &short).starts_with("HTTP/1.1 422"));
+
+        // The house's thread, as `node-sim --root` runs it.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let steps = {
+            let (root, stop) = (root.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    lock(&root).step();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        };
+        let whole = format!("{good}{image}");
+        let taken = post("/release", whole.len(), &whole);
+        assert!(taken.starts_with("HTTP/1.1 204"), "{taken}");
+        // Its rollout begins at the house's next second.
+        let until = Instant::now() + Duration::from_secs(10);
+        while lock(&root).house.update.state != UpdateState::Trial && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        steps.join().unwrap();
+        assert_eq!(&lock(&root).partition.0[..image.len()], image.as_bytes());
+        assert_eq!(lock(&root).house.update.state, UpdateState::Trial, "its rollout is played");
+        let trial = post("/release/check", good.len(), &good);
+        assert!(trial.starts_with("HTTP/1.1 409"), "{trial}");
     }
 
     #[test]

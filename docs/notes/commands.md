@@ -35,9 +35,10 @@ cargo run -p heatbus-modbus-cli -- -d PATH schedule 0 WEEK.txt # zone 0's week f
 cargo run -p heatbus-modbus-cli -- -d PATH write zone=0; … write zone_unit=1   # a fresh coordinator finds its room unit once a parent talks to it (§4.9), and regulates no zone until a zone's unit is [1]
 cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
 cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
-cargo run --release -p heatbus-release -- build --fw-version 0.106   # a release built, signed and kept: ~/.local/share/heatbus/releases/0.106/heatbus-0.106.bin and its .sig (§12.7); refuses a version not above the last, and changes not committed
+cargo run --release -p heatbus-release -- build --fw-version 0.106   # a release built, signed and kept: ~/.local/share/heatbus/releases/0.106/heatbus-0.106.bin and its .sig, and heatbus-0.106.release for the admin page (§12.7); refuses a version not above the last, and changes not committed
 cargo run -p heatbus-release -- list                            # the releases kept, and the next version
 cargo run -p heatbus-release -- sign IMAGE.bin --fw-version 0.2   # IMAGE.bin.sig: the release key's signature, which a root takes no image without (§12.7); the key: ~/.config/heatbus/release-key.pem
+cargo run -p heatbus-release -- pack IMAGE.bin                 # the .release file the admin page takes, of a release built before it was written
 cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin   # a firmware image to the device at PATH (§12.7), with IMAGE.bin.sig and its version; unsigned, give --fw-version 0.2; building a release: firmware/coordinator/README.md
 cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] | map UNIT ZONE | channels [COORD] [--min-open METRES] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE | rollout [wait]   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one

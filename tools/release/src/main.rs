@@ -91,6 +91,10 @@ enum Command {
         #[arg(long)]
         key: Option<PathBuf>,
     },
+    /// Put IMAGE and its IMAGE.sig in one file, as `build` does, for the
+    /// admin page to upload: `heatbus-0.127.release` beside
+    /// `heatbus-0.127.bin`. For a release made before `build` wrote it.
+    Pack { image: PathBuf },
     /// Check IMAGE.sig against IMAGE and the key the firmware takes.
     Verify { image: PathBuf },
 }
@@ -102,6 +106,7 @@ const EXAMPLES: &str = "Examples:
   heatbus-release public                       # release-key.pub again, from the key there
   heatbus-release sign coordinator.bin --fw-version 1.0
   heatbus-release verify coordinator.bin
+  heatbus-release pack heatbus-0.127.bin       # heatbus-0.127.release, for the admin page
   heatbus-modbus-cli update coordinator.bin    # sends coordinator.bin.sig with it";
 
 /// Write `key`'s public half to `file`, as the firmware reads it; the hex.
@@ -110,6 +115,17 @@ fn write_public(key: &p256::ecdsa::SigningKey, file: &Path) -> Result<String> {
     fs::write(file, &hex)
         .with_context(|| format!("writing {} (run from the repository's root, or give --public)", file.display()))?;
     Ok(hex)
+}
+
+/// The release at `image` and its signature beside it, checked against the
+/// key the firmware takes.
+fn signed_release(image: &Path) -> Result<(Vec<u8>, Signed)> {
+    let bytes = fs::read(image).with_context(|| format!("reading {}", image.display()))?;
+    let path = signature_path(image);
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let signed = Signed::parse(&text).with_context(|| path.display().to_string())?;
+    verify(&bytes, &signed, &RELEASE_KEY)?;
+    Ok((bytes, signed))
 }
 
 fn main() -> Result<()> {
@@ -127,7 +143,8 @@ fn main() -> Result<()> {
                 made.release.display(),
                 made.signed.image.size
             );
-            println!("send it: heatbus-modbus-cli -d /dev/ttyUSB0 update {}", made.release.display());
+            println!("upload it on the admin page: {}", make::upload_path(&made.release).display());
+            println!("or send it: heatbus-modbus-cli -d /dev/ttyUSB0 update {}", made.release.display());
         }
         Command::List { archive: dir } => {
             let archive = Archive::new(dir.map_or_else(archive::default_dir, Ok)?);
@@ -179,14 +196,17 @@ fn main() -> Result<()> {
             fs::write(&out, signed.to_string()).with_context(|| format!("writing {}", out.display()))?;
             println!("{}: {} bytes as sent, signed", out.display(), signed.image.size);
         }
+        Command::Pack { image } => {
+            let (bytes, signed) = signed_release(&image)?;
+            let out = make::upload_path(&image);
+            fs::write(&out, make::upload_file(&bytes, &signed)?)
+                .with_context(|| format!("writing {}", out.display()))?;
+            println!("{}: release {}, for the admin page", out.display(), version_name(signed.image.version));
+        }
         Command::Verify { image } => {
-            let bytes = fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
+            let (_, signed) = signed_release(&image)?;
             let path = signature_path(&image);
-            let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            let signed = Signed::parse(&text).with_context(|| path.display().to_string())?;
-            verify(&bytes, &signed, &RELEASE_KEY)?;
-            let [major, minor] = signed.image.version.to_be_bytes();
-            println!("{}: the release key's signature of {major}.{minor}", path.display());
+            println!("{}: the release key's signature of {}", path.display(), version_name(signed.image.version));
         }
     }
     Ok(())

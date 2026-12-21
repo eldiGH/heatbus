@@ -645,8 +645,10 @@ dependencies = [
  "heatbus-protocol",
  "heatbus-registers",
  "heatbus-serial",
+ "heatbus-tls",
  "nix",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

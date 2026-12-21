@@ -17,7 +17,12 @@
 //! no token signed before checks; `GET /session`, 204 while the session
 //! holds (renewing the cookie when it is a day old) and 401 when not, so
 //! the page knows whether to show the login before it opens the feed,
-//! whose refusal a browser hides from it; and `GET /feed`, the WebSocket.
+//! whose refusal a browser hides from it; `GET /feed`, the WebSocket;
+//! `POST /release/check` with a release file's head as its body, 204 where
+//! the root would take the release now; and `POST /release` with the whole
+//! file (`crate::update::upload`), 204 once it is in flash and checked, the
+//! root then restarting into it. The check comes first because a refusal of
+//! 1.5 MB still being sent reaches no browser.
 //!
 //! **Every change and the feed check `Origin`** ([`same_origin`]): a
 //! browser attaches the cookie by itself and lets any page open a
@@ -29,7 +34,9 @@
 //! [`Server::answer`] with the time, the session key and the password's
 //! hash; write the [`Answer`] ([`Answer::write`]), or for
 //! [`Answer::Page`] the page's file ([`page`]), or [`Error::NotFound`]. [`Answer::LoggedOutEverywhere`]
-//! asks it to drop the session key, [`Answer::Feed`] to turn the
+//! asks it to drop the session key, [`Answer::CheckRelease`] and
+//! [`Answer::TakeRelease`] to check or take a release and answer with
+//! [`Answer::Taken`] or [`Error::Release`], [`Answer::Feed`] to turn the
 //! connection into the feed, rechecking each second that the key it was
 //! opened under is still the one ([`session::Session::holds`]). The login
 //! checks the password, which takes 0.59 s on the RP2350 (`password`):
@@ -38,6 +45,7 @@
 use core::fmt::{self, Write};
 
 use crate::http::{Head, Security};
+use crate::update::upload::{MAX_HEAD, Refused};
 
 pub mod feed;
 pub mod hmac;
@@ -50,8 +58,9 @@ pub mod websocket;
 use password::{Attempts, PasswordHash};
 use session::{Session, Signer, Token};
 
-/// The longest body taken: a login's form.
-pub const MAX_BODY: usize = 256;
+/// The longest body read before the answer: a release file's head, longer
+/// than a login's form.
+pub const MAX_BODY: usize = MAX_HEAD;
 
 /// What a request asks for, by its method and path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +78,10 @@ pub enum Route {
     Session,
     /// `GET /feed`.
     Feed,
+    /// `POST /release/check`.
+    CheckRelease,
+    /// `POST /release`.
+    TakeRelease,
     /// Any other method, or a `POST` elsewhere.
     NotAllowed,
 }
@@ -82,6 +95,8 @@ impl Route {
             ("POST", "/login") => Route::Login,
             ("POST", "/logout") => Route::Logout,
             ("POST", "/logout-everywhere") => Route::LogoutEverywhere,
+            ("POST", "/release/check") => Route::CheckRelease,
+            ("POST", "/release") => Route::TakeRelease,
             ("GET", "/session") => Route::Session,
             ("GET", "/feed") => Route::Feed,
             ("GET" | "HEAD", _) => Route::Page,
@@ -165,6 +180,19 @@ pub enum Answer {
         /// The session's cookie renewed, where it is a day old.
         renewed: Option<Token>,
     },
+    /// The body is a release file's head: the platform's to check, and to
+    /// answer [`Answer::Taken`] where the root would take the release now.
+    CheckRelease,
+    /// The body, not read yet, is a release file: the platform's to take,
+    /// for `session`, which must still hold as the root restarts into it.
+    TakeRelease {
+        /// The session it is sent for.
+        session: Session,
+        /// The file's bytes, the body's length.
+        size: usize,
+    },
+    /// 204: the release would be taken, or is.
+    Taken,
     /// An error, with no body but its reason.
     Error(Error),
 }
@@ -200,6 +228,9 @@ pub enum Error {
     NoKey,
     /// 426: a WebSocket of a version other than 13.
     Version,
+    /// A release not taken: 422 for what is wrong with the file, 413 where
+    /// it does not fit, 409 for what is under way, 500 for the flash.
+    Release(Refused),
 }
 
 impl Error {
@@ -215,6 +246,14 @@ impl Error {
             Error::Wait(_) => "429 Too Many Requests",
             Error::NoPassword | Error::NoClock | Error::NoKey => "503 Service Unavailable",
             Error::Version => "426 Upgrade Required",
+            Error::Release(refused) => match refused {
+                Refused::NotRelease | Refused::Length | Refused::Signature | Refused::Damaged => {
+                    "422 Unprocessable Content"
+                }
+                Refused::TooLarge => "413 Content Too Large",
+                Refused::Trial | Refused::Busy | Refused::Overtaken => "409 Conflict",
+                Refused::Flash => "500 Internal Server Error",
+            },
         }
     }
 
@@ -232,6 +271,7 @@ impl Error {
             Error::NoClock => "the coordinator's clock is not set yet: `heatbus clock --set` sets it",
             Error::NoKey => "the coordinator is making its session key: try again in a second",
             Error::Version => "a WebSocket of version 13 only",
+            Error::Release(refused) => refused.reason(),
         }
     }
 }
@@ -249,15 +289,20 @@ impl Server {
     pub const NEW: Server = Server { attempts: Attempts::NEW };
 
     /// The body's bytes to read for `head` before [`Server::answer`]:
-    /// `Err` where it is too long to take.
-    pub const fn body(head: &Head<'_>) -> Result<usize, Error> {
+    /// `Err` where it is too long to take. None of a release's
+    /// ([`Answer::TakeRelease`]), which is taken as it comes.
+    pub fn body(head: &Head<'_>) -> Result<usize, Error> {
+        if Route::of(head) == Route::TakeRelease {
+            return Ok(0);
+        }
         if head.content_length > MAX_BODY { Err(Error::TooLarge) } else { Ok(head.content_length) }
     }
 
     /// The answer to `head` with its `body`, in `cx`.
     pub fn answer(&mut self, head: &Head<'_>, body: &[u8], cx: &Context<'_>) -> Answer {
         let route = Route::of(head);
-        let changes = matches!(route, Route::Login | Route::Logout | Route::LogoutEverywhere | Route::Feed);
+        // Every route but those that only read.
+        let changes = !matches!(route, Route::Page | Route::Session | Route::NotAllowed);
         if changes && !same_origin(head) {
             return Answer::Error(Error::Forbidden);
         }
@@ -269,6 +314,10 @@ impl Server {
             Route::LogoutEverywhere => session(head, cx).map(|_| Answer::LoggedOutEverywhere),
             Route::Session => session(head, cx).map(|(s, now_s)| Answer::Session(renewed(cx, s, now_s))),
             Route::Feed => feed(head, cx),
+            Route::CheckRelease => session(head, cx).map(|_| Answer::CheckRelease),
+            Route::TakeRelease => {
+                session(head, cx).map(|(session, _)| Answer::TakeRelease { session, size: head.content_length })
+            }
         };
         result.unwrap_or_else(Answer::Error)
     }
@@ -329,13 +378,15 @@ fn feed(head: &Head<'_>, cx: &Context<'_>) -> Result<Answer, Error> {
 
 impl Answer {
     /// Write the answer's status line, headers and body into `out`; for
-    /// [`Answer::Page`], nothing. `security` is the page's headers,
+    /// [`Answer::Page`], [`Answer::CheckRelease`] and
+    /// [`Answer::TakeRelease`], the platform's to answer, nothing. `security` is the page's headers,
     /// `close` whether the connection ends after it.
     pub fn write(&self, out: &mut impl Write, security: &Security<'_>, close: bool) -> fmt::Result {
         let connection = if close { "Connection: close\r\n" } else { "" };
         let cookie = |out: &mut _, token: Option<&Token>| session::write_set_cookie(out, token);
         match self {
-            Answer::Page => Ok(()),
+            Answer::Page | Answer::CheckRelease | Answer::TakeRelease { .. } => Ok(()),
+            Answer::Taken => write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}\r\n"),
             Answer::LoggedIn(token) => {
                 write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}")?;
                 cookie(out, Some(token))?;
@@ -489,7 +540,9 @@ mod tests {
         let mut b = Bench::new();
         let cookie = b.cookie();
         for origin in ["Origin: https://evil.example\r\n", "Origin: http://heatbus\r\n", "Origin: null\r\n", ""] {
-            for target in ["POST /login", "POST /logout", "POST /logout-everywhere"] {
+            for target in
+                ["POST /login", "POST /logout", "POST /logout-everywhere", "POST /release/check", "POST /release"]
+            {
                 let response =
                     b.send(&format!("{target} HTTP/1.1\r\nHost: heatbus\r\n{origin}{cookie}Content-Length: 0\r\n\r\n"));
                 assert_eq!(status(&response), "HTTP/1.1 403 Forbidden", "{target} {origin}");
@@ -580,8 +633,37 @@ mod tests {
         let response = b.send("DELETE / HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n\r\n");
         assert_eq!(status(&response), "HTTP/1.1 405 Method Not Allowed");
         assert!(response.ends_with("\r\n\r\nnot allowed here"), "{response}");
-        let head = Head::parse(b"POST /login HTTP/1.1\r\nContent-Length: 257\r\n\r\n").unwrap();
+        let head = Head::parse(b"POST /login HTTP/1.1\r\nContent-Length: 289\r\n\r\n").unwrap();
         assert_eq!(Server::body(&head), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn a_release_is_taken_for_a_session_only_and_its_body_left_to_the_platform() {
+        let mut b = Bench::new();
+        let cookie = b.cookie();
+        let head = |target: &str, cookie: &str| {
+            format!(
+                "POST {target} HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n{cookie}\
+                 Content-Length: 1452300\r\n\r\n"
+            )
+        };
+        let text = head("/release", &cookie);
+        let release = Head::parse(text.as_bytes()).unwrap();
+        assert_eq!(Server::body(&release), Ok(0), "taken as it comes");
+        assert!(matches!(b.answer(&release, b"", |cx| cx), Answer::TakeRelease { size: 1_452_300, .. }));
+        let text = head("/release/check", &cookie);
+        let check = Head::parse(text.as_bytes()).unwrap();
+        assert_eq!(Server::body(&check), Err(Error::TooLarge), "the head alone");
+        assert_eq!(b.answer(&check, b"", |cx| cx), Answer::CheckRelease);
+        for target in ["/release", "/release/check"] {
+            let text = head(target, "");
+            let stranger = Head::parse(text.as_bytes()).unwrap();
+            assert_eq!(b.answer(&stranger, b"", |cx| cx), Answer::Error(Error::Unauthorized), "{target}");
+        }
+        let mut out = String::new();
+        Answer::Error(Error::Release(Refused::Signature)).write(&mut out, &SECURITY, true).unwrap();
+        assert_eq!(status(&out), "HTTP/1.1 422 Unprocessable Content");
+        assert!(out.ends_with("\r\n\r\nthe release is not signed with the release key"), "{out}");
     }
 
     #[test]

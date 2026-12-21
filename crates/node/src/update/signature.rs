@@ -127,7 +127,8 @@ pub fn message(image: &Announced) -> [u8; MESSAGE_LEN] {
 /// ```
 ///
 /// The size and the SHA-256 are the image's as sent (`image::Image`), not
-/// the file's.
+/// the file's. The same text begins the one file the admin page takes
+/// (`super::upload::file_head`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signed {
     /// The image signed.

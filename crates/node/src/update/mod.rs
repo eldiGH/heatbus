@@ -2,8 +2,9 @@
 //! image into the partition it does not run from while it goes on working;
 //! the parent's, [`sender`], which sends one; [`rollout`], when a parent
 //! offers the image it carries; [`downstream`], how a coordinator's ports
-//! take part in it; [`image`], the boot ROM's view of one; and
-//! [`signature`], the release key's signature the root takes images by.
+//! take part in it; [`image`], the boot ROM's view of one;
+//! [`signature`], the release key's signature the root takes images by; and
+//! [`upload`], a release the root takes from the admin page instead.
 //!
 //! The registers are the `update` block of the spec (0x0F00–0x0FFF), the
 //! same on every device type and never moved. A parent:
@@ -59,6 +60,7 @@ pub mod rollout;
 pub mod sender;
 pub mod signature;
 pub mod trial;
+pub mod upload;
 
 use core::fmt;
 
@@ -203,6 +205,12 @@ pub struct Receiver {
     hasher: Sha256,
     trial: bool,
     apply: bool,
+    /// Whether the transfer under way is an upload ([`upload`]), whose
+    /// bytes the line's chunks must not join.
+    uploading: bool,
+    /// Transfers begun since start, wrapping: tells an upload that another
+    /// took its place.
+    transfers: u32,
 }
 
 /// Where a device's own update stands ([`Receiver::standing`]): what the
@@ -251,6 +259,8 @@ impl Receiver {
             hasher: Sha256::new(),
             trial: false,
             apply: false,
+            uploading: false,
+            transfers: 0,
         }
     }
 
@@ -409,8 +419,7 @@ impl Receiver {
                 if let Some(checker) = when.signed_by
                     && !checker.signed(&announced, &signature)
                 {
-                    self.state = UpdateState::Failed;
-                    self.error = UpdateError::Signature;
+                    self.fail(UpdateError::Signature);
                     self.unsigned += 1;
                     return Err(Exception::IllegalDataValue);
                 }
@@ -422,7 +431,10 @@ impl Receiver {
                 }
                 self.apply = true;
             }
-            Some(UpdateControl::Abort) => self.state = UpdateState::Idle,
+            Some(UpdateControl::Abort) => {
+                self.state = UpdateState::Idle;
+                self.uploading = false;
+            }
             None => {}
         }
         self.announced = announced;
@@ -439,6 +451,29 @@ impl Receiver {
         self.written = 0;
         self.put_off = 0;
         self.hasher = Sha256::new();
+        self.uploading = false;
+        self.transfers = self.transfers.wrapping_add(1);
+        // A go for the image before it, not taken yet, was not for this one.
+        self.apply = false;
+    }
+
+    /// The transfer failed.
+    const fn fail(&mut self, error: UpdateError) {
+        self.state = UpdateState::Failed;
+        self.error = error;
+        self.uploading = false;
+    }
+
+    /// The whole image is in flash: ready where its hash is the announced
+    /// one, else failed.
+    fn check_hash(&mut self) {
+        let sha256: [u8; 32] = self.hasher.clone().finalize().into();
+        if sha256 == self.transfer.sha256 {
+            self.state = UpdateState::Ready;
+            self.uploading = false;
+        } else {
+            self.fail(UpdateError::Hash);
+        }
     }
 
     /// A chunk: its offset, then its data.
@@ -455,7 +490,7 @@ impl Receiver {
         if data.is_empty() || data.len() > MAX_CHUNK / 2 {
             return Err(Exception::IllegalDataAddress);
         }
-        if self.state() != UpdateState::Receiving {
+        if self.state() != UpdateState::Receiving || self.uploading {
             return Err(Exception::IllegalDataValue);
         }
         let offset = (u32::from(*high) << 16) | u32::from(*low);
@@ -481,19 +516,12 @@ impl Receiver {
             return Err(Exception::ServerDeviceBusy);
         }
         if self.take(end, bytes, partition, may_stall).is_err() {
-            self.state = UpdateState::Failed;
-            self.error = UpdateError::Flash;
+            self.fail(UpdateError::Flash);
             return Err(Exception::ServerDeviceFailure);
         }
         self.hasher.update(bytes);
         if end == self.transfer.size {
-            let sha256: [u8; 32] = self.hasher.clone().finalize().into();
-            if sha256 == self.transfer.sha256 {
-                self.state = UpdateState::Ready;
-            } else {
-                self.state = UpdateState::Failed;
-                self.error = UpdateError::Hash;
-            }
+            self.check_hash();
         }
         Ok(())
     }
@@ -519,10 +547,7 @@ impl Receiver {
         if end - self.written > 2 * SECTOR {
             self.write_sector(partition)?;
         }
-        for (at, &b) in (self.received..).zip(bytes) {
-            self.sectors.0[(at / SECTOR % 2) as usize][(at % SECTOR) as usize] = b;
-        }
-        self.received = end;
+        self.gather(bytes);
         if may_stall && !wrote && self.received - self.written >= SECTOR {
             self.write_sector(partition)?;
         }
@@ -532,6 +557,16 @@ impl Receiver {
             }
         }
         Ok(())
+    }
+
+    /// Put `bytes`, the image's next, in the sectors' buffers, which have
+    /// room for them.
+    fn gather(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            let at = self.received;
+            self.sectors.0[(at / SECTOR % 2) as usize][(at % SECTOR) as usize] = b;
+            self.received += 1;
+        }
     }
 
     /// Erase the sector at `written` and program what is gathered for it.

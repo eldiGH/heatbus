@@ -59,6 +59,9 @@ pub enum Refused {
     /// The broker had retained it: a command counts when it is given, not
     /// on every connection after.
     Retained,
+    /// No release is being uploaded, or it is whole already: the admin
+    /// page's stop came too early or too late.
+    NoUpload,
 }
 
 impl Refused {
@@ -70,6 +73,7 @@ impl Refused {
             Refused::Payload => "invalid_payload",
             Refused::NoUnit => "no_unit",
             Refused::Retained => "retained",
+            Refused::NoUpload => "no_upload",
         }
     }
 }
@@ -82,6 +86,7 @@ impl fmt::Display for Refused {
             Refused::Payload => "a payload the topic does not take",
             Refused::NoUnit => "the zone has no room unit to take it",
             Refused::Retained => "a command must not be retained",
+            Refused::NoUpload => "no release is being uploaded",
         })
     }
 }
