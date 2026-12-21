@@ -57,7 +57,10 @@
 //! Setpoint commands for a zone whose unit lies below the child go down
 //! the same way ([`ChildPoller::command`]): written to the child's own
 //! command registers before its next cycle, and passed on by the child,
-//! until the coordinator with the unit's port carries them out.
+//! until the coordinator with the unit's port carries them out. So do the
+//! settings of a board's own ([`ChildPoller::set_board`],
+//! [`crate::board`]), up to the board; but one still waiting when the child
+//! goes silent is dropped.
 //!
 //! The parent also keeps its clock on the child (§8.1; owner, 15.12.2026:
 //! only the root is trusted for the time, which it may take from SNTP or
@@ -99,6 +102,7 @@ use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
 use heatbus_registers::{na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
+use crate::board::{self, BoardSetting};
 use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
 use crate::regulate;
@@ -178,6 +182,8 @@ pub enum Kept {
     Rollout,
     /// What the parent knows of the zones on the child's actuators.
     Valves,
+    /// A setting of a board's own, the child's or one's below it.
+    Board(BoardSetting),
 }
 
 impl fmt::Display for Kept {
@@ -189,6 +195,9 @@ impl fmt::Display for Kept {
             Kept::Command(k) => write!(f, "zone {k}'s setpoint command"),
             Kept::Rollout => f.write_str("the rollout's pause, retry and go"),
             Kept::Valves => f.write_str("the zones' valves"),
+            Kept::Board(setting) => {
+                write!(f, "{} of the board at {}", setting.reg().map_or("a setting", |reg| reg.name), setting.board)
+            }
         }
     }
 }
@@ -413,6 +422,8 @@ pub enum Request {
     Rollout,
     /// Write what the parent knows of the zones on the child's actuators.
     Valves,
+    /// Pass on a setting of a board's own.
+    Board,
 }
 
 impl Request {
@@ -427,6 +438,7 @@ impl Request {
                 | Request::Command(_)
                 | Request::Rollout
                 | Request::Valves
+                | Request::Board
         )
     }
 }
@@ -455,6 +467,7 @@ impl fmt::Display for Request {
             Request::Command(k) => write!(f, "zone {k}: setpoint command"),
             Request::Rollout => f.write_str("rollout pause, retry and go"),
             Request::Valves => f.write_str("zones' valves"),
+            Request::Board => f.write_str("a board's setting"),
         }
     }
 }
@@ -617,6 +630,10 @@ pub struct ChildPoller {
     clock_at: Option<u64>,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
+    /// Settings of boards' own to pass on, each board's path from the child;
+    /// and the one last sent, which its reply is about.
+    boards: board::Queue,
+    sent_board: Option<BoardSetting>,
     /// The command, house's settings and rollout's registers last sent:
     /// what their reply is about, where a newer one is wanted by then.
     sent_command: Option<ZoneCommand>,
@@ -720,6 +737,8 @@ impl ChildPoller {
             clock_synced_ms: None,
             clock_at: None,
             commands: [None; ZONES],
+            boards: board::Queue::NONE,
+            sent_board: None,
             sent_command: None,
             sent_house: None,
             sent_rollout: [0; 3],
@@ -749,7 +768,7 @@ impl ChildPoller {
     /// When the next request is due; `u64::MAX` while a reply is awaited.
     pub fn due_ms(&self) -> u64 {
         match self.step {
-            Step::Wait if self.next_command().is_some() => 0,
+            Step::Wait if self.passed_on().is_some() => 0,
             Step::Wait => {
                 let cycle_ms = match self.clock_at {
                     Some(at) if at <= self.next_cycle_ms + CLOCK_HOLD_MS => at,
@@ -765,7 +784,6 @@ impl ChildPoller {
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
         let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
-        let command = self.next_command();
         let request = match self.step {
             Step::Sent(_) => return None,
             Step::Send(request) => request,
@@ -774,9 +792,9 @@ impl ChildPoller {
                 Request::Clock
             }
             // A command goes before the next cycle.
-            Step::Wait if let Some(k) = command => {
+            Step::Wait if let Some(request) = self.passed_on() => {
                 self.link.next_request();
-                Request::Command(u8::try_from(k).expect("48 zones"))
+                request
             }
             Step::Wait if now_ms >= self.look_ms() => {
                 self.next_look_ms = now_ms + LOOK_MS;
@@ -837,6 +855,8 @@ impl ChildPoller {
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
                     .expect("four registers fit any request")
             }
+            Request::Board => master::write_multiple(self.unit, co::BOARD_PATH.addr, &self.send_board(), out)
+                .expect("four registers fit any request"),
             Request::Rollout => {
                 self.sent_rollout = self.rollout;
                 master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
@@ -990,7 +1010,8 @@ impl ChildPoller {
             | Request::Clock
             | Request::Command(_)
             | Request::Rollout
-            | Request::Valves => {
+            | Request::Valves
+            | Request::Board => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -1033,7 +1054,10 @@ impl ChildPoller {
                     self.sweep_next = Some(i + 1);
                 }
                 match event {
-                    Some(Event::Stale) => self.unidentified(),
+                    Some(Event::Stale) => {
+                        self.boards = board::Queue::NONE;
+                        self.unidentified();
+                    }
                     Some(Event::Removed) => self.forget(),
                     _ => {}
                 }
@@ -1068,6 +1092,10 @@ impl ChildPoller {
                 let n = u16::try_from(self.command_registers(k).1).expect("at most four");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
             }
+            #[expect(clippy::cast_possible_truncation, reason = "four registers")]
+            Request::Board => {
+                master::write_multiple_response(adu, self.unit, co::BOARD_PATH.addr, BoardSetting::WORDS as u16)
+            }
             _ => return None,
         })
     }
@@ -1093,6 +1121,14 @@ impl ChildPoller {
             self.command_done(k);
             self.step = Step::Wait;
             return Event::ChildRefused { kept: Kept::Command(k), code };
+        }
+        if request == Request::Board
+            && let Some(setting) = self.sent_board
+        {
+            // The board cannot take it, or the child does not reach it.
+            self.board_done();
+            self.step = Step::Wait;
+            return Event::ChildRefused { kept: Kept::Board(setting), code };
         }
         if request == Request::Clock {
             // Not again before the next sync.
@@ -1134,7 +1170,8 @@ impl ChildPoller {
             | Request::Clock
             | Request::Command(_)
             | Request::Rollout
-            | Request::Valves => 0,
+            | Request::Valves
+            | Request::Board => 0,
         }
     }
 
@@ -1152,7 +1189,8 @@ impl ChildPoller {
             | Request::Clock
             | Request::Command(_)
             | Request::Rollout
-            | Request::Valves => {}
+            | Request::Valves
+            | Request::Board => {}
             Request::Look => self.zones_changed([word(0), word(1), word(2)]),
             Request::First(i) => {
                 let device = &mut self.devices[usize::from(i)];
@@ -1415,6 +1453,12 @@ impl ChildPoller {
                 self.written_since_hot |= down_pending::SETPOINT;
                 Step::Wait
             }
+            Request::Board => {
+                bump(&mut self.link.counters.writes);
+                self.board_done();
+                self.written_since_hot |= down_pending::BOARD;
+                Step::Wait
+            }
             Request::Header | Request::Own | Request::House | Request::Look => Step::Wait,
         }
     }
@@ -1509,6 +1553,7 @@ impl ChildPoller {
         bit(house, down_pending::HOUSE)
             | bit(zones, down_pending::ZONES)
             | bit(commands, down_pending::SETPOINT)
+            | bit(!self.boards.is_empty(), down_pending::BOARD)
             | self.written_since_hot
             | self.hot_down_pending
     }
@@ -1537,6 +1582,41 @@ impl ChildPoller {
         if let Some(slot) = self.commands.get_mut(k) {
             *slot = Some(command);
         }
+    }
+
+    /// The registers that pass on the next setting, being sent from now.
+    fn send_board(&mut self) -> [u16; BoardSetting::WORDS] {
+        self.sent_board = self.next_board();
+        self.sent_board.map_or([0; BoardSetting::WORDS], |setting| setting.registers())
+    }
+
+    /// The child answered the setting sent: forget it, unless a newer value
+    /// took its place meanwhile.
+    fn board_done(&mut self) {
+        let sent = self.sent_board.take();
+        self.boards.retain(|setting| Some(*setting) != sent);
+    }
+
+    /// Pass `setting` of a board's own on to the child: its own, where the
+    /// board's path from the child is [`Path::HERE`], else for it to pass
+    /// on. One the line lost is tried again each cycle; it is dropped where
+    /// the child refuses it ([`Event::ChildRefused`]) or is silent, now or
+    /// before it has it. `false` where there is no room for it yet.
+    pub fn set_board(&mut self, setting: BoardSetting) -> bool {
+        self.link.is_stale() || self.boards.push(setting)
+    }
+
+    /// What to pass on now, ahead of the next cycle, if anything: a zone's
+    /// command, then a setting of a board's own.
+    fn passed_on(&self) -> Option<Request> {
+        let command = self.next_command().map(|k| Request::Command(u8::try_from(k).expect("48 zones")));
+        command.or_else(|| self.next_board().map(|_| Request::Board))
+    }
+
+    /// The next setting of a board's own to pass on, where it may be, as
+    /// [`Self::next_command`]. A child in safe mode is asked, and refuses.
+    fn next_board(&self) -> Option<BoardSetting> {
+        self.boards.first().filter(|_| self.identified && !self.link.is_failing())
     }
 
     /// Keep `clock` on the child (§8.1), its time as at `now_ms`; once a
@@ -1916,6 +1996,7 @@ impl ChildPoller {
         self.relist = false;
         self.count = 0;
         self.commands = [None; ZONES];
+        self.boards = board::Queue::NONE;
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
         (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
         (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, [0; 3], None);

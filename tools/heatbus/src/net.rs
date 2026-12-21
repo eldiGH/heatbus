@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
+use heatbus_node::board::BoardSetting;
 use heatbus_node::config::{Actuators, UNIT, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::layout::{self, Layout};
@@ -26,7 +27,7 @@ use heatbus_registers::enums::{
     ActuatorType, DeviceType, Feed, HttpsState, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, Valve,
     WifiState,
 };
-use heatbus_registers::{coordinator as co, na, room_unit as ru};
+use heatbus_registers::{Reg, coordinator as co, na, room_unit as ru};
 
 use crate::setting::{self, Setting};
 
@@ -328,6 +329,32 @@ impl Network {
         write_words(&mut self.master, co::MIN_OPEN_LENGTH.addr, &[word]).context("the minimum open pipe length")
     }
 
+    /// The minimum open pipe length on the board of the coordinator at
+    /// `coordinator` below, in 0.1 m, as this one last read it.
+    pub fn min_open_length_of(&mut self, coordinator: Path) -> Result<u16> {
+        self.of_coordinator(coordinator, |m, base| {
+            let build = "the coordinator there does not tell it: its firmware is older than the setting";
+            // An older build shows no port that takes any mode.
+            let takes = read(m, base + co::PORTS_ROOM_UNIT.addr, 4)?;
+            ensure!(takes.iter().any(|&ports| ports != 0), build);
+            Ok(read(m, base + co::OWN_MIN_OPEN_LENGTH.addr, 1)?[0])
+        })
+    }
+
+    /// Set `reg`, a setting of a board's own, to `word` on the coordinator at
+    /// `coordinator`, passed down to it (`board_path`).
+    pub fn set_board(&mut self, coordinator: Path, reg: &Reg, word: u16) -> Result<()> {
+        let setting = BoardSetting::of(coordinator, reg.addr, word)
+            .ok_or_else(|| anyhow!("{} cannot be {}", reg.name, reg.display(word.into())))?;
+        write_words(&mut self.master, co::BOARD_PATH.addr, &setting.registers()).with_context(|| {
+            format!(
+                "{} of {coordinator}: it must be a coordinator that answers, and take that value; \
+                 the port that answers its parent stays as it is",
+                reg.name
+            )
+        })
+    }
+
     /// Write where zone `k`'s actuators are, as one setting.
     pub fn set_actuators(&mut self, k: u16, actuators: Actuators) -> Result<()> {
         let m = &mut self.master;
@@ -385,6 +412,16 @@ impl Network {
         if coordinator.is_here() {
             return self.ports();
         }
+        self.of_coordinator(coordinator, Self::ports_at)
+    }
+
+    /// What `read_it` reads of the coordinator at `coordinator` below, given
+    /// where its block starts here: this one's window, onto it meanwhile.
+    fn of_coordinator<T>(
+        &mut self,
+        coordinator: Path,
+        read_it: impl FnOnce(&mut Master, u16) -> Result<T>,
+    ) -> Result<T> {
         let m = &mut self.master;
         write_words(m, co::WINDOW_BASE.addr, &[0]).context("setting window_base")?;
         write_words(m, co::SELECTOR.addr, &coordinator.to_words())?;
@@ -394,12 +431,12 @@ impl Network {
         } else {
             None
         };
-        let ports = match kind {
-            Some(DeviceType::Coordinator) => Self::ports_at(m, co::RANGE_WINDOW.first),
+        let found = match kind {
+            Some(DeviceType::Coordinator) => read_it(m, co::RANGE_WINDOW.first),
             _ => Err(anyhow!("no coordinator at {coordinator}: `heatbus status` lists the devices")),
         };
         write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
-        ports
+        found
     }
 
     /// The ports a coordinator's block shows from `base`: 0 for this

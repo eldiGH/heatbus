@@ -1962,6 +1962,8 @@ pub mod bits {
         pub const ZONES: u16 = 0x0002; // bit 1
         /// A setpoint command (§9.4).
         pub const SETPOINT: u16 = 0x0004; // bit 2
+        /// A setting of one board's own (`board_path`).
+        pub const BOARD: u16 = 0x0008; // bit 3
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -1972,6 +1974,7 @@ pub mod bits {
                 crate::Bit { name: "house", bit: 0, doc: "The house's settings, and the appearance they give the units' glass." },
                 crate::Bit { name: "zones", bit: 1, doc: "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
                 crate::Bit { name: "setpoint", bit: 2, doc: "A setpoint command (§9.4)." },
+                crate::Bit { name: "board", bit: 3, doc: "A setting of one board's own (`board_path`)." },
             ],
         };
     }
@@ -4069,6 +4072,132 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.",
+    };
+
+    /// `0x0008` `own_set`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which settings of this board's own were set, the others at the firmware's defaults (§12.8): bit p − 1 for `port_p_mode`, bit 15 for `min_open_length`. With the five registers after it in the block a parent mirrors, so the root holds every board's.
+    pub const OWN_SET: crate::Reg = crate::Reg {
+        name: "own_set",
+        addr: 0x0008,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which settings of this board's own were set, the others at the firmware's defaults (§12.8): bit p − 1 for `port_p_mode`, bit 15 for `min_open_length`. With the five registers after it in the block a parent mirrors, so the root holds every board's.",
+    };
+
+    /// `0x0009` `own_min_open_length`: u16, R, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// A copy of `min_open_length`, which lies past what a parent mirrors.
+    pub const OWN_MIN_OPEN_LENGTH: crate::Reg = crate::Reg {
+        name: "own_min_open_length",
+        addr: 0x0009,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "A copy of `min_open_length`, which lies past what a parent mirrors.",
+    };
+
+    /// `0x000a` `ports_room_unit`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The ports of this board that can be `room_unit`, bit p − 1 for port p. `unconfigured` every port can be.
+    pub const PORTS_ROOM_UNIT: crate::Reg = crate::Reg {
+        name: "ports_room_unit",
+        addr: 0x000a,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The ports of this board that can be `room_unit`, bit p − 1 for port p. `unconfigured` every port can be.",
+    };
+
+    /// `0x000b` `ports_uplink_slave`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The ports of this board that can be `uplink_slave`, bit p − 1 for port p. `unconfigured` every port can be.
+    pub const PORTS_UPLINK_SLAVE: crate::Reg = crate::Reg {
+        name: "ports_uplink_slave",
+        addr: 0x000b,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The ports of this board that can be `uplink_slave`, bit p − 1 for port p. `unconfigured` every port can be.",
+    };
+
+    /// `0x000c` `ports_uplink_master`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The ports of this board that can be `uplink_master`, bit p − 1 for port p. `unconfigured` every port can be.
+    pub const PORTS_UPLINK_MASTER: crate::Reg = crate::Reg {
+        name: "ports_uplink_master",
+        addr: 0x000c,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The ports of this board that can be `uplink_master`, bit p − 1 for port p. `unconfigured` every port can be.",
+    };
+
+    /// `0x000d` `ports_actuator_out`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The ports of this board that can be `actuator_out`, bit p − 1 for port p. `unconfigured` every port can be.
+    pub const PORTS_ACTUATOR_OUT: crate::Reg = crate::Reg {
+        name: "ports_actuator_out",
+        addr: 0x000d,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The ports of this board that can be `actuator_out`, bit p − 1 for port p. `unconfigured` every port can be.",
     };
 
     /// `0x0010` `port_count`: u16, R, since protocol 1.1, provisional.
@@ -6633,6 +6762,69 @@ pub mod coordinator {
         doc: "How long a `hold` command holds. Reads 0.",
     };
 
+    /// `0x050c` `board_path`: u32, W, since protocol 1.1, provisional.
+    ///
+    /// The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0.
+    pub const BOARD_PATH: crate::Reg = crate::Reg {
+        name: "board_path",
+        addr: 0x050c,
+        ty: crate::Type::U32,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0.",
+    };
+
+    /// `0x050e` `board_register`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0.
+    pub const BOARD_REGISTER: crate::Reg = crate::Reg {
+        name: "board_register",
+        addr: 0x050e,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0.",
+    };
+
+    /// `0x050f` `board_value`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// What to set it to, as a write of that register takes it, its "not available" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0.
+    pub const BOARD_VALUE: crate::Reg = crate::Reg {
+        name: "board_value",
+        addr: 0x050f,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0.",
+    };
+
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
@@ -7188,6 +7380,12 @@ pub mod coordinator {
         CONFIG_VERSION,
         UPLINK_PORT,
         DOWN_PENDING,
+        OWN_SET,
+        OWN_MIN_OPEN_LENGTH,
+        PORTS_ROOM_UNIT,
+        PORTS_UPLINK_SLAVE,
+        PORTS_UPLINK_MASTER,
+        PORTS_ACTUATOR_OUT,
         PORT_COUNT,
         PORT_1_MODE,
         PORT_2_MODE,
@@ -7310,6 +7508,9 @@ pub mod coordinator {
         SETPOINT_COMMAND,
         COMMAND_VALUE,
         COMMAND_LENGTH,
+        BOARD_PATH,
+        BOARD_REGISTER,
+        BOARD_VALUE,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
         ROLLOUT_STATE,
@@ -7338,12 +7539,12 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s).",
+        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
@@ -7362,12 +7563,12 @@ pub mod coordinator {
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).

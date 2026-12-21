@@ -11,11 +11,11 @@ use heatbus::net::{Network, split_unit};
 use heatbus::setting;
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
-use heatbus_node::config::{Actuators, House, Zone};
+use heatbus_node::config::{Actuators, House, PORTS, Ports, Zone};
 use heatbus_node::network as node_network;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::error_flags;
-use heatbus_registers::enums::{ActuatorType, Feed, RolloutState, SetpointCommand, Valve};
+use heatbus_registers::enums::{ActuatorType, Feed, PortMode, RolloutState, SetpointCommand, Valve};
 use heatbus_registers::{DEFAULT_UNIT_ID, coordinator as co};
 use heatbus_serial::Port;
 
@@ -82,15 +82,22 @@ enum Command {
     /// the zones' actuators. `zone NAME board=… channels=…` sets them.
     Channels {
         coordinator: Option<Path>,
-        /// Set the minimum open pipe length on the coordinator at the
-        /// port's manifold (§10.6): metres of loop kept open, the longest
+        /// Set the minimum open pipe length on that coordinator's
+        /// manifold (§10.6): metres of loop kept open, the longest
         /// zones first; 0 for none, `default` to reset.
         #[arg(long, value_name = "METRES")]
         min_open: Option<String>,
     },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
-    Ports { coordinator: Option<Path> },
+    Ports {
+        coordinator: Option<Path>,
+        /// Set what a port does: its number and `unconfigured`,
+        /// `room_unit`, `uplink_master`, `uplink_slave` or `actuator_out`, as
+        /// far as the board has it. Any number of them.
+        #[arg(long, value_name = "PORT=MODE", value_parser = port_mode)]
+        set: Vec<(u16, PortMode)>,
+    },
     /// Say which zone the room unit at UNIT is in (a number or a name), or
     /// `none`. UNIT is its path as `status` lists it: 1 for port 1 of the
     /// coordinator at the port, 2,1 for port 1 of the coordinator on its
@@ -249,7 +256,11 @@ fn main() -> Result<()> {
         Command::Channels { coordinator, min_open } => {
             channels(&mut net, coordinator.unwrap_or(Path::HERE), min_open.as_deref())
         }
-        Command::Ports { coordinator } => ports(&mut net, coordinator.unwrap_or(Path::HERE)),
+        Command::Ports { coordinator, set } => {
+            let coordinator = coordinator.unwrap_or(Path::HERE);
+            set_ports(&mut net, coordinator, &set)?;
+            ports(&mut net, coordinator)
+        }
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Network(args) => network(&mut net, &args),
         Command::Rollout { action } => {
@@ -544,18 +555,7 @@ fn map(net: &mut Network, unit: Path, zone: &str) -> Result<()> {
         Some(k)
     };
     if !coordinator.is_here() {
-        let started = Instant::now();
-        eprint!("waiting for {coordinator} to hold it ");
-        while net.zone_of_unit(unit)? != k {
-            ensure!(
-                started.elapsed() < WAIT,
-                "not held after {} s: `heatbus status` shows what answers",
-                WAIT.as_secs()
-            );
-            eprint!(".");
-            std::thread::sleep(Duration::from_secs(2));
-        }
-        eprintln!(" held after {} s", started.elapsed().as_secs());
+        wait_held(net, coordinator, |net| Ok(net.zone_of_unit(unit)? == k))?;
     }
     ports(net, coordinator)
 }
@@ -596,6 +596,46 @@ fn wait_down(net: &mut Network) -> Result<()> {
 /// How long the tool waits for a change to reach the coordinators below,
 /// which it does one hop a sweep at worst (`child::SWEEP_MS`).
 const WAIT: Duration = Duration::from_secs(90);
+
+/// Wait until the coordinator at `coordinator` below holds what was just
+/// set, as `held` reads it back.
+fn wait_held(net: &mut Network, coordinator: Path, held: impl Fn(&mut Network) -> Result<bool>) -> Result<()> {
+    let started = Instant::now();
+    eprint!("waiting for {coordinator} to hold it ");
+    while !held(net)? {
+        ensure!(started.elapsed() < WAIT, "not held after {} s: `heatbus status` shows what answers", WAIT.as_secs());
+        eprint!(".");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    eprintln!(" held after {} s", started.elapsed().as_secs());
+    Ok(())
+}
+
+/// A port and its mode, from `2=room_unit`.
+fn port_mode(text: &str) -> Result<(u16, PortMode)> {
+    let (port, mode) = text.split_once('=').context("a port and its mode, such as 2=room_unit")?;
+    let port = port.trim().parse().ok().filter(|port| (1..=PORTS).contains(&usize::from(*port)));
+    let known = || PortMode::DEF.values.iter().map(|v| v.name).collect::<Vec<_>>().join(", ");
+    let value = PortMode::DEF.values.iter().find(|v| v.name == mode.trim());
+    let mode =
+        value.and_then(|v| PortMode::from_raw(v.value)).with_context(|| format!("a mode is one of {}", known()))?;
+    Ok((port.with_context(|| format!("a port is 1 to {PORTS}"))?, mode))
+}
+
+/// Set the modes `set` of ports of the coordinator at `coordinator`, and wait
+/// until it holds them.
+fn set_ports(net: &mut Network, coordinator: Path, set: &[(u16, PortMode)]) -> Result<()> {
+    for &(port, mode) in set {
+        net.set_board(coordinator, Ports::SETTINGS[usize::from(port) - 1], mode.raw())?;
+    }
+    if set.is_empty() || coordinator.is_here() {
+        return Ok(());
+    }
+    wait_held(net, coordinator, |net| {
+        let ports = net.ports_of(coordinator)?;
+        Ok(set.iter().all(|&(n, mode)| ports.iter().any(|p| p.number == n && p.mode == Some(mode))))
+    })
+}
 
 fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
     let ports = net.ports_of(coordinator)?;
@@ -837,17 +877,19 @@ impl ActuatorChanges {
 /// with the minimum open pipe length set to `min_open` first.
 fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Result<()> {
     if let Some(text) = min_open {
-        if !coordinator.is_here() {
-            bail!("--min-open sets the coordinator at the port's; connect to the one below to set its own");
+        let word = setting::MIN_OPEN.parse(text)?;
+        if coordinator.is_here() {
+            net.set_min_open_length(word)?;
+        } else {
+            net.set_board(coordinator, &co::MIN_OPEN_LENGTH, word)?;
+            // Reset, it is the default, none.
+            let wanted = if word == setting::NA_U16 { 0 } else { word };
+            wait_held(net, coordinator, |net| Ok(net.min_open_length_of(coordinator)? == wanted))?;
         }
-        net.set_min_open_length(setting::MIN_OPEN.parse(text)?)?;
     }
+    let shown = |min_open| if min_open == 0 { "none".to_owned() } else { setting::MIN_OPEN.show(min_open) };
     if coordinator.is_here() {
-        let min_open = net.min_open_length()?;
-        println!(
-            "minimum open pipe length: {}",
-            if min_open == 0 { "none".to_owned() } else { setting::MIN_OPEN.show(min_open) }
-        );
+        println!("minimum open pipe length: {}", shown(net.min_open_length()?));
         let views = net.channels()?;
         if views.is_empty() {
             println!("this board has no actuator channels");
@@ -880,6 +922,10 @@ fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Res
         }
     }
     lines.sort();
+    match net.min_open_length_of(coordinator) {
+        Ok(min_open) => println!("minimum open pipe length: {}", shown(min_open)),
+        Err(why) => println!("minimum open pipe length: {why:#}"),
+    }
     println!("coordinator {coordinator}, as the zones here say:");
     if lines.is_empty() {
         println!("  no zone's actuators are there");
@@ -923,6 +969,15 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ports_mode_is_read_by_its_name() {
+        assert_eq!(port_mode("2=room_unit").unwrap(), (2, PortMode::RoomUnit));
+        assert_eq!(port_mode("15 = unconfigured").unwrap(), (15, PortMode::Unconfigured));
+        for bad in ["2", "0=room_unit", "16=room_unit", "x=room_unit", "2=roomunit"] {
+            assert!(port_mode(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_zones_actuators_change_by_their_keys_and_a_wrong_one_changes_nothing() {

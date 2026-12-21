@@ -70,6 +70,7 @@ use heatbus_registers::enums::{
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
+use crate::board::{self, BoardSetting, Shown};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
@@ -158,6 +159,9 @@ pub struct Coordinator {
     /// The hold last asked of each zone through [`Coordinator::command`]:
     /// its seconds, `None` for its end, and the uptime then.
     holds_asked: [Option<(Option<u16>, u32)>; ZONES],
+    /// Settings of boards' own below, from the parent or the admin page,
+    /// until the pollers have them ([`crate::board`]).
+    boards: board::Queue,
     command: Option<Command>,
     config: Config,
     config_version: u16,
@@ -339,6 +343,7 @@ impl Coordinator {
             schedule_versions: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
+            boards: board::Queue::NONE,
             command: None,
             config,
             config_version: 0,
@@ -681,6 +686,60 @@ impl Coordinator {
         self.configure(k, name, settings)
     }
 
+    /// What it shows of its board's own settings (`own_set` and after).
+    pub fn board_shown(&self) -> Shown {
+        Shown::of(self.board.ports, &self.config.ports, &self.config.manifold)
+    }
+
+    /// The port that answers the parent at `now_ms`, 0 for none
+    /// (`uplink_port`).
+    pub fn uplink_port(&self, now_ms: u64) -> usize {
+        self.uplink.holder(now_ms).unwrap_or(0)
+    }
+
+    /// Set `settings` of the board at `board`, each a register there and
+    /// its raw value: this coordinator's own at once, all or none, as a
+    /// write request would; another's passed down ([`crate::board`]) with
+    /// `ports`, each checked first as far as this coordinator knows the
+    /// board (the admin page's side, §4.9). 03 for a value it cannot take,
+    /// 0A where no coordinator answers there, 06 where there is no room for
+    /// all of them yet.
+    pub fn set_board(
+        &mut self,
+        ports: &[Port],
+        board: Path,
+        settings: impl Iterator<Item = Result<(&'static Reg, u32), Exception>> + Clone,
+    ) -> Result<(), Exception> {
+        if board.is_here() {
+            return self.configure(self.zone, None, settings);
+        }
+        let of = |(reg, bits): (&'static Reg, u32)| {
+            BoardSetting::of(board, reg.addr, request::low(bits)).ok_or(Exception::IllegalDataValue)
+        };
+        let mut count = 0;
+        for setting in settings.clone() {
+            passes(ports, of(setting?)?)?;
+            count += 1;
+        }
+        if count > self.boards.room() {
+            return Err(Exception::ServerDeviceBusy);
+        }
+        for setting in settings.flatten() {
+            self.pass_board(of(setting)?);
+        }
+        Ok(())
+    }
+
+    /// Pass `setting` down with the next [`Coordinator::advance`]; `false`
+    /// where there is no room.
+    fn pass_board(&mut self, setting: BoardSetting) -> bool {
+        let taken = self.boards.push(setting);
+        if taken {
+            self.down_changed |= down_pending::BOARD;
+        }
+        taken
+    }
+
     /// Set `settings`, zone `k`'s among them, and its `name`, where given:
     /// all or nothing.
     fn configure(
@@ -822,7 +881,8 @@ impl Coordinator {
         };
         let commands = self.zone_commands.iter().enumerate().any(|(k, command)| command.is_some() && !waits(k));
         let commands = if commands { down_pending::SETPOINT } else { 0 };
-        ports.iter().fold(self.down_changed | commands, |bits, port| {
+        let boards = if self.boards.is_empty() { 0 } else { down_pending::BOARD };
+        ports.iter().fold(self.down_changed | commands | boards, |bits, port| {
             bits | match port {
                 Port::Coordinator(child) => child.down_pending(),
                 Port::RoomUnit(unit) if unit.mirror().is_some() && !unit.is_stale() => {
@@ -852,6 +912,14 @@ impl Coordinator {
         let local = self.clock.local(now_ms, &self.config.house.time_zone());
         let mut readings = [None; ZONES];
         let mut zones = 0;
+        // Settings of boards below: to the child each path leads through, but
+        // for those it has no room for yet. A path that leads through none
+        // any more is no board's.
+        self.boards.retain(|setting| {
+            let port = setting.board.first().and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
+            let Some(Port::Coordinator(child)) = port else { return false };
+            !child.set_board(setting.one_hop_on())
+        });
         for (i, port) in ports.iter_mut().enumerate() {
             if let Port::Coordinator(child) = port {
                 // Hop by hop: each coordinator keeps its house, its clock,
@@ -1192,7 +1260,8 @@ impl Bank<'_> {
             return Err(Exception::IllegalDataAddress);
         }
         let c = &self.coordinator;
-        if let Some(word) = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.summary_word(addr)) {
+        let word = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.summary_word(addr));
+        if let Some(word) = word.or_else(|| Shown::has(addr).then(|| c.board_shown().word(addr))?) {
             return Ok(word);
         }
         let zone = c.config.zones.get(c.zone).ok_or(Exception::ServerDeviceFailure)?;
@@ -1218,9 +1287,7 @@ impl Bank<'_> {
             a if a == co::CLOCK_STATUS.addr => c.clock.status().raw(),
             a if a == co::CONFIG_VERSION.addr => c.config_version,
             a if a == co::DOWN_PENDING.addr => c.down_pending(self.ports, self.now_ms),
-            a if a == co::UPLINK_PORT.addr => {
-                c.uplink.holder(self.now_ms).map_or(0, |p| u16::try_from(p).unwrap_or(u16::MAX))
-            }
+            a if a == co::UPLINK_PORT.addr => u16::try_from(c.uplink_port(self.now_ms)).unwrap_or(u16::MAX),
             a if a == co::WINDOW_BASE.addr => c.window_base,
             a if a == co::HOUSE_SET.addr => request::low(c.config.house.set.bits()),
             a if a == co::ZONE.addr => u16::try_from(c.zone).unwrap_or(na::U16),
@@ -1279,7 +1346,8 @@ impl RegisterBank for Bank<'_> {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        if let Some(written) = self.write_text_or_grid(start, values).or_else(|| self.write_above(start, values)) {
+        let whole = self.write_text_or_grid(start, values).or_else(|| self.write_above(start, values));
+        if let Some(written) = whole.or_else(|| self.write_board(start, values)) {
             return written;
         }
         let c = &*self.coordinator;
@@ -1397,6 +1465,26 @@ fn reaches_unit(config: &Config, ports: &[Port], k: usize) -> bool {
     }
 }
 
+/// Whether `setting` can be passed down, as far as this coordinator knows
+/// the board below it through its `ports`: 0A where no coordinator answers
+/// there, or it runs in safe mode, 03 where the board does not take it.
+fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
+    let node = tree::at(ports, setting.board).filter(|node| match node {
+        Node::Child(_, child) => !child.is_stale(),
+        Node::Below(i, device) => device.is_coordinator() && !device.is_stale() && !ports[*i].is_stale(),
+        Node::Itself | Node::Port(..) => false,
+    });
+    let word = |addr: u16| node.and_then(|node| node.word(addr)).unwrap_or(0);
+    if node.is_none() || word(co::ERROR_FLAGS.addr) & error_flags::SAFE_MODE != 0 {
+        return Err(Exception::GatewayPathUnavailable);
+    }
+    let shown = Shown::from_words(core::array::from_fn(|i| {
+        word(Shown::FIRST + u16::try_from(i).expect("a handful of registers"))
+    }));
+    let allowed = shown.allows(&setting, word(co::UPLINK_PORT.addr).into());
+    allowed.then_some(()).ok_or(Exception::IllegalDataValue)
+}
+
 /// How long a hold asked for, or its end, counts over what the zone's unit
 /// last showed, in seconds: on the bench it showed below a child within
 /// 2.5 s.
@@ -1470,6 +1558,32 @@ impl Bank<'_> {
         }
     }
 
+    /// A write of a board's own setting ([`BoardSetting::registers`]);
+    /// `None` for any other request. It is one request with nothing beside
+    /// it, and a setting the board can take (else 03), of this board or of
+    /// one below that answers (else 0A), with room for it (else 06).
+    fn write_board(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        let end = usize::from(start) + values.len();
+        let command = usize::from(co::BOARD_PATH.addr)..usize::from(co::BOARD_PATH.addr) + BoardSetting::WORDS;
+        (usize::from(start) < command.end && end > command.start).then(|| {
+            let whole = usize::from(start) == command.start && end == command.end;
+            let setting = BoardSetting::from_registers(values).filter(|_| whole).ok_or(Exception::IllegalDataValue)?;
+            self.board_command(setting)
+        })
+    }
+
+    /// Carry out `setting`: this board's own at once, another's passed on.
+    fn board_command(&mut self, setting: BoardSetting) -> Result<(), Exception> {
+        let c = &mut *self.coordinator;
+        if setting.board.is_here() {
+            let allowed = c.board_shown().allows(&setting, c.uplink_port(self.now_ms));
+            let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
+            return c.configure(c.zone, None, [Ok((reg, setting.value().into()))]);
+        }
+        passes(self.ports, setting)?;
+        c.pass_board(setting).then_some(()).ok_or(Exception::ServerDeviceBusy)
+    }
+
     /// A write of what the parent gives of the zones ([`valves::written`]);
     /// `None` for a write elsewhere.
     fn write_above(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
@@ -1537,7 +1651,7 @@ impl Bank<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::{Actuators, House};
+    use crate::config::{Actuators, House, Manifold};
     use crate::name::Name;
     use crate::poll::RoomUnitPoller;
     use crate::poll::child::{self, ChildPoller};
@@ -2501,6 +2615,114 @@ pub(crate) mod tests {
         assert_eq!(chain[1].0.config().channel_zone(5), Some(7));
         assert_eq!(chain[2].0.config().zones[7].actuators, Actuators::NONE);
         assert_eq!(chain[2].0.config().channel_zone(0), None);
+    }
+
+    /// A command for `reg` of the board at `hops`, as its registers.
+    fn board_command(hops: &[u8], reg: &Reg, value: u16) -> [u16; 4] {
+        BoardSetting::of(Path::from_hops(hops).unwrap(), reg.addr, value).unwrap().registers()
+    }
+
+    /// Three coordinators, each on its parent's port 1; the lower two
+    /// answer their parent on port 3.
+    fn chain_of_boards() -> Vec<(Coordinator, Vec<Port>)> {
+        let mut below = Config::DEFAULT;
+        below.ports.modes[2] = PortMode::UplinkSlave;
+        below.ports.set = Set::NONE.with(2);
+        vec![
+            (Coordinator::new(&BOARD, Config::DEFAULT), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (Coordinator::new(&BOARD, below), vec![Port::Coordinator(ChildPoller::new(1))]),
+            (Coordinator::new(&BOARD, below), vec![]),
+        ]
+    }
+
+    #[test]
+    fn a_boards_own_settings_are_set_from_the_root_two_coordinators_down() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        let (root, ports) = &mut chain[0];
+        let mut bank = root.bank(ports, 30_000);
+        write(&mut bank, co::BOARD_PATH.addr, &board_command(&[1, 1], &co::MIN_OPEN_LENGTH, 305)).unwrap();
+        write(&mut bank, co::BOARD_PATH.addr, &board_command(&[1, 1], &co::PORT_2_MODE, 1)).unwrap();
+        write(&mut bank, co::BOARD_PATH.addr, &board_command(&[1], &co::MIN_OPEN_LENGTH, 120)).unwrap();
+        let pending = |chain: &[(Coordinator, Vec<Port>)], now| chain[0].0.down_pending(&chain[0].1, now);
+        assert_eq!(pending(&chain, 30_000), down_pending::BOARD);
+        run_chain(&mut chain, 30_000, 45_000);
+        assert_eq!(pending(&chain, 45_000), 0, "all the way down");
+        let own = |i: usize| (chain[i].0.config().manifold, chain[i].0.config().ports.mode(2));
+        assert_eq!(own(2), (Manifold { min_open_dm: 305, set: Set::NONE.with(0) }, PortMode::RoomUnit));
+        assert_eq!(own(1).0.min_open_dm, 120);
+        assert_eq!(own(0), (Manifold::DEFAULT, PortMode::Unconfigured), "the root's own as they were");
+        // The root sees them, with what each port can take.
+        let shown = |hops: &[u8]| {
+            let node = tree::at(&chain[0].1, Path::from_hops(hops).unwrap()).unwrap();
+            Shown::from_words(core::array::from_fn(|i| node.word(Shown::FIRST + u16::try_from(i).unwrap()).unwrap()))
+        };
+        assert_eq!(shown(&[1, 1]), chain[2].0.board_shown());
+        assert_eq!((shown(&[1, 1]).min_open_dm, shown(&[1]).min_open_dm), (305, 120));
+        assert_eq!(shown(&[1]).ports_of(PortMode::UplinkSlave), 0b100);
+
+        // Reset to the default, from the page's side.
+        let (root, ports) = &mut chain[0];
+        let reset = [Ok((&co::MIN_OPEN_LENGTH, u32::from(na::U16)))];
+        root.set_board(ports, Path::from_hops(&[1, 1]).unwrap(), reset.into_iter()).unwrap();
+        run_chain(&mut chain, 45_000, 60_000);
+        assert_eq!(chain[2].0.config().manifold, Manifold::DEFAULT);
+    }
+
+    #[test]
+    fn a_boards_setting_is_refused_where_it_cannot_be_held() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        let refused = |chain: &mut [(Coordinator, Vec<Port>)], i: usize, values: &[u16]| {
+            let (k, ports) = &mut chain[i];
+            exception(write(&mut k.bank(ports, 30_000), co::BOARD_PATH.addr, values))
+        };
+        let (value, path) = (Exception::IllegalDataValue, Exception::GatewayPathUnavailable);
+        let min_open = board_command(&[1, 1], &co::MIN_OPEN_LENGTH, 305);
+        assert_eq!(refused(&mut chain, 0, &min_open[..2]), value, "a part of a command");
+        assert_eq!(refused(&mut chain, 0, &[0, 0x11, co::LANGUAGE.addr, 1]), value, "not a board's own");
+        assert_eq!(refused(&mut chain, 0, &board_command(&[2], &co::MIN_OPEN_LENGTH, 305)), path);
+        assert_eq!(refused(&mut chain, 0, &board_command(&[1, 1, 1], &co::MIN_OPEN_LENGTH, 305)), path);
+        // The line it comes by, at the root and at the board itself.
+        for (i, hops) in [(0, &[1, 1][..]), (1, &[1]), (2, &[])] {
+            assert_eq!(refused(&mut chain, i, &board_command(hops, &co::PORT_3_MODE, 1)), value);
+            assert_eq!(refused(&mut chain, i, &board_command(hops, &co::PORT_1_MODE, 2)), value);
+        }
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 30_000), 0, "nothing left on its way");
+        // All of them or none.
+        let (root, ports) = &mut chain[0];
+        let two = [Ok((&co::MIN_OPEN_LENGTH, 100)), Ok((&co::PORT_3_MODE, 1))];
+        assert_eq!(root.set_board(ports, Path::from_hops(&[1]).unwrap(), two.into_iter()), Err(value));
+        assert_eq!(root.set_board(ports, Path::HERE, two.into_iter()), Err(value));
+        assert_eq!((root.down_pending(ports, 30_000), root.config().manifold), (0, Manifold::DEFAULT));
+    }
+
+    /// A mode that came down hours after it was asked for would be a
+    /// surprise to whoever rewired the port meanwhile.
+    #[test]
+    fn a_setting_for_a_board_that_went_silent_is_dropped() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        let (root, ports) = &mut chain[0];
+        let settings = || [Ok((&co::MIN_OPEN_LENGTH, 305))].into_iter();
+        let board = Path::from_hops(&[1]).unwrap();
+        root.set_board(ports, board, settings()).unwrap();
+        // K2 does not answer: asked in vain until it counts as silent.
+        let mut req = [0u8; MAX_ADU];
+        let mut now = 30_000;
+        while !ports[0].is_stale() {
+            root.advance(now, ports);
+            let Port::Coordinator(child) = &mut ports[0] else { unreachable!() };
+            now = child.due_ms().max(now + 30);
+            if child.request(now, &mut req).is_some() {
+                child.reply(now + 200, Err(crate::poll::Failure::Timeout));
+            }
+        }
+        assert_eq!(root.down_pending(ports, now), 0);
+        assert_eq!(root.set_board(ports, board, settings()), Err(Exception::GatewayPathUnavailable));
+        run_chain(&mut chain, now, now + 30_000);
+        assert!(!chain[0].1[0].is_stale(), "it is back");
+        assert_eq!(chain[1].0.config().manifold, Manifold::DEFAULT);
     }
 
     #[test]

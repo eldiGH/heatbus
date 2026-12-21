@@ -334,6 +334,7 @@ bits = [
   { name = "house", bit = 0, doc = "The house's settings, and the appearance they give the units' glass." },
   { name = "zones", bit = 1, doc = "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
   { name = "setpoint", bit = 2, doc = "A setpoint command (§9.4)." },
+  { name = "board", bit = 3, doc = "A setting of one board's own (`board_path`)." },
 ]
 
 [[bitfield]]
@@ -1244,6 +1245,62 @@ bitfield = "DownPending"
 since_minor = 1
 provisional = true
 doc = "What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down."
+
+[[block.register]]
+addr = 0x0008
+name = "own_set"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Which settings of this board's own were set, the others at the firmware's defaults (§12.8): bit p − 1 for `port_p_mode`, bit 15 for `min_open_length`. With the five registers after it in the block a parent mirrors, so the root holds every board's."
+
+[[block.register]]
+addr = 0x0009
+name = "own_min_open_length"
+type = "u16"
+access = "r"
+unit = "m"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "A copy of `min_open_length`, which lies past what a parent mirrors."
+
+[[block.register]]
+addr = 0x000A
+name = "ports_room_unit"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The ports of this board that can be `room_unit`, bit p − 1 for port p. `unconfigured` every port can be."
+
+[[block.register]]
+addr = 0x000B
+name = "ports_uplink_slave"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The ports of this board that can be `uplink_slave`, bit p − 1 for port p. `unconfigured` every port can be."
+
+[[block.register]]
+addr = 0x000C
+name = "ports_uplink_master"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The ports of this board that can be `uplink_master`, bit p − 1 for port p. `unconfigured` every port can be."
+
+[[block.register]]
+addr = 0x000D
+name = "ports_actuator_out"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The ports of this board that can be `actuator_out`, bit p − 1 for port p. `unconfigured` every port can be."
 
 [[block.register]]
 addr = 0x0010
@@ -2479,6 +2536,33 @@ provisional = true
 doc = "How long a `hold` command holds. Reads 0."
 
 [[block.register]]
+addr = 0x050C
+name = "board_path"
+type = "u32"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0."
+
+[[block.register]]
+addr = 0x050E
+name = "board_register"
+type = "u16"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0."
+
+[[block.register]]
+addr = 0x050F
+name = "board_value"
+type = "u16"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0."
+
+[[block.register]]
 addr = 0x0700
 name = "inventory_count"
 type = "u16"
@@ -2720,7 +2804,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0006, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. Reserved for what is to come: 0x0080–0x008F each port's modes it can take (a bitmask of `PortMode`s)."
+doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
 
 [[block.range]]
 first = 0x0100
@@ -2738,7 +2822,7 @@ doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version`
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7)."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F."
 
 [[block.range]]
 first = 0x0600

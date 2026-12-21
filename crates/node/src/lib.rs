@@ -35,6 +35,8 @@
 //!   actuators, wherever it is regulated.
 //! - [`baseline`]: each zone's base from its schedule or manual setpoint
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
+//! - [`board`]: one board's own settings, its ports' modes and minimum open
+//!   pipe length, shown to its parent and set from above.
 //! - [`layout`]: the rooms' groups and order on the admin page, the root's.
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
 //!   listening port promoting itself (§4.8).
@@ -49,6 +51,7 @@
 pub mod admin;
 pub mod baseline;
 pub mod baud;
+pub mod board;
 pub mod clock;
 pub mod config;
 pub mod coordinator;

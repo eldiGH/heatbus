@@ -155,7 +155,7 @@ cargo run -p heatbus -- zone living min=16 max=24 hold=2h mode=manual setpoint=2
 cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h`, `resume living`
 cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it
 cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
-cargo run -p heatbus -- ports [COORD]                   # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
+cargo run -p heatbus -- ports [COORD] [--set PORT=MODE] # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
 cargo run -p heatbus -- map UNIT ZONE                   # put the room unit at UNIT (1, or 2,1 below) in a zone: `map 1 living`, `map 2,1 none`
 cargo run -p heatbus -- rollout pause                   # updates of the devices below; `resume`
 cargo run -p heatbus -- zone bath board=1 channels=0,2 loop=38.5   # the zone's actuators: channels 0 and 2 of the coordinator on port 1

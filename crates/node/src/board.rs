@@ -1,0 +1,305 @@
+//! One board's own settings (§4.2, §10.6; proposals, 21.12.2026): its
+//! ports' modes and its manifold's minimum open pipe length. They belong to
+//! the board itself, which stores them and may set a mode by discovery
+//! (§4.9), so nothing above keeps a copy to replicate. Instead:
+//!
+//! - every coordinator shows them in the block its parent mirrors
+//!   ([`Shown`]), with the modes each port can take, so the root holds
+//!   every board's;
+//! - a parent changes one by a command with the board's path
+//!   ([`BoardSetting`], `board_path` to `board_value`), passed on hop by
+//!   hop as a setpoint command is, checked by each coordinator on the way as
+//!   far as it knows the board, and by the board itself ([`Shown::allows`]).
+//!
+//! A command never takes away the line it came by, so nothing set from
+//! above puts a board out of its parent's reach. One for a board that goes
+//! silent before it has it is dropped: a mode set hours later, when somebody
+//! may have wired the port otherwise, would be a surprise.
+
+use heatbus_protocol::path::Path;
+use heatbus_registers::Reg;
+use heatbus_registers::coordinator as co;
+use heatbus_registers::enums::PortMode;
+
+use crate::config::{Manifold, PORTS, Ports};
+
+/// How many settings a board has of its own.
+pub const SETTINGS: usize = PORTS + Manifold::SETTINGS.len();
+
+/// Where the minimum open pipe length's bit is in `own_set`, past the ports'.
+const MIN_OPEN_BIT: usize = PORTS;
+
+const _: () = assert!(
+    SETTINGS <= u16::BITS as usize
+        && co::BOARD_REGISTER.addr == co::BOARD_PATH.addr + 2
+        && co::BOARD_VALUE.addr == co::BOARD_PATH.addr + 3,
+    "a setting is a bit of `own_set`, and a command is one request"
+);
+
+/// One setting of one board, to be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BoardSetting {
+    /// The board, a coordinator, from here.
+    pub board: Path,
+    /// The setting's register on it.
+    addr: u16,
+    /// Its value there, "not available" included.
+    value: u16,
+}
+
+impl BoardSetting {
+    /// How many registers a command writes.
+    pub const WORDS: usize = 4;
+
+    /// The setting at `addr` of `board`, to be `value`; `None` where that is
+    /// no setting of a board's own, or no value of it.
+    pub fn of(board: Path, addr: u16, value: u16) -> Option<BoardSetting> {
+        let setting = BoardSetting { board, addr, value };
+        setting.reg().is_some_and(|reg| reg.accepts(value.into())).then_some(setting)
+    }
+
+    /// Its register.
+    pub fn reg(&self) -> Option<&'static Reg> {
+        Ports::SETTINGS.into_iter().chain(Manifold::SETTINGS).find(|reg| reg.addr == self.addr)
+    }
+
+    /// Its value as a write request of the board takes it.
+    pub const fn value(&self) -> u16 {
+        self.value
+    }
+
+    /// The same setting as the coordinator on the first hop of its board's
+    /// path is to be told it.
+    #[must_use]
+    pub const fn one_hop_on(self) -> BoardSetting {
+        BoardSetting { board: self.board.rest(), ..self }
+    }
+
+    /// The command that sets it, from `board_path`.
+    pub const fn registers(&self) -> [u16; BoardSetting::WORDS] {
+        let [high, low] = self.board.to_words();
+        [high, low, self.addr, self.value]
+    }
+
+    /// The setting the command `registers` sets, from `board_path`; `None`
+    /// where it is not one.
+    pub fn from_registers(registers: &[u16]) -> Option<BoardSetting> {
+        let &[high, low, addr, value] = registers else { return None };
+        BoardSetting::of(Path::from_words([high, low]).ok()?, addr, value)
+    }
+
+    /// The port whose mode it is, numbered from 1, and the mode; `None` for
+    /// another setting.
+    fn port(self) -> Option<(usize, PortMode)> {
+        let i = Ports::SETTINGS.iter().position(|reg| reg.addr == self.addr)?;
+        Some((i + 1, PortMode::from_raw(self.value)?))
+    }
+}
+
+/// Settings on their way to boards below, in the order they were given: as
+/// many as one board has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Queue([Option<BoardSetting>; SETTINGS]);
+
+impl Queue {
+    /// None.
+    pub const NONE: Queue = Queue([None; SETTINGS]);
+
+    /// Whether none waits.
+    pub const fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+
+    /// The first.
+    pub const fn first(&self) -> Option<BoardSetting> {
+        self.0[0]
+    }
+
+    /// How many more there is room for.
+    pub fn room(&self) -> usize {
+        self.0.iter().filter(|slot| slot.is_none()).count()
+    }
+
+    /// Add `setting` as the last, in place of an older value of the same
+    /// one; whether there was room.
+    pub fn push(&mut self, setting: BoardSetting) -> bool {
+        self.retain(|s| (s.board, s.addr) != (setting.board, setting.addr));
+        let free = self.0.iter_mut().find(|slot| slot.is_none());
+        free.map(|slot| *slot = Some(setting)).is_some()
+    }
+
+    /// Keep those that `keep` says, in their order.
+    pub fn retain(&mut self, mut keep: impl FnMut(&BoardSetting) -> bool) {
+        let mut kept = Queue::NONE;
+        let staying = self.0.iter().flatten().filter(|setting| keep(setting));
+        for (slot, setting) in kept.0.iter_mut().zip(staying) {
+            *slot = Some(*setting);
+        }
+        *self = kept;
+    }
+}
+
+/// What a coordinator shows of its board's own settings beside the ports'
+/// modes, `own_set` to `ports_actuator_out`: in the block a parent mirrors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// `own_set`: which were set, bit p − 1 for port p's mode, bit 15 for
+    /// the minimum open pipe length.
+    pub set: u16,
+    /// The minimum open pipe length, 0.1 m; 0 for none.
+    pub min_open_dm: u16,
+    /// The ports that can take each mode but `unconfigured`, by the mode's
+    /// number from 1: bit p − 1 for port p.
+    takes: [u16; Shown::MODES.len()],
+}
+
+impl Shown {
+    /// The first of its registers.
+    pub const FIRST: u16 = co::OWN_SET.addr;
+    /// How many there are.
+    pub const WORDS: usize = 2 + Shown::MODES.len();
+    /// The modes a port may be able to take, in their registers' order.
+    pub const MODES: [PortMode; 4] =
+        [PortMode::RoomUnit, PortMode::UplinkSlave, PortMode::UplinkMaster, PortMode::ActuatorOut];
+
+    /// Of a board whose `ports` can take these modes, with these settings.
+    pub fn of(ports: &[&[PortMode]], modes: &Ports, manifold: &Manifold) -> Shown {
+        let takes = Shown::MODES.map(|mode| {
+            let can = ports.iter().take(PORTS).enumerate().filter(|(_, takes)| takes.contains(&mode));
+            can.fold(0, |mask, (i, _)| mask | 1 << i)
+        });
+        let ports = (0..PORTS).filter(|&i| modes.set.contains(i)).fold(0, |mask, i| mask | 1 << i);
+        let min_open = u16::from(manifold.set.contains(0)) << MIN_OPEN_BIT;
+        Shown { set: ports | min_open, min_open_dm: manifold.min_open_dm, takes }
+    }
+
+    /// Of its registers' words. A coordinator of an older build reads 0 in
+    /// each: a board none of whose ports takes any mode.
+    pub const fn from_words(words: [u16; Shown::WORDS]) -> Shown {
+        let [set, min_open_dm, a, b, c, d] = words;
+        Shown { set, min_open_dm, takes: [a, b, c, d] }
+    }
+
+    /// Whether `addr` is one of its registers.
+    pub const fn has(addr: u16) -> bool {
+        addr >= co::OWN_SET.addr && addr <= co::PORTS_ACTUATOR_OUT.addr
+    }
+
+    /// Its register at `addr`; `None` where that is none of them.
+    pub fn word(&self, addr: u16) -> Option<u16> {
+        match addr.checked_sub(Shown::FIRST)? {
+            0 => Some(self.set),
+            1 => Some(self.min_open_dm),
+            i => self.takes.get(usize::from(i) - 2).copied(),
+        }
+    }
+
+    /// The ports that can take `mode`, bit p − 1 for port p: for
+    /// `unconfigured`, those that can take any.
+    pub fn ports_of(&self, mode: PortMode) -> u16 {
+        match Shown::MODES.iter().position(|&m| m == mode) {
+            Some(i) => self.takes[i],
+            None => self.takes.iter().fold(0, |all, mask| all | mask),
+        }
+    }
+
+    /// Whether the board shows its settings and takes commands for them: one
+    /// of an older build shows no port that takes any mode.
+    pub fn is_known(&self) -> bool {
+        self.ports_of(PortMode::Unconfigured) != 0
+    }
+
+    /// Whether a command may set `setting` on this board, whose port
+    /// `uplink` (0 for none) answers the parent it comes from: a mode its
+    /// port can take, that leaves the uplink where it is.
+    pub fn allows(&self, setting: &BoardSetting, uplink: usize) -> bool {
+        let Some((port, mode)) = setting.port() else { return self.is_known() };
+        let keeps_uplink = if port == uplink {
+            matches!(mode, PortMode::Unconfigured | PortMode::UplinkSlave)
+        } else {
+            uplink == 0 || mode != PortMode::UplinkSlave
+        };
+        keeps_uplink && self.ports_of(mode) & 1 << (port - 1) != 0
+    }
+}
+
+const _: () = assert!(
+    co::OWN_MIN_OPEN_LENGTH.addr == Shown::FIRST + 1
+        && co::PORTS_ROOM_UNIT.addr == Shown::FIRST + 1 + PortMode::RoomUnit.raw()
+        && co::PORTS_UPLINK_SLAVE.addr == Shown::FIRST + 1 + PortMode::UplinkSlave.raw()
+        && co::PORTS_UPLINK_MASTER.addr == Shown::FIRST + 1 + PortMode::UplinkMaster.raw()
+        && co::PORTS_ACTUATOR_OUT.addr == Shown::FIRST + 1 + PortMode::ActuatorOut.raw(),
+    "a register a mode, in the modes' order"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stored::Set;
+    use heatbus_registers::na;
+
+    fn setting(hops: &[u8], reg: &Reg, value: u16) -> BoardSetting {
+        BoardSetting::of(Path::from_hops(hops).unwrap(), reg.addr, value).unwrap()
+    }
+
+    #[test]
+    fn only_a_boards_own_settings_and_their_values_make_a_command() {
+        let of = |addr: u16, value| BoardSetting::of(Path::HERE, addr, value);
+        assert!(of(co::PORT_15_MODE.addr, 4).is_some());
+        assert_eq!(of(co::PORT_1_MODE.addr, 5), None, "no such mode");
+        assert_eq!(of(co::PORT_1_MODE.addr, na::U16), None, "a mode has no reset");
+        assert!(of(co::MIN_OPEN_LENGTH.addr, na::U16).is_some());
+        assert_eq!(of(co::MIN_OPEN_LENGTH.addr, 10_001), None);
+        assert_eq!(of(co::CMD.addr, 1), None);
+        assert_eq!(of(co::LANGUAGE.addr, 0), None);
+        assert_eq!(setting(&[2, 1], &co::PORT_3_MODE, 1).registers(), [0, 0x12, co::PORT_3_MODE.addr, 1]);
+    }
+
+    #[test]
+    fn a_queue_keeps_the_order_and_the_last_value_of_each() {
+        let mut queue = Queue::NONE;
+        let a = setting(&[1], &co::PORT_1_MODE, 1);
+        let b = setting(&[1], &co::PORT_2_MODE, 1);
+        let newer = setting(&[1], &co::PORT_1_MODE, 3);
+        assert!(queue.is_empty() && queue.push(a) && queue.push(b) && queue.push(newer));
+        assert_eq!((queue.first(), queue.room()), (Some(b), SETTINGS - 2));
+        queue.retain(|s| *s != b);
+        assert_eq!(queue.first(), Some(newer));
+        for port in 1..SETTINGS {
+            assert!(queue.push(setting(&[2, u8::try_from(port.min(15)).unwrap()], &co::PORT_1_MODE, 1)));
+        }
+        assert!(!queue.push(b), "full");
+        assert!(queue.push(newer), "one that waits already needs no room");
+    }
+
+    #[test]
+    fn a_command_sets_what_the_port_can_take_and_keeps_the_uplink() {
+        let ports: &[&[PortMode]] = &[
+            &[PortMode::RoomUnit, PortMode::UplinkMaster],
+            &[PortMode::UplinkSlave, PortMode::RoomUnit],
+            &[PortMode::UplinkSlave, PortMode::RoomUnit],
+        ];
+        let mut modes = Ports::DEFAULT;
+        modes.set = Set::NONE.with(1);
+        let shown = Shown::of(ports, &modes, &Manifold { min_open_dm: 305, set: Set::NONE.with(0) });
+        assert_eq!((shown.set, shown.min_open_dm), (0x8002, 305));
+        let words: [u16; Shown::WORDS] =
+            core::array::from_fn(|i| shown.word(Shown::FIRST + u16::try_from(i).unwrap()).unwrap());
+        assert_eq!(words, [0x8002, 305, 0b111, 0b110, 0b001, 0]);
+        assert_eq!(Shown::from_words(words), shown);
+        assert_eq!((shown.word(Shown::FIRST - 1), shown.word(Shown::FIRST + 6)), (None, None));
+
+        let allows = |port: &Reg, mode: PortMode, uplink| shown.allows(&setting(&[], port, mode.raw()), uplink);
+        assert!(allows(&co::PORT_1_MODE, PortMode::UplinkMaster, 2));
+        assert!(!allows(&co::PORT_1_MODE, PortMode::ActuatorOut, 2), "it cannot");
+        assert!(!allows(&co::PORT_4_MODE, PortMode::Unconfigured, 2), "no such port");
+        assert!(!allows(&co::PORT_2_MODE, PortMode::RoomUnit, 2), "the line the command came by");
+        assert!(allows(&co::PORT_2_MODE, PortMode::Unconfigured, 2), "it still answers the parent");
+        assert!(!allows(&co::PORT_3_MODE, PortMode::UplinkSlave, 2), "it would hold the uplink from the next boot");
+        assert!(allows(&co::PORT_3_MODE, PortMode::UplinkSlave, 0));
+        assert!(shown.allows(&setting(&[], &co::MIN_OPEN_LENGTH, na::U16), 2));
+        let older = Shown::from_words([0; Shown::WORDS]);
+        assert!(!older.allows(&setting(&[], &co::MIN_OPEN_LENGTH, 100), 3), "a build without commands");
+    }
+}
