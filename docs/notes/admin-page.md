@@ -230,6 +230,9 @@ Step 6's first half: groups of the owner's own in Settings, and Rooms laid out b
 - **A room's graph has a scale** (`src/lib/spark.ts`): up to four round temperatures marked, and under the pointer or a finger the temperature held then and its time.
 - **node-sim's house did not keep the configuration on its room units** (found by the test of this): the units had the firmware's own limits, and no condensation floor. It does now, as the firmware's `configured` does.
 - **Tried 21.12.2026** in Chrome against node-sim's house, and in a frame 390 px wide: a room renamed with a comma, quotes, Polish letters and a space at its end; its guard off; its limits both at 16.0 °C, upon which the room heated to 16.0 and said that its normal temperature lies outside them; the glass in English and blue; the graph read under the mouse; no console error.
+- **On the bench (21.12.2026, release 0.132),** from K1 in the owner's Chrome: on every device 2 min 25 s after the PC began, no errors. The Bedroom renamed, its limits and its guard set, the glass in English and blue: over the bus the root held them, and both room units below K2; kept over a restart; taken out by restoring the backup from before (compared: the same).
+- **One save's answer was lost, not explained:** the first save of the glass, 2.5 minutes after K1's restart. The feed went silent, the page said that the settings may not be set, and they were; it was live again by itself. 22 saves after it, renames among them, were answered in 0.24 to 0.9 s. K1's log of the last of those has the browser resending segments K1 already had, as over a poor Wi-Fi (−73 dBm); the lost one itself was not logged. If it comes again, log K1 through its probe from before the save.
+- **Core 0's stack** had 6,568 of 42,420 B never used after this (0.113: 7,848 of 43,668).
 
 ## node-sim's house (20.12.2026)
 
