@@ -323,11 +323,12 @@ const RESTARTS_FROM = 95;
 /**
  * The house as it most likely is while the feed is lost: a root that had all but the end of its image has it, and
  * restarts into it, which it does before the feed can say so (bench, 21.12.2026: the page read "receiving: 99 %"
- * through the root's restart and its trial).
+ * through the root's restart and its trial). One that said it is `restarting` has it, whatever was told last.
  */
-export function whileLost(house: House): House {
+export function whileLost(house: House, restarting = false): House {
   const { update } = house;
-  if (update?.state !== 'receiving' || update.received * 100 < update.size * RESTARTS_FROM) return house;
+  if (update?.state !== 'receiving') return house;
+  if (!restarting && update.received * 100 < update.size * RESTARTS_FROM) return house;
   return { ...house, update: { ...update, state: 'ready' } };
 }
 

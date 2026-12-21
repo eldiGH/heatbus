@@ -68,6 +68,7 @@
   let route = $state(parse(location.hash));
   let section = $derived(sectionOf(route));
   let live = $derived(view.status.kind === 'live');
+  let restarting = $derived(view.status.kind === 'lost' && view.status.restarting);
   /** The room whose page is shown, and its unit. */
   let room = $derived(route.view === 'room' ? view.house.zones.get(route.zone) : undefined);
   let roomUnit = $derived(room && room.unit !== null ? view.house.devices.get(room.unit) : undefined);
@@ -136,6 +137,12 @@
 
 <main class={{ stale: !live }}>
   {#if view.hello}
+    {#if restarting}
+      <p class="restarting" role="status" transition:fold>
+        <span class="spinner" aria-hidden="true"></span>
+        The root is restarting. This page finds it again by itself, usually within a minute.
+      </p>
+    {/if}
     {#if unsaved.length > 0}
       <p class="unsaved" role="status" transition:fold>
         Not saved yet:
@@ -164,7 +171,7 @@
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} {live} {ask} {drafts} />
         {:else if route.view === 'updates'}
-          <Updates house={view.house} {now} {live} {ask} {upload} />
+          <Updates house={view.house} {now} {live} {restarting} {ask} {upload} />
         {:else}
           <Settings
             hello={view.hello}
@@ -243,6 +250,20 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
+  }
+  .restarting {
+    margin: 0 0 16px;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-weight: 550;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-small);
+  }
+  .restarting .spinner {
+    flex: none;
   }
   .unsaved {
     margin: 0 0 16px;

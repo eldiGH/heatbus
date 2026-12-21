@@ -5,9 +5,12 @@ import type { SessionState } from './api.ts';
 import {
   ASK_MS,
   DOWN_MS,
+  GOING_AWAY,
   type Handlers,
   Link,
   MAX_WAIT_MS,
+  RESTART_MS,
+  RESTART_WAIT_MS,
   SESSION_ENDED,
   SILENT_MS,
   type Socket,
@@ -236,12 +239,12 @@ test('a root that restarts: what was shown stays, and the feed comes back', asyn
   w.socket.tell(HELLO);
   w.now = 10_000;
   w.socket.on.close(1006);
-  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 11_000 });
+  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 11_000, restarting: false });
   assert.ok(w.link.view.hello, 'the last hello is kept');
   // Unreachable once, then the session holds again.
   w.sessions.push({ kind: 'unreachable' }, { kind: 'held' });
   await w.pass(1000);
-  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 13_000 });
+  assert.deepEqual(w.status(), { kind: 'lost', since: 10_000, retryAt: 13_000, restarting: false });
   await w.pass(2000);
   assert.equal(w.sockets.length, 2);
   assert.equal(w.status().kind, 'lost', 'lost until the hello');
@@ -472,4 +475,38 @@ test('what was set is at the bottom of the tree once a clock says that nothing i
   w.socket.on.close(1006);
   await w.pass(0);
   assert.deepEqual(ends, [true, false, false], 'the feed ended first');
+});
+
+test('a root that says it restarts is not lost: tried often, and lost only where it stays away', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  w.socket.on.close(GOING_AWAY);
+  const restarting = () => {
+    const status = w.status();
+    assert.equal(status.kind, 'lost');
+    return status.restarting;
+  };
+  assert.equal(restarting(), true);
+  await w.pass(30_000);
+  const status = w.status();
+  assert.ok(status.kind === 'lost' && status.retryAt - w.now <= RESTART_WAIT_MS);
+  w.sessions.push({ kind: 'unavailable', reason: 'the clock is not set' });
+  await w.pass(RESTART_WAIT_MS);
+  assert.equal(restarting(), true, 'it answers, but is not ready');
+  // Back, and then gone without a word.
+  w.sessions.push({ kind: 'held' });
+  await w.pass(RESTART_WAIT_MS);
+  w.socket.tell(HELLO);
+  assert.equal(w.status().kind, 'live');
+  w.socket.on.close(1006);
+  assert.equal(restarting(), false);
+  w.sessions.push({ kind: 'held' });
+  await w.pass(1000);
+  w.socket.tell(HELLO);
+  w.socket.on.close(GOING_AWAY);
+  await w.pass(RESTART_MS + RESTART_WAIT_MS);
+  assert.equal(restarting(), false, 'it did not come back');
 });

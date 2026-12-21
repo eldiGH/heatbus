@@ -7,6 +7,8 @@
 // - The feed closing with 4001 means that the session it opened under ended. The
 //   session is checked again: another cookie may hold by then, where the password
 //   was changed in another tab of this browser. If none does, the login.
+// - 1001 is the root's own word that it restarts, as it was asked to: the same loss, but expected, so the page says
+//   that and not that the root is lost, and tries more often, for as long as a restart may take.
 // - Any other end (the root restarting into new firmware, Wi-Fi gone) keeps
 //   what was shown, marked stale, and tries again after a growing wait.
 // - The root sends its clock each second, so a feed silent for `SILENT_MS`
@@ -28,6 +30,12 @@ import { EMPTY, type House, apply } from './tree.ts';
 
 /** The close code the root ends the feed with when the session ends. */
 export const SESSION_ENDED = 4001;
+/** The close code the root ends the feed with before a restart it was asked for, a new release's too. */
+export const GOING_AWAY = 1001;
+/** How long a restart may take before the root is lost after all, ms: some 40 s with its Wi-Fi. */
+export const RESTART_MS = 120_000;
+/** The longest wait between two tries while it restarts. */
+export const RESTART_WAIT_MS = 3000;
 /** A feed with no message for this long is taken as dead. */
 export const SILENT_MS = 5000;
 /** How long an ask waits for its result. */
@@ -55,8 +63,11 @@ export type Status =
   | { kind: 'connecting' }
   /** The feed is open and its messages coming. */
   | { kind: 'live' }
-  /** The root cannot be reached, since `since`; the next try at `retryAt` (both ms on the page's clock). */
-  | { kind: 'lost'; since: number; retryAt: number }
+  /**
+   * The root cannot be reached, since `since`; the next try at `retryAt` (both ms on the page's clock);
+   * `restarting` where it said that it restarts, not long ago.
+   */
+  | { kind: 'lost'; since: number; retryAt: number; restarting: boolean }
   /** The root answers but cannot take a session yet (503); its `reason`; the next try at `retryAt`. */
   | { kind: 'unavailable'; reason: string; retryAt: number };
 
@@ -107,6 +118,8 @@ export class Link {
   #socket: Socket | null = null;
   #attempt = 0;
   #lostSince: number | null = null;
+  /** Whether the root said that it restarts, and is not back yet. */
+  #restarting = false;
   #cancelRetry: (() => void) | null = null;
   #maxWait = MAX_WAIT_MS;
   #cancelSilence: (() => void) | null = null;
@@ -267,14 +280,17 @@ export class Link {
   /** Try again after the next wait, showing `status`, or the loss where `null`. */
   #retry(status: { kind: 'unavailable'; reason: string } | null): void {
     const now = this.#effects.now();
-    const wait = Math.min(waitMs(this.#attempt), this.#maxWait);
+    const restarting = this.#restarting && now - (this.#lostSince ?? now) < RESTART_MS;
+    const most = restarting ? Math.min(this.#maxWait, RESTART_WAIT_MS) : this.#maxWait;
+    const wait = Math.min(waitMs(this.#attempt), most);
     this.#attempt += 1;
     const retryAt = now + wait;
-    if (status) {
+    // One just started may answer before it can take a session: it restarts still.
+    if (status && !restarting) {
       this.#set({ status: { ...status, retryAt } });
     } else {
       this.#lostSince ??= now;
-      this.#set({ status: { kind: 'lost', since: this.#lostSince, retryAt } });
+      this.#set({ status: { kind: 'lost', since: this.#lostSince, retryAt, restarting } });
     }
     this.#cancelRetry = this.#effects.after(wait, () => void this.#check());
   }
@@ -314,6 +330,7 @@ export class Link {
       case 'hello':
         this.#attempt = 0;
         this.#lostSince = null;
+        this.#restarting = false;
         this.#set({ status: { kind: 'live' }, hello: message, house });
         break;
       case 'clock':
@@ -364,6 +381,7 @@ export class Link {
       this.#set({ status: { kind: 'connecting' } });
       void this.#check();
     } else {
+      if (code === GOING_AWAY) this.#restarting = true;
       this.#retry(null);
     }
   }

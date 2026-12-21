@@ -353,6 +353,7 @@ test('a feed lost at the end of the root’s transfer means that the root restar
   assert.equal(standingWords(of(whileLost(at(990)), 'root'), o.release), 'Restarting');
   assert.match(phaseWords(o, false), /^The root has 0.3 and restarts into it\. This page loses it/);
   assert.equal(overview(whileLost(at(400))).phase, 'receiving', 'the network’s fault, as far as the page knows');
+  assert.equal(overview(whileLost(at(400), true)).phase, 'ready', 'the root said that it restarts');
   const trying = house({}, update({ state: 'trial' }));
   assert.match(phaseWords(overview(whileLost(trying)), false), /^The root was trying 0.2 when this page lost it/);
   assert.match(phaseWords(overview(trying)), /^The root is trying 0.2/);

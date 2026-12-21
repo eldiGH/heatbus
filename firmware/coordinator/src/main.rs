@@ -429,7 +429,7 @@ async fn uploads(shared: &'static SharedCell) -> ! {
                 }
                 s.update.upload_due()
             });
-            boot_applied(shared);
+            boot_applied(shared).await;
             if !due {
                 break;
             }
@@ -445,9 +445,26 @@ fn spawn_signalled(spawner: Spawner, shared: &'static SharedCell) {
     spawner.spawn(certificate::keep(shared).expect("spawned once"));
 }
 
+/// Whether the coordinator is about to restart, as it was asked to: the
+/// admin page's feeds then say so and end.
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+/// How long before a restart the feeds are told: they look every 50 ms, and
+/// the close is to be out over the Wi-Fi.
+const FAREWELL: Duration = Duration::from_millis(300);
+
+/// A restart was asked for: let the admin page's feeds say so.
+async fn farewell() {
+    RESTARTING.store(true, Ordering::Relaxed);
+    Timer::after(FAREWELL).await;
+}
+
 /// Boot the image received, where whoever sent it said so: what waits to be
 /// saved is saved first.
-fn boot_applied(shared: &'static SharedCell) {
+async fn boot_applied(shared: &'static SharedCell) {
+    if !shared.lock(|s| s.borrow().update.applying()) {
+        return;
+    }
+    farewell().await;
     let slot = shared.lock(|s| {
         let s = &mut *s.borrow_mut();
         s.update.take_apply().then(|| {
@@ -458,6 +475,8 @@ fn boot_applied(shared: &'static SharedCell) {
     if let Some(slot) = slot {
         heatbus_rp::update::reboot_into(slot);
     }
+    // Another transfer began meanwhile: no restart after all.
+    RESTARTING.store(false, Ordering::Relaxed);
 }
 
 /// Wake port `port`'s task, where it is a master port.
@@ -965,6 +984,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
         }
         match shared.lock(|s| s.borrow_mut().coordinator.take_command()) {
             Some(Command::Reboot) => {
+                farewell().await;
                 shared.lock(|s| s.borrow_mut().save_waiting());
                 heatbus_rp::reset::reboot().await;
             }
@@ -977,7 +997,7 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
             Some(other) => warn!("command {} not supported", other),
             None => {}
         }
-        boot_applied(shared);
+        boot_applied(shared).await;
     }
 }
 

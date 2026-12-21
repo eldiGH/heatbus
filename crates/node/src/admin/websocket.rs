@@ -61,7 +61,8 @@ pub enum Opcode {
 pub enum Close {
     /// The client closed it, or the server is done.
     Normal = 1000,
-    /// The server is going away: a restart.
+    /// The server is going away: a restart it was asked for, a new image's
+    /// too. The page says so, rather than that the root is lost.
     GoingAway = 1001,
     /// The client broke the protocol.
     Protocol = 1002,

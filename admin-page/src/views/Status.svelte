@@ -1,4 +1,5 @@
-<!-- The link's state, as a pill in the header: live, connecting, or lost and when the next try is. -->
+<!-- The link's state, as a pill in the header: live, connecting, restarting, or lost and when the next
+     try is. -->
 <script lang="ts">
   import type { Status } from '../lib/link.ts';
   import { span } from '../lib/time.ts';
@@ -14,18 +15,22 @@
       case 'login':
         return 'Connecting';
       case 'lost':
+        if (status.restarting) return 'Restarting';
         return `Lost for ${span(now - status.since)}`;
       case 'unavailable':
         return 'Waiting';
     }
   });
+  let restarting = $derived(status.kind === 'lost' && status.restarting);
   let retryIn = $derived(
-    status.kind === 'lost' || status.kind === 'unavailable' ? Math.max(0, status.retryAt - now) : null,
+    (status.kind === 'lost' && !status.restarting) || status.kind === 'unavailable'
+      ? Math.max(0, status.retryAt - now)
+      : null,
   );
 </script>
 
 <div class="pill {status.kind}" role="status" aria-live="polite">
-  <span class="dot" aria-hidden="true"></span>
+  <span class={restarting ? 'spinner' : 'dot'} aria-hidden="true"></span>
   <span class="figures">{label}</span>
   {#if retryIn !== null}
     <button type="button" onclick={onretry} title="Try now">

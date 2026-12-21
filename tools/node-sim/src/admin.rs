@@ -57,6 +57,9 @@ const SECURITY: Security<'static> = Security { frame_ancestors: "'self'", cache:
 const PARTITION: usize = 1788 * 1024;
 /// How long a sector's erase and programming take, ms, as on the RP2350.
 const SECTOR_MS: u64 = 40;
+/// How long the root is out of reach as it restarts into an image, ms: the
+/// bench's takes some 40 s, most of it the Wi-Fi's.
+const RESTART_MS: u64 = 8_000;
 /// How often an upload looks whether there is room, or it is done.
 const ROOM_POLL: Duration = Duration::from_millis(5);
 
@@ -112,6 +115,8 @@ pub struct Root {
     partition: Memory,
     /// When the flash takes the next sector.
     flash_free_ms: u64,
+    /// Until when the root is out of reach, restarting into an image.
+    down_until_ms: u64,
     /// What a release's signature is checked with.
     checker: Arc<dyn Checker + Send + Sync>,
 }
@@ -148,6 +153,7 @@ impl Root {
             update: Receiver::new(),
             partition: Memory(vec![0xFF; PARTITION]),
             flash_free_ms: 0,
+            down_until_ms: 0,
             checker: Arc::new(ReleaseKey),
         })
     }
@@ -167,6 +173,7 @@ impl Root {
         }
         if self.update.take_apply() {
             // Booted: the receiver starts anew, on trial as the house plays it.
+            self.down_until_ms = now_ms + RESTART_MS;
             self.update = Receiver::new();
             self.house.play_rollout(None);
         }
@@ -176,6 +183,11 @@ impl Root {
         if !trial {
             self.house.update = self.update.standing();
         }
+    }
+
+    /// Whether the root restarts, out of reach meanwhile.
+    fn restarting(&self) -> bool {
+        self.now_ms() < self.down_until_ms
     }
 
     /// Whether `session`, opened under the session key `key`, still holds.
@@ -237,7 +249,7 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
     // Reached over the Wi-Fi the root is on; on none a page reaches, not.
     let accepted_ms = {
         let root = lock(root);
-        if !root.house.air.reachable() {
+        if !root.house.air.reachable() || root.restarting() {
             return Ok(());
         }
         root.now_ms()
@@ -501,6 +513,9 @@ fn serve_feed(
     let mut watcher = Watcher::NEW;
     let mut tick = Instant::now();
     loop {
+        if lock(root).restarting() {
+            return close(stream, Close::GoingAway);
+        }
         match stream.read(&mut incoming[filled..]) {
             Ok(0) => return Ok(()),
             Ok(n) => filled += n,
@@ -804,6 +819,9 @@ mod tests {
         steps.join().unwrap();
         assert_eq!(&lock(&root).partition.0[..image.len()], image.as_bytes());
         assert_eq!(lock(&root).house.update.state, UpdateState::Trial, "its rollout is played");
+        // Out of reach as it restarts, then back.
+        assert!(lock(&root).restarting());
+        lock(&root).down_until_ms = 0;
         let trial = post("/release/check", good.len(), &good);
         assert!(trial.starts_with("HTTP/1.1 409"), "{trial}");
     }

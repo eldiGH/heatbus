@@ -1130,7 +1130,7 @@ async fn read_some<T: Read + Write>(
 /// closes it, the connection fails, or the session ends (a logout
 /// everywhere, a new password: the key is no longer `key`), or the root
 /// leaves the Wi-Fi that the connection came over at `accepted_ms`
-/// (`heatbus_node::network::trial`). Its frames go
+/// (`heatbus_node::network::trial`), or it is about to restart. Its frames go
 /// through `buf`, the request's, whose first `filled` bytes are the page's,
 /// sent with its upgrade.
 async fn feed<T: Read + Write + ReadReady>(
@@ -1154,6 +1154,9 @@ async fn feed<T: Read + Write + ReadReady>(
     let mut watcher = Watcher::NEW;
     let mut tick = Instant::now();
     loop {
+        if crate::RESTARTING.load(Ordering::Relaxed) {
+            return close_feed(tls, out, Close::GoingAway).await;
+        }
         // A read is not cancel-safe, so the feed reads only once the page
         // has sent something.
         while filled > 0 || tls.read_ready().map_err(|_| Ended::Tls)? {

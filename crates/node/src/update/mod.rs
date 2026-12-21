@@ -346,6 +346,13 @@ impl Receiver {
         self.trial = trial;
     }
 
+    /// Whether the received image is to be booted ([`Receiver::take_apply`]
+    /// still to come): a platform with something to say before it restarts
+    /// says it now. A transfer begun meanwhile takes the go back.
+    pub const fn applying(&self) -> bool {
+        self.apply
+    }
+
     /// Whether the parent asked to boot the received image: once, after the
     /// reply that accepted `update_control = apply`.
     pub const fn take_apply(&mut self) -> bool {
@@ -881,8 +888,9 @@ pub(crate) mod tests {
         assert_eq!(d.partition.erased, [0, 4096, 8192], "each sector once, as the chunks reach it");
         assert!(!d.update.take_apply());
         d.write(up::UPDATE_CONTROL.addr, &[UpdateControl::Apply.raw()]).unwrap();
+        assert!(d.update.applying());
         assert!(d.update.take_apply());
-        assert!(!d.update.take_apply(), "once");
+        assert!(!d.update.applying() && !d.update.take_apply(), "once");
     }
 
     #[test]
