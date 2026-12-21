@@ -18,14 +18,14 @@ const CLOCK = { utc: 1000, at: 1000 };
 
 // Review, 20.12.2026: a zone whose unit is silent runs the failsafe's duty, and its trouble names it.
 test('a zone’s trouble names a silent unit with the failsafe’s level', () => {
-  const silent = zone({ stale: true, regulation: 'lost', current: null });
+  const silent = zone({ stale: true, regulation: 'lost', duty: 0.3, current: null });
   assert.deepEqual(zoneTrouble(silent), {
     severity: 'bad',
-    text: 'Its room unit does not answer. No reading for 30 min: a safe share of the time open',
+    text: 'Its room unit does not answer. No temperature to go by: heating blind, on 30 % of the time',
   });
   assert.equal(
     zoneTrouble({ ...silent, regulation: 'holding' })?.text,
-    'Its room unit does not answer. No reading for 5 min: regulating on the last one',
+    'Its room unit does not answer. No new temperature for 5 min: going by the last one',
   );
   assert.equal(zoneTrouble({ ...silent, regulation: 'ok' })?.text, 'Its room unit does not answer');
   assert.equal(zoneTrouble(zone({ regulation: 'boot' }))?.severity, 'wait');
@@ -68,7 +68,7 @@ test('what wants a look comes worst first, each leading to its page, a silent un
       ['note', 'Room unit', { view: 'device', path: '2' }],
     ],
   );
-  assert.equal(items[3]?.text, 'Reports sensor fault');
+  assert.equal(items[3]?.text, 'A sensor of its own is faulty');
   assert.equal(worst(items), 'bad');
   assert.equal(worst(items.slice(2)), 'wait');
 });

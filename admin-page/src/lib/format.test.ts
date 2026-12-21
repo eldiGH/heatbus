@@ -43,7 +43,9 @@ test('words for sources, devices and paths', () => {
   assert.equal(deviceName(unit, undefined), 'Room unit');
   assert.equal(deviceName({ ...unit, path: 'root', kind: 'coordinator' }, undefined), 'Root coordinator');
   assert.equal(pathWords('2-1'), 'port 2 › 1');
-  assert.equal(errorWords(['sensor_fault', 'supply_low']), 'sensor fault, supply low');
+  assert.equal(errorWords(['port_link']), 'A device on one of its ports does not answer');
+  assert.equal(errorWords(['sensor_fault', 'supply_low']), 'A sensor of its own is faulty; Its supply voltage is low');
+  assert.equal(errorWords(['later_flag']), 'later flag', 'one this page does not know');
 });
 
 // Review, 20.12.2026: a zone whose unit is silent runs the failsafe's duty, open part of the time.

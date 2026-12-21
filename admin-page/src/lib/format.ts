@@ -68,9 +68,36 @@ export function deviceName(device: Device, zone: Zone | undefined): string {
   return zone ? zoneName(zone) : 'Room unit';
 }
 
-/** The names of a device's error flags, as words. */
+/** What each error flag (`ErrorFlags` in the spec) says of its device, in a reader's words. */
+const ERRORS: Readonly<Record<string, string>> = {
+  sensor_fault: 'A sensor of its own is faulty',
+  nvm_fault: 'Cannot keep its settings: runs on defaults',
+  supply_low: 'Its supply voltage is low',
+  bus_errors: 'Garbled data on its line in the last minute',
+  port_link: 'A device on one of its ports does not answer',
+  port_incompatible: 'A device on one of its ports has firmware it cannot work with',
+  update_failed: 'A firmware update failed at or below it',
+  safe_mode: 'Kept restarting: in safe mode, on defaults',
+};
+
+/** A device's error flags as sentences; a flag this page does not know by its name. */
 export function errorWords(errors: readonly string[]): string {
-  return errors.join(', ').replaceAll('_', ' ');
+  return errors.map((name) => ERRORS[name] ?? name.replaceAll('_', ' ')).join('; ');
+}
+
+/** What the failsafe does with a zone that has no reading to regulate on (§10.5); `null` where it regulates. */
+export function failsafeWords(zone: Zone): string | null {
+  switch (zone.regulation) {
+    case 'lost':
+      return `No temperature to go by: heating blind, on ${Math.round(zone.duty * 100)} % of the time`;
+    case 'holding':
+      return 'No new temperature for 5 min: going by the last one';
+    case 'boot':
+      return 'Just started: heating until the first readings come';
+    case 'ok':
+    case null:
+      return null;
+  }
 }
 
 /** A device's path as the tools write it: `root`, `port 2 › 1`. */

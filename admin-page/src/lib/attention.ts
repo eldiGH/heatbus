@@ -3,7 +3,7 @@
 // (docs/notes/admin-page.md, "The structure"). Each entry leads to the page
 // that shows more.
 
-import { errorWords, deviceName, zoneName } from './format.ts';
+import { errorWords, deviceName, failsafeWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
 import type { Route } from './route.ts';
 import { drift } from './time.ts';
@@ -27,24 +27,15 @@ export interface Item extends Trouble {
 }
 
 /** What the failsafe's level means, where it is not `ok`. */
-function level(regulation: Zone['regulation']): Trouble | null {
-  switch (regulation) {
-    case 'lost':
-      return { severity: 'bad', text: 'No reading for 30 min: a safe share of the time open' };
-    case 'holding':
-      return { severity: 'wait', text: 'No reading for 5 min: regulating on the last one' };
-    case 'boot':
-      return { severity: 'wait', text: 'Starting: open until the first readings' };
-    case 'ok':
-    case null:
-      return null;
-  }
+function level(zone: Zone): Trouble | null {
+  const text = failsafeWords(zone);
+  return text === null ? null : { severity: zone.regulation === 'lost' ? 'bad' : 'wait', text };
 }
 
 /** What is wrong with a zone's regulation, if anything; the worst first, a silent unit with its level. */
 export function zoneTrouble(zone: Zone): Trouble | null {
   if (zone.unit === null) return { severity: 'note', text: 'No room unit yet' };
-  const failsafe = level(zone.regulation);
+  const failsafe = level(zone);
   if (zone.stale) {
     const text = failsafe ? `Its room unit does not answer. ${failsafe.text}` : 'Its room unit does not answer';
     return { severity: 'bad', text };
@@ -60,7 +51,7 @@ export function zoneTrouble(zone: Zone): Trouble | null {
 /** What is wrong with a device itself, if anything. A silent unit of a zone is its zone's trouble, not said twice. */
 export function deviceTrouble(device: Device, zone: Zone | undefined): Trouble | null {
   if (device.stale) return zone ? null : { severity: 'bad', text: 'Does not answer' };
-  if (device.errors.length > 0) return { severity: 'wait', text: `Reports ${errorWords(device.errors)}` };
+  if (device.errors.length > 0) return { severity: 'wait', text: errorWords(device.errors) };
   if (device.kind === 'room_unit' && !zone) return { severity: 'note', text: 'A room unit in no room yet' };
   return null;
 }

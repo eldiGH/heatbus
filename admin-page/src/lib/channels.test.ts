@@ -30,11 +30,14 @@ test('an open channel says what its room heats to, a closed one that it is warm 
 
 test('the failsafe, the minimum length and a zone nobody regulates are each said', () => {
   assert.equal(
-    channelWords(channel(), zone({ regulation: 'lost' })).why,
-    'No reading for 30 min: a safe share of the time open',
+    channelWords(channel(), zone({ regulation: 'lost', duty: 0.3 })).why,
+    'No temperature to go by: heating blind, on 30 % of the time',
   );
   assert.equal(channelWords(channel({ valve: 'closed' }), zone({ regulation: 'lost' })).flow, 'closed');
-  assert.equal(channelWords(channel(), zone({ regulation: 'boot' })).why, 'Starting: open until the first readings');
+  assert.equal(
+    channelWords(channel(), zone({ regulation: 'boot' })).why,
+    'Just started: heating until the first readings come',
+  );
   assert.equal(channelWords(channel({ valve: 'closed' }), zone({ regulation: 'boot' })).why, null);
   const kept = channelWords(channel({ valve: 'kept_open', nc: true, feed: 'waiting' }), zone());
   assert.deepEqual(kept, {

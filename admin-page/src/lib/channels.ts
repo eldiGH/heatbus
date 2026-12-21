@@ -2,7 +2,7 @@
 // zone, whether its loop is open and why, and whether its actuators are fed. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
-import { degrees } from './format.ts';
+import { degrees, failsafeWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 
 /** A channel's state at a glance: its loop open, held open or closed, or the channel in no zone. */
@@ -25,12 +25,11 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
   if (!zone || zone.regulation === null) return open ? 'Nothing regulates its room: open, as a failsafe' : null;
   switch (zone.regulation) {
     case 'lost':
-      return 'No reading for 30 min: a safe share of the time open';
     case 'holding':
-      return 'No reading for 5 min: regulating on the last one';
+      return failsafeWords(zone);
     case 'boot':
       // One closed all the same is driven from another board, which has not heard of the zone's start yet.
-      return open ? 'Starting: open until the first readings' : null;
+      return open ? failsafeWords(zone) : null;
     case 'ok':
       break;
   }
