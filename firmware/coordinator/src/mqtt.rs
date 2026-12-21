@@ -382,7 +382,10 @@ impl Link<'_> {
             broker.user,
             broker.prefix
         );
-        set(self.shared, MqttState::Online);
+        // Not where they changed meanwhile: `serve` then ends it at once.
+        if same_broker(&network(self.shared), self.settings) {
+            set(self.shared, MqttState::Online);
+        }
         Ok(())
     }
 
