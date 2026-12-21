@@ -243,6 +243,7 @@ Step 6's first half: groups of the owner's own in Settings, and Rooms laid out b
 - **It costs core 1 about 1.2 s,** two hashes, with the other tasks let run between them. No answer in 10 s and the page says that the password may be changed or not.
 - **An upload under way in another browser is refused at its end** when the password changes, as after a logout everywhere: its session no longer holds.
 - **Tried 21.12.2026** in Chrome against node-sim's house: a wrong current password, the change (live again under the new cookie with no login in between), six wrong ones and the 30 s counted down, a logout everywhere from outside leading to the login; no console error.
+- **On the bench (21.12.2026, release 0.133):** on every device 2 min 24 s after the PC began, no errors, the configuration unchanged (backup compared). The browser's session held through the update, and Settings shows the card; `POST /password` from the PC without a session 401, from another origin 403, a body of 399 bytes 413. **Not tried on the bench: a change itself,** which needs the password typed by the owner: that it takes about 1.2 s, that the page is live again with no login, that another browser is logged out, and that the new password holds over a restart.
 
 ## node-sim's house (20.12.2026)
 

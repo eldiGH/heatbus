@@ -136,9 +136,7 @@ pub fn same_origin(head: &Head<'_>) -> bool {
 /// (`application/x-www-form-urlencoded`) carries, decoded into `out`; `None`
 /// where it carries none, or one too long or not UTF-8.
 pub fn form_password<'a>(body: &[u8], name: &str, out: &'a mut [u8; password::MAX_BYTES]) -> Option<&'a str> {
-    let field = |pair: &'_ [u8]| pair.strip_prefix(name.as_bytes())?.strip_prefix(b"=").map(<[u8]>::len);
-    let pair = body.split(|&b| b == b'&').find(|pair| field(pair).is_some())?;
-    let value = &pair[name.len() + 1..];
+    let value = body.split(|&b| b == b'&').find_map(|pair| pair.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
     let mut n = 0;
     let mut bytes = value.iter();
     while let Some(&b) = bytes.next() {
