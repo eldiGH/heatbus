@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { direction, href, parse, sectionOf, type Route } from './route.ts';
+import { direction, href, opened, parse, sectionOf, type Route } from './route.ts';
 
 test('every view has a fragment that names it again', () => {
   const routes: Route[] = [
@@ -41,4 +41,17 @@ test('into a room or on to the next section is to the right, and the way back al
       assert.equal(direction(from, to), Math.sign(j - i), `${href(from)} to ${href(to)}`);
     });
   });
+});
+
+test('a page is opened from a view that lists it, and closed to one', () => {
+  const between = (a: string, b: string) => [opened(parse(a), parse(b)), opened(parse(b), parse(a))];
+  const both = (name: string | null) => [name, name];
+  assert.deepEqual(between('#/rooms', '#/rooms/3'), both('room-2'));
+  assert.deepEqual(between('#/devices', '#/devices/5-3'), both('device-5-3'));
+  assert.deepEqual(between('#/devices/root', '#/devices/5'), both('device-5'), 'on its ports');
+  assert.deepEqual(between('#/devices/5', '#/devices/5-3'), both('device-5-3'));
+  assert.deepEqual(between('#/devices/root', '#/devices/5-3'), both(null), 'on another’s port');
+  assert.deepEqual(between('#/rooms/1', '#/rooms/3'), both(null));
+  assert.deepEqual(between('#/rooms', '#/devices'), both(null));
+  assert.deepEqual(between('#/rooms/3', '#/devices/5-3'), both(null), 'another section slides');
 });

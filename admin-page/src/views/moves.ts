@@ -59,29 +59,3 @@ export function glide(_: Element, { from, to }: { from: DOMRect; to: DOMRect }):
     css: (_t, u) => `translate: ${x * u}px ${y * u}px`,
   };
 }
-
-/** Below this the navigation is along the bottom (`Shell.svelte`), and a view as wide as the screen. */
-const NARROW = '(width < 720px)';
-/** How far a view moves on a wide screen, px: across all of it would be a long way for the eye. */
-const STEP = 72;
-
-/** A view's way between its place and its side: `side` is 1 for the right, -1 for the left, 0 for no motion. */
-function across(side: number, gone: (u: number) => number): TransitionConfig {
-  const narrow = matchMedia(NARROW).matches;
-  const by = side * (narrow ? window.innerWidth : STEP);
-  return {
-    duration: side === 0 ? 0 : lasting(MOVE_MS),
-    easing: cubicOut,
-    css: (_, u) => `translate: ${by * u}px;` + (narrow ? '' : `opacity: ${1 - gone(u)}`),
-  };
-}
-
-/** A view comes in, going `way` (`direction` in `lib/route.ts`). */
-export function enter(_: Element, way: number): TransitionConfig {
-  return across(way, (u) => u);
-}
-
-/** The view before it goes out, the same way; on a wide screen it is gone sooner, so that the two are not read at once. */
-export function leave(_: Element, way: number): TransitionConfig {
-  return across(-way, (u) => Math.min(1, u * 2));
-}

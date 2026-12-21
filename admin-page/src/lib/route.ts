@@ -3,7 +3,7 @@
 // gives each an address the browser's back button and a bookmark keep
 // (docs/notes/admin-page.md, "The structure").
 
-import { hops } from './tree.ts';
+import { hops, parent } from './tree.ts';
 
 /** The page's sections, as its navigation lists them. */
 export const SECTIONS = ['rooms', 'devices', 'updates', 'settings'] as const;
@@ -101,4 +101,23 @@ export function direction(from: Route, to: Route): -1 | 0 | 1 {
     if (by !== 0) return by > 0 ? 1 : -1;
   }
   return 0;
+}
+
+/** The name of the room or device whose page `route` is, for what its row or tile shares with it; `null` for a list. */
+export function itemOf(route: Route): string | null {
+  if (route.view === 'room') return `room-${route.zone}`;
+  return route.view === 'device' ? `device-${route.path}` : null;
+}
+
+/**
+ * The room or device whose page is gone into from a view that lists it, or left for one: from its section's own view,
+ * or from the coordinator's it hangs on. `null` for any other change of view.
+ */
+export function opened(from: Route, to: Route): string | null {
+  const [list, item] = direction(from, to) > 0 ? [from, to] : [to, from];
+  const listed =
+    (item.view === 'room' && list.view === 'rooms') ||
+    (item.view === 'device' &&
+      (list.view === 'devices' || (list.view === 'device' && parent(item.path) === list.path)));
+  return listed ? itemOf(item) : null;
 }

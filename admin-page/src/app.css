@@ -38,6 +38,9 @@
   --quick: 160ms;
   --move: 280ms;
   --slow: 700ms;
+  /* A change of view goes further than anything on one: longer, and off at once like a page pushed by a finger. */
+  --travel: 400ms;
+  --travel-ease: cubic-bezier(0.32, 0.72, 0, 1);
 
   color-scheme: light dark;
 }
@@ -65,6 +68,11 @@
   box-sizing: border-box;
 }
 
+/* Room for the scrollbar on every view, so that none stands aside of the one before. */
+html {
+  scrollbar-gutter: stable;
+}
+
 html,
 body {
   margin: 0;
@@ -79,6 +87,139 @@ body {
   background: radial-gradient(1200px 600px at 85% -10%, var(--bg-glow), transparent 60%), var(--bg);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
+}
+
+/* A change of view (`views/travel.ts`): the page slides by the window's whole width, over the background and under the
+   header and the bottom's navigation. Into a room's or a device's page the old view fades, and its card grows out of
+   the tile or the row it had there, with the name and the temperature; back out, into it. */
+
+::view-transition-group(*) {
+  animation-duration: var(--travel);
+  animation-timing-function: var(--travel-ease);
+}
+
+::view-transition-group(header),
+::view-transition-group(bottom) {
+  z-index: 2;
+}
+
+/* What stays (the background is the root's) is shown as it is now, not a picture of it: what marks the section glides
+   meanwhile. */
+::view-transition-old(root),
+::view-transition-old(header),
+::view-transition-old(bottom) {
+  display: none;
+}
+
+::view-transition-new(root),
+::view-transition-new(header),
+::view-transition-new(bottom) {
+  animation: none;
+}
+
+/* The page, `main`: in its new place at once, and the old one, at its own size, where it stood on the screen. */
+::view-transition-group(page) {
+  animation: none;
+}
+
+::view-transition-old(page),
+::view-transition-new(page) {
+  height: auto;
+  animation: var(--travel) var(--travel-ease) both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(page) {
+  top: var(--old-top, 0);
+}
+
+[data-way='right']::view-transition-old(page) {
+  animation-name: to-left;
+}
+
+[data-way='right']::view-transition-new(page) {
+  animation-name: from-right;
+}
+
+[data-way='left']::view-transition-old(page) {
+  animation-name: to-right;
+}
+
+[data-way='left']::view-transition-new(page) {
+  animation-name: from-left;
+}
+
+[data-way='grow']::view-transition-old(page) {
+  animation: fade-out calc(var(--travel) * 0.4) linear both;
+}
+
+[data-way='grow']::view-transition-new(page) {
+  animation: fade-in calc(var(--travel) * 0.6) calc(var(--travel) * 0.25) linear both;
+}
+
+@keyframes to-left {
+  to {
+    translate: -100vw;
+  }
+}
+
+@keyframes from-right {
+  from {
+    translate: 100vw;
+  }
+}
+
+@keyframes to-right {
+  to {
+    translate: 100vw;
+  }
+}
+
+@keyframes from-left {
+  from {
+    translate: -100vw;
+  }
+}
+
+/* The card's box grows; what is in it keeps its size and gives way. */
+::view-transition-group(shared-card) {
+  background: var(--surface);
+  overflow: clip;
+  border-radius: var(--radius);
+}
+
+::view-transition-old(shared-card),
+::view-transition-new(shared-card) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: 0 0;
+}
+
+::view-transition-old(shared-card) {
+  animation: fade-out calc(var(--travel) * 0.4) linear both;
+}
+
+::view-transition-new(shared-card) {
+  animation: fade-in calc(var(--travel) * 0.4) linear both;
+}
+
+/* Over the card, whichever came first on the page. */
+::view-transition-group(shared-name),
+::view-transition-group(shared-temperature) {
+  z-index: 1;
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 button,
@@ -254,6 +395,7 @@ a {
 }
 
 .page-title {
+  width: fit-content;
   margin: 6px 0 0;
   font-size: clamp(24px, 5vw, 30px);
   font-weight: 650;
@@ -447,6 +589,11 @@ a {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+.what > .name {
+  align-self: flex-start;
+  max-width: 100%;
 }
 
 .name {

@@ -18,7 +18,7 @@
   import { ageWords, measuredWords, silentWords } from '../lib/fresh.ts';
   import type { View } from '../lib/link.ts';
   import type { Device as Shown, Zone } from '../lib/messages.ts';
-  import { href } from '../lib/route.ts';
+  import { href, itemOf } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
@@ -89,12 +89,12 @@
 
 {#if device}
   <div>
-    <h1 class="page-title">{deviceName(device, zone)}</h1>
+    <h1 class="page-title" data-shared="{itemOf({ view: 'device', path })}/name">{deviceName(device, zone)}</h1>
     <p class="sub">{zone ? 'Room unit · ' : ''}{pathWords(device.path)}</p>
   </div>
 
   <div class="cards">
-    <section class="card">
+    <section class="card" data-shared="{itemOf({ view: 'device', path })}/card">
       <div class="label">State</div>
       <dl class="facts">
         <div>
@@ -182,10 +182,16 @@
         <div class="label">On its ports</div>
         <Rows items={ports} key={(other: Shown) => other.path}>
           {#snippet row(other: Shown)}
-            <a class="row-link" href={href({ view: 'device', path: other.path })}>
+            <a
+              class="row-link"
+              href={href({ view: 'device', path: other.path })}
+              data-shared="{itemOf({ view: 'device', path: other.path })}/card"
+            >
               <span class="dot {health(other)}" title={HEALTH_WORDS[health(other)]}></span>
               <span class="what">
-                <span class="name">{deviceName(other, zoneOf(view.house.zones, other.path))}</span>
+                <span class="name" data-shared="{itemOf({ view: 'device', path: other.path })}/name">
+                  {deviceName(other, zoneOf(view.house.zones, other.path))}
+                </span>
                 <span class="sub">
                   port {hops(other.path)?.at(-1) ?? NONE}{other.firmware ? ` · ${other.firmware}` : ''}
                 </span>

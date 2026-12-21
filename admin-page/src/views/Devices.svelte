@@ -4,7 +4,7 @@
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
   import { degrees, deviceName, errorWords, pathWords } from '../lib/format.ts';
   import type { House } from '../lib/tree.ts';
-  import { href } from '../lib/route.ts';
+  import { href, itemOf } from '../lib/route.ts';
   import { ordered, zoneOf } from '../lib/tree.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
   import Progress from './Progress.svelte';
@@ -39,11 +39,18 @@
   {:else}
     <Rows items={rows} key={({ device }: Row) => device.path}>
       {#snippet row({ device, depth, update, bar }: Row)}
-        <a class="row-link" style:--depth={depth} href={href({ view: 'device', path: device.path })}>
+        <a
+          class="row-link"
+          style:--depth={depth}
+          href={href({ view: 'device', path: device.path })}
+          data-shared="{itemOf({ view: 'device', path: device.path })}/card"
+        >
           <span class={{ branch: depth > 0 }} aria-hidden="true"></span>
           <span class="dot {health(device)}" title={HEALTH_WORDS[health(device)]}></span>
           <span class="what">
-            <span class="name">{deviceName(device, zoneOf(house.zones, device.path))}</span>
+            <span class="name" data-shared="{itemOf({ view: 'device', path: device.path })}/name">
+              {deviceName(device, zoneOf(house.zones, device.path))}
+            </span>
             <span class="sub">
               {pathWords(device.path)}
               {#if device.firmware}· {device.firmware}{/if}

@@ -4,11 +4,12 @@
   import { zoneTrouble } from '../lib/attention.ts';
   import { degrees, heating as heats, zoneName } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
-  import { href } from '../lib/route.ts';
+  import { href, itemOf } from '../lib/route.ts';
   import Temperature from './Temperature.svelte';
 
   let { zone }: { zone: Zone } = $props();
 
+  let item = $derived(itemOf({ view: 'room', zone: zone.zone }));
   let heating = $derived(heats(zone));
   let trouble = $derived(zoneTrouble(zone));
 </script>
@@ -16,14 +17,15 @@
 <a
   class={{ tile: true, heating, quiet: zone.unit === null || zone.stale }}
   href={href({ view: 'room', zone: zone.zone })}
+  data-shared="{item}/card"
 >
   <span class="top">
-    <span class="name">{zoneName(zone)}</span>
+    <span class="name" data-shared="{item}/name">{zoneName(zone)}</span>
     {#if trouble}
       <span class="dot {trouble.severity}" title={trouble.text}></span>
     {/if}
   </span>
-  <span class="temp"><Temperature value={zone.current} /></span>
+  <span class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></span>
   <span class="bottom">
     <span class="target">
       {#if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
@@ -84,6 +86,7 @@
     font-size: 14.5px;
   }
   .temp {
+    align-self: flex-start;
     margin-top: 4px;
     font-size: 36px;
     font-weight: 300;

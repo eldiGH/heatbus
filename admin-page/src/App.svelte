@@ -193,8 +193,6 @@
 <style>
   .screen {
     min-height: 100dvh;
-    display: flex;
-    flex-direction: column;
   }
   .center {
     min-height: 100dvh;

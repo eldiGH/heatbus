@@ -19,7 +19,7 @@
   } from '../lib/format.ts';
   import { type Marks, ageWords, measuredWords } from '../lib/fresh.ts';
   import type { Device, Zone } from '../lib/messages.ts';
-  import { href } from '../lib/route.ts';
+  import { href, itemOf } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
   import { span } from '../lib/time.ts';
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
@@ -115,6 +115,8 @@
   }
 
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
+  /** What its tile among the rooms shares with this page. */
+  let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
   let heating = $derived(zone !== undefined && heats(zone));
   let since = $derived(history[0] ? Math.min(now - history[0].at, HISTORY_MS) : null);
   let low = $derived(history.length > 0 ? Math.min(...history.map((s) => s.value)) : null);
@@ -134,7 +136,7 @@
 
 {#if zone}
   <div class="heading">
-    <h1 class="page-title">{zoneName(zone)}</h1>
+    <h1 class="page-title" data-shared="{item}/name">{zoneName(zone)}</h1>
     <div class="mode" role="group" aria-label="Mode">
       {#each [['auto', 'Auto'], ['manual', 'Manual']] as const as [value, name] (value)}
         <button
@@ -159,9 +161,9 @@
   {/if}
 
   <div class="columns">
-    <section class={{ card: true, now: true, heating }}>
+    <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
       <div class="reading">
-        <div class="temp"><Temperature value={zone.current} /></div>
+        <div class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></div>
         <div class="beside">
           <div class={{ state: true, on: heating }}>
             <span class="pulse" aria-hidden="true"></span>
