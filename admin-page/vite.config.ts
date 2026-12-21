@@ -97,6 +97,7 @@ export default defineConfig({
           '/password': toRoot(root),
           '/session': toRoot(root),
           '/release': toRoot(root),
+          '/certificate': toRoot(root),
           '/feed': toRoot(root, true),
         },
       }

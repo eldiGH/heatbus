@@ -48,3 +48,19 @@ cd firmware && defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-d
 cd firmware && picotool load -p 0 -v -x target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled -t elf -f   # the AMOLED room unit, into partition A (put on the partition table once: its README)
 cd firmware && python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_room_unit_*-if00 | defmt-print -e target/thumbv8m.main-none-eabihf/release/heatbus-room-unit-amoled stdin   # the AMOLED room unit: type keys, read the log
 ```
+
+## The admin page's certificate, renewed by a script
+
+What a renewal's hook runs (certbot's `--deploy-hook`, for one) to give the root its new certificate: a login, then the chain and the key in one body (`admin-page.md`, "The owner's own certificate as built"). The key must be ECDSA P-256 (certbot: `--key-type ecdsa --elliptic-curve secp256r1`). The password lies alone, without a line's end, in a file only the hook's user can read. The first time, under the self-signed certificate, it needs `--cacert` with the root's own (`firmware/coordinator/README.md`) and the name `heatbus`.
+
+```bash
+#!/bin/sh
+# ROOT=https://heatbus.example.com PASSWORD_FILE=... FULLCHAIN=.../fullchain.pem KEY=.../privkey.pem
+set -e
+jar=$(mktemp); trap 'rm -f "$jar"' EXIT
+curl -fsS -c "$jar" -H "Origin: $ROOT" --data-urlencode "password@$PASSWORD_FILE" "$ROOT/login"
+cat "$FULLCHAIN" "$KEY" | curl -sS --fail-with-body -b "$jar" -H "Origin: $ROOT" \
+  -H "Content-Type: application/x-pem-file" --data-binary @- "$ROOT/certificate"
+```
+
+A refusal ends it with curl's 22 and says why. Tried 21.12.2026 against node-sim's house, taken and refused; not yet against a root on the bench.

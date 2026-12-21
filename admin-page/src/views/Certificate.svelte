@@ -218,6 +218,9 @@
     font-size: 12px;
     overflow-wrap: anywhere;
   }
+  a {
+    text-decoration: underline;
+  }
   .note {
     color: var(--wait);
   }

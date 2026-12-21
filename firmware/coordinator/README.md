@@ -503,7 +503,7 @@ heatbus -d PATH network                                          # admin: https:
 echo | openssl s_client -connect ADDRESS:443 | openssl x509 > heatbus.pem   # check it matches, then trust it:
 curl --cacert heatbus.pem --resolve heatbus:443:ADDRESS https://heatbus/
 heatbus -d PATH network admin-frame=https://ha.example.com       # let Home Assistant frame the page
-heatbus -d PATH network --renew-certificate                      # a new key and certificate
+heatbus -d PATH network --renew-certificate                      # a new key and certificate; one of your own uploaded goes too
 ```
 
 Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heatbus`, trusting `heatbus.pem` (or skipping the check), and set `admin-frame` to the origin Home Assistant is reached at.
