@@ -6,7 +6,7 @@
 //   browser hides why a WebSocket was refused.
 // - The feed closing with 4001 means that the session it opened under ended. The
 //   session is checked again: another cookie may hold by then, where the password
-//   was changed in this browser, in this tab or another. If none does, the login.
+//   was changed in another tab of this browser. If none does, the login.
 // - Any other end (the root restarting into new firmware, Wi-Fi gone) keeps
 //   what was shown, marked stale, and tries again after a growing wait.
 // - The root sends its clock each second, so a feed silent for `SILENT_MS`
@@ -133,7 +133,10 @@ export class Link {
     void this.#check();
   }
 
-  /** The login succeeded: open the feed. */
+  /**
+   * A new session's cookie came, from a login or a change of the password: open the feed under it. Whatever the old
+   * one's end began is dropped, as the feed's 4001 may come before the answer that sets the cookie.
+   */
   loggedIn(): void {
     this.#generation += 1;
     this.#checking = false;

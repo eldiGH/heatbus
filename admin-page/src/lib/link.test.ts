@@ -193,6 +193,40 @@ test('a password changed in this browser: 4001, and the feed opens again under t
   assert.equal(w.status().kind, 'live');
 });
 
+test('a password changed in this browser, its 4001 ahead of the answer: the page ends live, not at the login', async () => {
+  for (const checked of ['before', 'after'] as const) {
+    const w = new World();
+    w.held = [];
+    w.link.start();
+    await w.answer({ kind: 'held' });
+    w.socket.tell(HELLO);
+    // The feed ends, and the session is asked for under the old cookie.
+    w.socket.on.close(SESSION_ENDED);
+    if (checked === 'before') await w.answer({ kind: 'none' });
+    w.link.loggedIn();
+    if (checked === 'after') await w.answer({ kind: 'none' });
+    assert.equal(w.sockets.length, 2, checked);
+    w.socket.tell(HELLO);
+    assert.equal(w.status().kind, 'live', checked);
+  }
+});
+
+test('a password changed with the old feed still open: it is closed, and its 4001 changes nothing', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  const old = w.socket;
+  w.link.loggedIn();
+  assert.ok(old.closed);
+  assert.ok(w.link.view.hello, 'the page stays');
+  old.on.close(SESSION_ENDED);
+  w.socket.tell(HELLO);
+  assert.equal(w.status().kind, 'live');
+  assert.equal(w.sockets.length, 2);
+});
+
 test('a root that restarts: what was shown stays, and the feed comes back', async () => {
   const w = new World();
   w.sessions.push({ kind: 'held' });

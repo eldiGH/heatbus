@@ -116,6 +116,9 @@
         onretry={() => {
           link.retryNow();
         }}
+        onpasswordchanged={() => {
+          link.loggedIn();
+        }}
         onloggedout={() => {
           link.loggedOut();
         }}

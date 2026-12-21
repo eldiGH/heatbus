@@ -16,6 +16,7 @@
     now,
     live,
     ask,
+    onpasswordchanged,
     onloggedout,
   }: {
     hello: Hello;
@@ -25,6 +26,7 @@
     live: boolean;
     /** Ask the root for a command. */
     ask: (command: Command) => Promise<Outcome>;
+    onpasswordchanged: () => void;
     onloggedout: () => void;
   } = $props();
 
@@ -54,7 +56,7 @@
 
 <Groups {house} {live} {ask} />
 <Glass glass={house.glass} {live} {ask} />
-<Password {now} {live} {onloggedout} />
+<Password {now} {live} onchanged={onpasswordchanged} {onloggedout} />
 
 <section class="card">
   <div class="label">This session</div>

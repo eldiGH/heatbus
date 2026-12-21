@@ -27,6 +27,7 @@
     ask,
     upload,
     onretry,
+    onpasswordchanged,
     onloggedout,
   }: {
     view: View;
@@ -36,6 +37,7 @@
     /** The page's one upload of a release, kept above the views. */
     upload: Upload;
     onretry: () => void;
+    onpasswordchanged: () => void;
     onloggedout: () => void;
   } = $props();
 
@@ -116,7 +118,7 @@
         {:else if route.view === 'updates'}
           <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
-          <Settings hello={view.hello} house={view.house} {now} {live} {ask} {onloggedout} />
+          <Settings hello={view.hello} house={view.house} {now} {live} {ask} {onpasswordchanged} {onloggedout} />
         {/if}
       </div>
     {/key}

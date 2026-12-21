@@ -1,5 +1,5 @@
 <!-- The page's password changed (`POST /password`, `lib/api.ts`): the current one, and the next twice. The browser
-     that changes it stays logged in, with a new cookie; the feed then opens again by itself (`lib/link.ts`). -->
+     that changes it stays logged in, with a new cookie, under which the app opens the feed again (`onchanged`). -->
 <script lang="ts">
   import { tick } from 'svelte';
 
@@ -10,11 +10,14 @@
   let {
     now,
     live,
+    onchanged,
     onloggedout,
   }: {
     now: number;
     /** Whether the feed is open: nothing is changed while it is not. */
     live: boolean;
+    /** The password is changed, and this browser has its new session's cookie. */
+    onchanged: () => void;
     onloggedout: () => void;
   } = $props();
 
@@ -66,6 +69,7 @@
       case 'ok':
         changed = true;
         cancel();
+        onchanged();
         return;
       case 'ended':
         onloggedout();
