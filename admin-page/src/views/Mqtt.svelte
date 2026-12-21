@@ -225,7 +225,7 @@
           <span id="mqtt-password">Password</span>
           {#if form.password === null}
             <span class="buttons">
-              <span class="value">{mqtt.password ? 'Set' : 'None'}</span>
+              {#if !mqtt.password}<span class="value">None</span>{/if}
               <button
                 type="button"
                 class="button"
