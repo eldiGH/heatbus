@@ -260,7 +260,9 @@ fn layout_in(text: &str) -> Option<Layout> {
 }
 
 /// The registers that the message `text` sets of `settings`, each with its
-/// raw bits; an error for one whose value its register has not.
+/// raw bits; an error for one whose value its register has not. A value is
+/// read as `Reg::parse` reads it, so an enum's number is taken as its name is,
+/// and `true` and `false` are 1 and 0 for any register.
 fn settings_in<'a>(
     text: &'a str,
     settings: &'a [Setting],
