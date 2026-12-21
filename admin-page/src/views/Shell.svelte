@@ -9,6 +9,7 @@
   import type { Command, Outcome } from '../lib/control.ts';
   import type { View } from '../lib/link.ts';
   import { Places } from '../lib/places.ts';
+  import type { Upload } from '../lib/upload.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
   import Devices from './Devices.svelte';
@@ -24,6 +25,7 @@
     view,
     now,
     ask,
+    upload,
     onretry,
     onloggedout,
   }: {
@@ -31,6 +33,8 @@
     now: number;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's one upload of a release, kept above the views. */
+    upload: Upload;
     onretry: () => void;
     onloggedout: () => void;
   } = $props();
@@ -110,7 +114,7 @@
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} />
         {:else if route.view === 'updates'}
-          <Updates house={view.house} {now} {live} {ask} />
+          <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
           <Settings hello={view.hello} {now} {onloggedout} />
         {/if}

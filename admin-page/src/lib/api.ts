@@ -2,6 +2,8 @@
 // docs/notes/admin-page.md). The session is an `HttpOnly` cookie, so the page
 // never sees it: it only learns, by the answers, whether one holds.
 
+import type { Answer } from './upload.ts';
+
 /** Whether the session holds, or why the root cannot say. */
 export type SessionState =
   | { kind: 'held' }
@@ -94,6 +96,30 @@ export async function login(password: string): Promise<LoginResult> {
     default:
       return { kind: 'refused', reason: await reason(response) };
   }
+}
+
+/** What `response` to a release, or to its head, says; none is a connection that broke. */
+async function releaseAnswer(response: Response | null): Promise<Answer> {
+  if (!response) return { kind: 'broken' };
+  if (response.status === 204) return { kind: 'taken' };
+  return { kind: 'refused', reason: await reason(response) };
+}
+
+/** Whether the root would take the release whose file's head is `head` (`POST /release/check`). */
+export async function checkRelease(head: string): Promise<Answer> {
+  return releaseAnswer(await send('/release/check', { method: 'POST', body: head }));
+}
+
+/**
+ * The longest a release may take: a minute or so on the bench. The root ends an upload that stands still after 10 s;
+ * this is for a root that is gone without a word.
+ */
+export const RELEASE_TIMEOUT_MS = 300_000;
+
+/** Send the release `file` (`POST /release`): answered once the root has it whole and checked. */
+export async function sendRelease(file: Blob, signal: AbortSignal): Promise<Answer> {
+  const ends = AbortSignal.any([signal, AbortSignal.timeout(RELEASE_TIMEOUT_MS)]);
+  return releaseAnswer(await send('/release', { method: 'POST', body: file, signal: ends }));
 }
 
 /** Log this browser out, or every browser (`POST /logout`, `/logout-everywhere`). */

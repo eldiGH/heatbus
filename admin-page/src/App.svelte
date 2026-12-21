@@ -4,9 +4,10 @@
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
 
-  import { session } from './lib/api.ts';
+  import { checkRelease, sendRelease, session } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
   import { Link } from './lib/link.ts';
+  import { Upload } from './lib/upload.ts';
   import Shell from './views/Shell.svelte';
   import Login from './views/Login.svelte';
   import Mark from './views/Mark.svelte';
@@ -30,6 +31,15 @@
   });
   link.start();
   const ask = (command: Command) => link.ask(command);
+  const upload = new Upload({
+    check: checkRelease,
+    send: sendRelease,
+    stop: async () => {
+      const outcome = await ask({ type: 'release_stop' });
+      if (outcome.kind === 'done') return 'stopped';
+      return outcome.kind === 'refused' ? 'late' : 'lost';
+    },
+  });
 
   /** The page's clock, for what ticks: the root's time, waits, ages. */
   let now = $state(Date.now());
@@ -41,6 +51,11 @@
   // Back in view after a laptop slept: try at once rather than at the next retry.
   function shown() {
     if (document.visibilityState === 'visible') link.retryNow();
+  }
+
+  // The browser asks before it leaves a page that is sending a release.
+  function leaving(event: BeforeUnloadEvent) {
+    if ($upload.kind === 'sending') event.preventDefault();
   }
 
   let kind = $derived($link.status.kind);
@@ -58,6 +73,7 @@
   );
 </script>
 
+<svelte:window onbeforeunload={leaving} />
 <svelte:document onvisibilitychange={shown} />
 
 {#key screen}
@@ -96,6 +112,7 @@
         view={$link}
         {now}
         {ask}
+        {upload}
         onretry={() => {
           link.retryNow();
         }}

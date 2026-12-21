@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { logout, reason, session } from './api.ts';
+import { checkRelease, logout, reason, sendRelease, session } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -35,6 +35,20 @@ test('every request has a time limit', async () => {
   const asked = answer(() => new Response(null, { status: 204 }));
   assert.deepEqual(await session(), { kind: 'held' });
   assert.ok(asked[0]?.signal instanceof AbortSignal);
+});
+
+test('a release’s answer is taken, the root’s own reason, or a broken connection', async () => {
+  const asked = answer(() => new Response(null, { status: 204 }));
+  assert.deepEqual(await checkRelease('head'), { kind: 'taken' });
+  assert.equal(asked[0]?.body, 'head');
+  answer(() => plain(422, 'the release arrived damaged'));
+  const stop = new AbortController();
+  const damaged = { kind: 'refused', reason: 'the release arrived damaged' };
+  assert.deepEqual(await sendRelease(new Blob(['x']), stop.signal), damaged);
+  const sent = answer(() => Promise.reject(new TypeError('network')));
+  assert.deepEqual(await sendRelease(new Blob(['x']), stop.signal), { kind: 'broken' });
+  stop.abort();
+  assert.ok(sent[0]?.signal?.aborted, 'the user’s stop breaks it off');
 });
 
 test('a logout that did not happen says so', async () => {

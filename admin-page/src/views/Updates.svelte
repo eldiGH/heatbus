@@ -1,7 +1,7 @@
 <!-- A release's rollout as it goes (§12.7): what the house does about the release, as one line and its controls
      (hold it, let it run, try again after a failure), then the devices that do not run it yet, each with where
      its update stands. A device's version and state are also on its row under Devices and on its page; here is
-     only what is still to happen. The upload joins this view (docs/notes/admin-page.md). -->
+     only what is still to happen. Below the release, another one is chosen and sent (`Upload.svelte`). -->
 <script lang="ts">
   import { flip } from 'svelte/animate';
   import { fade, slide } from 'svelte/transition';
@@ -11,13 +11,16 @@
   import { href } from '../lib/route.ts';
   import { type House, zoneOf } from '../lib/tree.ts';
   import { type Phase, type Standing, overview, phaseWords, progress, standingWords } from '../lib/updates.ts';
+  import type { Upload } from '../lib/upload.ts';
   import Progress from './Progress.svelte';
+  import UploadCard from './Upload.svelte';
 
   let {
     house,
     now,
     live,
     ask,
+    upload,
   }: {
     house: House;
     /** The page's clock, each second: a trial's bar goes by it. */
@@ -26,12 +29,17 @@
     live: boolean;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
+    /** The page's one upload of a release. */
+    upload: Upload;
   } = $props();
 
   let o = $derived(overview(house));
   /** The devices with something still to happen. */
   let pending = $derived(o.rows.filter((row) => row.standing.kind !== 'current'));
   let root = $derived(o.rows.find((row) => row.device.path === 'root')?.standing);
+  const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
+  /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
+  let open = $derived(o.rows.length > 0 && !UNDER_WAY.includes(o.phase));
   let asking = $state(false);
   let error = $state<string | null>(null);
 
@@ -99,6 +107,10 @@
   {/if}
 </section>
 
+{#if open || $upload.kind !== 'idle'}
+  <UploadCard {upload} {live} running={house.devices.get('root')?.firmware ?? null} />
+{/if}
+
 {#if pending.length > 0}
   <section class="card list" transition:fade={{ duration: 200 }}>
     <span class="label">Still to happen</span>
@@ -125,10 +137,6 @@
     </ul>
   </section>
 {/if}
-
-<p class="how">
-  A release is sent from a PC on the root’s line (<code>modbus-cli update</code>); uploading one here is still to come.
-</p>
 
 <style>
   .release {
@@ -182,10 +190,5 @@
   }
   .standing.bad {
     color: var(--bad);
-  }
-  .how {
-    margin: 16px 4px 0;
-    font-size: 13px;
-    color: var(--muted);
   }
 </style>

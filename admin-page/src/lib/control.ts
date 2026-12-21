@@ -25,7 +25,9 @@ export type Command =
   /** Hold the rollout of a release, or let it run (`lib/updates.ts`). */
   | { type: 'rollout_pause'; pause: boolean }
   /** Lift a halted rollout: the devices that failed the image are offered it again. */
-  | { type: 'rollout_retry' };
+  | { type: 'rollout_retry' }
+  /** Drop the release being uploaded (`lib/upload.ts`). */
+  | { type: 'release_stop' };
 
 /** How an ask ended. */
 export type Outcome =
