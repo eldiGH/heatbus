@@ -59,7 +59,9 @@
                 <span class="errors">{errorWords(device.errors)}</span>
               {/if}
               {#if update.kind !== 'current' && update.kind !== 'unknown'}
-                <span class={{ update: true, bad: update.kind === 'failed' }}>{standingWords(update, to)}</span>
+                <span class={{ update: true, bad: update.kind === 'failed' || update.kind === 'back' }}>
+                  {standingWords(update, to)}
+                </span>
                 {#if bar !== null}
                   <Progress value={bar} />
                 {/if}

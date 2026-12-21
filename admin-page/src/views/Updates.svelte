@@ -111,7 +111,7 @@
               <span class="sub">
                 {pathWords(device.path)}{device.firmware ? ` · ${device.firmware}` : ''}
               </span>
-              <span class={{ standing: true, bad: standing.kind === 'failed' }}>
+              <span class={{ standing: true, bad: standing.kind === 'failed' || standing.kind === 'back' }}>
                 {standingWords(standing, o.release)}
               </span>
               {#if bar(standing, device.path) !== null}

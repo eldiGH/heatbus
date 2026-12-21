@@ -29,7 +29,12 @@ export type Standing =
   /** The rollout is halted, since another device failed the image. */
   | { kind: 'halted' }
   /** It failed the image: `outcome` and `error` by their names, where its coordinator's last offer was this one. */
-  | { kind: 'failed'; outcome: string | null; error: string | null };
+  | { kind: 'failed'; outcome: string | null; error: string | null }
+  /**
+   * The root tried an image and is back on its old one, the release it runs: `error` says why by its name. Which
+   * version the image was, the root no longer tells.
+   */
+  | { kind: 'back'; error: string };
 
 /** The release the house is to run: the one the root takes or carries, else the root's own firmware. */
 export function release(house: House): string | null {
@@ -50,7 +55,7 @@ function ownStanding(update: Update | null, firmware: string | null, to: string 
       return { kind: 'failed', outcome: 'failed', error: update.error };
     case 'idle':
       // An old image says after its start why the new one's trial failed.
-      if (update.error.startsWith('trial_')) return { kind: 'failed', outcome: 'rolled_back', error: update.error };
+      if (update.error.startsWith('trial_')) return { kind: 'back', error: update.error };
       break;
     case undefined:
       break;
@@ -108,7 +113,7 @@ export interface Row {
 
 /** What the house does about its release, the furthest from done first. */
 export type Phase =
-  /** The root did not take the image, or went back to its old one. */
+  /** The root did not take the image, or tried it and went back to its old one. */
   | 'refused'
   /** A device failed the image: nothing more is sent or booted until it is tried again. */
   | 'halted'
@@ -154,14 +159,16 @@ export function overview(house: House): Overview {
   const others = rows.filter((row) => row.device.path !== 'root').map((row) => row.standing.kind);
   let phase: Phase = 'done';
   if (others.includes('failed') || others.includes('halted')) phase = 'halted';
-  else if (root === 'failed') phase = 'refused';
+  else if (root === 'failed' || root === 'back') phase = 'refused';
   else if (paused && kinds.some((kind) => kind !== 'current' && kind !== 'unknown')) phase = 'paused';
   else if (root === 'receiving') phase = 'receiving';
   else if (root === 'holding') phase = 'ready';
   else if (root === 'trying') phase = 'trial';
   else if (others.some((kind) => ACTIVE.includes(kind))) phase = 'rolling';
   else if (kinds.includes('behind') || kinds.includes('paused')) phase = 'behind';
-  return { release: release(house), phase, rows, current: kinds.filter((kind) => kind === 'current').length, paused };
+  // A root back on its old image runs the release there is.
+  const current = kinds.filter((kind) => kind === 'current' || kind === 'back').length;
+  return { release: release(house), phase, rows, current, paused };
 }
 
 /** Why an image failed, in words, from the root's name for it (`UpdateError`). */
@@ -176,9 +183,14 @@ const ERRORS: Readonly<Record<string, string>> = {
   signature: 'the image is not signed with the release key',
 };
 
+/** An `UpdateError`'s name in words. */
+function errorWords(error: string): string {
+  return ERRORS[error] ?? error.replaceAll('_', ' ');
+}
+
 /** Why a device failed the image, in words; `null` where nothing says. */
 export function failureWords(s: Extract<Standing, { kind: 'failed' }>): string | null {
-  const why = s.error === null || s.error === 'none' ? null : (ERRORS[s.error] ?? s.error.replaceAll('_', ' '));
+  const why = s.error === null || s.error === 'none' ? null : errorWords(s.error);
   const back = s.outcome === 'rolled_back' ? 'it went back to its old firmware' : null;
   if (why !== null && back !== null) return `${why}, and ${back}`;
   return why ?? back;
@@ -210,6 +222,8 @@ export function standingWords(s: Standing, to: string | null): string | null {
       const why = failureWords(s);
       return why === null ? `Did not take ${name}` : `Did not take ${name}: ${why}`;
     }
+    case 'back':
+      return `Went back to ${name} after a new image: ${errorWords(s.error)}`;
   }
 }
 
@@ -248,6 +262,9 @@ export function phaseWords(o: Overview): string {
     case 'paused':
       return `The rollout of ${name} is paused: nothing new is sent, and no device starts it.`;
     case 'refused': {
+      if (root?.kind === 'back') {
+        return `The root tried a new image and went back to ${name}: ${errorWords(root.error)}.`;
+      }
       const why = root?.kind === 'failed' ? failureWords(root) : null;
       return `The root did not take ${name}${why === null ? '' : `: ${why}`}.`;
     }

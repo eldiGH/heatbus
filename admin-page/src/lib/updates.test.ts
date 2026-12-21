@@ -140,8 +140,23 @@ test('the root says why it did not take an image, or went back to its old one', 
     phaseWords(overview(refused)),
     'The root did not take 0.3: the image is not signed with the release key.',
   );
-  const back = house({}, update({ error: 'trial_reset' }));
-  assert.deepEqual(of(back, 'root'), { kind: 'failed', outcome: 'rolled_back', error: 'trial_reset' });
+});
+
+// Review, 21.12.2026: back on its old image the root has no image's version to tell, and the page named the one
+// it runs as the one it did not take: "The root did not take 0.2", in red, with every device on 0.2.
+test('a root back on its old image is not said to have refused the version it runs', () => {
+  const back = house({ '1': '0.2' }, rollout('root', [port('done')]), update({ error: 'trial_reset' }));
+  assert.deepEqual(of(back, 'root'), { kind: 'back', error: 'trial_reset' });
+  const o = overview(back);
+  assert.deepEqual([o.release, o.phase, o.current], ['0.2', 'refused', 4], 'it runs the release it runs');
+  assert.equal(
+    phaseWords(o),
+    'The root tried a new image and went back to 0.2: it restarted while it tried the new image.',
+  );
+  assert.equal(
+    standingWords(of(back, 'root'), o.release),
+    'Went back to 0.2 after a new image: it restarted while it tried the new image',
+  );
 });
 
 test('a coordinator’s rollout goes with it, and a feed opened again drops those it did not send', () => {

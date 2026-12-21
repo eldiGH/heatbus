@@ -67,13 +67,14 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// Freshly booted from the spec's defaults, answering to `unit_id`;
-    /// `seed` starts the room's noise.
+    /// The unit restarts running `fw_version`, as after an update, with
+    /// what it kept in NVM.
     pub fn restart_as(&mut self, fw_version: u16) {
         self.ru = RoomUnit::new(Config { fw_version, ..CONFIG }, self.nvm);
     }
 
-    /// A simulated unit answering to `unit_id`, its room's noise from `seed`.
+    /// Freshly booted from the spec's defaults, answering to `unit_id`;
+    /// `seed` starts the room's noise.
     pub fn new(unit_id: u8, seed: u64) -> Sim {
         let mut sim = Sim {
             unit_id,

@@ -94,7 +94,7 @@
         {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
           <div class="wide">
             <dt>Update</dt>
-            <dd class={{ errors: update.kind === 'failed' }}>
+            <dd class={{ errors: update.kind === 'failed' || update.kind === 'back' }}>
               {standingWords(update, release(view.house))}
               {#if bar !== null}
                 <Progress value={bar} />
