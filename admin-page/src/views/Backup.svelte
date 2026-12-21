@@ -74,7 +74,8 @@
   <div aria-live="polite">
     {#if $backups.kind === 'saved'}
       <div transition:slide={motion}>
-        <p><strong>{$backups.file}</strong> is with your browser’s downloads.</p>
+        <!-- The browser does not tell a page whether it kept the file: it may ask first, or refuse a second one. -->
+        <p><strong>{$backups.file}</strong> was given to your browser: look in its downloads.</p>
         {@render notes($backups.notes)}
       </div>
     {:else if $backups.kind === 'chosen'}
