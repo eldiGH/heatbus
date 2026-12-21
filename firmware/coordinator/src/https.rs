@@ -42,7 +42,7 @@ use embassy_sync::semaphore::Semaphore as _;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
 use embedded_io_async::{Read, ReadReady, Write};
-use heatbus_node::admin::certificate::Refused as Unwanted;
+use heatbus_node::admin::certificate::{Bundle, Refused as Unwanted};
 use heatbus_node::admin::page;
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{self, Session, Signer};
@@ -1040,35 +1040,15 @@ async fn take_certificate<T: Read + Write>(
     buf: &mut [u8; REQUEST_BYTES],
     filled: usize,
 ) -> Result<Answer, Ended> {
-    let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
     let Ok(mut bundle) = certificate::TAKING.try_lock() else {
         return Ok(Answer::Error(admin::Error::Certificate(Unwanted::Busy)));
     };
+    let result = take_bundle(tls, shared, session, size, buf, filled, &mut bundle).await;
+    // They hold the key, however it ended.
     bundle.clear();
-    let read = async {
-        let mut filled = filled.min(size);
-        let mut read = filled;
-        let mut taken = bundle.take(&buf[..filled]);
-        while read < size {
-            filled = read_some(tls, buf, 0, size - read).await?;
-            read += filled;
-            taken = taken.and_then(|()| bundle.take(&buf[..filled]));
-        }
-        // What was in the buffer holds the key.
-        buf.fill(0);
-        Ok(taken)
-    };
-    let taken = with_timeout(TIMEOUT, read).await.map_err(|_| Ended::Timeout)??;
-    if !shared.lock(|s| holds(&s.borrow(), session, key.as_ref(), Instant::now().as_millis())) {
-        return Ok(Answer::Error(admin::Error::Unauthorized));
-    }
-    let result = match taken {
-        Ok(()) => certificate::take(shared, &mut bundle).await,
-        Err(e) => Err(e),
-    };
-    // It holds the key.
-    bundle.clear();
-    Ok(match result {
+    buf.fill(0);
+    let Some(taken) = result? else { return Ok(Answer::Error(admin::Error::Unauthorized)) };
+    Ok(match taken {
         Ok(()) => {
             info!("admin: a certificate of the owner's taken");
             Answer::Taken
@@ -1078,6 +1058,39 @@ async fn take_certificate<T: Read + Write>(
             Answer::Error(admin::Error::Certificate(e))
         }
     })
+}
+
+/// [`take_certificate`]'s part that fills `bundle`, which its caller clears:
+/// whether the certificate was taken, `None` where the session ended.
+async fn take_bundle<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    shared: &'static SharedCell,
+    session: &Session,
+    size: usize,
+    buf: &mut [u8; REQUEST_BYTES],
+    filled: usize,
+    bundle: &mut Bundle,
+) -> Result<Option<Result<(), Unwanted>>, Ended> {
+    let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
+    let read = async {
+        let mut filled = filled.min(size);
+        let mut read = filled;
+        let mut taken = bundle.take(&buf[..filled]);
+        while read < size {
+            filled = read_some(tls, buf, 0, size - read).await?;
+            read += filled;
+            taken = taken.and_then(|()| bundle.take(&buf[..filled]));
+        }
+        Ok(taken)
+    };
+    let taken = with_timeout(TIMEOUT, read).await.map_err(|_| Ended::Timeout)??;
+    if !shared.lock(|s| holds(&s.borrow(), session, key.as_ref(), Instant::now().as_millis())) {
+        return Ok(None);
+    }
+    Ok(Some(match taken {
+        Ok(()) => certificate::take(shared, bundle).await,
+        Err(e) => Err(e),
+    }))
 }
 
 /// Forget the owner's certificate, and answer.
