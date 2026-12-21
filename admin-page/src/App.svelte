@@ -8,6 +8,7 @@
   import { type Command, after } from './lib/control.ts';
   import { Link, MAX_WAIT_MS } from './lib/link.ts';
   import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
+  import { Backups } from './lib/restore.ts';
   import { Upload } from './lib/upload.ts';
   import Shell from './views/Shell.svelte';
   import Login from './views/Login.svelte';
@@ -53,6 +54,26 @@
     },
   });
 
+  /** Have the browser keep `text` as the file `name`. */
+  function download(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/toml' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    // Only once the browser has begun with it.
+    after(60_000, () => {
+      URL.revokeObjectURL(url);
+    });
+  }
+  const backups = new Backups({
+    ask: (command, dry) => link.ask(command, dry),
+    house: () => $link.house,
+    save: download,
+    after,
+    now: () => new Date(),
+  });
+
   const trial = new WifiTrial(ask, () => Date.now());
   onDestroy(
     link.subscribe((view) => {
@@ -77,9 +98,9 @@
     if (document.visibilityState === 'visible') link.retryNow();
   }
 
-  // The browser asks before it leaves a page that is sending a release.
+  // The browser asks before it leaves a page that is sending a release or restoring a backup.
   function leaving(event: BeforeUnloadEvent) {
-    if ($upload.kind === 'sending') event.preventDefault();
+    if ($upload.kind === 'sending' || $backups.kind === 'restoring') event.preventDefault();
   }
 
   let kind = $derived($link.status.kind);
@@ -137,6 +158,7 @@
         {now}
         {ask}
         {upload}
+        {backups}
         {trial}
         {logOut}
         {setPassword}

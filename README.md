@@ -160,7 +160,7 @@ cargo run -p heatbus -- map UNIT ZONE                   # put the room unit at U
 cargo run -p heatbus -- rollout pause                   # updates of the devices below; `resume`
 cargo run -p heatbus -- zone bath board=1 channels=0,2 loop=38.5   # the zone's actuators: channels 0 and 2 of the coordinator on port 1
 cargo run -p heatbus -- channels [COORD]                # what each actuator channel drives, here or on the coordinator at COORD
-cargo run -p heatbus -- backup house.toml               # the configuration as TOML; `restore house.toml` makes the coordinator hold it
+cargo run -p heatbus -- backup house.toml               # the configuration as TOML; `restore house.toml` makes the coordinator hold it; the admin page takes and restores the same file
 ```
 
 A change to the house, a zone, or a setpoint waits until it has reached every device it concerns, coordinators below included, as the coordinator's `down_pending` shows.
@@ -205,6 +205,6 @@ Licensed under either of
 
 at your option.
 
-Three parts are under other licences: `crates/sensors/src/gas_index.rs` is ported from Sensirion's gas index algorithm and keeps its BSD-3-Clause notice, `firmware/cyw43-firmware/` holds Infineon's firmware for the Pico 2 W's Wi-Fi chip, as embassy distributes it, under the Permissive Binary License in its `LICENSE`; `third-party/embedded-tls/` is a patched copy of [embedded-tls](https://github.com/drogue-iot/embedded-tls), under Apache-2.0.
+Four parts are under other licences: `crates/sensors/src/gas_index.rs` is ported from Sensirion's gas index algorithm and keeps its BSD-3-Clause notice, `firmware/cyw43-firmware/` holds Infineon's firmware for the Pico 2 W's Wi-Fi chip, as embassy distributes it, under the Permissive Binary License in its `LICENSE`; the admin page's bundle holds [smol-toml](https://github.com/squirrelchat/smol-toml), under BSD-3-Clause, its notice at the bundle's head; `third-party/embedded-tls/` is a patched copy of [embedded-tls](https://github.com/drogue-iot/embedded-tls), under Apache-2.0.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

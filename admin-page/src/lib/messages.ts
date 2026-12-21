@@ -296,6 +296,8 @@ export interface Result {
   cells: string | null;
   /** Networks around the root, where those were asked for; else `null`. */
   networks: Nearby[] | null;
+  /** Whatever else it carries: what a backup reads, checked there (`lib/restore.ts`). */
+  told: Readonly<Record<string, unknown>>;
 }
 
 /** A message of a type this page does not know. */
@@ -722,13 +724,15 @@ export function parse(text: string): Message | null {
     case 'mqtt':
       return mqtt(m);
     case 'result': {
-      const { id, error, cells } = m;
+      const { id, error, cells, networks: found } = m;
+      const known = ['type', 'id', 'error', 'cells', 'networks'];
+      const told = Object.fromEntries(Object.entries(m).filter(([key]) => !known.includes(key)));
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;
       if (cells !== undefined && typeof cells !== 'string') return null;
-      const networks = m.networks === undefined ? null : nearby(m.networks);
-      if (m.networks !== undefined && networks === null) return null;
+      const networks = found === undefined ? null : nearby(found);
+      if (found !== undefined && networks === null) return null;
       if (error !== null && typeof error !== 'string') return null;
-      return { type: 'result', id, error, cells: cells ?? null, networks };
+      return { type: 'result', id, error, cells: cells ?? null, networks, told };
     }
     default:
       return typeof m.type === 'string' ? { type: 'unknown', name: m.type } : null;

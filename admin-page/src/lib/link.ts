@@ -185,8 +185,8 @@ export class Link {
     }
   }
 
-  /** Ask the root for `command`; how it ended. Lost at once while the feed is not live. */
-  ask(command: Command): Promise<Outcome> {
+  /** Ask the root for `command`, or `dry` whether it would take it; how it ended. Lost at once while the feed is not live. */
+  ask(command: Command, dry = false): Promise<Outcome> {
     const socket = this.#socket;
     if (!socket || this.#view.status.kind !== 'live') return Promise.resolve({ kind: 'lost' });
     const id = this.#nextAsk;
@@ -201,7 +201,7 @@ export class Link {
         resolve(outcome);
       });
       try {
-        socket.send(encode(id, command));
+        socket.send(encode(id, command, dry));
       } catch {
         // A socket closing under it: its close comes next.
         this.#asks.get(id)?.({ kind: 'lost' });
@@ -311,8 +311,13 @@ export class Link {
         this.#asks.delete(message.id);
         if (message.error !== null) end?.({ kind: 'refused', reason: message.error });
         else {
-          const { cells, networks } = message;
-          end?.({ kind: 'done', ...(cells === null ? {} : { cells }), ...(networks === null ? {} : { networks }) });
+          const { cells, networks, told } = message;
+          end?.({
+            kind: 'done',
+            ...(cells === null ? {} : { cells }),
+            ...(networks === null ? {} : { networks }),
+            ...(Object.keys(told).length === 0 ? {} : { told }),
+          });
         }
         break;
       }

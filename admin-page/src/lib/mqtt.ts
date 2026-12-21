@@ -34,8 +34,9 @@ export interface MqttSettings {
   type: 'mqtt_settings';
   host?: string;
   port?: number | null;
-  tls?: boolean;
-  check?: boolean;
+  /** `null` for the root's default. */
+  tls?: boolean | null;
+  check?: boolean | null;
   user?: string;
   password?: string;
   prefix?: string;

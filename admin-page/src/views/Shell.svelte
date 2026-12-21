@@ -11,6 +11,7 @@
   import type { View } from '../lib/link.ts';
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
+  import type { Backups } from '../lib/restore.ts';
   import type { Upload } from '../lib/upload.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
@@ -29,6 +30,7 @@
     ask,
     upload,
     trial,
+    backups,
     logOut,
     setPassword,
     onretry,
@@ -43,6 +45,8 @@
     upload: Upload;
     /** The page's one trial of another Wi-Fi, kept there too. */
     trial: WifiTrial;
+    /** The page's backups, kept there too. */
+    backups: Backups;
     /** Log this browser out, or every one (`lib/api.ts`). */
     logOut: (everywhere: boolean) => Promise<LogoutResult>;
     /** Change the password from `current` to `next` (`lib/api.ts`). */
@@ -137,6 +141,7 @@
             {live}
             {ask}
             {trial}
+            {backups}
             {logOut}
             {setPassword}
             {onpasswordchanged}

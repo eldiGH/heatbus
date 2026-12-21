@@ -22,7 +22,8 @@ export interface BoardForm {
 export interface BoardSettings {
   type: 'board_settings';
   path: string;
-  min_open?: number;
+  /** `default` takes it back to none set, as a restore does (`lib/restore.ts`). */
+  min_open?: number | 'default';
   [port: PortField]: PortMode;
 }
 

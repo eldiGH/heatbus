@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { readBackup, sameZone, writeBackup } from './backup.ts';
+
+/** The file that the `heatbus` tool's tests read and write too (`tools/heatbus/tests/backup.rs`). */
+const SHARED = readFileSync(new URL('../../../tools/heatbus/tests/data/house.toml', import.meta.url), 'utf8');
+
+function config(text: string) {
+  const read = readBackup(text);
+  assert.ok('config' in read, 'error' in read ? read.error : '');
+  return read.config;
+}
+
+test('the shared file is read, and written back word for word', () => {
+  const read = config(SHARED);
+  assert.deepEqual(read.house, {
+    accent: 'blue',
+    actuator_type: 'normally_open',
+    clock_show: 'time',
+    language: 'english',
+    dst_start: 350,
+    dst_start_time: 120,
+    tz_offset: -210,
+  });
+  assert.equal(read.minOpen, 30);
+  assert.deepEqual(
+    [...read.ports],
+    [
+      [1, 'room_unit'],
+      [3, 'uplink_slave'],
+    ],
+  );
+  const { ca, ...network } = read.network;
+  assert.deepEqual(network, {
+    root: true,
+    wifi: 'home "2"',
+    ntp: 'ntp.example',
+    mqtt: 'broker.example',
+    port: 8884,
+    tls: true,
+    check: false,
+    user: 'heat\\bus',
+    prefix: 'house',
+    frame: 'https://ha.example',
+  });
+  assert.equal(ca[0], 0x30);
+  assert.deepEqual(
+    [...read.boards],
+    [
+      ['1', 0],
+      ['2-1', 42.5],
+    ],
+  );
+  const [living, third, attic] = read.zones;
+  assert.deepEqual(living?.loops, { board: 'root', channels: 0b101, other: 0b100 });
+  assert.equal(living.length, 42.5);
+  assert.deepEqual([third?.unit, third?.name, third?.loops], [null, '', { board: '2-1', channels: 0, other: 0 }]);
+  assert.deepEqual(third?.settings, { wall_forever: 1, guard_max: 23, wall_hold: 0 });
+  assert.equal(attic?.name, 'Attic "north"');
+  assert.equal('unit' in attic, false);
+  assert.equal(writeBackup(read), SHARED);
+});
+
+test('a text comes back whatever is in it', () => {
+  const read = config('[network]\nroot = true\n');
+  for (const wifi of ['plain', '"', '\\', "it's", 'it\'s "x"\\', 'zażółć', '#[x]=', '\x01\x7f', "'''", ' a ']) {
+    const text = writeBackup({ ...read, network: { ...read.network, wifi } });
+    assert.equal(config(text).network.wifi, wifi, text);
+  }
+});
+
+test('ports beyond nine go in the tool’s order, and channel 31 is one', () => {
+  const read = config('[ports.10]\nmode = "room_unit"\n[ports.2]\nmode = "room_unit"\n');
+  assert.equal(writeBackup(read), '[ports.10]\nmode = "room_unit"\n\n[ports.2]\nmode = "room_unit"\n');
+  const zone = config('[[zone]]\nnumber = 1\nactuators = { board = "2", channels = "31,0" }\n');
+  assert.equal(zone.zones[0]?.loops?.channels, 0x8000_0001);
+  assert.ok(writeBackup(zone).includes('channels = "0,31"'));
+});
+
+test('a file that is no backup is refused, with what is wrong', () => {
+  const cases: [text: string, error: RegExp][] = [
+    ['', /Nothing is set/],
+    ['# nothing\n', /Nothing is set/],
+    ['[package]\nname = "x"\n', /package is nothing a backup has/],
+    ['min_open = \n', /line 1/],
+    ['[[zones]]\nnumber = 0\n', /zones is nothing/],
+    ['[network]\nssid = "home"\n', /ssid is nothing/],
+    ['[network]\nmqtt_ca = "rubbish"\n', /no certificate/],
+    [`[network]\nwifi = "${'x'.repeat(33)}"\n`, /at most 32 bytes/],
+    ['[network]\nmqtt_port = "1"\n', /a number from 0/],
+    ['[network]\nroot = "yes"\n', /true or false/],
+    ['[ports.1]\nmodus = "x"\n', /modus is nothing/],
+    ['[ports.1]\nmode = "x"\n', /none of/],
+    ['[ports.16]\nmode = "room_unit"\n', /1 to 15/],
+    ['[house]\naccent = 1\n', /a text in quotes/],
+    ['[house]\ncolour = "red"\n', /no setting/],
+    ['[zone]\nnumber = 1\n', /two brackets/],
+    ['[[zone]]\nname = "x"\n', /number is missing/],
+    ['[[zone]]\nnumber = 48\n', /from 0 to 47/],
+    ['[[zone]]\nnumber = 3\nname = "One"\n[[zone]]\nnumber = 3\n', /twice/],
+    ['[[zone]]\nnumber = 3\nsetpont = "21"\n', /Zone 3: there is no setting “setpont”/],
+    ['[[zone]]\nnumber = 3\nunit = "16"\n', /no path/],
+    ['[[zone]]\nnumber = 3\nunit = "here"\n', /no path/],
+    ['[[zone]]\nnumber = 3\nweek = "mon 06:15-07:00 20"\n', /half hour|range/],
+    ['[[zone]]\nnumber = 3\nactuators = { board = "here", channels = "32" }\n', /no list of channels/],
+    ['[[group]]\nname = ""\n', /needs a name/],
+    ['[[group]]\nname = "Up"\nzones = [48]\n', /0 to 47/],
+    ['[[group]]\nname = "Up"\nzones = [1]\n[[group]]\nname = "Down"\nzones = [2, 1]\n', /zone 1 is in a group/],
+    ['[[board]]\npath = "1"\n', /length like/],
+    ['[[board]]\npath = "1"\nmin_open = "1 m"\n[[board]]\npath = "1"\nmin_open = "2 m"\n', /twice/],
+  ];
+  for (const [text, error] of cases) {
+    const read = readBackup(text);
+    assert.ok('error' in read, text);
+    assert.match(read.error, error, text);
+  }
+});
+
+test('zones are the same whatever the order of their settings', () => {
+  const [a, b, c] = config(
+    '[[zone]]\nnumber = 1\nmin = "16"\nmax = "20"\n[[zone]]\nnumber = 2\nmax = "20"\nmin = "16"\n[[zone]]\nnumber = 3\nunit = "none"\n',
+  ).zones;
+  assert.ok(a && b && c);
+  assert.ok(sameZone(a, { ...b, number: 1 }));
+  assert.ok(!sameZone(a, b));
+  assert.ok(!sameZone(c, { number: 3, name: '', week: c.week, settings: {} }), 'none is set, and not the default');
+});

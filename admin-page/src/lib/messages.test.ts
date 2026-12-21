@@ -216,6 +216,7 @@ test('a result names its ask and why it was refused, if it was', () => {
     error: null,
     cells: null,
     networks: null,
+    told: {},
   });
   assert.deepEqual(parse('{"type":"result","id":8,"error":"no_unit"}'), {
     type: 'result',
@@ -223,6 +224,7 @@ test('a result names its ask and why it was refused, if it was', () => {
     error: 'no_unit',
     cells: null,
     networks: null,
+    told: {},
   });
   // A week read: its cells with the result.
   assert.deepEqual(parse('{"type":"result","id":9,"error":null,"cells":"vr6+"}'), {
@@ -231,12 +233,16 @@ test('a result names its ask and why it was refused, if it was', () => {
     error: null,
     cells: 'vr6+',
     networks: null,
+    told: {},
   });
   assert.equal(parse('{"type":"result","id":9,"error":null,"cells":7}'), null);
   // The networks around the root.
   const around = parse('{"type":"result","id":9,"error":null,"networks":[["Home",-61,false]]}');
   assert.deepEqual(around?.type === 'result' && around.networks, [{ ssid: 'Home', rssi: -61, open: false }]);
   assert.equal(parse('{"type":"result","id":9,"error":null,"networks":[["Home"]]}'), null);
+  // What a backup reads comes as it is: `lib/restore.ts` checks it.
+  const read = parse('{"type":"result","id":9,"error":null,"zone":5,"set":{"min":16}}');
+  assert.deepEqual(read?.type === 'result' && read.told, { zone: 5, set: { min: 16 } });
   assert.equal(parse('{"type":"result","error":null}'), null);
   assert.equal(parse('{"type":"result","id":7}'), null);
 });

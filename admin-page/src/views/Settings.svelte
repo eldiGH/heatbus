@@ -1,14 +1,16 @@
 <!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), its MQTT
-     broker (`Mqtt.svelte`), the page's password
-     (`Password.svelte`), this browser's session and how it ends. Backups join them with the configuration (docs/notes/admin-page.md). -->
+     broker (`Mqtt.svelte`), backups (`Backup.svelte`), the page's password
+     (`Password.svelte`), this browser's session and how it ends (docs/notes/admin-page.md). -->
 <script lang="ts">
   import type { LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Hello } from '../lib/messages.ts';
   import { span } from '../lib/time.ts';
   import type { WifiTrial } from '../lib/network.ts';
+  import type { Backups } from '../lib/restore.ts';
   import type { House } from '../lib/tree.ts';
   import Actuators from './Actuators.svelte';
+  import Backup from './Backup.svelte';
   import Clock from './Clock.svelte';
   import Glass from './Glass.svelte';
   import Groups from './Groups.svelte';
@@ -23,6 +25,7 @@
     live,
     ask,
     trial,
+    backups,
     logOut,
     setPassword,
     onpasswordchanged,
@@ -37,6 +40,8 @@
     ask: (command: Command) => Promise<Outcome>;
     /** The page's one trial of another Wi-Fi. */
     trial: WifiTrial;
+    /** The page's backups. */
+    backups: Backups;
     /** Log this browser out, or every one (`lib/api.ts`). */
     logOut: (everywhere: boolean) => Promise<LogoutResult>;
     /** Change the password from `current` to `next` (`lib/api.ts`). */
@@ -75,6 +80,7 @@
 <Clock timeZone={house.timeZone} {live} {ask} />
 <Network network={house.network} {trial} {now} {live} {ask} />
 <Mqtt mqtt={house.mqtt} {live} {ask} />
+<Backup {backups} {live} />
 <Password {now} {setPassword} {live} onchanged={onpasswordchanged} {onloggedout} />
 
 <section class="card">

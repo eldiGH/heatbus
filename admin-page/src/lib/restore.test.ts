@@ -1,0 +1,373 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { type Config, noZone, readBackup, writeBackup } from './backup.ts';
+import { base64 } from './base64.ts';
+import { type Command, type Outcome, encode } from './control.ts';
+import { decodeLayout } from './layout.ts';
+import type { Board, PortMode } from './messages.ts';
+import { Backups, stepsTo } from './restore.ts';
+import { device } from './testing.ts';
+import { EMPTY, type House } from './tree.ts';
+import { HOUSE, type Value, ZONE } from './values.ts';
+import { decodeWeek, encodeWeek } from './week.ts';
+
+const SHARED = readFileSync(new URL('../../../tools/heatbus/tests/data/house.toml', import.meta.url), 'utf8');
+
+/** The page a certificate is read in. */
+const CA_PAGE = 480;
+
+function config(text: string): Config {
+  const read = readBackup(text);
+  assert.ok('config' in read, 'error' in read ? read.error : '');
+  return read.config;
+}
+
+/** A root that nothing was set on, but its ports. */
+function blank(): Config {
+  return config('[network]\nroot = true\nwifi = "own"\n[ports.3]\nmode = "uplink_slave"\n');
+}
+
+/** A root that answers as `heatbus_node::admin::feed` does, holding a configuration. */
+class Root {
+  held: Config;
+  /** What it was sent that sets something, in order. */
+  sent: Command[] = [];
+  /** How an ask is answered where not as usual. */
+  answers: (command: Command, dry: boolean) => Outcome | null = () => null;
+  /** The coordinators below that answer. */
+  readonly boards: Map<string, number | null>;
+  saved: { name: string; text: string }[] = [];
+  errors: string[] = [];
+  readonly backups: Backups;
+
+  constructor(held: Config, boards: [string, number | null][] = [...held.boards]) {
+    this.held = held;
+    this.boards = new Map(boards);
+    this.backups = new Backups({
+      ask: (command, dry = false) => Promise.resolve(this.#answer(command, dry)),
+      house: () => this.#house(),
+      save: (name, text) => this.saved.push({ name, text }),
+      after: (_, f) => {
+        queueMicrotask(f);
+      },
+      now: () => new Date(2026, 11, 21, 9, 5),
+    });
+  }
+
+  #house(): House {
+    const board = (path: string, ports: (PortMode | null)[], minOpen: number | null): [string, Board] => [
+      path,
+      {
+        type: 'board',
+        path,
+        ports,
+        takes: { room_unit: 0, uplink_slave: 0, uplink_master: 0, actuator_out: 0 },
+        uplink: null,
+        minOpen,
+      },
+    ];
+    const ports = [1, 2, 3].map((port) => this.held.ports.get(port) ?? 'unconfigured');
+    return {
+      ...EMPTY,
+      layout: this.held.groups,
+      boards: new Map([
+        board('root', ports, this.held.minOpen),
+        ...[...this.boards].map(([path, metres]) => board(path, [], metres)),
+      ]),
+      devices: new Map([['root', device('root', { kind: 'coordinator', errors: this.errors })]]),
+    };
+  }
+
+  #answer(command: Command, dry: boolean): Outcome {
+    // What it cannot hold in one message it never sees.
+    assert.ok(encode(2 ** 32, command, dry).length <= 1432, command.type);
+    const answer = this.answers(command, dry);
+    if (answer) return answer;
+    const { network, zones, house } = this.held;
+    // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- every other one sets something
+    switch (command.type) {
+      case 'read_house':
+        return { kind: 'done', told: { set: house } };
+      case 'read_network':
+        return {
+          kind: 'done',
+          told: { root: network.root, wifi: network.wifi, ntp: network.ntp, frame: network.frame },
+        };
+      case 'read_mqtt': {
+        const { mqtt, port, tls, check, user, prefix } = network;
+        return { kind: 'done', told: { host: mqtt, port, tls, check, user, prefix } };
+      }
+      case 'read_ca':
+        return { kind: 'done', told: { ca: base64(network.ca.slice(command.place, command.place + CA_PAGE)) } };
+      case 'read_week': {
+        const zone = zones.find(({ number }) => number === command.zone);
+        return { kind: 'done', cells: encodeWeek(zone?.week ?? []) };
+      }
+      case 'read_zone': {
+        const zone = zones.find(({ number }) => number >= command.zone);
+        if (!zone) return { kind: 'done', told: { zone: null } };
+        const { number, name, unit, loops, length, settings } = zone;
+        const set = {
+          ...settings,
+          ...(unit === undefined ? {} : { unit }),
+          ...(loops ? { board: loops.board, channels: loops.channels, channels_other: loops.other } : {}),
+          ...(length === undefined ? {} : { loops: length }),
+        };
+        const week = zone.week.some((cell) => cell !== null);
+        return { kind: 'done', told: { zone: number, name, week, set } };
+      }
+      default:
+        if ('path' in command && command.path !== 'root' && !this.boards.has(command.path)) {
+          return { kind: 'refused', reason: 'unreachable' };
+        }
+        if (!dry) {
+          this.sent.push(command);
+          this.#set(command);
+        }
+        return { kind: 'done' };
+    }
+  }
+
+  #set(command: Command): void {
+    const text = (data = '') => new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+    const given = command as unknown as Record<string, Value | null>;
+    const values = (members: readonly string[]) =>
+      Object.fromEntries(
+        members.flatMap((member) => {
+          const value = given[member];
+          return value === undefined || value === null || value === 'default' ? [] : [[member, value]];
+        }),
+      );
+    const zone = (number: number) => this.held.zones.find((z) => z.number === number) ?? noZone(number);
+    const put = (number: number, change: object) => {
+      const others = this.held.zones.filter((z) => z.number !== number);
+      const zones = [...others, { ...zone(number), ...change }].sort((a, b) => a.number - b.number);
+      // A zone with nothing set is none.
+      this.held = {
+        ...this.held,
+        zones: zones.filter((z) => writeBackup({ ...EMPTIED, zones: [z] }).includes('\n', 21)),
+      };
+    };
+    const network = (change: Partial<Config['network']>) => {
+      this.held = { ...this.held, network: { ...this.held.network, ...change } };
+    };
+    // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- a restore sends no other
+    switch (command.type) {
+      case 'house_settings':
+        this.held = { ...this.held, house: values(HOUSE.map(({ member }) => member)) };
+        break;
+      case 'zone_settings': {
+        const { zone: number, name, unit, board, channels = 0, channels_other = 0, loops } = command;
+        const { week } = zone(number);
+        this.held = { ...this.held, zones: this.held.zones.filter((z) => z.number !== number) };
+        put(number, {
+          week,
+          name: text(name).replaceAll('\0', ''),
+          settings: values(ZONE.map(({ member }) => member)),
+          ...(unit === 'default' || unit === undefined ? {} : { unit }),
+          ...(board === 'default' || board === undefined ? {} : { loops: { board, channels, other: channels_other } }),
+          ...(loops === null || loops === undefined ? {} : { length: loops }),
+        });
+        break;
+      }
+      case 'week':
+        put(command.zone, { week: decodeWeek(command.cells) });
+        break;
+      case 'layout':
+        this.held = { ...this.held, groups: decodeLayout(command.layout) ?? [] };
+        break;
+      case 'ntp':
+        network({ ntp: text(command.server) });
+        break;
+      case 'admin_frame':
+        network({ frame: text(command.frame) });
+        break;
+      case 'mqtt_ca':
+        network({ ca: Uint8Array.from(atob(command.ca), (c) => c.charCodeAt(0)) });
+        break;
+      case 'mqtt_settings': {
+        const { host, user, prefix, password, port, tls, check } = command;
+        assert.equal(password, undefined, 'no password is touched');
+        network({
+          ...(port === undefined ? {} : { port }),
+          ...(tls === undefined ? {} : { tls }),
+          ...(check === undefined ? {} : { check }),
+          ...(host === undefined ? {} : { mqtt: text(host) }),
+          ...(user === undefined ? {} : { user: text(user) }),
+          ...(prefix === undefined ? {} : { prefix: text(prefix) }),
+        });
+        break;
+      }
+      case 'board_settings': {
+        const { path, min_open } = command;
+        const metres = min_open === 'default' ? 0 : min_open;
+        if (path !== 'root') {
+          this.boards.set(path, metres ?? 0);
+          break;
+        }
+        const ports = new Map(this.held.ports);
+        for (const port of [1, 2, 3]) {
+          const mode = command[`port_${port}`];
+          if (mode) ports.set(port, mode);
+        }
+        this.held = { ...this.held, ports, minOpen: metres ?? this.held.minOpen };
+        break;
+      }
+      default:
+        assert.fail(`a restore never sends ${command.type}`);
+    }
+  }
+
+  async choose(text: string) {
+    await this.backups.choose('house.toml', new Blob([text]));
+    const { state } = this.backups;
+    assert.ok(state.kind === 'chosen', this.failure);
+    return state.preview;
+  }
+
+  get failure(): string {
+    const { state } = this.backups;
+    return state.kind === 'failed' ? state.reason : `not failed but ${state.kind}`;
+  }
+}
+
+const EMPTIED: Config = {
+  ...config('[network]\nroot = true\n'),
+  network: { ...config('[network]\nroot = true\n').network, root: null },
+};
+
+test('a backup is the tool’s file, dated, with every zone, week and coordinator', async () => {
+  const root = new Root(config(SHARED));
+  await root.backups.save();
+  assert.deepEqual(root.backups.state, { kind: 'saved', file: 'heatbus-2026-12-21.toml', notes: [] });
+  assert.deepEqual(root.saved, [
+    { name: 'heatbus-2026-12-21.toml', text: `# heatbus configuration, 2026-12-21 09:05\n${SHARED}` },
+  ]);
+  assert.deepEqual(root.sent, []);
+});
+
+test('a coordinator that does not tell its length is said to be missing from the file', async () => {
+  const root = new Root(config(SHARED), [
+    ['1', 12],
+    ['2-1', null],
+  ]);
+  await root.backups.save();
+  const { state } = root.backups;
+  assert.ok(state.kind === 'saved');
+  assert.match(state.notes.join(), /on port 2, then port 1 did not tell/);
+  assert.ok(!root.saved[0]?.text.includes('path = "2,1"'));
+});
+
+test('a restore makes a root what the file says, but its Wi-Fi', async () => {
+  const root = new Root(blank(), [
+    ['1', 5],
+    ['2-1', 5],
+  ]);
+  // Something of its own that the file has not.
+  root.held = {
+    ...root.held,
+    minOpen: 7,
+    zones: [{ ...noZone(6), name: 'Office', settings: { min: 18 }, unit: '2' }],
+  };
+  const preview = await root.choose(SHARED);
+  assert.deepEqual(preview.rooms, ['Living room', 'Zone 4', 'Attic "north"']);
+  assert.deepEqual(preview.cleared, ['Office']);
+  assert.match(preview.notes.join('\n'), /Wi-Fi is “home "2"”.*\n.*password under MQTT/);
+  assert.deepEqual(root.sent, [], 'nothing is set before it is wanted');
+  await root.backups.restore();
+  assert.deepEqual(root.backups.state, { kind: 'restored', notes: [] }, root.failure);
+  const wanted = config(SHARED);
+  assert.deepEqual([...root.boards], [...wanted.boards]);
+  const network = { ...wanted.network, wifi: 'own' };
+  assert.equal(writeBackup({ ...root.held, boards: wanted.boards }), writeBackup({ ...wanted, network }));
+  // Once more, there is nothing left to do.
+  assert.equal((await root.choose(SHARED)).changes, 0);
+});
+
+test('only what differs is sent, and what is set but not in the file goes back to its default', () => {
+  const held = config(SHARED);
+  assert.deepEqual(stepsTo(held, held), []);
+  const [living, ...others] = held.zones;
+  assert.ok(living);
+  const settings = Object.fromEntries(Object.entries(living.settings).filter(([key]) => key !== 'max'));
+  const wanted = { ...held, zones: [{ ...living, settings }, ...others], minOpen: 0, house: {} };
+  const steps = stepsTo(held, wanted);
+  assert.deepEqual(
+    steps.map(({ what }) => what),
+    ['the house’s settings', 'Living room', 'the root’s ports and least open length'],
+  );
+  const zone = steps[1]?.command as unknown as Record<string, unknown>;
+  assert.deepEqual([zone.max, zone.min, zone.unit, zone.loops], ['default', 16, '1', 42.5]);
+  assert.deepEqual(steps[2]?.command, { type: 'board_settings', path: 'root', min_open: 'default' });
+});
+
+test('a port the file does not name keeps its mode', () => {
+  const held = config('[ports.1]\nmode = "room_unit"\n[ports.2]\nmode = "uplink_master"\n');
+  const wanted = config('[ports.1]\nmode = "uplink_master"\n');
+  assert.deepEqual(
+    stepsTo(held, wanted).map(({ command }) => command),
+    [{ type: 'board_settings', path: 'root', port_1: 'uplink_master' }],
+  );
+});
+
+test('a file the root would not take changes nothing', async () => {
+  const root = new Root(blank());
+  root.answers = (command, dry) =>
+    dry && command.type === 'zone_settings' && command.zone === 3
+      ? { kind: 'refused', reason: 'invalid_payload' }
+      : null;
+  await root.backups.choose('x.toml', new Blob([SHARED]));
+  assert.match(root.failure, /^Nothing was changed\. At Zone 4: .*out of its range/);
+  await root.backups.choose('x.toml', new Blob(['[[zones]]\n']));
+  assert.match(root.failure, /zones is nothing a backup has/);
+  await root.backups.restore();
+  assert.match(root.failure, /zones is nothing/, 'there is no file to restore');
+  assert.deepEqual(root.sent, []);
+});
+
+test('a coordinator below that is away ends no restore, and is told', async () => {
+  const root = new Root(blank(), [['1', 5]]);
+  const preview = await root.choose(SHARED);
+  assert.match(preview.notes.join('\n'), /on port 2, then port 1 does not answer/);
+  await root.backups.restore();
+  const { state } = root.backups;
+  assert.ok(state.kind === 'restored', root.failure);
+  assert.equal(state.notes.length, 1);
+  assert.equal(root.boards.get('1'), 0);
+});
+
+test('an answer lost or a busy root is asked again; one that stays silent stops it, and says so', async () => {
+  const root = new Root(blank());
+  let n = 0;
+  const odd: Outcome[] = [{ kind: 'lost' }, { kind: 'refused', reason: 'busy' }];
+  root.answers = () => odd[n++ % 3] ?? null;
+  await root.choose(SHARED);
+  await root.backups.restore();
+  assert.equal(root.backups.state.kind, 'restored', root.failure);
+
+  const silent = new Root(blank());
+  await silent.choose(SHARED);
+  silent.answers = (command, dry) => (command.type === 'layout' && !dry ? { kind: 'lost' } : null);
+  await silent.backups.restore();
+  assert.match(silent.failure, /^The restore stopped part way: choose the file again\. At the groups: No answer/);
+});
+
+test('a root in safe mode, or that told nothing yet, is neither read nor restored', async () => {
+  const root = new Root(config(SHARED));
+  root.errors = ['safe_mode'];
+  await root.backups.save();
+  assert.match(root.failure, /safe mode/);
+  await root.backups.choose('x.toml', new Blob([SHARED]));
+  assert.match(root.failure, /safe mode/);
+  assert.deepEqual(root.saved, []);
+});
+
+test('a file from another coordinator is said to be one', async () => {
+  const root = new Root(blank());
+  const preview = await root.choose('[[zone]]\nnumber = 0\nname = "Hall"\n');
+  assert.match(preview.notes.join(), /not from a root/);
+  root.backups.cancel();
+  assert.deepEqual(root.backups.state, { kind: 'idle' });
+});

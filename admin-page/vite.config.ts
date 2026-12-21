@@ -50,6 +50,11 @@ function gzip(): Plugin {
   };
 }
 
+/** The licence of the library `name`, as a comment for the bundle's head. */
+function licence(name: string): string {
+  return `/*! ${name}\n${readFileSync(join('node_modules', name, 'LICENSE'), 'utf8').trim()} */`;
+}
+
 /**
  * A route of the root's, passed on to `target`, as from the root's own page: its origin
  * is `https://` and the host, as the root checks it, also where the target is the
@@ -80,6 +85,8 @@ export default defineConfig({
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
     reportCompressedSize: false,
+    // The one library in the bundle beside Svelte keeps its notice, as its licence asks: the build drops comments.
+    rolldownOptions: { output: { postBanner: licence('smol-toml') } },
   },
   server: root
     ? {

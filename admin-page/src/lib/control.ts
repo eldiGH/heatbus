@@ -11,6 +11,7 @@ import type { BoardSettings } from './board.ts';
 import type { ActuatorType, Glass, TimeZone } from './messages.ts';
 import type { MqttSettings } from './mqtt.ts';
 import type { Nearby } from './nearby.ts';
+import type { BackupCommand } from './restore.ts';
 import type { ZoneSettings } from './settings.ts';
 
 /** What the page asks for. */
@@ -50,12 +51,15 @@ export type Command =
   | { type: 'wifi_scan' }
   | { type: 'wifi_nearby'; place: number }
   /** Drop the release being uploaded (`lib/upload.ts`). */
-  | { type: 'release_stop' };
+  | { type: 'release_stop' }
+  /** Read what was set, for a backup, and set what a restore needs beside the rest (`lib/restore.ts`). */
+  | BackupCommand;
 
 /** How an ask ended. */
 export type Outcome =
-  /** The root took it; `cells` is the week a `read_week` asked for, `networks` those a `wifi_nearby` did. */
-  | { kind: 'done'; cells?: string; networks?: readonly Nearby[] }
+  /** The root took it; `cells` is the week a `read_week` asked for, `networks` those a `wifi_nearby` did, `told` what
+   * a backup's reads did. */
+  | { kind: 'done'; cells?: string; networks?: readonly Nearby[]; told?: Readonly<Record<string, unknown>> }
   /** The root refused it; `reason` is its name for why (`Refused::name`). */
   | { kind: 'refused'; reason: string }
   /** No answer: the feed is not open, or ended or stayed silent before the result came. */
@@ -71,10 +75,10 @@ function tenth(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-/** The message for `command` under `id`, as the root reads it. */
-export function encode(id: number, command: Command): string {
+/** The message for `command` under `id`, as the root reads it; `dry` asks only whether it would be taken. */
+export function encode(id: number, command: Command, dry = false): string {
   const value = 'value' in command ? { value: tenth(command.value) } : {};
-  return JSON.stringify({ ...command, ...value, id });
+  return JSON.stringify({ ...command, ...value, ...(dry ? { dry } : {}), id });
 }
 
 /** `value` moved by `steps` of `STEP` onto the half degree, within `min` to `max`. */
