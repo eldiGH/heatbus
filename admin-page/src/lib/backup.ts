@@ -111,9 +111,14 @@ function readPath(what: string, text: string): string {
   return hops.join('-');
 }
 
+/** The channels in `mask`. */
+function channelsOf(mask: number): number[] {
+  return Array.from({ length: 32 }, (_, c) => c).filter((c) => Math.floor(mask / 2 ** c) % 2 === 1);
+}
+
 /** A mask of channels as a list, `0,2`, or `none`. */
 function showChannels(mask: number): string {
-  const channels = Array.from({ length: 32 }, (_, c) => c).filter((c) => Math.floor(mask / 2 ** c) % 2 === 1);
+  const channels = channelsOf(mask);
   return channels.length === 0 ? 'none' : channels.join(',');
 }
 
@@ -322,12 +327,14 @@ function readNetwork(value: unknown): NetworkConfig {
   const ca = t.text('mqtt_ca') ?? '';
   const read = ca === '' ? { der: NO_NETWORK.ca } : certificate(new TextEncoder().encode(ca));
   if ('error' in read) throw new Fault(`${t.place('mqtt_ca')}: ${read.error}`);
+  // 0 is MQTT's own port, as in the register: the same as none set.
+  const port = t.number('mqtt_port', 65_534) ?? null;
   const network = {
     root: t.flag('root'),
     wifi: t.short('wifi', 32),
     ntp: t.short('ntp', 64),
     mqtt: t.short('mqtt', 64),
-    port: t.number('mqtt_port', 65_534) ?? null,
+    port: port === 0 ? null : port,
     tls: t.flag('mqtt_tls'),
     check: t.flag('mqtt_tls_check'),
     ca: read.der,
@@ -387,6 +394,22 @@ function readLoops(what: string, value: unknown): Loops {
   return loops;
 }
 
+/** What `zone` shares with one of `others`: the root would take it from one of the two. A `Fault` where it does. */
+function notShared(zone: ZoneConfig, others: Iterable<ZoneConfig>): void {
+  const { number, unit, loops } = zone;
+  for (const other of others) {
+    if (typeof unit === 'string' && other.unit === unit) {
+      throw new Fault(`Zone ${number}: unit: zone ${other.number} has this room unit already.`);
+    }
+    if (loops === undefined || other.loops?.board !== loops.board) continue;
+    const theirs = new Set(channelsOf(other.loops.channels));
+    const twice = channelsOf(loops.channels).find((c) => theirs.has(c));
+    if (twice !== undefined) {
+      throw new Fault(`Zone ${number}: actuators: zone ${other.number} has channel ${twice} already.`);
+    }
+  }
+}
+
 function readZones(tables: readonly Table[]): ZoneConfig[] {
   const zones = new Map<number, ZoneConfig>();
   for (const t of tables) {
@@ -400,7 +423,7 @@ function readZones(tables: readonly Table[]): ZoneConfig[] {
     const unit = t.text('unit');
     const loops = t.take('actuators');
     const length = t.text('loop');
-    zones.set(number, {
+    const zone: ZoneConfig = {
       number,
       name,
       ...(unit === undefined ? {} : { unit: unit.trim() === 'none' ? null : readPath(`${what}: unit`, unit) }),
@@ -409,7 +432,9 @@ function readZones(tables: readonly Table[]): ZoneConfig[] {
       week: readWeek(what, t.text('week') ?? ''),
       // Every other member is a setting.
       settings: readAll(ZONE, what, t.texts()),
-    });
+    };
+    notShared(zone, zones.values());
+    zones.set(number, zone);
   }
   return [...zones.values()].sort((a, b) => a.number - b.number);
 }

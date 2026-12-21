@@ -436,6 +436,19 @@ impl Checked<'_> {
             loop_length: zone.loop_length.as_deref().map(|l| setting::LOOP.parse(l)).transpose().context("its loop")?,
         })
     }
+
+    /// An error where both zones have the same room unit or a channel of
+    /// the same board: the coordinator would take it from one of them.
+    fn shares_nothing_with(&self, other: &Checked<'_>) -> Result<()> {
+        if let Some(unit) = self.unit.filter(|unit| !unit.is_here()) {
+            anyhow::ensure!(other.unit != Some(unit), "the room unit {}", unit_text(unit));
+        }
+        if let (Some(mine), Some(theirs)) = (self.actuators, other.actuators) {
+            let twice = if mine.board == theirs.board { mine.channels & theirs.channels } else { 0 };
+            anyhow::ensure!(twice == 0, "the channels {}", setting::channel_list(twice));
+        }
+        Ok(())
+    }
 }
 
 /// The zones of a backup by number, checked.
@@ -445,6 +458,9 @@ fn checked_zones(zones: &[ZoneBackup]) -> Result<BTreeMap<u16, Checked<'_>>> {
         let k = zone.number;
         anyhow::ensure!(usize::from(k) < ZONES, "zone {k}: the zones are 0 to {}", ZONES - 1);
         let checked = Checked::of(zone).with_context(|| format!("zone {k}"))?;
+        for (other, held) in &out {
+            checked.shares_nothing_with(held).with_context(|| format!("zone {k}: zone {other} has it already"))?;
+        }
         anyhow::ensure!(out.insert(k, checked).is_none(), "zone {k} is in it twice");
     }
     Ok(out)

@@ -259,6 +259,9 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         "[[zone]]\nnumber = 30\nsetpont = \"21\"\n",
         "[[zone]]\nnumber = 48\nname = \"Attic\"\n",
         "[[zone]]\nnumber = 3\nname = \"One\"\n[[zone]]\nnumber = 3\nname = \"Two\"\n",
+        "[[zone]]\nnumber = 3\nunit = \"1\"\n[[zone]]\nnumber = 4\nunit = \"1\"\n",
+        "[[zone]]\nnumber = 3\nactuators = { board = \"here\", channels = \"0,2\" }\n\
+         [[zone]]\nnumber = 4\nactuators = { board = \"here\", channels = \"2\" }\n",
         "[network]\nmqtt_ca = \"rubbish\"\n",
         "[network]\nwifi = \"a name much longer than the 32 bytes of an SSID\"\n",
         "[[group]]\nname = \"\"\n",

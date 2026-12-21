@@ -369,13 +369,15 @@ export class Backups {
     return this.#state.kind === 'reading' || this.#state.kind === 'restoring';
   }
 
-  /** Run `work`; what goes wrong in it is told. */
+  /** Run `work`; what goes wrong in it is told, and what nobody foresaw is thrown on besides. */
   async #guarded(work: () => Promise<void>): Promise<void> {
     try {
       await work();
     } catch (error) {
-      if (!(error instanceof Failed)) throw error;
-      this.#set({ kind: 'failed', reason: error.message });
+      const foreseen = error instanceof Failed;
+      const reason = foreseen ? error.message : 'Something went wrong on this page. Load it again, then take a backup.';
+      this.#set({ kind: 'failed', reason });
+      if (!foreseen) throw error;
     }
   }
 

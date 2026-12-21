@@ -354,6 +354,18 @@ test('an answer lost or a busy root is asked again; one that stays silent stops 
   assert.match(silent.failure, /^The restore stopped part way: choose the file again\. At the groups: No answer/);
 });
 
+test('an error nobody foresaw leaves the card usable', async () => {
+  const root = new Root(blank());
+  root.answers = () => {
+    throw new TypeError('unforeseen');
+  };
+  await assert.rejects(root.backups.save(), TypeError);
+  assert.match(root.failure, /went wrong/);
+  root.answers = () => null;
+  await root.backups.save();
+  assert.equal(root.saved.length, 1);
+});
+
 test('a root in safe mode, or that told nothing yet, is neither read nor restored', async () => {
   const root = new Root(config(SHARED));
   root.errors = ['safe_mode'];

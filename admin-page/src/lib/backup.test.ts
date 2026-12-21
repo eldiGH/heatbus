@@ -100,6 +100,14 @@ test('a file that is no backup is refused, with what is wrong', () => {
     ['[[zone]]\nname = "x"\n', /number is missing/],
     ['[[zone]]\nnumber = 48\n', /from 0 to 47/],
     ['[[zone]]\nnumber = 3\nname = "One"\n[[zone]]\nnumber = 3\n', /twice/],
+    [
+      '[[zone]]\nnumber = 3\nunit = "2,1"\n[[zone]]\nnumber = 0\nunit = " 2,1"\n',
+      /Zone 0: unit: zone 3 has this room unit already/,
+    ],
+    [
+      '[[zone]]\nnumber = 3\nactuators = { board = "here", channels = "0,31" }\n[[zone]]\nnumber = 4\nactuators = { board = "here", channels = "31" }\n',
+      /Zone 4: actuators: zone 3 has channel 31 already/,
+    ],
     ['[[zone]]\nnumber = 3\nsetpont = "21"\n', /Zone 3: there is no setting “setpont”/],
     ['[[zone]]\nnumber = 3\nunit = "16"\n', /no path/],
     ['[[zone]]\nnumber = 3\nunit = "here"\n', /no path/],
@@ -116,6 +124,18 @@ test('a file that is no backup is refused, with what is wrong', () => {
     assert.ok('error' in read, text);
     assert.match(read.error, error, text);
   }
+});
+
+test('what no two zones share is only a unit and a channel of one board', () => {
+  const { zones } = config(
+    '[[zone]]\nnumber = 0\nunit = "none"\nactuators = { board = "here", channels = "0" }\n' +
+      '[[zone]]\nnumber = 1\nunit = "none"\nactuators = { board = "1", channels = "0" }\n',
+  );
+  assert.equal(zones.length, 2);
+});
+
+test('port 0 is MQTT’s own, as it is on the bus', () => {
+  assert.equal(config('[network]\nroot = true\nmqtt_port = 0\n').network.port, null);
 });
 
 test('zones are the same whatever the order of their settings', () => {
