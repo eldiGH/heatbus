@@ -21,6 +21,8 @@ export interface SignEffects {
   after(ms: number, f: () => void): () => void;
   /** Wait for what the root just took to come where it goes. Without it, the root is where it goes. */
   arrive?: (() => Promise<Arrival>) | undefined;
+  /** Wait until what did not answer does, so that `arrive` is worth another wait. */
+  back?: (() => Promise<void>) | undefined;
 }
 
 /** What is said of one form's saves, one after another. */
@@ -44,11 +46,16 @@ export class Signs {
     const generation = this.#generation;
     if (this.#effects.arrive) {
       this.#set({ kind: 'way' });
-      const arrival = await this.#effects.arrive();
-      if (generation !== this.#generation) return;
-      this.#set(arrival);
-      // What still waits stays said, until the next change.
-      if (arrival.kind === 'waits') return;
+      for (;;) {
+        const arrival = await this.#effects.arrive();
+        if (generation !== this.#generation) return;
+        this.#set(arrival);
+        if (arrival.kind === 'there') break;
+        // What still waits stays said until it is there, or the next change.
+        if (!this.#effects.back) return;
+        await this.#effects.back();
+        if (generation !== this.#generation) return;
+      }
     } else {
       this.#set({ kind: 'there' });
     }

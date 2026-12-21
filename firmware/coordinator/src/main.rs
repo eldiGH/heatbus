@@ -452,7 +452,8 @@ static RESTARTING: AtomicBool = AtomicBool::new(false);
 /// the close is to be out over the Wi-Fi.
 const FAREWELL: Duration = Duration::from_millis(300);
 
-/// A restart was asked for: let the admin page's feeds say so.
+/// A restart was asked for: let the admin page's feeds say so. A coordinator
+/// that serves no page waits as long, which costs it nothing.
 async fn farewell() {
     RESTARTING.store(true, Ordering::Relaxed);
     Timer::after(FAREWELL).await;

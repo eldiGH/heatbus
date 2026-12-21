@@ -13,7 +13,7 @@ import { type MqttForm, mqttForm, mqttSettings, takenMqtt } from './mqtt.ts';
 import { ntpCommand } from './network.ts';
 import { type PlaceForm, placeForm, placeSettings, placeTaken } from './place.ts';
 import { type Route, href } from './route.ts';
-import type { Arrival } from './said.ts';
+import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
 import { type House, hops, zoneOf } from './tree.ts';
 import { WeekEditor } from './week.ts';
@@ -82,6 +82,8 @@ export class Drafts {
   #house: House | null = null;
   #live = false;
   #unsaved: readonly Route[] = [];
+  /** The signs that wait for a silent device, by what they are of. */
+  #waiting: { zone: number | null; resolve: () => void }[] = [];
   readonly #listeners = new Set<(unsaved: readonly Route[]) => void>();
 
   constructor(effects: DraftsEffects) {
@@ -105,6 +107,7 @@ export class Drafts {
       if (live && house.confirming === null && !shown(house, kept.route)) this.#forget(key);
       else kept.feed(house, live);
     }
+    if (live && house.confirming === null) this.#answered(house);
     this.#tell();
   }
 
@@ -120,6 +123,7 @@ export class Drafts {
     for (const key of [...this.#kept.keys()]) this.#forget(key);
     this.#house = null;
     this.#live = false;
+    this.#waiting = [];
     this.#tell();
   }
 
@@ -128,7 +132,7 @@ export class Drafts {
     return this.#form(`room-${zone}`, { view: 'room', zone }, ({ zones }) => zones.get(zone), roomForm, {
       taken: roomTaken,
       write: (change) => this.#effects.ask(zoneSettings(zone, change)),
-      arrive: this.#arrive(zone),
+      ...this.#arrive(zone),
     });
   }
 
@@ -137,7 +141,7 @@ export class Drafts {
     return this.#form(`place-${zone}`, { view: 'room', zone }, ({ zones }) => zones.get(zone), placeForm, {
       taken: placeTaken,
       write: (change) => this.#effects.ask(placeSettings(zone, change)),
-      arrive: this.#arrive(zone),
+      ...this.#arrive(zone),
     });
   }
 
@@ -148,7 +152,7 @@ export class Drafts {
         after: this.#effects.after,
         read: () => this.#effects.ask({ type: 'read_week', zone }),
         write: (cells) => this.#effects.ask({ type: 'week', zone, cells }),
-        arrive: this.#arrive(zone),
+        ...this.#arrive(zone),
       });
       return {
         editor,
@@ -188,7 +192,7 @@ export class Drafts {
       {
         taken: (form) => form,
         write: (change) => this.#effects.ask({ type: 'house_settings', ...change }),
-        arrive: this.#arrive(null),
+        ...this.#arrive(null),
       },
     );
   }
@@ -199,7 +203,7 @@ export class Drafts {
     return this.#form('actuators', SETTINGS, ({ actuators }) => actuators, form, {
       taken: (form) => form,
       write: (change) => this.#effects.ask({ type: 'house_settings', ...change }),
-      arrive: this.#arrive(null),
+      ...this.#arrive(null),
     });
   }
 
@@ -213,7 +217,7 @@ export class Drafts {
       {
         taken: (form) => form,
         write: (change) => this.#effects.ask({ type: 'house_settings', ...change }),
-        arrive: this.#arrive(null),
+        ...this.#arrive(null),
       },
     );
   }
@@ -265,11 +269,27 @@ export class Drafts {
   }
 
   /** Waits for what was set for `zone`, or for the house where `null`, to come where it goes. */
-  #arrive(zone: number | null): () => Promise<Arrival> {
-    return async () => {
-      const reached = await this.#effects.reached();
-      return this.#house ? arrival(this.#house, zone, reached) : { kind: 'there' };
+  #arrive(zone: number | null): Pick<SignEffects, 'arrive' | 'back'> {
+    return {
+      arrive: async () => {
+        const reached = await this.#effects.reached();
+        return this.#house ? arrival(this.#house, zone, reached) : { kind: 'there' };
+      },
+      back: () =>
+        new Promise((resolve) => {
+          this.#waiting.push({ zone, resolve });
+        }),
     };
+  }
+
+  /** Let those go on that wait for a device to answer, where none is silent any more. */
+  #answered(house: House): void {
+    const waiting = this.#waiting;
+    this.#waiting = [];
+    for (const wait of waiting) {
+      if (arrival(house, wait.zone, true).kind === 'there') wait.resolve();
+      else this.#waiting.push(wait);
+    }
   }
 
   /**

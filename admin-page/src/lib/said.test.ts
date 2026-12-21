@@ -49,6 +49,27 @@ test('what waits for a silent device stays said until the next change', async ()
   assert.equal(b.shown.at(-1), null);
 });
 
+test('what waited for a silent device is there once the device is back and has it', async () => {
+  const arrivals: Arrival[] = [{ kind: 'waits', why: 'Bedroom does not answer.' }, { kind: 'there' }];
+  let back: () => void = () => undefined;
+  const shown: Sign[] = [];
+  const signs = new Signs(
+    {
+      after: () => () => undefined,
+      arrive: () => Promise.resolve(arrivals.shift() ?? { kind: 'there' }),
+      back: () => new Promise((resolve) => (back = resolve)),
+    },
+    (sign) => shown.push(sign),
+  );
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  void signs.taken();
+  await settle();
+  assert.equal(shown.at(-1)?.kind, 'waits');
+  back();
+  await settle();
+  assert.deepEqual(shown.at(-1), { kind: 'there' });
+});
+
 test('an arrival of what was changed since says nothing', async () => {
   const b = bench();
   void b.signs.taken();

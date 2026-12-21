@@ -171,7 +171,7 @@
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} {live} {ask} {drafts} />
         {:else if route.view === 'updates'}
-          <Updates house={view.house} {now} {live} {restarting} {ask} {upload} />
+          <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
           <Settings
             hello={view.hello}

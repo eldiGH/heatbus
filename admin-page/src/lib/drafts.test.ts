@@ -119,6 +119,29 @@ test('what was saved is not taken back by a message of something else, before th
   assert.deepEqual(stateOf<Glass>(draft).said, { kind: 'there' });
 });
 
+test('a unit that answers again takes back that it does not', async () => {
+  const b = bench();
+  const silent = house({ devices: new Map([...house().devices, ['1', device('1', { stale: true })]]) });
+  b.drafts.feed(silent, true);
+  const draft = b.drafts.room(0);
+  draft.edit({ name: 'Porch' });
+  const saving = draft.save();
+  b.answers[0]?.({ kind: 'done' });
+  await saving;
+  b.reached[0]?.(true);
+  await b.settle();
+  assert.equal(stateOf<RoomForm>(draft).said?.kind, 'waits');
+  b.drafts.feed({ ...silent }, true);
+  await b.settle();
+  assert.equal(b.reached.length, 1, 'still silent');
+  b.drafts.feed(house(), true);
+  await b.settle();
+  assert.equal(stateOf<RoomForm>(draft).said?.kind, 'waits', 'back, but it has not got it yet');
+  b.reached[1]?.(true);
+  await b.settle();
+  assert.deepEqual(stateOf<RoomForm>(draft).said, { kind: 'there' });
+});
+
 test('a room gone takes its draft with it, once the feed told the whole house', () => {
   const { drafts, unsaved } = bench();
   drafts.feed(house(), true);

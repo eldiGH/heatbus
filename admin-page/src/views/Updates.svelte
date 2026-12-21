@@ -30,7 +30,6 @@
     house,
     now,
     live,
-    restarting,
     ask,
     upload,
   }: {
@@ -39,15 +38,13 @@
     now: number;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
-    /** Whether the root said that it restarts. */
-    restarting: boolean;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
     /** The page's one upload of a release. */
     upload: Upload;
   } = $props();
 
-  let o = $derived(overview(live ? house : whileLost(house, restarting)));
+  let o = $derived(overview(live ? house : whileLost(house)));
   type Row = (typeof o.rows)[number];
   /** The devices with something still to happen; what the root did not take is said above them. */
   let pending = $derived(
