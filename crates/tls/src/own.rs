@@ -24,7 +24,7 @@ pub enum Unfit {
     Malformed,
     /// The key is not ECDSA P-256, the one kind the server signs with.
     KeyType,
-    /// The key is not the first certificate's.
+    /// The key is not the first certificate's; from [`arrange`], none's.
     Mismatch,
 }
 
@@ -246,6 +246,23 @@ fn time(der: &mut Der<'_>) -> Option<u64> {
     Some(((days * 24 + hour) * 60 + minute) * 60 + second)
 }
 
+/// Put the certificate of the key `scalar` first in `chain`, the others
+/// after it in their order, and [`check`] it: files chosen together, or put
+/// together by a script, come in any order.
+pub fn arrange<'a>(chain: &'a mut [u8], scalar: &[u8; SCALAR_BYTES]) -> Result<Leaf<'a>, Unfit> {
+    let mut start = 0;
+    let found = certificates(chain).find_map(|der| {
+        let end = start + der.len();
+        start = end;
+        let is_its = Leaf::read(der).is_ok_and(|leaf| leaf.has_key(scalar).is_ok());
+        is_its.then_some((end, der.len()))
+    });
+    if let Some((end, len)) = found {
+        chain[..end].rotate_right(len);
+    }
+    check(chain, scalar)
+}
+
 /// Whether the server can serve `chain`, its own certificate first and
 /// each a whole DER, with the key `scalar`: that certificate as it reads.
 pub fn check<'a>(chain: &'a [u8], scalar: &[u8; SCALAR_BYTES]) -> Result<Leaf<'a>, Unfit> {
@@ -279,6 +296,20 @@ mod tests {
     const SEC1: &[u8] = include_bytes!("../tests/data/leaf.sec1.der");
     /// For two names, an address and an IPv6 one, of `leaf.key`.
     const NAMED: &[u8] = include_bytes!("../tests/data/named.der");
+
+    #[test]
+    fn the_keys_certificate_is_put_first_wherever_it_came() {
+        for chain in [[LEAF, INTERMEDIATE, NAMED], [INTERMEDIATE, LEAF, INTERMEDIATE]] {
+            let mut bytes = chain.concat();
+            assert!(arrange(&mut bytes, KEY).is_ok());
+            assert_eq!(certificates(&bytes).next(), Some(LEAF));
+            let mut before = chain.to_vec();
+            before.retain(|&der| der != LEAF);
+            assert_eq!(certificates(&bytes).skip(1).collect::<Vec<_>>(), before, "the rest in its order");
+        }
+        assert_eq!(arrange(&mut [INTERMEDIATE, INTERMEDIATE].concat(), KEY).unwrap_err(), Unfit::Mismatch);
+        assert_eq!(arrange(&mut [LEAF, &LEAF[..50]].concat(), KEY).unwrap_err(), Unfit::Malformed);
+    }
 
     #[test]
     fn a_key_is_read_from_either_form_and_only_on_p256() {

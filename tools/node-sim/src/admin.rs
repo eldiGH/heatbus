@@ -344,13 +344,14 @@ fn taken(text: &[u8]) -> Result<(Served, [u8; 32]), certificate::Refused> {
     let mut bundle = Bundle::NEW;
     bundle.take(text)?;
     let (chain, key) = bundle.finish()?;
-    let leaf = own::check(chain, &own::scalar(key).map_err(refused)?).map_err(refused)?;
+    let leaf = own::arrange(chain, &own::scalar(key).map_err(refused)?).map_err(refused)?;
     let now_s = std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
     if now_s > leaf.not_after {
         return Err(Refused::Expired);
     }
+    let served = Served::new(leaf.names(), leaf.not_after);
     let first = own::certificates(chain).next().unwrap_or_default();
-    Ok((Served::new(leaf.names(), leaf.not_after), Sha256::digest(first).into()))
+    Ok((served, Sha256::digest(first).into()))
 }
 
 /// Tell the house's page that it is served under the owner's certificate, as

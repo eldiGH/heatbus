@@ -160,6 +160,14 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
 
     /// Read `region`'s journal: the store, and the newest record it holds.
     pub fn open<const SLOT: usize>(&mut self, region: Region<SLOT>) -> (Store<SLOT>, Recovered<SLOT>) {
+        Self::peek(region)
+    }
+
+    /// As [`Nvm::open`], without the flash's owner: for the other core, which
+    /// need not keep this one waiting while it reads. A save made meanwhile
+    /// pauses that core, so it reads the region as it was or as it is, or
+    /// some of both, which the checksum tells.
+    pub fn peek<const SLOT: usize>(region: Region<SLOT>) -> (Store<SLOT>, Recovered<SLOT>) {
         let mut bytes = [0; REGION];
         read::<FLASH_SIZE>(Self::base(region), &mut bytes);
         let (journal, found) = Journal::recover(&bytes).expect("the region read is two sectors");

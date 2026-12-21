@@ -10,19 +10,12 @@ export const SOON_MS = 14 * 86_400_000;
 /** The longest body the root takes (`MAX_PEM`). */
 const MAX_PEM = 8 * 1024;
 
-/** A file the owner chose. */
-export interface PemFile {
-  name: string;
-  text: string;
-}
-
 /**
- * The certificates and the key in `files` as one text for the root, or why there is nothing to send. The files are
- * taken by name, which puts certbot's `cert.pem` before its `chain.pem`, and what several of them hold goes once.
+ * The certificates and the key in `files` as one text for the root, or why there is nothing to send. What several of
+ * them hold goes once; the order does not matter, as the root puts the key's certificate first.
  */
-export function bundle(files: readonly PemFile[]): { pem: string } | { error: string } {
-  const sorted = [...files].sort((a, b) => (a.name < b.name ? -1 : 1));
-  const blocks = sorted.flatMap(({ text }) =>
+export function bundle(files: readonly string[]): { pem: string } | { error: string } {
+  const blocks = files.flatMap((text) =>
     [...text.matchAll(/-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g)].map(([whole, label = '']) => ({
       text: whole.replaceAll('\r', ''),
       label,

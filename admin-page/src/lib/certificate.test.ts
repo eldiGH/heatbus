@@ -7,21 +7,18 @@ import { OWN_CERTIFICATE } from './testing.ts';
 const pem = (label: string, body: string) => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`;
 const [LEAF, CA, KEY] = [pem('CERTIFICATE', 'bGVhZg=='), pem('CERTIFICATE', 'Y2E='), pem('PRIVATE KEY', 'a2V5')];
 
-test('certbot’s files make one text, the server’s certificate first, each once', () => {
-  const files = [
-    { name: 'privkey.pem', text: KEY },
-    { name: 'fullchain.pem', text: LEAF + CA },
-    { name: 'chain.pem', text: CA.replaceAll('\n', '\r\n') },
-    { name: 'cert.pem', text: `subject=CN\n${LEAF}` },
-  ];
-  assert.deepEqual(bundle(files), { pem: LEAF + CA + KEY });
-  assert.deepEqual(bundle(files.slice(0, 2)), { pem: LEAF + CA + KEY });
-  assert.deepEqual(bundle([{ name: 'all.pem', text: KEY + LEAF }]), { pem: LEAF + KEY });
+test('the files make one text, each certificate and the key once', () => {
+  const chain = CA.replaceAll('\n', '\r\n');
+  // Certbot's.
+  assert.deepEqual(bundle([KEY, LEAF + CA, chain, `subject=CN\n${LEAF}`]), { pem: LEAF + CA + KEY });
+  assert.deepEqual(bundle([KEY + LEAF]), { pem: LEAF + KEY });
+  // acme.sh's, by name: ca.cer first (review, 21.12.2026). The root puts the key's certificate first.
+  assert.deepEqual(bundle([CA, LEAF, KEY, LEAF + CA]), { pem: CA + LEAF + KEY });
 });
 
 test('files that lack a part say which', () => {
   const error = (text: string) => {
-    const made = bundle([{ name: 'a', text }]);
+    const made = bundle([text]);
     return 'error' in made ? made.error : null;
   };
   assert.match(error('rubbish') ?? '', /no certificate/);

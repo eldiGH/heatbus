@@ -4,7 +4,7 @@
 //! own ([`Certificate`]).
 //!
 //! `POST /certificate` has the PEM files as its body, one behind the other
-//! in any order: the chain, the server's certificate first, and its private
+//! in any order: the chain, the certificates in any order, and its private
 //! key. [`Bundle`] takes them in as they come, in whatever pieces, so that
 //! nobody holds the text whole. What it can tell by itself it refuses
 //! ([`Refused`]); whether the key is the certificate's, and what the
@@ -55,7 +55,7 @@ pub enum Refused {
     TooLong,
     /// One of its certificates is none.
     Malformed,
-    /// The key is not the first certificate's.
+    /// The key is none of the certificates'.
     Mismatch,
     /// The certificate has run out.
     Expired,
@@ -77,7 +77,7 @@ impl Refused {
             Refused::KeyType => "the key is not ECDSA P-256, the only kind the coordinator takes",
             Refused::TooLong => "the certificates are longer than the coordinator holds, 3584 bytes",
             Refused::Malformed => "one of the certificates is damaged",
-            Refused::Mismatch => "the private key does not belong to the first certificate",
+            Refused::Mismatch => "the private key belongs to none of the certificates",
             Refused::Expired => "the certificate has expired",
             Refused::Busy => "the coordinator is already taking a certificate",
             Refused::Flash => "the coordinator could not store the certificate",
@@ -178,7 +178,12 @@ impl Bundle {
             self.line = Some(Bytes::EMPTY);
         }
         if let Some(line) = &mut self.line {
-            return line.push(&[byte]).ok_or(Refused::NotPem);
+            if line.push(&[byte]).is_none() {
+                // Longer than any boundary: text, which only a block refuses.
+                self.line = None;
+                return if self.block.is_none() { Ok(()) } else { Err(Refused::NotPem) };
+            }
+            return Ok(());
         }
         match (self.block, byte) {
             (None | Some(Block::Other), _) | (_, b' ' | b'\t') => Ok(()),
@@ -242,9 +247,14 @@ impl Bundle {
         }
     }
 
+    /// Forget all of it, the key's bytes too.
+    pub const fn clear(&mut self) {
+        *self = Bundle::NEW;
+    }
+
     /// All of it came: the certificates, one DER behind the other, and the
     /// key's DER.
-    pub fn finish(&mut self) -> Result<(&[u8], &[u8]), Refused> {
+    pub fn finish(&mut self) -> Result<(&mut [u8], &[u8]), Refused> {
         // The last line may lack its end.
         self.byte(b'\n')?;
         if self.block.is_some() {
@@ -254,7 +264,7 @@ impl Bundle {
             (0, 0) => Err(Refused::NotPem),
             (0, _) => Err(Refused::NoCertificate),
             (_, 0) => Err(Refused::NoKey),
-            _ => Ok((self.chain.as_slice(), self.key.as_slice())),
+            _ => Ok((&mut self.chain.bytes[..self.chain.len], self.key.as_slice())),
         }
     }
 }
@@ -386,7 +396,8 @@ mod tests {
             pem("EC PARAMETERS", &[9; 10]) + &pem("EC PRIVATE KEY", &key) + &chain,
             format!("subject=CN = heatbus\n - a note\n{chain}\n\n{}", pem("PRIVATE KEY", &key)),
             (chain.clone() + &pem("PRIVATE KEY", &key)).replace('\n', "\r\n"),
-            (chain + pem("PRIVATE KEY", &key).trim_end()),
+            chain.clone() + pem("PRIVATE KEY", &key).trim_end(),
+            format!("{}\n{chain}{}", "-".repeat(LINE + 20), pem("PRIVATE KEY", &key)),
         ];
         for text in &texts {
             for size in [1, 3, 64, 100_000] {
@@ -438,6 +449,11 @@ mod tests {
         assert_eq!(Certificate::from_payload(&[]).get(), None);
         assert_eq!(Certificate::new(&[5; MAX_CHAIN + 1], [6; KEY_BYTES]), None);
         assert_eq!(format!("{one:?}"), "Certificate(3584 bytes)", "its key is never shown");
+    }
+
+    #[test]
+    fn the_reason_names_the_longest_chain() {
+        assert!(Refused::TooLong.reason().ends_with(&format!(" {MAX_CHAIN} bytes")));
     }
 
     #[test]

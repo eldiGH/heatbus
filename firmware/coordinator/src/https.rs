@@ -26,7 +26,6 @@
 //! more than [`CONNECTIONS`] served, and one more told the server is busy
 //! ([`BUSY_PAGE`]), whatever the clients send.
 
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -43,7 +42,7 @@ use embassy_sync::semaphore::Semaphore as _;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_alloc::TlsfHeap;
 use embedded_io_async::{Read, ReadReady, Write};
-use heatbus_node::admin::certificate::{Bundle, Refused as Unwanted};
+use heatbus_node::admin::certificate::Refused as Unwanted;
 use heatbus_node::admin::page;
 use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{self, Session, Signer};
@@ -76,9 +75,9 @@ type Slots =
 /// The heap's size: what [`CONNECTIONS`] and the busy page's connection
 /// can take at worst, the configuration (about 1 KB and the certificates,
 /// up to 3.5 KB; twice while it is replaced), and room for the allocator's
-/// overhead. An upload of a certificate is held within its connection's
-/// share. Core 0's stack, from what the statics leave,
-/// peaked at 52 KB of 96 KB with it (bench, 16.12.2026).
+/// overhead. An upload is taken into a static (`certificate::TAKING`), and
+/// its copy on the way to core 0 is gone before the configuration is made
+/// anew. Core 0's stack, from what the statics leave, peaked at 52 KB of 96 KB with it (bench, 16.12.2026).
 const HEAP_BYTES: usize = 160 * 1024;
 /// A connection served: the most it can take ([`stream::WORST`]).
 const FULL: usize = stream::WORST;
@@ -1042,10 +1041,10 @@ async fn take_certificate<T: Read + Write>(
     filled: usize,
 ) -> Result<Answer, Ended> {
     let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
-    let Ok(_taking) = certificate::TAKING.try_lock() else {
+    let Ok(mut bundle) = certificate::TAKING.try_lock() else {
         return Ok(Answer::Error(admin::Error::Certificate(Unwanted::Busy)));
     };
-    let mut bundle = Box::new(Bundle::NEW);
+    bundle.clear();
     let read = async {
         let mut filled = filled.min(size);
         let mut read = filled;
@@ -1067,6 +1066,8 @@ async fn take_certificate<T: Read + Write>(
         Ok(()) => certificate::take(shared, &mut bundle).await,
         Err(e) => Err(e),
     };
+    // It holds the key.
+    bundle.clear();
     Ok(match result {
         Ok(()) => {
             info!("admin: a certificate of the owner's taken");

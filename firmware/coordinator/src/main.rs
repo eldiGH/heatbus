@@ -288,8 +288,8 @@ const NETWORK: Region<2048> = Region::new(2);
 /// How the admin page lays the rooms out, the root's: region 3, in 1 KiB
 /// slots.
 const LAYOUT: Region<1024> = Region::new(3);
-/// Region 4 is the admin page's certificate's ([`certificate`]).
-///
+// Region 4 is the admin page's certificate's (`certificate.rs`).
+
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
 const FIRST_ZONE: usize = 16;

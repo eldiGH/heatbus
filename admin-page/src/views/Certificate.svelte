@@ -66,7 +66,7 @@
     let made: ReturnType<typeof bundle>;
     try {
       // No such file is near as large: one picked by mistake is not read whole.
-      const read = files.map(async (file) => ({ name: file.name, text: await file.slice(0, 65_536).text() }));
+      const read = files.map((file) => file.slice(0, 65_536).text());
       made = bundle(await Promise.all(read));
     } catch {
       made = { error: 'The files could not be read.' };
