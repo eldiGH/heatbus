@@ -351,7 +351,7 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **Renewed by a script:** [`commands.md`](commands.md). It logs in as a browser does.
 - **On the feed:** `certificate`: `own`, `names` (as many as fit in 128 bytes), `more`, `until`, `fingerprint`.
 - **Tried 21.12.2026** in a headless Chrome against node-sim's house: a certificate without its key, with another's, a good one, one about to end, back to the root's own; no console message.
-- **On the bench (21.12.2026, release 0.159):** the card from K1 in the owner's Chrome, live; the self-signed certificate the same after the update, the configuration too; core 0's stack 12.7 KB never used; the heap's peak 57 KB of 160, with two connections at once reserving 119 KB. **Not tried there yet: a certificate uploaded to K1,** so neither the board's handshake under a long chain nor the way back over the bus. It takes the owner's hands, or their word, as the browser's tools upload no key file by themselves.
+- **On the bench (21.12.2026, releases 0.159 to 0.161):** the card from K1 in the owner's Chrome, live; the self-signed certificate the same after the update, the configuration too; core 0's stack 8.7 KB of 45 KB never used (0.160); core 1 reads the certificate's region, empty, in 1.5 ms; the heap's peak 57 KB of 160, with two connections at once reserving 119 KB. **Not tried there yet: a certificate uploaded to K1,** so neither the board's handshake under a long chain nor the way back over the bus. It takes the owner's hands, or their word, as the browser's tools upload no key file by themselves.
 
 ## node-sim's house (20.12.2026)
 
