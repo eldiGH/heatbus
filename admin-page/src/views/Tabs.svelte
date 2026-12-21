@@ -53,8 +53,8 @@
     border-radius: 999px;
     box-shadow: 0 0 0 1px var(--line);
     transition:
-      translate var(--travel) var(--travel-ease),
-      width var(--travel) var(--travel-ease);
+      translate var(--travel) var(--slide-ease),
+      width var(--travel) var(--slide-ease);
   }
   a {
     position: relative;
