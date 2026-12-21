@@ -38,7 +38,8 @@
   }
   .heat {
     stroke-width: 2.6;
-    stroke-dasharray: 1;
+    /* The gap is longer than the path, and the start a little past it: at 1 a round cap shows as a dot. */
+    stroke-dasharray: 1 2;
     stroke-dashoffset: 0;
   }
   .draw .heat {
@@ -46,7 +47,7 @@
   }
   @keyframes lay {
     from {
-      stroke-dashoffset: 1;
+      stroke-dashoffset: 1.05;
     }
   }
 </style>
