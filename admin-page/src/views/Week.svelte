@@ -22,6 +22,7 @@
     periods,
     roomFor,
   } from '../lib/week.ts';
+  import DraftBar from './DraftBar.svelte';
   import Stepper from './Stepper.svelte';
 
   let {
@@ -284,7 +285,7 @@
               <div class="tools">
                 <button
                   type="button"
-                  class="pill"
+                  class="button"
                   disabled={locked || !roomFor(week, day.day)}
                   onclick={() => {
                     add(day.day);
@@ -298,7 +299,7 @@
                     {#if other.day !== day.day}
                       <button
                         type="button"
-                        class="pill chip"
+                        class="button chip"
                         aria-label={other.name}
                         aria-pressed={alike(day.day, other.day)}
                         disabled={locked}
@@ -312,7 +313,7 @@
                   {/each}
                   <button
                     type="button"
-                    class="pill"
+                    class="button"
                     disabled={locked}
                     onclick={() => {
                       copy(
@@ -343,7 +344,7 @@
     <p class="failed" role="alert">{$editor.error}</p>
     <button
       type="button"
-      class="pill"
+      class="button"
       disabled={!live}
       onclick={() => {
         editor.retry();
@@ -356,30 +357,17 @@
   {/if}
 
   {#if $editor.draft}
-    <div class="save" transition:slide={{ duration: 200 }}>
-      <div class="said">
-        <strong>Not saved yet.</strong>
-        {#if $editor.overtaken}
-          <span class="warn">The week was changed elsewhere meanwhile: saving replaces that.</span>
-        {/if}
-        {#if $editor.error}
-          <span class="failed" role="alert">{$editor.error}</span>
-        {/if}
-      </div>
-      <button
-        type="button"
-        class="pill"
-        disabled={$editor.busy === 'saving'}
-        onclick={() => {
-          editor.discard();
-        }}
-      >
-        Discard
-      </button>
-      <button type="button" class="pill primary" disabled={locked} onclick={() => editor.save()}>
-        {$editor.busy === 'saving' ? 'Saving…' : 'Save'}
-      </button>
-    </div>
+    <DraftBar
+      what="The week was"
+      overtaken={$editor.overtaken}
+      error={$editor.error}
+      saving={$editor.busy === 'saving'}
+      {locked}
+      ondiscard={() => {
+        editor.discard();
+      }}
+      onsave={() => editor.save()}
+    />
   {/if}
 </section>
 
@@ -392,19 +380,6 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-  }
-  .hint {
-    margin: 2px 0 0;
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .saved {
-    padding: 3px 12px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, transparent);
-    border-radius: 999px;
   }
   .days {
     margin: 16px 0 0;
@@ -546,30 +521,12 @@
   .copy .hint {
     margin: 0 4px 0 0;
   }
-  .pill {
-    padding: 6px 12px;
-    font-size: 13.5px;
-    font-weight: 550;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-  .pill:hover:not(:disabled) {
-    border-color: var(--faint);
-  }
   .chip {
     padding: 6px 9px;
   }
   .chip[aria-pressed='true'] {
     color: var(--muted);
     background: var(--surface-2);
-  }
-  .primary {
-    color: #fff;
-    background: var(--warm);
-    border-color: transparent;
   }
   button:disabled,
   select:disabled {
@@ -603,24 +560,6 @@
     .mouse {
       display: block;
     }
-  }
-  .save {
-    margin-top: 16px;
-    padding-top: 14px;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    border-top: 1px solid var(--line);
-  }
-  .said {
-    margin-right: auto;
-    display: flex;
-    flex-direction: column;
-    font-size: 13.5px;
-  }
-  .warn {
-    color: var(--wait);
   }
   .failed {
     margin: 0;

@@ -3,6 +3,8 @@
 // `type`. A type this page does not know is kept as `unknown`, so a newer root
 // does not break an older page. Each is checked whole: one malformed is dropped.
 
+import { type Layout, decodeLayout } from './layout.ts';
+
 /** The first message, when the feed opens. */
 export interface Hello {
   type: 'hello';
@@ -153,6 +155,12 @@ export interface Update {
   trial: number | null;
 }
 
+/** The rooms' groups and their order (`lib/layout.ts`): as the feed opens, and when they change. */
+export interface LaidOut {
+  type: 'layout';
+  layout: Layout;
+}
+
 /** A zone no longer in use, or a device no longer held. */
 export interface Gone {
   type: 'gone';
@@ -179,7 +187,7 @@ export interface Unknown {
 }
 
 /** A message from the root. */
-export type Message = Hello | Clock | Zone | Device | Rollout | Update | Gone | Result | Unknown;
+export type Message = Hello | Clock | Zone | Device | Rollout | Update | LaidOut | Gone | Result | Unknown;
 
 /** A `[major, minor]` pair, or `null`. */
 function version(value: unknown): [number, number] | null {
@@ -430,6 +438,10 @@ export function parse(text: string): Message | null {
       return typeof m.path === 'string' && m.path !== '' ? rollout(m, m.path) : null;
     case 'update':
       return update(m);
+    case 'layout': {
+      const layout = typeof m.layout === 'string' ? decodeLayout(m.layout) : null;
+      return layout && { type: 'layout', layout };
+    }
     case 'result': {
       const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;

@@ -26,6 +26,8 @@ export type Command =
   | { type: 'rollout_pause'; pause: boolean }
   /** Lift a halted rollout: the devices that failed the image are offered it again. */
   | { type: 'rollout_retry' }
+  /** Set the rooms' groups and their order (`lib/layout.ts`, `encodeLayout`). */
+  | { type: 'layout'; layout: string }
   /** Drop the release being uploaded (`lib/upload.ts`). */
   | { type: 'release_stop' };
 

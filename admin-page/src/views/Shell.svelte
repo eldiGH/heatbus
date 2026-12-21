@@ -116,7 +116,7 @@
         {:else if route.view === 'updates'}
           <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
-          <Settings hello={view.hello} {now} {onloggedout} />
+          <Settings hello={view.hello} house={view.house} {now} {live} {ask} {onloggedout} />
         {/if}
       </div>
     {/key}

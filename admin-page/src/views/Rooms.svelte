@@ -6,7 +6,7 @@
 
   import { attention } from '../lib/attention.ts';
   import { heatingWords } from '../lib/format.ts';
-  import { grouped, groupTitle } from '../lib/groups.ts';
+  import { grouped } from '../lib/groups.ts';
   import type { View } from '../lib/link.ts';
   import { zonesInOrder } from '../lib/tree.ts';
   import Attention from './Attention.svelte';
@@ -14,7 +14,7 @@
 
   let { view }: { view: View } = $props();
 
-  let groups = $derived(grouped(view.house.zones));
+  let groups = $derived(grouped(view.house.zones, view.house.layout));
   let summary = $derived(heatingWords(zonesInOrder(view.house.zones)));
   let items = $derived(attention(view.house, view.clock));
 </script>
@@ -28,10 +28,10 @@
 
 <Attention {items} />
 
-{#each groups as group (group.coordinator)}
+{#each groups as group (group.key)}
   <section animate:flip={{ duration: 300 }}>
     {#if groups.length > 1}
-      <h2 class="label">{groupTitle(group)}</h2>
+      <h2 class="label">{group.title}</h2>
     {/if}
     <div class="grid">
       {#each group.zones as zone (zone.zone)}

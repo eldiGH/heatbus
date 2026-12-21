@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { grouped, groupTitle } from './groups.ts';
+import { type Group, grouped } from './groups.ts';
 import type { Zone } from './messages.ts';
 import { below, parent } from './tree.ts';
 import { device, zone } from './testing.ts';
 
 function zones(...list: Zone[]): Map<number, Zone> {
   return new Map(list.map((z) => [z.zone, z]));
+}
+
+function shown(groups: Group[]): [string, number[]][] {
+  return groups.map((g) => [g.title, g.zones.map((z) => z.zone)]);
 }
 
 test('rooms are grouped by the coordinator their unit hangs on, the root’s first, those with no unit last', () => {
@@ -20,21 +24,31 @@ test('rooms are grouped by the coordinator their unit hangs on, the root’s fir
       zone({ zone: 4, unit: '2-3-1' }),
       zone({ zone: 5, unit: '4' }),
     ),
+    [],
   );
-  assert.deepEqual(
-    groups.map((g) => [g.coordinator, g.zones.map((z) => z.zone)]),
-    [
-      ['root', [2, 5]],
-      ['2-3', [4]],
-      ['5', [1, 3]],
-      [null, [0]],
-    ],
-  );
-  assert.deepEqual(groups.map(groupTitle), [
-    'Root coordinator',
-    'Coordinator on port 2 › 3',
-    'Coordinator on port 5',
-    'No room unit yet',
+  assert.deepEqual(shown(groups), [
+    ['Root coordinator', [2, 5]],
+    ['Coordinator on port 2 › 3', [4]],
+    ['Coordinator on port 5', [1, 3]],
+    ['No room unit yet', [0]],
+  ]);
+});
+
+test('the house’s own groups come in their order, each room at its place, the rooms of none last', () => {
+  const house = zones(zone({ zone: 0 }), zone({ zone: 1 }), zone({ zone: 2 }), zone({ zone: 3, unit: null }));
+  const layout = [
+    { name: 'Upstairs', zones: [2, 7, 0] },
+    { name: 'Cellar', zones: [] },
+    { name: 'Garden', zones: [3] },
+  ];
+  assert.deepEqual(shown(grouped(house, layout)), [
+    ['Upstairs', [2, 0]],
+    ['Garden', [3]],
+    ['Not in a group', [1]],
+  ]);
+  assert.deepEqual(shown(grouped(house, null)), [
+    ['Root coordinator', [0, 1, 2]],
+    ['No room unit yet', [3]],
   ]);
 });
 

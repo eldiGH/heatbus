@@ -1,11 +1,30 @@
-<!-- The settings: so far this browser's session and how it ends. The network, the password, backups and the rooms'
-     groups join it with the configuration (docs/notes/admin-page.md). -->
+<!-- The settings: the rooms' groups (`Groups.svelte`), this browser's session and how it ends. The network, the
+     password and backups join them with the configuration (docs/notes/admin-page.md). -->
 <script lang="ts">
   import { logout } from '../lib/api.ts';
+  import type { Command, Outcome } from '../lib/control.ts';
   import type { Hello } from '../lib/messages.ts';
   import { span } from '../lib/time.ts';
+  import type { House } from '../lib/tree.ts';
+  import Groups from './Groups.svelte';
 
-  let { hello, now, onloggedout }: { hello: Hello; now: number; onloggedout: () => void } = $props();
+  let {
+    hello,
+    house,
+    now,
+    live,
+    ask,
+    onloggedout,
+  }: {
+    hello: Hello;
+    house: House;
+    now: number;
+    /** Whether the feed is open. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
+    onloggedout: () => void;
+  } = $props();
 
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -30,6 +49,8 @@
 </script>
 
 <h1 class="page-title">Settings</h1>
+
+<Groups {house} {live} {ask} />
 
 <section class="card">
   <div class="label">This session</div>
@@ -56,7 +77,7 @@
     margin: 0;
   }
   .card {
-    max-width: 520px;
+    max-width: 640px;
   }
   p {
     margin: 10px 0 0;

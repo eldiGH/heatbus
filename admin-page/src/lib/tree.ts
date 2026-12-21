@@ -10,6 +10,7 @@
 // whatever the pass did not send.
 
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
+import type { Layout } from './layout.ts';
 import type { Device, Message, Rollout, Update, Zone } from './messages.ts';
 
 /** How long a zone's temperatures are kept, ms. */
@@ -29,6 +30,8 @@ export interface House {
   rollouts: ReadonlyMap<string, Rollout>;
   /** Where the root's own update stands; `null` before it was told. */
   update: Update | null;
+  /** The rooms' groups, the house's own (`lib/layout.ts`); `null` before they were told. */
+  layout: Layout | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
@@ -45,6 +48,7 @@ export const EMPTY: House = {
   devices: new Map(),
   rollouts: new Map(),
   update: null,
+  layout: null,
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
@@ -160,6 +164,8 @@ export function apply(house: House, message: Message, at: number): House {
         : without(house.trials, 'root');
       return { ...house, update: message, trials };
     }
+    case 'layout':
+      return { ...house, layout: message.layout };
     case 'result':
     case 'unknown':
       return house;

@@ -270,6 +270,7 @@ export class Link {
       case 'device':
       case 'rollout':
       case 'update':
+      case 'layout':
       case 'gone':
         this.#set({ house });
         break;

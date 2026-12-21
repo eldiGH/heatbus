@@ -239,6 +239,49 @@ a {
   margin-top: 10px;
 }
 
+/* What the editors share: a line that explains, a small button, and "Saved" said for a moment. */
+
+.hint {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.button {
+  padding: 6px 12px;
+  font-size: 13.5px;
+  font-weight: 550;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--faint);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button.primary {
+  color: #fff;
+  background: var(--warm);
+  border-color: transparent;
+}
+
+.saved {
+  padding: 3px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-radius: 999px;
+}
+
 /* A list of rows, each a link: a name, a line under it, and what stands at its right. */
 
 .rows {
