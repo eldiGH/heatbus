@@ -15,7 +15,6 @@
     type RoomGroup,
     groupMoved,
     nameError,
-    only,
     renamed,
     sound,
     withGroup,
@@ -43,7 +42,7 @@
   // Until the feed's first pass is over, not every room is told: a group would seem to lose the others.
   let told = $derived(house.confirming === null);
   $effect(() => {
-    if (told && house.layout) editor.feed(only(house.layout, new Set(house.zones.keys())));
+    if (told && house.layout) editor.feed(house.layout, new Set(house.zones.keys()));
   });
 
   /** The layout shown: as edited, else as the root holds it. */

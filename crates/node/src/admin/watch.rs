@@ -80,8 +80,8 @@ use heatbus_registers::enums::{ActuatorType, RolloutOutcome, UpdateError, Update
 pub const DEVICES: usize = 64;
 
 /// The steps of a pass: the root, its rollout, its own update and the
-/// rooms' layout, the zones, the devices held, the rollouts of the coordinators among them,
-/// then the devices no longer held.
+/// rooms' layout, the zones, the devices held, the rollouts of the
+/// coordinators among them, then the devices no longer held.
 const STEPS: usize = OWN + ZONES + 3 * DEVICES;
 /// The root's own steps, the first.
 const OWN: usize = 4;

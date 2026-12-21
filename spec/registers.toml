@@ -2804,7 +2804,7 @@ doc = "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `ht
 first = 0x0D00
 last = 0x0DFF
 name = "layout"
-doc = "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0."
+doc = "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated: any coordinator keeps what is written here, but only the root's is shown. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0."
 
 [[block.range]]
 first = 0x0A00

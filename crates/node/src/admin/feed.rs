@@ -45,8 +45,8 @@
 //! answered and is dropped.
 //!
 //! An [`Ask`] is kept small, as the firmware's task holds it across a
-//! send: a week's cells and a layout are read from the message itself when it is
-//! carried out.
+//! send: a week's cells and a layout are read from the message itself when
+//! it is carried out.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;

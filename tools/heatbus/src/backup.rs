@@ -2,10 +2,10 @@
 //! holds it (§4.9, owner 15.12.2026: nothing above the root holds a copy),
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit, actuators and week, the
-//! coordinator's ports' modes and its minimum open pipe length, and the
-//! rooms' groups on the admin page, and the root's network without the Wi-Fi's
-//! and the MQTT broker's passwords, which a restore leaves as they are (a
-//! file is no place for them).
+//! coordinator's ports' modes and its minimum open pipe length, the rooms'
+//! groups on the admin page, and the root's network without the Wi-Fi's and
+//! the MQTT broker's passwords, which a restore leaves as they are (a file
+//! is no place for them).
 //!
 //! Only what was set is written, in the settings' friendly names and
 //! values, so a restore leaves everything else at the firmware's defaults,

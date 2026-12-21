@@ -77,6 +77,9 @@ test('groups and rooms move, and a group removed leaves its rooms in none', () =
   assert.equal(full.length, GROUPS);
 });
 
+/** Every zone in use. */
+const ALL = new Set(Array.from({ length: 48 }, (_, k) => k));
+
 /** An editor, what it sent, and how the next save ends. */
 function bench() {
   const sent: string[] = [];
@@ -112,16 +115,16 @@ test('a draft is sent whole, and shown as saved whether the feed or the result c
     const b = bench();
     b.editor.edit(HOUSE);
     assert.equal(b.state().draft, null, 'nothing to edit before the feed told');
-    b.editor.feed([]);
+    b.editor.feed([], ALL);
     b.editor.edit([{ name: 'Up ', zones: [1] }]);
     const wanted = [{ name: 'Up', zones: [1] }];
     void b.editor.save();
     void b.editor.save();
     assert.deepEqual(b.sent, [encodeLayout(wanted)], 'once');
-    if (feedFirst) b.editor.feed(wanted);
+    if (feedFirst) b.editor.feed(wanted, ALL);
     assert.equal(b.state().overtaken, false, 'its own change');
     await b.answer({ kind: 'done' });
-    if (!feedFirst) b.editor.feed(wanted);
+    if (!feedFirst) b.editor.feed(wanted, ALL);
     assert.deepEqual(b.state(), {
       saved: wanted,
       draft: null,
@@ -138,7 +141,7 @@ test('a draft is sent whole, and shown as saved whether the feed or the result c
 
 test('a space typed at a name’s end stays in the draft', () => {
   const b = bench();
-  b.editor.feed(HOUSE);
+  b.editor.feed(HOUSE, ALL);
   b.editor.edit(renamed(HOUSE, 1, 'Piętro '));
   assert.equal(b.state().draft?.[1]?.name, 'Piętro ');
   b.editor.edit(renamed(HOUSE, 1, 'Piętro'));
@@ -147,18 +150,46 @@ test('a space typed at a name’s end stays in the draft', () => {
 
 test('a change from elsewhere is told beside the draft, and a discard shows it', () => {
   const b = bench();
-  b.editor.feed(HOUSE);
+  b.editor.feed(HOUSE, ALL);
   b.editor.edit(withoutGroup(HOUSE, 0));
   const theirs = renamed(HOUSE, 0, 'Down');
-  b.editor.feed(theirs);
+  b.editor.feed(theirs, ALL);
   assert.deepEqual([b.state().saved, b.state().overtaken], [theirs, true]);
   b.editor.discard();
   assert.deepEqual([b.state().draft, b.state().overtaken], [null, false]);
 });
 
+test('a room that leaves use leaves the draft, and is no change made elsewhere', async () => {
+  const b = bench();
+  b.editor.feed(HOUSE, ALL);
+  b.editor.edit(renamed(HOUSE, 0, 'Down'));
+  const without = new Set([0, 5]);
+  b.editor.feed(HOUSE, without);
+  const wanted = [
+    { name: 'Down', zones: [0] },
+    { name: 'Piętro', zones: [5] },
+  ];
+  assert.deepEqual([b.state().draft, b.state().overtaken], [wanted, false]);
+  void b.editor.save();
+  assert.deepEqual(b.sent, [encodeLayout(wanted)], 'not sent with it');
+  b.editor.feed(HOUSE, new Set([0]));
+  await b.answer({ kind: 'done' });
+  assert.deepEqual([b.state().draft, b.state().saved?.[1]?.zones], [null, []], 'one that left while it was sent');
+});
+
+test('a room the root’s groups hold that comes into use is no change made elsewhere', () => {
+  const b = bench();
+  b.editor.feed(HOUSE, new Set([0, 5]));
+  b.editor.edit(renamed(HOUSE, 0, 'Down'));
+  b.editor.feed(HOUSE, ALL);
+  assert.deepEqual([b.state().saved, b.state().overtaken], [HOUSE, false]);
+  b.editor.feed(withoutGroup(HOUSE, 1), ALL);
+  assert.equal(b.state().overtaken, true, 'a real one is');
+});
+
 test('a save refused or lost keeps the draft, and a group without a name is not sent', async () => {
   const b = bench();
-  b.editor.feed([]);
+  b.editor.feed([], ALL);
   b.editor.edit(withGroup([]));
   await b.editor.save();
   assert.equal(b.sent.length, 0);

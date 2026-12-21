@@ -1333,7 +1333,8 @@ impl Bank<'_> {
     }
 
     /// A write to the selected zone's name or grid, the rooms' layout or the
-    /// network's texts, which take bytes rather than registers of the map; `None` for a write elsewhere.
+    /// network's texts, which take bytes rather than registers of the map;
+    /// `None` for a write elsewhere.
     fn write_text_or_grid(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
         if grid_offset(start).is_some() {
             Some(self.write_grid(start, values))

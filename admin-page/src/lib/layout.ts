@@ -183,6 +183,10 @@ export class LayoutEditor {
   };
   /** The layout being sent; the feed tells it back as the root's, perhaps before the result comes. */
   #sent: Layout | null = null;
+  /** The root's layout as it told it, zones not in use included. */
+  #told: Layout | null = null;
+  /** The zones in use. */
+  #known: ReadonlySet<number> = new Set();
   #cancelSaid: (() => void) | null = null;
   readonly #listeners = new Set<(state: LayoutState) => void>();
 
@@ -197,13 +201,21 @@ export class LayoutEditor {
     return () => this.#listeners.delete(run);
   }
 
-  /** The feed tells the root's layout. */
-  feed(layout: Layout): void {
+  /**
+   * The feed tells the root's layout and the zones in use, `known`. A zone not in use is in no group shown or sent;
+   * one that comes or goes is no change of the groups.
+   */
+  feed(layout: Layout, known: ReadonlySet<number>): void {
     const { saved, draft, overtaken } = this.#state;
-    if (saved !== null && same(saved, layout)) return;
-    const kept = draft !== null && !same(draft, layout) ? draft : null;
-    const own = this.#sent !== null && same(taken(this.#sent), layout);
-    this.#set({ saved: layout, draft: kept, overtaken: kept !== null && (overtaken || (saved !== null && !own)) });
+    const next = only(layout, known);
+    const edited = draft && only(draft, known);
+    const changed = this.#told !== null && !same(only(this.#told, known), next);
+    const own = this.#sent !== null && same(only(taken(this.#sent), known), next);
+    this.#told = layout;
+    this.#known = known;
+    if (saved !== null && same(saved, next) && (draft === null || (edited !== null && same(draft, edited)))) return;
+    const kept = edited !== null && !same(edited, next) ? edited : null;
+    this.#set({ saved: next, draft: kept, overtaken: kept !== null && (overtaken || (changed && !own)) });
   }
 
   /** The user changed the layout to `layout`. */
@@ -234,9 +246,10 @@ export class LayoutEditor {
     }
     // What was edited while it was sent stays a draft.
     const draft = this.#state.draft;
+    this.#told = taken(sent);
     this.#set({
-      saved: taken(sent),
-      draft: draft !== null && !same(draft, sent) ? draft : null,
+      saved: only(this.#told, this.#known),
+      draft: draft !== null && !same(draft, only(sent, this.#known)) ? draft : null,
       saving: false,
       overtaken: false,
     });
