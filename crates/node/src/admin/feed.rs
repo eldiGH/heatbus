@@ -97,7 +97,9 @@
 //!   the message's `layout`, whole as the watcher's `layout` message
 //!   carries it, so it is never half another;
 //! - `release_stop`: drops the release being uploaded
-//!   (`crate::update::upload`), `no_upload` where there is none to drop.
+//!   (`crate::update::upload`), `no_upload` where there is none to drop;
+//! - `release_seen`: forgets why the root did not take its last image, or
+//!   went back from it, so the watcher's `update` tells it no longer.
 //!
 //! For a backup and its restore (`docs/notes/admin-page.md`), what was set
 //! and what is at its default told apart:
@@ -423,6 +425,8 @@ pub enum Asked {
     RetryRollout,
     /// The release being uploaded dropped.
     StopRelease,
+    /// Why the root's last image failed forgotten.
+    DismissRelease,
     /// The rooms' layout set to the message's `layout`.
     Layout,
     /// Zone `k`'s settings set to those the message has.
@@ -848,6 +852,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "wifi_scan" => return Ok(Asked::ScanWifi),
         "wifi_nearby" => return place().map(Asked::Nearby),
         "release_stop" => return Ok(Asked::StopRelease),
+        "release_seen" => return Ok(Asked::DismissRelease),
         "rollout_retry" => return Ok(Asked::RetryRollout),
         "rollout_pause" => {
             return match field(text, "pause") {
@@ -952,6 +957,11 @@ pub fn carry_out<'a>(
         }
         Asked::Nearby(place) => Ok(Answer::Nearby(place)),
         Asked::StopRelease => done(update.stop_upload(), Refused::NoUpload),
+        // Another page may have been first: nothing left to forget is done.
+        Asked::DismissRelease => {
+            update.dismiss();
+            Ok(Answer::Done)
+        }
     });
     let mut json = Json::new(out);
     json.open().key("type").string("result").key("id").int(ask.id.into()).key("error");
@@ -1096,6 +1106,25 @@ mod tests {
         assert_eq!(ask.asked, Ok(Asked::StopRelease));
         let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut update, 0, &mut out).unwrap();
         assert_eq!(result, br#"{"type":"result","id":4,"error":"no_upload"}"#);
+    }
+
+    #[test]
+    fn why_the_root_went_back_is_forgotten_once_seen() {
+        use crate::config::Config;
+        use crate::coordinator::tests::BOARD;
+        use crate::update::Standing;
+        use heatbus_registers::enums::UpdateError;
+        let (mut c, mut update) = (Coordinator::new(&BOARD, Config::DEFAULT), Receiver::new());
+        update.trial_failed(0x0103, UpdateError::TrialReset);
+        assert_eq!(update.standing(), Standing { error: UpdateError::TrialReset, version: 0x0103, ..Standing::IDLE });
+        let text = r#"{"type":"release_seen","id":5}"#;
+        let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
+        for _ in 0..2 {
+            let mut out = [0; MAX_MESSAGE];
+            let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut update, 0, &mut out).unwrap();
+            assert_eq!(result, br#"{"type":"result","id":5,"error":null}"#);
+            assert_eq!(update.standing(), Standing::IDLE);
+        }
     }
 
     /// A week as the page sends it.

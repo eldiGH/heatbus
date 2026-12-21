@@ -341,7 +341,7 @@ impl Record {
 pub fn report_last_trial(update: &mut heatbus_node::update::Receiver, running: u16) {
     if let Some((version, why)) = last_trial(running) {
         warn!("update: back from image {=u16:#06x}, which did not confirm itself: {}", version, why);
-        update.trial_failed(why);
+        update.trial_failed(version, why);
     }
 }
 

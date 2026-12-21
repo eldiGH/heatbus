@@ -12,6 +12,7 @@
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Backups } from '../lib/restore.ts';
+  import { updateTrouble } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import { SECTIONS, type Section, href, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
@@ -72,6 +73,12 @@
   /** The worst of what wants a look, shown on the rooms' tab from every view. */
   let alarm = $derived(worst(attention(view.house, view.clock).filter((item) => item.severity !== 'note')));
 
+  /** The same for the updates alone, on their own tab. */
+  let updateAlarm = $derived.by(() => {
+    const trouble = updateTrouble(view.house);
+    return trouble && trouble.severity !== 'note' ? trouble.severity : null;
+  });
+
   const places = new Places();
 
   function moved() {
@@ -93,6 +100,8 @@
         <Icon {name} />
         {#if name === 'rooms' && alarm}
           <span class="dot {alarm}" transition:fade></span>
+        {:else if name === 'updates' && updateAlarm}
+          <span class="dot {updateAlarm}" transition:fade></span>
         {/if}
       </span>
       {NAMES[name]}

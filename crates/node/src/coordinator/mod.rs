@@ -1108,8 +1108,7 @@ impl Coordinator {
     /// a page of the last one told would read `done` while another port
     /// still sends. A port past [`MAX_PORT`] is ignored.
     pub fn set_rollout(&mut self, port: usize, view: rollout::View) {
-        let before = (self.rollouts().words(), self.rollout.version, self.rollout.outcome, self.rollout.device);
-        let error = self.rollout.error;
+        let before = (self.rollouts().words(), self.rollout.version);
         let Some(slot) = port.checked_sub(1).and_then(|i| self.rollouts.get_mut(i)) else { return };
         *slot = view;
         // The states' values rise from none and done to halted: the
@@ -1119,8 +1118,7 @@ impl Coordinator {
             .iter()
             .fold(rollout::View::NONE, |shown, view| if view.state.raw() > shown.state.raw() { *view } else { shown });
         // What its own block shows of it changed: the parent reads it again.
-        let after = (self.rollouts().words(), self.rollout.version, self.rollout.outcome, self.rollout.device);
-        if before != after || error != self.rollout.error {
+        if before != (self.rollouts().words(), self.rollout.version) {
             self.rollouts_version = self.rollouts_version.wrapping_add(1);
         }
     }
@@ -1138,17 +1136,12 @@ impl Coordinator {
     }
 
     /// Register `addr` of what every port's rollout does, in its own block:
-    /// the summary, and the rollout page's version and last offer again.
+    /// the summary, and the rollout page's version again.
     fn rollouts_word(&self, addr: u16) -> Option<u16> {
-        let alias = match addr {
-            a if a == co::ROLLOUTS_VERSION.addr => co::ROLLOUT_VERSION.addr,
-            a if a == co::ROLLOUTS_OUTCOME.addr => co::ROLLOUT_OUTCOME.addr,
-            a if a == co::ROLLOUTS_DEVICE.addr => co::ROLLOUT_DEVICE.addr,
-            a if a == co::ROLLOUTS_DEVICE.addr + 1 => co::ROLLOUT_DEVICE.addr + 1,
-            a if a == co::ROLLOUTS_ERROR.addr => co::ROLLOUT_ERROR.addr,
-            a => return self.rollouts().words().get(usize::from(a.checked_sub(rollout::Summary::FIRST)?)).copied(),
-        };
-        Some(self.rollout_word(alias))
+        if addr == co::ROLLOUTS_VERSION.addr {
+            return Some(self.rollout.version);
+        }
+        self.rollouts().word(addr)
     }
 
     /// Hold the rollout or let it run, as a write of `rollout_pause` does:
@@ -3190,6 +3183,7 @@ pub(crate) mod tests {
                 device,
                 progress_pct: Some(40),
                 error: UpdateError::TrialPort,
+                port_error: UpdateError::CutOff,
                 failed: false,
             },
         );
@@ -3200,8 +3194,8 @@ pub(crate) mod tests {
         let own = read(&mut bank, co::ROLLOUTS_VERSION.addr, 13).unwrap();
         assert_eq!(own, [0x0102, 0, RolloutState::Sending.raw(), 0, 0, 0, 40, 0, 0, 0, 0, 0, 0]);
         assert_eq!(read(&mut bank, co::HOT_OWN_VERSION.addr, 1).unwrap(), [1], "the parent is told that it changed");
-        let last = read(&mut bank, co::ROLLOUTS_OUTCOME.addr, 4).unwrap();
-        assert_eq!(last, [RolloutOutcome::Confirmed.raw(), 0, 1, UpdateError::TrialPort.raw()]);
+        let errors = read(&mut bank, co::ROLLOUTS_ERROR_1_8.addr, 4).unwrap();
+        assert_eq!(errors, [0, UpdateError::CutOff.raw(), 0, 0]);
         write(&mut bank, co::ROLLOUT_PAUSE.addr, &[1]).unwrap();
         assert_eq!(exception(write(&mut bank, co::ROLLOUT_PAUSE.addr, &[2])), Exception::IllegalDataValue);
         assert_eq!(read(&mut bank, co::ROLLOUT_PAUSE.addr, 1).unwrap(), [1]);

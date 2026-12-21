@@ -317,11 +317,28 @@ impl Receiver {
         }
     }
 
-    /// At start-up, where the board returned from an image on trial to this
-    /// one: why that image did not confirm itself, shown in `update_error`
-    /// until the next `begin`, for the parent to read with the rollback.
-    pub const fn trial_failed(&mut self, why: UpdateError) {
+    /// At start-up, where the board returned from an image on trial, of
+    /// `fw_version` `version`, to this one: why that image did not confirm
+    /// itself, shown in `update_error` until the next `begin`, for the
+    /// parent to read with the rollback, and for the root's admin page,
+    /// which names the image.
+    pub const fn trial_failed(&mut self, version: u16, why: UpdateError) {
         self.error = why;
+        self.transfer.version = version;
+    }
+
+    /// The owner has seen why the last transfer or trial failed: forget it
+    /// (the root's admin page). Whether there was anything to forget.
+    pub const fn dismiss(&mut self) -> bool {
+        let failed = matches!(self.state, UpdateState::Failed);
+        if !failed && (matches!(self.error, UpdateError::None) || !matches!(self.state, UpdateState::Idle)) {
+            return false;
+        }
+        self.state = UpdateState::Idle;
+        self.error = UpdateError::None;
+        self.transfer = Announced::NONE;
+        self.received = 0;
+        true
     }
 
     /// The running image is on trial (`true`), or has confirmed itself.
@@ -419,6 +436,9 @@ impl Receiver {
                 if let Some(checker) = when.signed_by
                     && !checker.signed(&announced, &signature)
                 {
+                    // The image refused, for the admin page to name.
+                    self.transfer = announced;
+                    self.received = 0;
                     self.fail(UpdateError::Signature);
                     self.unsigned += 1;
                     return Err(Exception::IllegalDataValue);

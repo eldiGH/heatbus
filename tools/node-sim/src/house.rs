@@ -484,7 +484,9 @@ impl House {
                     (state, progress_pct) = (RolloutState::Paused, None);
                 }
             }
-            views.push((board, port, View { state, progress_pct, failed, version: FW_VERSION, ..View::NONE }));
+            let port_error = if failed { UpdateError::TrialNotAnswered } else { UpdateError::None };
+            let version = FW_VERSION;
+            views.push((board, port, View { state, progress_pct, failed, port_error, version, ..View::NONE }));
         }
         for (board, port, view) in views {
             let (device, outcome, error) = last[board];
@@ -1005,15 +1007,13 @@ mod tests {
         let mut house = run(house, 60_000);
         let (rollouts, _) = told(&house, 60_000);
         let root = rollouts.iter().find(|m| m["path"] == "root").unwrap();
-        assert_eq!(root["ports"][1], serde_json::json!(["halted", null, true]));
-        let last = serde_json::json!({ "device": "2", "outcome": "rolled_back", "error": "trial_not_answered" });
-        assert_eq!(root["last"], last);
+        assert_eq!(root["ports"][1], serde_json::json!(["halted", null, true, "trial_not_answered"]));
         house.root.retry_rollout();
         let house = run(house, 120_000);
         let (rollouts, versions) = told(&house, 120_000);
         assert!(versions.iter().all(|v| v == "0.1"), "{versions:?}");
         let root = rollouts.iter().find(|m| m["path"] == "root").unwrap();
-        assert_eq!(root["ports"][1], serde_json::json!(["done", null, false]));
+        assert_eq!(root["ports"][1], serde_json::json!(["done", null, false, null]));
     }
 
     #[test]

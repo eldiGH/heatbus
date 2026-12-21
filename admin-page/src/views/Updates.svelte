@@ -10,7 +10,16 @@
   import { deviceName, pathWords } from '../lib/format.ts';
   import { href } from '../lib/route.ts';
   import { type House, zoneOf } from '../lib/tree.ts';
-  import { type Phase, type Standing, overview, phaseWords, progress, standingWords } from '../lib/updates.ts';
+  import {
+    type Phase,
+    type Standing,
+    isFailure,
+    overview,
+    phaseWords,
+    progress,
+    standingWords,
+    whileLost,
+  } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import Progress from './Progress.svelte';
   import UploadCard from './Upload.svelte';
@@ -33,9 +42,11 @@
     upload: Upload;
   } = $props();
 
-  let o = $derived(overview(house));
-  /** The devices with something still to happen. */
-  let pending = $derived(o.rows.filter((row) => row.standing.kind !== 'current'));
+  let o = $derived(overview(live ? house : whileLost(house)));
+  /** The devices with something still to happen; what the root did not take is said above them. */
+  let pending = $derived(
+    o.rows.filter(({ standing: { kind } }) => kind !== 'current' && kind !== 'refused' && kind !== 'back'),
+  );
   let root = $derived(o.rows.find((row) => row.device.path === 'root')?.standing);
   const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
   /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
@@ -51,6 +62,7 @@
     ready: 'busy',
     trial: 'busy',
     rolling: 'busy',
+    waiting: 'wait',
     behind: 'wait',
     done: 'ok',
   };
@@ -78,7 +90,7 @@
 
 <section class="card release">
   <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
-  <p class="phase {TONE[o.phase]}">{phaseWords(o)}</p>
+  <p class="phase {TONE[o.phase]}">{phaseWords(o, live)}</p>
   {#if root && (root.kind === 'receiving' || root.kind === 'trying') && bar(root, 'root') !== null}
     <div transition:slide={{ duration: 200 }}>
       <Progress value={bar(root, 'root') ?? 0} />
@@ -86,7 +98,7 @@
   {/if}
   {#if o.phase !== 'done' || o.paused}
     <div class="buttons" transition:slide={{ duration: 200 }}>
-      {#if o.phase === 'halted'}
+      {#if o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off')}
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_retry' })}>
           Try again
         </button>
@@ -95,7 +107,11 @@
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: false })}>
           Resume
         </button>
-      {:else}
+      {:else if o.phase === 'refused'}
+        <button type="button" disabled={!live || asking} onclick={() => send({ type: 'release_seen' })}>
+          Dismiss
+        </button>
+      {:else if o.phase !== 'halted'}
         <button type="button" disabled={!live || asking} onclick={() => send({ type: 'rollout_pause', pause: true })}>
           Pause
         </button>
@@ -123,7 +139,7 @@
               <span class="sub">
                 {pathWords(device.path)}{device.firmware ? ` · ${device.firmware}` : ''}
               </span>
-              <span class={{ standing: true, bad: standing.kind === 'failed' || standing.kind === 'back' }}>
+              <span class={{ standing: true, bad: isFailure(standing) }}>
                 {standingWords(standing, o.release)}
               </span>
               {#if bar(standing, device.path) !== null}

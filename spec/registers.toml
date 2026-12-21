@@ -448,7 +448,7 @@ values = [
 
 [[enum]]
 name = "UpdateError"
-doc = "Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026)."
+doc = "Why a transfer or a trial failed (`update_error`, §12.7; `rollout_error`, as its parent tells it). At most 15, a nibble in `rollouts_error_1_8`. A proposal (15.12.2026)."
 values = [
   { name = "none", value = 0, doc = "No failure since the last `update_begin`." },
   { name = "flash", value = 1, doc = "The flash refused an erase or a program, or what was programmed did not read back." },
@@ -459,6 +459,10 @@ values = [
   { name = "trial_refused", value = 6, doc = "As `trial_not_answered`, but the boot ROM refused to confirm it." },
   { name = "trial_reset", value = 7, doc = "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
   { name = "signature", value = 8, doc = "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
+  { name = "cut_off", value = 9, doc = "Told by the parent, not the device (21.12.2026, provisional, as the three after it): the device stopped answering while the image was sent to it, or was busy with a trial of its own. No failure of the image: it is offered it again later, and nothing halts." },
+  { name = "silent", value = 10, doc = "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
+  { name = "refused", value = 11, doc = "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
+  { name = "trial_lost", value = 12, doc = "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
 ]
 
 [[enum]]
@@ -2011,35 +2015,21 @@ doc = "The channels to be fed that wait for their turn (`channel_feed` `waiting`
 
 [[block.register]]
 addr = 0x006B
-name = "rollouts_outcome"
-type = "u16"
-access = "r"
-alias_of = "rollout_outcome"
-enum = "RolloutOutcome"
-since_minor = 1
-provisional = true
-doc = "Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended."
-
-[[block.register]]
-addr = 0x006C
-name = "rollouts_device"
+name = "rollouts_error_1_8"
 type = "u32"
 access = "r"
-alias_of = "rollout_device"
 since_minor = 1
 provisional = true
-doc = "Alias of `rollout_device`: the device of that offer, its path from this coordinator."
+doc = "Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off`: the transfer broke off, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error)."
 
 [[block.register]]
-addr = 0x006E
-name = "rollouts_error"
-type = "u16"
+addr = 0x006D
+name = "rollouts_error_9_15"
+type = "u32"
 access = "r"
-alias_of = "rollout_error"
-enum = "UpdateError"
 since_minor = 1
 provisional = true
-doc = "Alias of `rollout_error`: why that offer failed, where the device said."
+doc = "As `rollouts_error_1_8`, for ports 9 to 15, port 9 in the least significant nibble."
 
 [[block.register]]
 addr = 0x0070
@@ -2159,7 +2149,7 @@ type = "u16"
 access = "r"
 since_minor = 1
 provisional = true
-doc = "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot."
+doc = "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot."
 
 [[block.register]]
 addr = 0x0100
@@ -2670,7 +2660,7 @@ access = "r"
 enum = "UpdateError"
 since_minor = 1
 provisional = true
-doc = "Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say."
+doc = "Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`). `none` where it did not fail."
 
 [[block.register]]
 addr = 0x0900
@@ -2804,7 +2794,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
+doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
 
 [[block.range]]
 first = 0x0100

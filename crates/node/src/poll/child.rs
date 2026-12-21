@@ -2218,11 +2218,12 @@ pub(crate) mod tests {
     /// steps of a sweep, 10 s, through a rollout.
     #[test]
     fn what_a_childs_rollout_does_is_read_as_soon_as_it_changes() {
-        use crate::update::rollout::{Summary, View};
+        use crate::update::rollout::View;
         use heatbus_registers::enums::RolloutState;
         let (mut child, mut k2, ports) = online();
         run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
-        let states = |child: &ChildPoller| child.own().unwrap()[usize::from(Summary::FIRST)..][..2].to_vec();
+        let states =
+            |child: &ChildPoller| child.own().unwrap()[usize::from(co::ROLLOUTS_STATE_1_8.addr)..][..2].to_vec();
         assert_eq!(states(&child), [0, 0], "nothing under way");
         let view = |state, progress_pct| View { state, version: 0x0102, progress_pct, ..View::NONE };
         // The child begins to send its port 1's device an image: a port in

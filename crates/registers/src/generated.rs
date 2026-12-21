@@ -1691,7 +1691,7 @@ pub mod enums {
         }
     }
 
-    /// Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).
+    /// Why a transfer or a trial failed (`update_error`, §12.7; `rollout_error`, as its parent tells it). At most 15, a nibble in `rollouts_error_1_8`. A proposal (15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
@@ -1714,13 +1714,21 @@ pub mod enums {
         TrialReset = 7,
         /// `update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional).
         Signature = 8,
+        /// Told by the parent, not the device (21.12.2026, provisional, as the three after it): the device stopped answering while the image was sent to it, or was busy with a trial of its own. No failure of the image: it is offered it again later, and nothing halts.
+        CutOff = 9,
+        /// Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes.
+        Silent = 10,
+        /// Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it.
+        Refused = 11,
+        /// Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial.
+        TrialLost = 12,
     }
 
     impl UpdateError {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "UpdateError",
-            doc: "Why a transfer failed (`update_error`, §12.7). A proposal (15.12.2026).",
+            doc: "Why a transfer or a trial failed (`update_error`, §12.7; `rollout_error`, as its parent tells it). At most 15, a nibble in `rollouts_error_1_8`. A proposal (15.12.2026).",
             provisional: false,
             values: &[
                 crate::EnumValue { name: "none", value: 0, doc: "No failure since the last `update_begin`." },
@@ -1732,6 +1740,10 @@ pub mod enums {
                 crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
                 crate::EnumValue { name: "trial_reset", value: 7, doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
                 crate::EnumValue { name: "signature", value: 8, doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
+                crate::EnumValue { name: "cut_off", value: 9, doc: "Told by the parent, not the device (21.12.2026, provisional, as the three after it): the device stopped answering while the image was sent to it, or was busy with a trial of its own. No failure of the image: it is offered it again later, and nothing halts." },
+                crate::EnumValue { name: "silent", value: 10, doc: "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
+                crate::EnumValue { name: "refused", value: 11, doc: "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
+                crate::EnumValue { name: "trial_lost", value: 12, doc: "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
             ],
         };
 
@@ -1747,6 +1759,10 @@ pub mod enums {
                 6 => Some(Self::TrialRefused),
                 7 => Some(Self::TrialReset),
                 8 => Some(Self::Signature),
+                9 => Some(Self::CutOff),
+                10 => Some(Self::Silent),
+                11 => Some(Self::Refused),
+                12 => Some(Self::TrialLost),
                 _ => None,
             }
         }
@@ -1768,6 +1784,10 @@ pub mod enums {
                 Self::TrialRefused => "trial_refused",
                 Self::TrialReset => "trial_reset",
                 Self::Signature => "signature",
+                Self::CutOff => "cut_off",
+                Self::Silent => "silent",
+                Self::Refused => "refused",
+                Self::TrialLost => "trial_lost",
             }
         }
     }
@@ -5544,33 +5564,12 @@ pub mod coordinator {
         doc: "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c.",
     };
 
-    /// `0x006b` `rollouts_outcome`: u16, R, since protocol 1.1, provisional.
+    /// `0x006b` `rollouts_error_1_8`: u32, R, since protocol 1.1, provisional.
     ///
-    /// Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended.
-    pub const ROLLOUTS_OUTCOME: crate::Reg = crate::Reg {
-        name: "rollouts_outcome",
+    /// Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off`: the transfer broke off, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).
+    pub const ROLLOUTS_ERROR_1_8: crate::Reg = crate::Reg {
+        name: "rollouts_error_1_8",
         addr: 0x006b,
-        ty: crate::Type::U16,
-        access: crate::Access::Read,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: None,
-        na: None,
-        kind: crate::Kind::Enum(&crate::enums::RolloutOutcome::DEF),
-        alias_of: Some(&ROLLOUT_OUTCOME),
-        since_minor: 1,
-        provisional: true,
-        doc: "Alias of `rollout_outcome`, in the block a parent mirrors: how this coordinator's last offer ended.",
-    };
-
-    /// `0x006c` `rollouts_device`: u32, R, since protocol 1.1, provisional.
-    ///
-    /// Alias of `rollout_device`: the device of that offer, its path from this coordinator.
-    pub const ROLLOUTS_DEVICE: crate::Reg = crate::Reg {
-        name: "rollouts_device",
-        addr: 0x006c,
         ty: crate::Type::U32,
         access: crate::Access::Read,
         unit: "",
@@ -5580,19 +5579,19 @@ pub mod coordinator {
         range: None,
         na: None,
         kind: crate::Kind::Plain,
-        alias_of: Some(&ROLLOUT_DEVICE),
+        alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Alias of `rollout_device`: the device of that offer, its path from this coordinator.",
+        doc: "Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off`: the transfer broke off, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).",
     };
 
-    /// `0x006e` `rollouts_error`: u16, R, since protocol 1.1, provisional.
+    /// `0x006d` `rollouts_error_9_15`: u32, R, since protocol 1.1, provisional.
     ///
-    /// Alias of `rollout_error`: why that offer failed, where the device said.
-    pub const ROLLOUTS_ERROR: crate::Reg = crate::Reg {
-        name: "rollouts_error",
-        addr: 0x006e,
-        ty: crate::Type::U16,
+    /// As `rollouts_error_1_8`, for ports 9 to 15, port 9 in the least significant nibble.
+    pub const ROLLOUTS_ERROR_9_15: crate::Reg = crate::Reg {
+        name: "rollouts_error_9_15",
+        addr: 0x006d,
+        ty: crate::Type::U32,
         access: crate::Access::Read,
         unit: "",
         decimals: 0,
@@ -5600,11 +5599,11 @@ pub mod coordinator {
         default: None,
         range: None,
         na: None,
-        kind: crate::Kind::Enum(&crate::enums::UpdateError::DEF),
-        alias_of: Some(&ROLLOUT_ERROR),
+        kind: crate::Kind::Plain,
+        alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Alias of `rollout_error`: why that offer failed, where the device said.",
+        doc: "As `rollouts_error_1_8`, for ports 9 to 15, port 9 in the least significant nibble.",
     };
 
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
@@ -5840,7 +5839,7 @@ pub mod coordinator {
 
     /// `0x007c` `hot_own_version`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.
+    /// Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.
     pub const HOT_OWN_VERSION: crate::Reg = crate::Reg {
         name: "hot_own_version",
         addr: 0x007c,
@@ -5856,7 +5855,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_outcome` to `rollouts_error`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
+        doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
     };
 
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
@@ -7037,7 +7036,7 @@ pub mod coordinator {
 
     /// `0x080a` `rollout_error`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say.
+    /// Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`). `none` where it did not fail.
     pub const ROLLOUT_ERROR: crate::Reg = crate::Reg {
         name: "rollout_error",
         addr: 0x080a,
@@ -7053,7 +7052,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Why the last offer failed, where the device said: for a rollback, why its trial image did not confirm itself (`trial_*`); for a failed transfer, the device's `update_error`. `none` otherwise, or where the device is of a release that does not say.",
+        doc: "Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`). `none` where it did not fail.",
     };
 
     /// `0x0900` `root`: u16, R/W, since protocol 1.1, provisional.
@@ -7450,9 +7449,8 @@ pub mod coordinator {
         CHANNELS_KEPT_OPEN,
         CHANNELS_FED,
         CHANNELS_WAITING,
-        ROLLOUTS_OUTCOME,
-        ROLLOUTS_DEVICE,
-        ROLLOUTS_ERROR,
+        ROLLOUTS_ERROR_1_8,
+        ROLLOUTS_ERROR_9_15,
         HOT_CONFIG_VERSION,
         HOT_INVENTORY_VERSION,
         HOT_ZONE_STATE_VERSION,
@@ -7539,12 +7537,12 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and how its last offer ended 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
+        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

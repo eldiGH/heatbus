@@ -249,26 +249,26 @@ test('a result names its ask and why it was refused, if it was', () => {
 
 test('a rollout is read a port at a time, as the root and node-sim send it', () => {
   const text =
-    '{"type":"rollout","path":"5","version":"0.125","paused":false,"ports":[["sending",64,false],null,' +
-    '["halted",null,true],["none",null,true],["none",null,false]],' +
-    '"last":{"device":"5-3","outcome":"rolled_back","error":"trial_port"}}';
+    '{"type":"rollout","path":"5","version":"0.125","paused":false,"ports":[["sending",64,false,null],null,' +
+    '["halted",null,true,"trial_port"],["none",null,true,null],["none",null,false,null],' +
+    '["settling",null,false,"cut_off"]]}';
   assert.deepEqual(parse(text), {
     type: 'rollout',
     path: '5',
     version: '0.125',
     paused: false,
     ports: [
-      { state: 'sending', progress: 64, failed: false },
+      { state: 'sending', progress: 64, failed: false, error: null },
       null,
-      { state: 'halted', progress: null, failed: true },
-      { state: 'done', progress: null, failed: true },
+      { state: 'halted', progress: null, failed: true, error: 'trial_port' },
+      { state: 'done', progress: null, failed: true, error: null },
       null,
+      { state: 'settling', progress: null, failed: false, error: 'cut_off' },
     ],
-    last: { device: '5-3', outcome: 'rolled_back', error: 'trial_port' },
   });
-  const none =
-    '{"type":"rollout","path":"root","version":null,"paused":true,"ports":[],"last":{"device":null,"outcome":"none","error":"none"}}';
+  const none = '{"type":"rollout","path":"root","version":null,"paused":true,"ports":[]}';
   assert.equal(parse(none)?.type, 'rollout');
+  assert.equal(parse(text.replace('"trial_port"', '7')), null, 'a reason that is no name');
   assert.equal(parse(text.replace('"sending"', '"dancing"')), null, 'a state it does not know');
   assert.equal(parse(text.replace('"paused":false,', '')), null);
 });

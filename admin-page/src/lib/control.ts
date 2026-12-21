@@ -52,6 +52,8 @@ export type Command =
   | { type: 'wifi_nearby'; place: number }
   /** Drop the release being uploaded (`lib/upload.ts`). */
   | { type: 'release_stop' }
+  /** Forget why the root's last release failed (`lib/updates.ts`): the owner has seen it. */
+  | { type: 'release_seen' }
   /** Read what was set, for a backup, and set what a restore needs beside the rest (`lib/restore.ts`). */
   | BackupCommand;
 

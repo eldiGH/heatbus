@@ -2,9 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Message, PortRollout, Rollout, Update } from './messages.ts';
-import { device } from './testing.ts';
+import { attention } from './attention.ts';
+import { device, zone } from './testing.ts';
 import { EMPTY, type House, apply } from './tree.ts';
-import { TRIAL_MS, failureWords, overview, phaseWords, progress, release, standing, standingWords } from './updates.ts';
+import {
+  TRIAL_MS,
+  isFailure,
+  overview,
+  phaseWords,
+  progress,
+  release,
+  standing,
+  standingWords,
+  updateTrouble,
+  whileLost,
+} from './updates.ts';
 
 /** A house of a root and a child coordinator on its port 3, a unit on the root's port 1 and one on the child's. */
 function house(firmware: Record<string, string | null>, ...messages: Message[]): House {
@@ -18,12 +30,16 @@ function house(firmware: Record<string, string | null>, ...messages: Message[]):
 }
 
 function rollout(path: string, ports: (PortRollout | null)[], change: Partial<Rollout> = {}): Rollout {
-  const last = { device: null, outcome: 'none', error: 'none' };
-  return { type: 'rollout', path, version: '0.2', paused: false, ports, last, ...change };
+  return { type: 'rollout', path, version: '0.2', paused: false, ports, ...change };
 }
 
-function port(state: PortRollout['state'], progress: number | null = null, failed = false): PortRollout {
-  return { state, progress, failed };
+function port(state: PortRollout['state'], progress: number | null = null): PortRollout {
+  return { state, progress, failed: false, error: null };
+}
+
+/** A port whose device failed the image for `error`. */
+function failed(error: string | null, state: PortRollout['state'] = 'halted'): PortRollout {
+  return { state, progress: null, failed: true, error };
 }
 
 function update(change: Partial<Update>): Update {
@@ -93,27 +109,107 @@ test('after the go a device at 100 % tries the release, and one that restarted o
   assert.equal(overview(h).phase, 'rolling');
 });
 
-test('a device that failed halts the rollout, and says why where its coordinator’s last offer was its own', () => {
-  const last = { device: '3-1', outcome: 'rolled_back', error: 'trial_not_answered' };
+test('a device that failed halts the rollout, named with why, and every other says that it is held back', () => {
   const h = house(
     { '1': '0.1', '3-1': '0.1' },
+    zone({ zone: 0, unit: '1', name: 'Bath' }),
+    zone({ zone: 1, unit: '3-1', name: 'Attic' }),
     rollout('root', [port('halted'), null, port('halted')]),
-    rollout('3', [port('halted', null, true)], { last }),
+    rollout('3', [failed('trial_not_answered')]),
   );
-  const failed = of(h, '3-1');
-  assert.deepEqual(failed, { kind: 'failed', outcome: 'rolled_back', error: 'trial_not_answered' });
+  assert.deepEqual(of(h, '3-1'), { kind: 'failed', error: 'trial_not_answered' });
   assert.equal(
-    standingWords(failed, '0.2'),
-    'Did not take 0.2: on the new image it never answered its coordinator, and it went back to its old firmware',
+    standingWords(of(h, '3-1'), '0.2'),
+    'Went back to its old firmware from 0.2: on the new image it never answered its coordinator',
   );
   assert.deepEqual(of(h, '1'), { kind: 'halted' });
   assert.deepEqual(of(h, '3'), { kind: 'current' }, 'it runs the release: only its rollout is held');
-  assert.equal(overview(h).phase, 'halted');
-  // Another's offer since: the flag stays, the reason is no longer known.
-  const other = house({ '3-1': '0.1' }, rollout('3', [port('done', null, true)], { last: { ...last, device: '3-2' } }));
-  assert.deepEqual(of(other, '3-1'), { kind: 'failed', outcome: null, error: null });
-  assert.equal(standingWords(of(other, '3-1'), '0.2'), 'Did not take 0.2');
-  assert.equal(failureWords({ kind: 'failed', outcome: 'failed', error: 'some_new_reason' }), 'some new reason');
+  const o = overview(h);
+  assert.equal(o.phase, 'halted');
+  assert.equal(
+    phaseWords(o),
+    'Attic did not take 0.2, so the rollout is halted: the other devices keep the version they run. ' +
+      'Try again, or install another release.',
+  );
+});
+
+test('two devices of one coordinator that failed each keep their own reason', () => {
+  const h = house(
+    { '3-1': '0.1' },
+    device('3-2', { firmware: '0.1' }),
+    rollout('root', [port('halted'), null, port('halted')]),
+    rollout('3', [failed('trial_reset'), failed('silent')]),
+  );
+  assert.equal(
+    standingWords(of(h, '3-1'), '0.2'),
+    'Went back to its old firmware from 0.2: it restarted by itself while it tried the new image',
+  );
+  assert.equal(
+    standingWords(of(h, '3-2'), '0.2'),
+    'Lost while it started 0.2: it has not answered since it restarted into it. Check its power and its cable',
+  );
+  assert.deepEqual(overview(h).failed, ['Room unit', 'Room unit']);
+  assert.match(phaseWords(overview(h)), /^Room unit and Room unit did not take 0.2/);
+  // Nothing said why, or a reason this page does not know.
+  assert.equal(standingWords({ kind: 'failed', error: null }, '0.2'), 'Did not take 0.2');
+  assert.equal(standingWords({ kind: 'failed', error: 'some_new_reason' }, '0.2'), 'Did not take 0.2: some new reason');
+});
+
+// Bench, 18.12.2026: K2 confirmed a release after its coordinator had given up on it.
+test('a device given up on that runs the release after all is current, and the halt still waits for a hand', () => {
+  const h = house({}, rollout('root', [port('halted'), null, failed('silent')]));
+  assert.deepEqual(of(h, '3'), { kind: 'current' });
+  const o = overview(h);
+  assert.deepEqual([o.phase, o.current], ['halted', 4]);
+  assert.match(phaseWords(o), /^A device did not take 0.2/);
+});
+
+// A child coordinator holds its own rollout for a halt above it, and tells that as a pause.
+test('below a coordinator that went back to its old release its units are held back, not paused', () => {
+  const h = house(
+    { '3': '0.1', '3-1': '0.1' },
+    rollout('root', [port('halted'), null, failed('trial_reset')]),
+    rollout('3', [port('paused')], { version: '0.1', paused: true }),
+  );
+  assert.deepEqual(of(h, '3-1'), { kind: 'halted' });
+  assert.equal(standingWords(of(h, '3-1'), '0.2'), 'Held back from 0.2');
+});
+
+test('a transfer that broke off says that it is sent again, not that the device restarts', () => {
+  const cut: PortRollout = { state: 'settling', progress: null, failed: false, error: 'cut_off' };
+  const h = house({ '1': '0.1', '3': '0.1' }, rollout('root', [cut, null, port('sending', 40)]));
+  assert.deepEqual(of(h, '1'), { kind: 'cut_off' });
+  assert.equal(
+    standingWords(of(h, '1'), '0.2'),
+    'Stopped answering while it was sent 0.2: it is sent again by itself within ten minutes',
+  );
+  assert.equal(overview(h).phase, 'rolling', 'another device is still sent it');
+  assert.equal(updateTrouble(h), null, 'the silent device is in the list itself');
+  const alone = house({ '1': '0.1' }, rollout('root', [cut, null, port('done')]));
+  assert.equal(overview(alone).phase, 'waiting');
+});
+
+test('a failed update is said once in what wants a look, whatever number of coordinators raise it', () => {
+  const flag = { errors: ['update_failed'] };
+  const h = [
+    device('root', { kind: 'coordinator', firmware: '0.2', ...flag }),
+    device('3', { kind: 'coordinator', ...flag }),
+  ].reduce(
+    (now, m) => apply(now, m, 0),
+    house({ '3-1': '0.1' }, rollout('root', [port('halted')]), rollout('3', [failed('trial_reset')])),
+  );
+  const said = attention(h, null).filter((item) => item.severity === 'wait');
+  assert.deepEqual(said, [
+    {
+      severity: 'wait',
+      about: 'Update',
+      text: 'Room unit did not take 0.2: the rollout is halted',
+      route: { view: 'updates' },
+    },
+  ]);
+  assert.equal(updateTrouble(house({})), null);
+  const paused = house({ '1': '0.1' }, rollout('root', [port('paused')], { paused: true }));
+  assert.deepEqual(updateTrouble(paused), { severity: 'note', text: 'The rollout of 0.2 is paused' });
 });
 
 test('a held rollout says so while something waits, and not once every device runs the release', () => {
@@ -133,29 +229,56 @@ test('a device on another version with nothing under way is behind; one not read
   assert.equal(overview(house({ '1': '0.1' })).phase, 'behind', 'a root that tells no rollout');
 });
 
-test('the root says why it did not take an image, or went back to its old one', () => {
-  const refused = house({}, update({ state: 'failed', error: 'signature', version: '0.3' }));
-  assert.equal(overview(refused).phase, 'refused');
-  assert.equal(
-    phaseWords(overview(refused)),
-    'The root did not take 0.3: the image is not signed with the release key.',
-  );
+// Bench, 21.12.2026: the root restarts before the feed can say that it has the image, and the page stayed at
+// "The root is receiving 0.150: 99 %" for the minute the root was away.
+test('a feed lost at the end of the root’s transfer means that the root restarts into the image', () => {
+  const at = (received: number) => house({}, update({ state: 'receiving', version: '0.3', received, size: 1000 }));
+  const o = overview(whileLost(at(990)));
+  assert.equal(o.phase, 'ready');
+  assert.equal(standingWords(of(whileLost(at(990)), 'root'), o.release), 'Restarting');
+  assert.match(phaseWords(o, false), /^The root has 0.3 and restarts into it\. This page loses it/);
+  assert.equal(overview(whileLost(at(400))).phase, 'receiving', 'the network’s fault, as far as the page knows');
+  const trying = house({}, update({ state: 'trial' }));
+  assert.match(phaseWords(overview(whileLost(trying)), false), /^The root was trying 0.2 when this page lost it/);
+  assert.match(phaseWords(overview(trying)), /^The root is trying 0.2/);
 });
 
-// Review, 21.12.2026: back on its old image the root has no image's version to tell, and the page named the one
-// it runs as the one it did not take: "The root did not take 0.2", in red, with every device on 0.2.
-test('a root back on its old image is not said to have refused the version it runs', () => {
-  const back = house({ '1': '0.2' }, rollout('root', [port('done')]), update({ error: 'trial_reset' }));
-  assert.deepEqual(of(back, 'root'), { kind: 'back', error: 'trial_reset' });
-  const o = overview(back);
-  assert.deepEqual([o.release, o.phase, o.current], ['0.2', 'refused', 4], 'it runs the release it runs');
+// Bench, 21.12.2026: a forged 0.150 refused by a root on 0.149 read "The root did not take 0.149" and "3 of 4 run
+// 0.149", with a pause offered for a rollout that there was not.
+test('an image the root refused is named, and the release stays the one every device runs', () => {
+  const h = house(
+    {},
+    rollout('root', [port('done'), null, port('done')]),
+    update({ state: 'failed', error: 'signature', version: '0.3' }),
+  );
+  const o = overview(h);
+  assert.deepEqual([o.release, o.phase, o.current], ['0.2', 'refused', 4]);
   assert.equal(
     phaseWords(o),
-    'The root tried a new image and went back to 0.2: it restarted while it tried the new image.',
+    'The root did not take 0.3: the image is not signed with the release key. Every device stays on 0.2.',
+  );
+  assert.ok(isFailure(of(h, 'root')) && !isFailure(of(h, '1')));
+  assert.equal(updateTrouble(h)?.text, 'The root: did not take 0.3: the image is not signed with the release key');
+});
+
+// Review, 21.12.2026: back on its old image the root had no image's version to tell, and the page named the one
+// it runs as the one it did not take: "The root did not take 0.2", in red, with every device on 0.2.
+test('a root back on its old image names the one it tried, and runs the release', () => {
+  const back = house(
+    {},
+    rollout('root', [port('done'), null, port('done')]),
+    update({ error: 'trial_reset', version: '0.3' }),
+  );
+  assert.deepEqual(of(back, 'root'), { kind: 'back', error: 'trial_reset', version: '0.3' });
+  const o = overview(back);
+  assert.deepEqual([o.release, o.phase, o.current], ['0.2', 'refused', 4]);
+  assert.equal(
+    phaseWords(o),
+    'The root tried 0.3 and went back: it restarted by itself while it tried the new image. Every device stays on 0.2.',
   );
   assert.equal(
     standingWords(of(back, 'root'), o.release),
-    'Went back to 0.2 after a new image: it restarted while it tried the new image',
+    'Went back from 0.3: it restarted by itself while it tried the new image',
   );
 });
 

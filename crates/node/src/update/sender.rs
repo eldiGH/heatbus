@@ -801,7 +801,7 @@ pub(crate) mod tests {
                         self.trial_left = Some(after);
                     }
                     // Back on the old image, which says why the new failed.
-                    Boot::RollsBack => self.device.update.trial_failed(UpdateError::TrialNotAnswered),
+                    Boot::RollsBack => self.device.update.trial_failed(0x0102, UpdateError::TrialNotAnswered),
                 }
             }
             if let Some(left) = self.trial_left {

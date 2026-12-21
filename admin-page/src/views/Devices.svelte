@@ -9,7 +9,7 @@
   import type { House } from '../lib/tree.ts';
   import { href } from '../lib/route.ts';
   import { ordered, zoneOf } from '../lib/tree.ts';
-  import { progress, release, standing, standingWords } from '../lib/updates.ts';
+  import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
   import Progress from './Progress.svelte';
 
   let { house, now }: { house: House; now: number } = $props();
@@ -59,7 +59,7 @@
                 <span class="errors">{errorWords(device.errors)}</span>
               {/if}
               {#if update.kind !== 'current' && update.kind !== 'unknown'}
-                <span class={{ update: true, bad: update.kind === 'failed' || update.kind === 'back' }}>
+                <span class={{ update: true, bad: isFailure(update) }}>
                   {standingWords(update, to)}
                 </span>
                 {#if bar !== null}

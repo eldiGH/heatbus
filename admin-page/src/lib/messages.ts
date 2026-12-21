@@ -138,6 +138,8 @@ export interface PortRollout {
   progress: number | null;
   /** Whether the device failed the image: not offered it again until a retry. */
   failed: boolean;
+  /** Why it did, by name (`UpdateError`), or `cut_off` where the transfer broke off; `null` where nothing did. */
+  error: string | null;
 }
 
 /** A coordinator's rollout of the release it carries (§12.7): one a coordinator, the root's under `"root"`. */
@@ -151,8 +153,6 @@ export interface Rollout {
   paused: boolean;
   /** Each port's, port 1's first; `null` for a port with no device the release is for. */
   ports: (PortRollout | null)[];
-  /** Its last offer: the device's path (`null` before the first), how it ended and why it failed, by their names. */
-  last: { device: string | null; outcome: string; error: string };
 }
 
 /** What a coordinator's port does (`PortMode`, docs/registers.md). */
@@ -179,7 +179,7 @@ export interface Update {
   state: 'idle' | 'receiving' | 'ready' | 'failed' | 'trial';
   /** Why its last transfer or trial failed, by name (`UpdateError`); `none` for no failure. */
   error: string;
-  /** The version of the image received or being received; `null` for none. */
+  /** The version of the image received or being received, or of the one that failed; `null` for none. */
   version: string | null;
   /** How many bytes of its `size` it has. */
   received: number;
@@ -521,26 +521,23 @@ const ROLLOUT_STATES: readonly string[] = [
 /** One port's entry of a `rollout` message; `undefined` where it is malformed. */
 function portRollout(value: unknown): PortRollout | null | undefined {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length !== 3) return undefined;
-  const [state, told, failed] = value as unknown[];
+  if (!Array.isArray(value) || value.length !== 4) return undefined;
+  const [state, told, failed, error] = value as unknown[];
   const progress = numberOrNull(told);
   if (typeof state !== 'string' || progress === undefined || typeof failed !== 'boolean') return undefined;
+  if (error !== null && typeof error !== 'string') return undefined;
   // A port with nothing to do but a device that failed.
-  if (state === 'none') return failed ? { state: 'done', progress: null, failed } : null;
-  return ROLLOUT_STATES.includes(state) ? { state: state as RolloutState, progress, failed } : undefined;
+  if (state === 'none') return failed ? { state: 'done', progress: null, failed, error } : null;
+  return ROLLOUT_STATES.includes(state) ? { state: state as RolloutState, progress, failed, error } : undefined;
 }
 
 function rollout(m: Record<string, unknown>, path: string): Rollout | null {
   const f = new Fields(m);
   const version = f.string('version');
-  const last = members(m.last);
-  if (!f.ok || typeof m.paused !== 'boolean' || !Array.isArray(m.ports) || !last) return null;
+  if (!f.ok || typeof m.paused !== 'boolean' || !Array.isArray(m.ports)) return null;
   const ports = (m.ports as unknown[]).map(portRollout);
   if (!ports.every((port) => port !== undefined)) return null;
-  const { device, outcome, error } = last;
-  if (device !== null && typeof device !== 'string') return null;
-  if (typeof outcome !== 'string' || typeof error !== 'string') return null;
-  return { type: 'rollout', path, version, paused: m.paused, ports, last: { device, outcome, error } };
+  return { type: 'rollout', path, version, paused: m.paused, ports };
 }
 
 const PORT_MODES: readonly string[] = [

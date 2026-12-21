@@ -22,7 +22,7 @@
   import { href } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
-  import { progress, release, standing, standingWords } from '../lib/updates.ts';
+  import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Board from './Board.svelte';
   import Channels from './Channels.svelte';
@@ -113,7 +113,7 @@
         {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
           <div class="wide">
             <dt>Update</dt>
-            <dd class={{ errors: update.kind === 'failed' || update.kind === 'back' }}>
+            <dd class={{ errors: isFailure(update) }}>
               {standingWords(update, release(view.house))}
               {#if bar !== null}
                 <Progress value={bar} />
