@@ -274,7 +274,8 @@ export class Link {
       case 'result': {
         const end = this.#asks.get(message.id);
         this.#asks.delete(message.id);
-        end?.(message.error === null ? { kind: 'done' } : { kind: 'refused', reason: message.error });
+        if (message.error !== null) end?.({ kind: 'refused', reason: message.error });
+        else end?.(message.cells === null ? { kind: 'done' } : { kind: 'done', cells: message.cells });
         break;
       }
       case 'unknown':

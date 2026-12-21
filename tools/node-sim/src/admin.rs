@@ -232,7 +232,9 @@ fn serve_feed(stream: &mut TcpStream, root: &Mutex<Root>, session: Session, key:
                             None
                         } else {
                             let house = &mut root.house;
-                            Some(feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).map(<[u8]>::len))
+                            let message = &incoming[frame.payload.0..frame.payload.1];
+                            let result = feed::carry_out(&ask, message, &mut house.root, &house.root_ports, &mut out);
+                            Some(result.map(<[u8]>::len))
                         }
                     };
                     let Some(len) = len else { return close(stream, Close::SessionEnded) };

@@ -12,7 +12,9 @@
 //!   second: the page counts from when a message came.
 //! - `zone`: its number `zone`, its room unit's path `unit` (`null` for
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
-//!   within, and its state as MQTT publishes it (§13.4).
+//!   within, `week`, a number that moves whenever its week changes (its
+//!   `schedule_version`: the page then reads the week again,
+//!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`.
@@ -140,6 +142,7 @@ impl Watcher {
             j.string(publish::path_text(zone.unit).as_str()?);
         }
         j.key("min").fixed(zone.policy.min.0.into(), 1).key("max").fixed(zone.policy.max.0.into(), 1);
+        j.key("week").int(v.c.schedule_version(k).into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)
@@ -233,10 +236,25 @@ mod tests {
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
+        assert_eq!(first[1]["week"], 0);
         assert_eq!(first[2]["name"], "Attic");
         assert_eq!(first[2]["unit"], Value::Null);
         assert_eq!(first[2]["stale"], true);
         assert!(pass(&mut w, &c, &ports, 2_000).is_empty(), "nothing changed");
+    }
+
+    #[test]
+    fn a_zone_whose_week_changed_says_so() {
+        let mut c = named("Living room");
+        let ports = vec![Port::Off];
+        let mut w = Watcher::NEW;
+        pass(&mut w, &c, &ports, 1_000);
+        let mut grid = heatbus_control::schedule::Grid::EMPTY;
+        grid.0[0] = 100;
+        assert!(c.set_week(3, &grid));
+        let next = pass(&mut w, &c, &ports, 2_000);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert_eq!((&next[0]["zone"], &next[0]["week"]), (&3.into(), &1.into()));
     }
 
     #[test]

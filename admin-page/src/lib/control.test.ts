@@ -19,6 +19,8 @@ test('a command is one flat object the root reads, its value in tenths', () => {
     encode(10, { type: 'mode', zone: 2, mode: 'manual' }),
     '{"type":"mode","zone":2,"mode":"manual","id":10}',
   );
+  assert.equal(encode(11, { type: 'read_week', zone: 4 }), '{"type":"read_week","zone":4,"id":11}');
+  assert.equal(encode(12, { type: 'week', zone: 4, cells: 'vr6+' }), '{"type":"week","zone":4,"cells":"vr6+","id":12}');
 });
 
 test('a step lands on the half degree and stays within the limits', () => {

@@ -17,7 +17,13 @@
 //! - `hold`: `value` in °C for `minutes`; `end_hold` ends the hold;
 //! - `normal`: `value` in °C, the zone's normal temperature, its manual
 //!   setpoint;
-//! - `mode`: `mode`, `auto` or `manual`.
+//! - `mode`: `mode`, `auto` or `manual`;
+//! - `read_week`: nothing more; its result carries the zone's week as
+//!   `cells` ([`WEEK_CHARS`] characters: the grid's 336 bytes,
+//!   `heatbus_control::schedule`, Monday 00:00 first, in base64);
+//! - `week`: `cells`, the zone's whole week as `read_week` gives it, in
+//!   one message, so a week is never half another. Nothing else edits a
+//!   week but a tool on the bus (§4.9; owner, 20.12.2026).
 //!
 //! The answer is [`carry_out`]'s `{"type":"result","id":…,"error":…}`,
 //! `error` `null` where it was done, else why not, a
@@ -25,7 +31,14 @@
 //! know). Done means taken: what it changed comes with the zone's next
 //! message, once the room unit has it. A message without an `id` cannot be
 //! answered and is dropped.
+//!
+//! An [`Ask`] is kept small, as the firmware's task holds it across a
+//! send: a week's cells are read from the message itself when it is
+//! carried out.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use heatbus_control::schedule::{self, Grid};
 use heatbus_registers::enums::ZoneMode;
 
 use crate::baseline::ZoneCommand;
@@ -42,6 +55,11 @@ use super::websocket::{Close, Frame, Opcode};
 
 /// The longest message the root sends.
 pub const MAX_MESSAGE: usize = 512;
+
+/// A week's characters in a message: its cells in base64, with no padding
+/// to take.
+pub const WEEK_CHARS: usize = schedule::CELLS / 3 * 4;
+const _: () = assert!(schedule::CELLS.is_multiple_of(3), "a week's base64 has no padding");
 
 /// The first message: the firmware (`fw_version`, `major.minor`), the
 /// protocol it speaks, and when the session's login was.
@@ -98,27 +116,55 @@ pub fn incoming(frame: &Frame, buf: &[u8]) -> Incoming {
 pub struct Ask {
     /// The page's number for it, which the result repeats.
     pub id: u32,
-    /// The command it carries, or why it carries none.
-    pub command: Result<Command, Refused>,
+    /// What it asks for, or why that cannot be.
+    pub asked: Result<Asked, Refused>,
+}
+
+/// What a message asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Asked {
+    /// A zone's everyday control, MQTT's command.
+    Command(Command),
+    /// Zone `k`'s week, in the result.
+    ReadWeek(usize),
+    /// Zone `k`'s week set to the message's `cells`.
+    Week(usize),
 }
 
 /// What the message `text` asks; `None` where it has no `id`.
 fn ask(text: &str) -> Option<Ask> {
     let text = text.trim();
     let id = field(text, "id")?.parse().ok()?;
-    Some(Ask { id, command: asked(text) })
+    Some(Ask { id, asked: asked(text) })
 }
 
-/// The command in the message `text`.
-fn asked(text: &str) -> Result<Command, Refused> {
-    let string = |key| field(text, key).and_then(|v| v.strip_prefix('"')?.strip_suffix('"'));
+/// The string member `key` of the flat JSON object `text`.
+fn string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    field(text, key).and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
+}
+
+/// The week in the message `text`: its `cells`, every one a value or
+/// empty.
+fn week(text: &str) -> Option<Grid> {
+    let mut grid = Grid::EMPTY;
+    let cells = string(text, "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
+    let n = STANDARD.decode_slice(cells, &mut grid.0).ok()?;
+    (n == schedule::CELLS && grid.0.iter().all(|&c| schedule::valid(c))).then_some(grid)
+}
+
+/// What the message `text` asks for.
+fn asked(text: &str) -> Result<Asked, Refused> {
+    let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
-    if !matches!(kind, "setpoint" | "hold" | "end_hold" | "normal" | "mode") {
+    if !matches!(kind, "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week") {
         return Err(Refused::Topic);
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
     let value = || command::setpoint(field(text, "value").ok_or(Refused::Payload)?);
-    Ok(match kind {
+    Ok(Asked::Command(match kind {
+        "read_week" => return Ok(Asked::ReadWeek(k)),
+        "week" => return Ok(Asked::Week(k)),
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
         "hold" => {
             let seconds = command::hold_seconds(field(text, "minutes"))?;
@@ -134,20 +180,45 @@ fn asked(text: &str) -> Result<Command, Refused> {
                 _ => return Err(Refused::Payload),
             },
         ),
-    })
+    }))
 }
 
 /// Carry out what `ask` asks on `c` with its `ports`, and write its
-/// `result` into `out`. The caller then has [`Coordinator::advance`]
-/// called where the coordinator [`Coordinator::has_news`].
-pub fn carry_out<'a>(ask: &Ask, c: &mut Coordinator, ports: &[Port], out: &'a mut [u8]) -> Option<&'a [u8]> {
-    let refused = ask.command.and_then(|command| publish::carry_out(c, ports, command)).err();
+/// `result` into `out` (at least [`MAX_MESSAGE`]). `message` is the
+/// frame's payload the ask was read from ([`incoming`]). The caller then
+/// has [`Coordinator::advance`] called where the coordinator
+/// [`Coordinator::has_news`].
+pub fn carry_out<'a>(
+    ask: &Ask,
+    message: &[u8],
+    c: &mut Coordinator,
+    ports: &[Port],
+    out: &'a mut [u8],
+) -> Option<&'a [u8]> {
+    let done = |done: bool, why| if done { Ok(None) } else { Err(why) };
+    let cells = ask.asked.and_then(|asked| match asked {
+        Asked::Command(command) => publish::carry_out(c, ports, command).map(|()| None),
+        Asked::ReadWeek(k) => c.config().zones.get(k).map(|zone| Some(&zone.grid)).ok_or(Refused::Zone),
+        Asked::Week(k) => {
+            let grid = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
+            done(c.set_week(k, &grid), Refused::Zone)
+        }
+    });
     let mut json = Json::new(out);
     json.open().key("type").string("result").key("id").int(ask.id.into()).key("error");
-    match refused {
-        Some(why) => json.string(why.name()),
-        None => json.null(),
-    };
+    match cells {
+        Err(why) => {
+            json.string(why.name());
+        }
+        Ok(None) => {
+            json.null();
+        }
+        Ok(Some(grid)) => {
+            let mut text = [0; WEEK_CHARS];
+            let n = STANDARD.encode_slice(grid.0, &mut text).ok()?;
+            json.null().key("cells").string(core::str::from_utf8(text.get(..n)?).ok()?);
+        }
+    }
     json.close();
     json.finish()
 }
@@ -196,36 +267,39 @@ mod tests {
     fn the_pages_messages_are_a_zones_commands() {
         use heatbus_protocol::units::DeciCelsius;
         let command = |text| match asks(text) {
-            Incoming::Ask(ask) => (ask.id, ask.command),
+            Incoming::Ask(ask) => (ask.id, ask.asked),
             other => panic!("{text}: {other:?}"),
         };
         assert_eq!(
             command(r#"{"type":"setpoint","id":1,"zone":3,"value":21.5}"#),
-            (1, Ok(Command::Setpoint(3, ZoneCommand::Set(DeciCelsius(215)))))
+            (1, Ok(Asked::Command(Command::Setpoint(3, ZoneCommand::Set(DeciCelsius(215))))))
         );
         assert_eq!(
             command(r#"{ "type": "hold", "id": 2, "zone": 0, "value": 19, "minutes": 120 }"#),
-            (2, Ok(Command::Setpoint(0, ZoneCommand::Hold { value: DeciCelsius(190), seconds: 7200 })))
+            (2, Ok(Asked::Command(Command::Setpoint(0, ZoneCommand::Hold { value: DeciCelsius(190), seconds: 7200 }))))
         );
         assert_eq!(
             command(r#"{"type":"end_hold","id":3,"zone":47}"#),
-            (3, Ok(Command::Setpoint(47, ZoneCommand::EndHold)))
+            (3, Ok(Asked::Command(Command::Setpoint(47, ZoneCommand::EndHold))))
         );
         assert_eq!(
             command(r#"{"type":"normal","id":4,"zone":2,"value":20}"#),
-            (4, Ok(Command::Normal(2, DeciCelsius(200))))
+            (4, Ok(Asked::Command(Command::Normal(2, DeciCelsius(200)))))
         );
         assert_eq!(
             command(r#"{"type":"mode","id":4294967295,"zone":2,"mode":"manual"}"#),
-            (u32::MAX, Ok(Command::Mode(2, ZoneMode::Manual)))
+            (u32::MAX, Ok(Asked::Command(Command::Mode(2, ZoneMode::Manual))))
         );
-        assert_eq!(command(r#"{"type":"mode","id":5,"zone":2,"mode":"auto"}"#).1, Ok(Command::Mode(2, ZoneMode::Auto)));
+        assert_eq!(
+            command(r#"{"type":"mode","id":5,"zone":2,"mode":"auto"}"#).1,
+            Ok(Asked::Command(Command::Mode(2, ZoneMode::Auto)))
+        );
     }
 
     #[test]
     fn what_the_page_cannot_ask_is_refused_by_name_or_dropped() {
         let refused = |text| match asks(text) {
-            Incoming::Ask(Ask { command: Err(why), .. }) => why,
+            Incoming::Ask(Ask { asked: Err(why), .. }) => why,
             other => panic!("{text}: {other:?}"),
         };
         assert_eq!(refused(r#"{"type":"reboot","id":1,"zone":3}"#), Refused::Topic);
@@ -251,7 +325,7 @@ mod tests {
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
             let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
-            serde_json::from_slice(carry_out(&ask, c, &[], &mut out).unwrap()).unwrap()
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
         };
         let done = answer(&mut c, r#"{"type":"normal","id":7,"zone":2,"value":19.5}"#);
         assert_eq!(done, serde_json::json!({ "type": "result", "id": 7, "error": null }));
@@ -263,5 +337,72 @@ mod tests {
         let refused = answer(&mut c, r#"{"type":"setpoint","id":9,"zone":2,"value":21}"#);
         assert_eq!(refused, serde_json::json!({ "type": "result", "id": 9, "error": "no_unit" }));
         assert_eq!(answer(&mut c, r#"{"type":"setpoint","id":10,"zone":2}"#)["error"], "invalid_payload");
+    }
+
+    /// A week as the page sends it.
+    fn cells(grid: &Grid) -> String {
+        let mut text = [0; WEEK_CHARS];
+        let n = STANDARD.encode_slice(grid.0, &mut text).unwrap();
+        String::from_utf8(text[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_week_is_set_whole_and_read_back() {
+        use crate::config::Config;
+        use crate::coordinator::tests::BOARD;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut answer = |c: &mut Coordinator, text: &str| -> serde_json::Value {
+            let Incoming::Ask(ask) = asks(text) else { panic!("{text}") };
+            serde_json::from_slice(carry_out(&ask, text.as_bytes(), c, &[], &mut out).unwrap()).unwrap()
+        };
+        let empty = answer(&mut c, r#"{"type":"read_week","id":1,"zone":2}"#);
+        assert_eq!(empty, serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "/".repeat(448) }));
+        // Tuesday 06:00 to 07:00 at 21.0 °C.
+        let mut grid = Grid::EMPTY;
+        grid.0[60..62].fill(160);
+        let set = format!(r#"{{"type":"week","id":2,"zone":2,"cells":"{}"}}"#, cells(&grid));
+        assert_eq!(answer(&mut c, &set), serde_json::json!({ "type": "result", "id": 2, "error": null }));
+        assert_eq!((c.config().zones[2].grid, c.schedule_version(2)), (grid, 1));
+        assert_eq!(c.config().zones[1].grid, Grid::EMPTY, "the other zones' weeks are their own");
+        assert_eq!(answer(&mut c, &set)["error"], serde_json::Value::Null);
+        assert_eq!(c.schedule_version(2), 1, "the same week is no change");
+        let read = answer(&mut c, r#"{"type":"read_week","id":4294967295,"zone":2}"#);
+        assert_eq!(read["cells"], cells(&grid));
+    }
+
+    #[test]
+    fn a_week_that_is_not_one_is_refused_and_nothing_changes() {
+        use crate::config::Config;
+        use crate::coordinator::tests::BOARD;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let mut reserved = Grid::EMPTY;
+        reserved.0[5] = 251;
+        let whole = cells(&Grid::EMPTY);
+        for bad in [&cells(&reserved), &whole[4..], &format!("{whole}AAAA"), &whole.replace('/', "!"), ""] {
+            let text = format!(r#"{{"type":"week","id":3,"zone":0,"cells":"{bad}"}}"#);
+            let Incoming::Ask(ask) = asks(&text) else { panic!("{text}") };
+            let result: serde_json::Value =
+                serde_json::from_slice(carry_out(&ask, text.as_bytes(), &mut c, &[], &mut out).unwrap()).unwrap();
+            assert_eq!(result["error"], "invalid_payload", "{bad}");
+        }
+        let Incoming::Ask(ask) = asks(r#"{"type":"week","id":3,"zone":0}"#) else { panic!() };
+        assert_eq!(ask.asked, Ok(Asked::Week(0)));
+        assert_eq!(c.schedule_version(0), 0);
+        let Incoming::Ask(ask) = asks(r#"{"type":"read_week","id":3,"zone":48}"#) else { panic!() };
+        assert_eq!(ask.asked, Err(Refused::Zone));
+    }
+
+    /// The longest result: a week read under the longest `id`.
+    #[test]
+    fn a_week_read_fits_a_message() {
+        use crate::config::Config;
+        use crate::coordinator::tests::BOARD;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut out = [0; MAX_MESSAGE];
+        let ask = Ask { id: u32::MAX, asked: Ok(Asked::ReadWeek(47)) };
+        let text = carry_out(&ask, b"", &mut c, &[], &mut out).expect("it fits");
+        assert!(text.len() <= MAX_MESSAGE && text.len() > WEEK_CHARS);
     }
 }

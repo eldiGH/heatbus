@@ -35,6 +35,8 @@ export interface Zone {
   /** Its limits, °C: a setpoint is kept within them. */
   min: number;
   max: number;
+  /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
+  week: number;
   mode: 'auto' | 'manual';
   /** Its manual setpoint, °C. */
   normal: number;
@@ -107,6 +109,8 @@ export interface Result {
   id: number;
   /** Why it was refused, the root's name for it; `null` where it was done. */
   error: string | null;
+  /** The zone's week, where one was asked for (`lib/week.ts`); else `null`. */
+  cells: string | null;
 }
 
 /** A message of a type this page does not know. */
@@ -181,11 +185,12 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const humidity = f.number('humidity');
   const floor = f.number('condensation_floor');
   const regulation = f.string('regulation');
-  const { mode, normal, min, max, duty, open, stale, clamped, condensation_capped: capped } = m;
+  const { mode, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
   if (!f.ok) return null;
   if (mode !== 'auto' && mode !== 'manual') return null;
   if (typeof normal !== 'number' || typeof duty !== 'number') return null;
   if (typeof min !== 'number' || typeof max !== 'number') return null;
+  if (typeof week !== 'number') return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
@@ -212,6 +217,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     name,
     min,
     max,
+    week,
     mode,
     normal,
     setpoint,
@@ -285,9 +291,10 @@ export function parse(text: string): Message | null {
       return m.gone === true ? { type: 'gone', what: { path } } : device(m, path);
     }
     case 'result': {
-      const { id, error } = m;
+      const { id, error, cells } = m;
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;
-      return error === null || typeof error === 'string' ? { type: 'result', id, error } : null;
+      if (cells !== undefined && typeof cells !== 'string') return null;
+      return error === null || typeof error === 'string' ? { type: 'result', id, error, cells: cells ?? null } : null;
     }
     default:
       return typeof m.type === 'string' ? { type: 'unknown', name: m.type } : null;

@@ -710,6 +710,37 @@ const FEED_POLL: Duration = Duration::from_millis(50);
 /// How often the feed sends the clock, and checks the session still holds.
 const FEED_TICK: Duration = Duration::from_secs(1);
 
+/// Carry out what the page's `ask` asks, read from `message`, and write its
+/// result into `out`: its length, or `Err` where it did not fit. Under the
+/// lock, as MQTT's commands are, and only while `session`, opened under
+/// `key`, still holds, else `None`: the feed's tick looks once a second,
+/// and a logout everywhere counts at once. The bus's core then advances on
+/// the news.
+fn carry_out(
+    shared: &'static SharedCell,
+    ask: &messages::Ask,
+    message: &[u8],
+    session: &Session,
+    key: Option<&[u8; session::KEY_BYTES]>,
+    out: &mut [u8],
+) -> Option<Result<usize, Ended>> {
+    let now_ms = Instant::now().as_millis();
+    shared.lock(|s| {
+        let mut s = s.borrow_mut();
+        let s = &mut *s;
+        let same_key = s.coordinator.config().network.session_key() == key;
+        let unix_s = s.coordinator.clock().unix_s(now_ms);
+        if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
+            return None;
+        }
+        let n = messages::carry_out(ask, message, s.coordinator, &s.ports[..], out).map(<[u8]>::len);
+        if s.coordinator.has_news() {
+            crate::NEWS.signal(());
+        }
+        Some(n.ok_or(Ended::Request))
+    })
+}
+
 /// The live feed (`heatbus_node::admin::feed`), for `session`, opened under
 /// the session key `key`: hello, then the clock each second and what
 /// changed in the tree (`heatbus_node::admin::watch`), until the page
@@ -749,32 +780,13 @@ async fn feed<T: Read + Write + ReadReady>(
                 match messages::incoming(&frame, incoming) {
                     messages::Incoming::Nothing => {}
                     messages::Incoming::Ask(ask) => {
-                        // Carried out under the lock, as MQTT's commands
-                        // are, and only while the session still holds: the
-                        // tick below looks once a second, and a logout
-                        // everywhere counts at once. The bus's core then
-                        // advances on the news.
-                        let now_ms = Instant::now().as_millis();
-                        let n = shared.lock(|s| {
-                            let mut s = s.borrow_mut();
-                            let s = &mut *s;
-                            let same_key = s.coordinator.config().network.session_key().copied() == key;
-                            let unix_s = s.coordinator.clock().unix_s(now_ms);
-                            if !same_key || unix_s.is_some_and(|unix_s| !session.holds(unix_s)) {
-                                return None;
-                            }
-                            let n =
-                                messages::carry_out(&ask, s.coordinator, &s.ports[..], &mut out[4..]).map(<[u8]>::len);
-                            if s.coordinator.has_news() {
-                                crate::NEWS.signal(());
-                            }
-                            Some(n)
-                        });
+                        let message = incoming.get(frame.payload.0..frame.payload.1).unwrap_or_default();
+                        let n = carry_out(shared, &ask, message, &session, key.as_ref(), &mut out[4..]);
                         let Some(n) = n else {
                             info!("admin: the session ended, the feed with it");
                             return close_feed(tls, out, Close::SessionEnded).await;
                         };
-                        send(tls, out, Opcode::Text, n.ok_or(Ended::Request)?).await?;
+                        send(tls, out, Opcode::Text, n?).await?;
                     }
                     messages::Incoming::Pong => {
                         let (from, to) = frame.payload;

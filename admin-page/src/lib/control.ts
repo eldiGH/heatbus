@@ -1,5 +1,5 @@
 // What the page asks of the root on its feed (`heatbus_node::admin::feed`): a room's everyday control, the
-// setpoint, a hold, the normal temperature, the mode. Each is a flat JSON object with a `type`, the zone's number
+// setpoint, a hold, the normal temperature, the mode; and its week, read and set whole (`lib/week.ts`). Each is a flat JSON object with a `type`, the zone's number
 // and an `id`, which the root's `result` repeats; done means taken, and what it changed comes with the zone's next
 // message, once its room unit has it.
 //
@@ -17,12 +17,16 @@ export type Command =
   | { type: 'end_hold'; zone: number }
   /** The zone's normal temperature, its manual setpoint, °C. */
   | { type: 'normal'; zone: number; value: number }
-  | { type: 'mode'; zone: number; mode: 'auto' | 'manual' };
+  | { type: 'mode'; zone: number; mode: 'auto' | 'manual' }
+  /** The zone's week: the result carries its `cells`. */
+  | { type: 'read_week'; zone: number }
+  /** Set the zone's whole week to `cells` (`lib/week.ts`, `encodeWeek`). */
+  | { type: 'week'; zone: number; cells: string };
 
 /** How an ask ended. */
 export type Outcome =
-  /** The root took it. */
-  | { kind: 'done' }
+  /** The root took it; `cells` is the week a `read_week` asked for. */
+  | { kind: 'done'; cells?: string }
   /** The root refused it; `reason` is its name for why (`Refused::name`). */
   | { kind: 'refused'; reason: string }
   /** No answer: the feed is not open, or ended or stayed silent before the result came. */

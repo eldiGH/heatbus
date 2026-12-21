@@ -330,6 +330,9 @@ test('an ask goes up the feed under a number, and its result ends it', async () 
   assert.deepEqual(await second, { kind: 'refused', reason: 'no_unit' });
   w.socket.tell({ type: 'result', id: 1, error: null });
   assert.equal(w.status().kind, 'live', 'a result nobody waits for changes nothing');
+  const week = w.link.ask({ type: 'read_week', zone: 3 });
+  w.socket.tell({ type: 'result', id: 3, error: null, cells: 'vr6+' });
+  assert.deepEqual(await week, { kind: 'done', cells: 'vr6+' });
 });
 
 test('an ask with no result is lost: after its wait, when the feed ends, or with no feed', async () => {

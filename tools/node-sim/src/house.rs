@@ -373,7 +373,7 @@ mod tests {
             let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
             let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
             let mut out = [0; feed::MAX_MESSAGE];
-            let result = feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).unwrap();
+            let result = feed::carry_out(&ask, text.as_bytes(), &mut house.root, &house.root_ports, &mut out).unwrap();
             assert!(result.ends_with(br#""error":null}"#), "{text}: {}", String::from_utf8_lossy(result));
             for _ in 0..500 {
                 now += STEP_MS as u64;
@@ -393,6 +393,38 @@ mod tests {
         }
     }
 
+    /// A week set from the admin page is what a zone heats to, on the root
+    /// and below the child, which gets it from the root.
+    #[test]
+    fn a_week_the_page_sets_is_what_both_floors_heat_to() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        let mut now = 30_000;
+        let mut ask = |house: &mut House, text: String| {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let result = feed::carry_out(&ask, text.as_bytes(), &mut house.root, &house.root_ports, &mut out).unwrap();
+            for _ in 0..500 {
+                now += STEP_MS as u64;
+                house.step(now);
+            }
+            String::from_utf8(result.to_vec()).unwrap()
+        };
+        // Every cell 24.0 °C: three bytes of 190 are "vr6+" in base64.
+        let cells = "vr6+".repeat(112);
+        for k in [1, 7] {
+            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"auto"}}"#));
+            let set = ask(&mut house, format!(r#"{{"type":"week","id":2,"zone":{k},"cells":"{cells}"}}"#));
+            assert_eq!(set, r#"{"type":"result","id":2,"error":null}"#, "zone {k}");
+            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_eq!((heats_to, source), (240, SetpointSource::Schedule.raw()), "zone {k}");
+            let read = ask(&mut house, format!(r#"{{"type":"read_week","id":3,"zone":{k}}}"#));
+            assert_eq!(read, format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}"}}"#), "zone {k}");
+        }
+    }
+
     /// A setpoint asked for a moment after a hold changes that hold, though
     /// the root has not read the hold from the unit yet; and one a moment
     /// after the hold's end is a change for good (review, 21.12.2026: it
@@ -408,7 +440,7 @@ mod tests {
             let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
             let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
             let mut out = [0; feed::MAX_MESSAGE];
-            let result = feed::carry_out(&ask, &mut house.root, &house.root_ports, &mut out).unwrap();
+            let result = feed::carry_out(&ask, text.as_bytes(), &mut house.root, &house.root_ports, &mut out).unwrap();
             assert!(result.ends_with(br#""error":null}"#), "{text}: {}", String::from_utf8_lossy(result));
             for _ in 0..steps {
                 now += STEP_MS as u64;

@@ -55,7 +55,7 @@
 //!   [`RoomUnitPoller::refresh`], and to wake.
 
 use crate::network::{self, Network};
-use heatbus_control::schedule::{self, Ahead};
+use heatbus_control::schedule::{self, Ahead, Grid};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
@@ -526,6 +526,25 @@ impl Coordinator {
         self.change_zone(k, |zone| zone.set_manual(value))
     }
 
+    /// Set zone `k`'s week, as a parent's write of its grid would (the
+    /// admin page's editor, §4.9): stored, kept below, and its
+    /// `schedule_version` moved where it differs. Whether there is such a
+    /// zone.
+    pub fn set_week(&mut self, k: usize, grid: &Grid) -> bool {
+        let Some(zone) = self.config.zones.get(k) else { return false };
+        if zone.grid != *grid {
+            self.change_zone(k, |zone| zone.grid = *grid);
+            self.schedule_versions[k] = self.schedule_versions[k].wrapping_add(1);
+        }
+        true
+    }
+
+    /// Zone `k`'s `schedule_version`: it moves whenever the zone's week
+    /// changes, and starts at 0 with the coordinator. 0 for no such zone.
+    pub fn schedule_version(&self, k: usize) -> u16 {
+        self.schedule_versions.get(k).copied().unwrap_or(0)
+    }
+
     /// Change zone `k`'s settings by `change`; whether there is such a zone.
     fn change_zone(&mut self, k: usize, change: impl FnOnce(&mut Zone)) -> bool {
         let Some(zone) = self.config.zones.get_mut(k) else { return false };
@@ -983,7 +1002,7 @@ impl Bank<'_> {
             a if a == co::CHANNEL_VALVE.addr => c.outputs.valve(c.channel).raw(),
             a if a == co::CHANNEL_FEED.addr => c.outputs.feed(c.channel).raw(),
             a if co::RANGE_ROLLOUT.contains(a) => c.rollout_word(a),
-            a if a == co::SCHEDULE_VERSION.addr => c.schedule_versions.get(c.zone).copied().unwrap_or(0),
+            a if a == co::SCHEDULE_VERSION.addr => c.schedule_version(c.zone),
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
             a if a == co::SELECTOR_STATUS.addr => {
@@ -1265,18 +1284,11 @@ impl Bank<'_> {
         }
         let c = &mut *self.coordinator;
         let k = c.zone;
-        let zone = c.config.zones.get_mut(k).ok_or(Exception::ServerDeviceFailure)?;
-        let mut grid = zone.grid;
+        let mut grid = c.config.zones.get(k).ok_or(Exception::ServerDeviceFailure)?.grid;
         for (cell, value) in grid.0[2 * n..2 * end].iter_mut().zip(cells) {
             *cell = value;
         }
-        if grid != zone.grid {
-            zone.grid = grid;
-            c.config_version = c.config_version.wrapping_add(1);
-            c.record(Changes { zones: 1 << k, ..Changes::NONE });
-            c.schedule_versions[k] = c.schedule_versions[k].wrapping_add(1);
-        }
-        Ok(())
+        if c.set_week(k, &grid) { Ok(()) } else { Err(Exception::ServerDeviceFailure) }
     }
 }
 
