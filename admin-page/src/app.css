@@ -447,6 +447,11 @@ a {
   color: var(--muted);
 }
 
+/* A link within a sentence shows that it is one. */
+.hint a {
+  text-decoration: underline;
+}
+
 .button {
   padding: 6px 12px;
   font-size: 13.5px;

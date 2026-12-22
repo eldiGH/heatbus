@@ -128,6 +128,6 @@
   }
   .turned a {
     font-weight: 600;
-    color: inherit;
+    text-decoration: underline;
   }
 </style>
