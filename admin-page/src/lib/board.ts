@@ -1,22 +1,19 @@
-// A coordinator's own settings (§4.2, §10.6), as its page edits them: what each of its ports does, and the least
-// length of loops its manifold keeps open. They are the board's own: the root passes a change down to it, and the
-// feed's `board` message tells it once the board has it (`heatbus_node::board`).
+// What each of a coordinator's ports does (§4.2), as its page edits it. That is the board's own, as the least length its
+// manifold keeps open is (`lib/manifold.ts`): the root passes a change down to it, and the feed's `board` message tells
+// it once the board has it (`heatbus_node::board`).
 
+import { HEALTH_WORDS, health } from './attention.ts';
 import type { Outcome } from './control.ts';
-import { deviceName, zoneName } from './format.ts';
+import { degrees, deviceName, heating, zoneName } from './format.ts';
 import type { Board, Device, PortMode, Zone } from './messages.ts';
-import { type Choice, has, metres } from './place.ts';
+import { type Choice, has } from './place.ts';
 import { type House, below, hops, zoneOf } from './tree.ts';
 
 /** A port's field in the form, and in the message. */
 type PortField = `port_${number}`;
 
-/** A coordinator's own settings, as its form holds them: every port's mode, by its field. */
-export interface BoardForm {
-  /** The least length of loops kept open, m, as typed; empty or 0 for none. */
-  minOpen: string;
-  [port: PortField]: PortMode | null;
-}
+/** Every port's mode, by its field. */
+export type BoardForm = Record<PortField, PortMode | null>;
 
 /** The message that sets some of them. */
 export interface BoardSettings {
@@ -33,31 +30,18 @@ export function field(port: number): PortField {
 }
 
 /** The form of `board` as the root tells it. */
-export function boardForm({ ports, minOpen }: Board): BoardForm {
-  const form: BoardForm = { minOpen: length(minOpen) };
+export function boardForm({ ports }: Board): BoardForm {
+  const form: BoardForm = {};
   for (const [i, mode] of ports.entries()) form[field(i + 1)] = mode;
   return form;
-}
-
-/** A length as the form shows it: empty for none. */
-function length(metres: number | null): string {
-  return metres === null || metres === 0 ? '' : String(metres);
-}
-
-/** The form as the board holds it once it took it. */
-export function boardTaken(form: BoardForm): BoardForm {
-  const typed = metres(form.minOpen);
-  return typed === undefined ? form : { ...form, minOpen: length(typed) };
 }
 
 /** The message that sets the fields of `change` on the coordinator at `path`. */
 export function boardSettings(path: string, change: Partial<BoardForm>): BoardSettings {
   const settings: BoardSettings = { type: 'board_settings', path };
   for (const [key, mode] of Object.entries(change)) {
-    if (key !== 'minOpen' && mode) settings[key as PortField] = mode as PortMode;
+    if (mode) settings[key as PortField] = mode;
   }
-  const least = change.minOpen === undefined ? undefined : metres(change.minOpen);
-  if (least !== undefined) settings.min_open = least ?? 0;
   return settings;
 }
 
@@ -100,6 +84,56 @@ export function onPort(house: House, path: string, port: number): Device | undef
   return below(house.devices, path).find((device) => hops(device.path)?.at(-1) === port);
 }
 
+/** One port of a coordinator, as its page lists it. */
+export interface PortRow {
+  port: number;
+  /** The device on it, if the root holds one. */
+  device: Device | undefined;
+  /** What is on it, and what more there is to say of that. */
+  name: string;
+  sub: string | null;
+}
+
+/** What is on port `port`, `device` and the room whose unit is there, else what the port is set to. */
+function portWords(device: Device | undefined, zone: Zone | undefined, mode: PortMode | null): [string, string | null] {
+  if (device) {
+    const name = deviceName(device, zone);
+    if (device.stale || device.kind === 'coordinator') return [name, HEALTH_WORDS[health(device)]];
+    if (!zone) return [name, 'In no room yet: choose its room'];
+    const heats = zone.target === null ? '' : `, ${heating(zone) ? 'heating' : 'idle'}, to ${degrees(zone.target)}`;
+    return [name, `Room unit${heats}`];
+  }
+  if (zone) return [zoneName(zone), 'Its room unit is not found here'];
+  switch (mode) {
+    case 'uplink_slave':
+      return ['The line to its parent', null];
+    case 'actuator_out':
+      return ['Actuators', null];
+    case 'room_unit':
+      return ['Nothing answers', 'Set up for a room unit'];
+    case 'uplink_master':
+      return ['Nothing answers', 'Set up for a coordinator'];
+    case 'unconfigured':
+    case null:
+      return ['Nothing found', null];
+  }
+}
+
+/** Every port of the coordinator at `path`, port 1 first; only those with a device where it does not tell its ports. */
+export function portsOf(house: House, path: string): PortRow[] {
+  const board = house.boards.get(path);
+  const row = (port: number, mode: PortMode | null): PortRow => {
+    const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
+    const device = onPort(house, path, port);
+    const [name, sub] = portWords(device, zone, mode);
+    return { port, device, name, sub };
+  };
+  if (!board || board.ports.length === 0) {
+    return below(house.devices, path).map((device) => row(hops(device.path)?.at(-1) ?? 0, null));
+  }
+  return board.ports.map((mode, i) => row(i + 1, isUplink(board, i + 1) ? 'uplink_slave' : mode));
+}
+
 /** A device's name within a sentence. */
 function named(device: Device, zone: Zone | undefined): string {
   if (zone) return `${zoneName(zone)}’s room unit`;
@@ -133,23 +167,23 @@ export interface HoldsEffects {
 
 /** Whether a board shows what was asked of it: "Saved" is said only once it does, as it may still refuse what the
  * root passed on, or go silent before it has it. */
-export class Holds {
+export class Holds<T extends object> {
   readonly #effects: HoldsEffects;
-  #form: BoardForm | null = null;
-  #waiting: { change: Partial<BoardForm>; end: (held: boolean) => void } | null = null;
+  #form: T | null = null;
+  #waiting: { change: Partial<T>; end: (held: boolean) => void } | null = null;
 
   constructor(effects: HoldsEffects) {
     this.#effects = effects;
   }
 
-  /** The feed tells the form as the board holds it. */
-  feed(form: BoardForm): void {
+  /** The feed tells the form as it is held. */
+  feed(form: T): void {
     this.#form = form;
     if (this.#waiting && this.#has(this.#waiting.change)) this.#waiting.end(true);
   }
 
   /** `outcome` of asking for `change`, once the board shows it; a refusal of `not_seen` where it does not in time. */
-  async seen(change: Partial<BoardForm>, outcome: Outcome): Promise<Outcome> {
+  async seen(change: Partial<T>, outcome: Outcome): Promise<Outcome> {
     if (outcome.kind !== 'done' || this.#has(change)) return outcome;
     this.#waiting?.end(false);
     const held = await new Promise<boolean>((resolve) => {
@@ -166,8 +200,8 @@ export class Holds {
     return held ? outcome : { kind: 'refused', reason: 'not_seen' };
   }
 
-  #has(change: Partial<BoardForm>): boolean {
+  #has(change: Partial<T>): boolean {
     const form = this.#form;
-    return form !== null && (Object.keys(change) as (keyof BoardForm)[]).every((key) => form[key] === change[key]);
+    return form !== null && (Object.keys(change) as (keyof T)[]).every((key) => form[key] === change[key]);
   }
 }

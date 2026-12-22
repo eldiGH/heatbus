@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  type BoardForm,
   HELD_MS,
   Holds,
   boardForm,
   boardSettings,
-  boardTaken,
   cutOff,
   isUplink,
   modeChoices,
   modeOf,
+  portsOf,
 } from './board.ts';
 import { encode } from './control.ts';
 import type { Board } from './messages.ts';
@@ -40,17 +41,15 @@ function house(path: string): House {
 
 test('only what changed is in the message', () => {
   assert.deepEqual(FORM, {
-    minOpen: '30.5',
     port_1: 'room_unit',
     port_2: 'uplink_master',
     port_3: 'uplink_slave',
     port_4: 'unconfigured',
   });
   assert.equal(
-    encode(4, boardSettings('2', { minOpen: '42,5', port_4: 'room_unit' })),
-    '{"type":"board_settings","path":"2","port_4":"room_unit","min_open":42.5,"id":4}',
+    encode(4, boardSettings('2', { port_4: 'room_unit' })),
+    '{"type":"board_settings","path":"2","port_4":"room_unit","id":4}',
   );
-  assert.deepEqual(boardSettings('root', { minOpen: '' }), { type: 'board_settings', path: 'root', min_open: 0 });
   assert.deepEqual(boardSettings('root', { port_1: 'unconfigured' }), {
     type: 'board_settings',
     path: 'root',
@@ -58,11 +57,30 @@ test('only what changed is in the message', () => {
   });
 });
 
-test('a length is held as the board tells it back', () => {
-  assert.equal(boardTaken({ ...FORM, minOpen: ' 42,50' }).minOpen, ' 42,50', 'no length, and not to be saved');
-  assert.equal(boardTaken({ ...FORM, minOpen: ' 42,0' }).minOpen, '42');
-  assert.equal(boardTaken({ ...FORM, minOpen: '0' }).minOpen, '');
-  assert.equal(boardForm({ ...BOARD, minOpen: 0 }).minOpen, '');
+test('every port says what is on it, or what it waits for', () => {
+  const boards = new Map([
+    ['2', { ...BOARD, ports: [...BOARD.ports, 'room_unit', 'uplink_master'] as Board['ports'] }],
+  ]);
+  const all = { ...house('2'), boards };
+  const rows = portsOf(all, '2').map(({ port, device, name, sub }) => [port, device?.path, name, sub]);
+  assert.deepEqual(rows, [
+    [1, '2-1', 'Hall', 'Room unit, heating, to 21.5°'],
+    [2, '2-2', 'Coordinator', 'Answers'],
+    [3, undefined, 'The line to its parent', null],
+    [4, undefined, 'Nothing found', null],
+    [5, undefined, 'Nothing answers', 'Set up for a room unit'],
+    [6, undefined, 'Nothing answers', 'Set up for a coordinator'],
+  ]);
+  const first = (change: Partial<House>) => {
+    const row = portsOf({ ...all, ...change }, '2')[0];
+    return [row?.name, row?.sub];
+  };
+  assert.deepEqual(first({ zones: new Map() }), ['Room unit', 'In no room yet: choose its room']);
+  assert.deepEqual(first({ devices: new Map() }), ['Hall', 'Its room unit is not found here']);
+  const silent = new Map([['2-1', device('2-1', { stale: true })]]);
+  assert.deepEqual(first({ devices: silent }), ['Hall', 'Does not answer']);
+  const old = portsOf(house('2'), '2').map(({ port }) => port);
+  assert.deepEqual(old, [1, 2], 'a coordinator that tells no ports: those with a device');
 });
 
 test('a port is offered what it can take, and never a second line to the parent', () => {
@@ -98,7 +116,7 @@ test('what a port set to something else cuts off is said', () => {
 
 test('a change counts once the board shows it', async () => {
   const timers: { ms: number; f: () => void }[] = [];
-  const holds = new Holds({
+  const holds = new Holds<BoardForm>({
     after: (ms, f) => {
       const timer = { ms, f };
       timers.push(timer);
@@ -109,18 +127,18 @@ test('a change counts once the board shows it', async () => {
   });
   holds.feed(FORM);
   const done = { kind: 'done' } as const;
-  const change = { minOpen: '42' };
+  const change = { port_4: 'uplink_master' } as const;
   const refused = { kind: 'refused', reason: 'unreachable' } as const;
   assert.equal(await holds.seen(change, refused), refused);
   const waiting = holds.seen(change, done);
-  holds.feed({ ...FORM, port_4: 'room_unit' });
+  holds.feed({ ...FORM, port_1: 'unconfigured' });
   assert.equal(timers.length, 1, 'another change is not it');
   holds.feed({ ...FORM, ...change });
   assert.equal((await waiting).kind, 'done');
   assert.equal(timers.length, 0);
   assert.equal((await holds.seen(change, done)).kind, 'done', 'shown before the result came');
 
-  const never = holds.seen({ minOpen: '50' }, done);
+  const never = holds.seen({ port_4: 'unconfigured' }, done);
   assert.equal(timers[0]?.ms, HELD_MS);
   timers[0].f();
   assert.deepEqual(await never, { kind: 'refused', reason: 'not_seen' });

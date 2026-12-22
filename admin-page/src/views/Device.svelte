@@ -1,35 +1,22 @@
 <!-- One device's page: whether it answers, or for how long it has not, its firmware and errors; a room unit's room
-     and readings, each with when it last changed; a coordinator's actuator channels, its ports and the rooms it
-     regulates, and its own settings; the root's clock. -->
+     and readings, each with when it last changed; a coordinator's manifold and its
+     ports; the root's clock. -->
 <script lang="ts">
-  import { HEALTH_WORDS, health } from '../lib/attention.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
-  import {
-    NONE,
-    degrees,
-    hectopascals,
-    heating as heats,
-    deviceName,
-    errorWords,
-    pathWords,
-    whole,
-    zoneName,
-  } from '../lib/format.ts';
+  import { NONE, degrees, hectopascals, deviceName, errorWords, pathWords, whole, zoneName } from '../lib/format.ts';
   import { ageWords, measuredWords, silentWords } from '../lib/fresh.ts';
   import type { View } from '../lib/link.ts';
-  import type { Device as Shown, Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
-  import { below, hops, parent, zoneOf, zonesInOrder } from '../lib/tree.ts';
+  import { zoneOf } from '../lib/tree.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
-  import Board from './Board.svelte';
-  import Channels from './Channels.svelte';
+  import Manifold from './Manifold.svelte';
   import NewRoom from './NewRoom.svelte';
+  import Ports from './Ports.svelte';
   import Progress from './Progress.svelte';
   import { fold } from './moves.ts';
-  import Rows from './Rows.svelte';
 
   let {
     path,
@@ -55,10 +42,6 @@
 
   let device = $derived(view.house.devices.get(path));
   let zone = $derived(zoneOf(view.house.zones, path));
-  /** Its board's own settings, a coordinator's whose firmware takes them. */
-  let board = $derived(view.house.boards.get(path));
-  let ports = $derived(below(view.house.devices, path));
-  let rooms = $derived(zonesInOrder(view.house.zones).filter((z) => z.unit !== null && parent(z.unit) === path));
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
   let marks = $derived(view.house.marks.get(path));
@@ -179,62 +162,12 @@
         {#if measures}<p class="sub measured">{measuredWords(device.path)}</p>{/if}
       </section>
     {:else}
-      {#if device.channels}
-        <Channels channels={device.channels} zones={view.house.zones} stale={device.stale} />
-      {/if}
-      <section class="card list">
-        <div class="label">On its ports</div>
-        <Rows items={ports} key={(other: Shown) => other.path}>
-          {#snippet row(other: Shown)}
-            <a
-              class="row-link"
-              href={href({ view: 'device', path: other.path })}
-              data-shared="{itemOf({ view: 'device', path: other.path })}/card"
-            >
-              <span class="dot {health(other)}" title={HEALTH_WORDS[health(other)]}></span>
-              <span class="what">
-                <span class="name" data-shared="{itemOf({ view: 'device', path: other.path })}/name">
-                  {deviceName(other, zoneOf(view.house.zones, other.path))}
-                </span>
-                <span class="sub">
-                  port {hops(other.path)?.at(-1) ?? NONE}{other.firmware ? ` · ${other.firmware}` : ''}
-                </span>
-              </span>
-              <span class="chevron" aria-hidden="true">›</span>
-            </a>
-          {/snippet}
-        </Rows>
-        {#if ports.length === 0}
-          <p class="empty" transition:fold>Nothing found.</p>
+      {#key path}
+        {#if device.channels}
+          <Manifold {path} channels={device.channels} house={view.house} stale={device.stale} {live} {drafts} />
         {/if}
-      </section>
-
-      <section class="card list">
-        <div class="label">Rooms it regulates</div>
-        <Rows items={rooms} key={(room: Zone) => String(room.zone)}>
-          {#snippet row(room: Zone)}
-            <a class="row-link" href={href({ view: 'room', zone: room.zone })}>
-              <span class="what">
-                <span class="name">{zoneName(room)}</span>
-                <span class="sub">
-                  {degrees(room.current)}{room.target === null ? '' : `, to ${degrees(room.target)}`}
-                  · {heats(room) ? 'heating' : 'idle'}
-                </span>
-              </span>
-              <span class="chevron" aria-hidden="true">›</span>
-            </a>
-          {/snippet}
-        </Rows>
-        {#if rooms.length === 0}
-          <p class="empty" transition:fold>None.</p>
-        {/if}
-      </section>
-
-      {#if board && board.minOpen !== null}
-        {#key path}
-          <Board {board} house={view.house} stale={device.stale} {live} {drafts} />
-        {/key}
-      {/if}
+        <Ports {path} house={view.house} stale={device.stale} {live} {drafts} />
+      {/key}
     {/if}
   </div>
 {:else}
@@ -281,10 +214,6 @@
   .measured {
     margin-top: 14px;
   }
-  .list .label {
-    margin-bottom: 6px;
-  }
-  .list > :global(.rows),
   .card > .row-link:last-child {
     margin-bottom: -10px;
   }

@@ -308,6 +308,18 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **On the bench (21.12.2026, releases 0.145 and 0.146):** each on every device 2 min 27 s after the PC began, no errors. From K1's page in the owner's Chrome: K2's length set in 1.7 s, its port 2 made a coordinator's and a room unit's again in 2.2 s each, with the Bedroom's unit named as lost and its room kept on its return; K1's own length in 0.8 s; no console error. From the PC through K1: K2's length held after 2 s; its uplink's mode, a mode its board does not have (03) and a coordinator that is not there (0A) refused. Put back (backup of K1 compared: the same).
 - **A page reloaded can find the server busy for a moment** while another page is open elsewhere: its old connection still holds one of the two (seen on the bench; the next load worked).
 
+## The manifold and the ports on the coordinator's page, as built (22.12.2026; the owner said to try it, whether it stays is open)
+
+The owner found the wiring hard to configure and to maintain: a room's loops were set on the room's page, a room at a time, the least open length on the coordinator's, and that page showed its channels without setting them and its ports twice. Now a coordinator's page is the one place for both (`views/Manifold.svelte`, `views/Ports.svelte`), which replaces what "Which unit is which room, and its loops" and "A coordinator's own settings" above say of where they are set:
+
+- **Manifold:** what every channel does, as before, with each room's loop length and the least length kept open under it. "Edit" turns the rows into a room and an actuator type a channel, a length a room, and the least length, all one draft with one save (`src/lib/manifold.ts`). Looking comes first as wiring is set once and looked at often. A channel keeps its type from room to room, as the actuator stays on the valve; one set to no room goes back to the house's.
+- **A save is a message a room it changes** (`zone_settings`) and one to the board for its least length, last, as only that needs the board to answer. The rooms that get a channel come first: the root takes it from the room that had it, so two rooms are changed over in one save. The messages are not one transaction: where one fails, the draft keeps only what is not set yet. The feed tells halves of a save between its messages, so the draft is told only once all of it is seen (`Drafts.manifold`).
+- **What a save takes from a room is said first:** one left without a channel, and one whose loops leave another coordinator, as a room's are on one.
+- **Ports:** a row a port with what is on it, its room's temperature and whether it answers, or what the port waits for; "Change" sets the modes. "Rooms it regulates" is gone: those were the rooms of the units on its ports.
+- **A room's page** sets its room unit alone, and says where its loops are, with a link there; one with none leads to the coordinator its unit hangs on.
+- **No new registers and nothing new on the feed.**
+- **Tried 22.12.2026** in headless Chrome at 1280 and 390 px wide against node-sim's house: two channels changed over, a room brought from the other coordinator onto a free channel as normally closed, and the least length, in one save, seen 0.7 s after it; a wrong length not to be saved; no console error, nothing wider than the screen.
+
 ## The MQTT broker as built (21.12.2026; proposals)
 
 - **In Settings** (`views/Mqtt.svelte`, `src/lib/mqtt.ts`): the broker's host, port, TLS and whether its certificate is checked, the user and the password, the topics' prefix, as one draft; the owner's own root certificate, taken from a file (PEM or DER) and set at once. No broker leaves MQTT off, and the rest of the card folds away.

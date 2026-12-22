@@ -3,15 +3,16 @@
 // feed tells something, so a draft learns of a change made elsewhere, and a save still under way ends as it should,
 // also while its page is not shown. `$drafts` is the pages with something unsaved on them.
 
-import { type BoardForm, Holds, boardForm, boardSettings, boardTaken } from './board.ts';
+import { type BoardForm, Holds, boardForm, boardSettings } from './board.ts';
 import type { Command, Outcome } from './control.ts';
 import { Draft, type DraftEffects } from './draft.ts';
 import { deviceName, zoneName } from './format.ts';
 import { type Layout, LayoutEditor } from './layout.ts';
+import { type ManifoldForm, manifoldCommands, manifoldForm, manifoldTaken } from './manifold.ts';
 import type { ActuatorType, Board, Glass, TimeZone } from './messages.ts';
 import { type MqttForm, mqttForm, mqttSettings, takenMqtt } from './mqtt.ts';
 import { ntpCommand } from './network.ts';
-import { type PlaceForm, placeForm, placeSettings, placeTaken } from './place.ts';
+import { type PlaceForm, placeForm, placeSettings } from './place.ts';
 import { type Route, href } from './route.ts';
 import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
@@ -56,12 +57,16 @@ function through(paths: readonly (string | null)[]): string[] {
   });
 }
 
-/** How what was set for `zone`, or for every device where `null`, fared; `reached`, whether nothing is on its way. */
-export function arrival(house: House, zone: number | null, reached: boolean): Arrival {
-  const of = zone === null ? null : house.zones.get(zone);
+/** What a setting is for: a zone by its number, a device by its path, or every device where `null`. */
+type Target = number | string | null;
+
+/** How what was set for `target` fared; `reached`, whether nothing is on its way. */
+export function arrival(house: House, target: Target, reached: boolean): Arrival {
+  const of = typeof target === 'number' ? house.zones.get(target) : null;
   // Of the whole house, the rooms' units too: one that never answered is no device.
   const units = [...house.zones.values()].map(({ unit }) => unit);
-  const paths = of ? through([of.unit, of.board]) : [...house.devices.keys(), ...through(units)];
+  const all = () => [...house.devices.keys(), ...through(units)];
+  const paths = typeof target === 'string' ? through([target]) : of ? through([of.unit, of.board]) : all();
   // A device the root does not hold has not answered since the root started.
   const silent = paths.find((path) => house.devices.get(path)?.stale ?? true);
   if (silent !== undefined) {
@@ -83,7 +88,7 @@ export class Drafts {
   #live = false;
   #unsaved: readonly Route[] = [];
   /** The signs that wait for a silent device, by what they are of. */
-  #waiting: { zone: number | null; resolve: () => void }[] = [];
+  #waiting: { target: Target; resolve: () => void }[] = [];
   readonly #listeners = new Set<(unsaved: readonly Route[]) => void>();
 
   constructor(effects: DraftsEffects) {
@@ -136,10 +141,10 @@ export class Drafts {
     });
   }
 
-  /** The unit and the loops of room `zone`. */
+  /** The unit of room `zone`. */
   place(zone: number): Draft<PlaceForm> {
     return this.#form(`place-${zone}`, { view: 'room', zone }, ({ zones }) => zones.get(zone), placeForm, {
-      taken: placeTaken,
+      taken: (form) => form,
       write: (change) => this.#effects.ask(placeSettings(zone, change)),
       ...this.#arrive(zone),
     });
@@ -168,18 +173,67 @@ export class Drafts {
     });
   }
 
-  /** The settings of the coordinator at `path`; saved once it shows them itself. */
+  /** What the ports of the coordinator at `path` do; saved once it shows them itself. */
   board(path: string): Draft<BoardForm> {
-    const holds = new Holds({ after: this.#effects.after });
+    const holds = new Holds<BoardForm>({ after: this.#effects.after });
     const form = (board: Board) => {
       const told = boardForm(board);
       holds.feed(told);
       return told;
     };
     return this.#form(`board-${path}`, { view: 'device', path }, ({ boards }) => boards.get(path), form, {
-      taken: boardTaken,
+      taken: (form) => form,
       write: async (change) => holds.seen(change, await this.#effects.ask(boardSettings(path, change))),
     });
+  }
+
+  /**
+   * The manifold of the coordinator at `path`. A save is several messages, and what the feed tells between them is a
+   * half of it: the draft is told only once all is seen, or what there is where one failed, so that it keeps the rest.
+   */
+  manifold(path: string): Draft<ManifoldForm> {
+    return this.#keep(`manifold-${path}`, { view: 'device', path }, () => {
+      const holds = new Holds<ManifoldForm>({ after: this.#effects.after });
+      let told: ManifoldForm | null = null;
+      let saving = false;
+      const editor = new Draft<ManifoldForm>({
+        after: this.#effects.after,
+        taken: manifoldTaken,
+        write: async (change) => {
+          saving = true;
+          const commands = this.#house ? manifoldCommands(this.#house, path, change) : [];
+          const outcome = await holds.seen(change, await this.#all(commands));
+          saving = false;
+          if (told) editor.feed(told);
+          return outcome;
+        },
+        ...this.#arrive(path),
+      });
+      return {
+        editor,
+        // As text, to be told anew only where something in it is another.
+        feed: changes(
+          (house): [string] => [JSON.stringify(manifoldForm(house, path))],
+          (text) => {
+            const form = JSON.parse(text) as ManifoldForm | null;
+            if (form === null) return;
+            told = form;
+            holds.feed(form);
+            if (!saving) editor.feed(form);
+          },
+        ),
+        state: ({ changed, saving }) => ({ changed, saving }),
+      };
+    });
+  }
+
+  /** Ask for `commands` one after another, up to the first that is not done. */
+  async #all(commands: readonly Command[]): Promise<Outcome> {
+    for (const command of commands) {
+      const outcome = await this.#effects.ask(command);
+      if (outcome.kind !== 'done') return outcome;
+    }
+    return { kind: 'done' };
   }
 
   /** What every room unit's glass shows. */
@@ -268,16 +322,16 @@ export class Drafts {
     });
   }
 
-  /** Waits for what was set for `zone`, or for the house where `null`, to come where it goes. */
-  #arrive(zone: number | null): Pick<SignEffects, 'arrive' | 'back'> {
+  /** Waits for what was set for `target` to come where it goes. */
+  #arrive(target: Target): Pick<SignEffects, 'arrive' | 'back'> {
     return {
       arrive: async () => {
         const reached = await this.#effects.reached();
-        return this.#house ? arrival(this.#house, zone, reached) : { kind: 'there' };
+        return this.#house ? arrival(this.#house, target, reached) : { kind: 'there' };
       },
       back: () =>
         new Promise((resolve) => {
-          this.#waiting.push({ zone, resolve });
+          this.#waiting.push({ target, resolve });
         }),
     };
   }
@@ -287,7 +341,7 @@ export class Drafts {
     const waiting = this.#waiting;
     this.#waiting = [];
     for (const wait of waiting) {
-      if (arrival(house, wait.zone, true).kind === 'there') wait.resolve();
+      if (arrival(house, wait.target, true).kind === 'there') wait.resolve();
       else this.#waiting.push(wait);
     }
   }

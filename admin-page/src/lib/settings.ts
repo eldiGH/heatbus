@@ -50,7 +50,7 @@ export interface ZoneSettings {
   guard_max?: number;
   wall_hold?: number;
   wall_forever?: boolean;
-  /** Where it is (`lib/place.ts`): its unit's path, its loops' coordinator and channels, and their length, m. */
+  /** Its unit's path (`lib/place.ts`); its loops' coordinator and channels, and their length, m (`lib/manifold.ts`). */
   unit?: string | null;
   board?: string;
   channels?: number;

@@ -163,6 +163,62 @@ test('logged out, nothing is kept', () => {
   assert.deepEqual(unsaved(), []);
 });
 
+/** A house whose root has a channel for the Hall and one for the Study, by their masks. */
+function wired(hall: number, study: number): House {
+  const channel = { zone: null, nc: false, valve: 'closed', feed: 'off' } as const;
+  return house({
+    actuators: 'normally_open',
+    zones: new Map([
+      [0, zone({ zone: 0, unit: '1', name: 'Hall', channels: hall })],
+      [1, zone({ zone: 1, unit: '5-2', name: 'Study', channels: study })],
+    ]),
+    devices: new Map([
+      ...house().devices,
+      ['root', device('root', { kind: 'coordinator', channels: [channel, channel] })],
+    ]),
+  });
+}
+
+test('two channels changed over are saved as one, whatever the feed tells between the messages', async () => {
+  const b = bench();
+  b.drafts.feed(wired(0b01, 0b10), true);
+  const draft = b.drafts.manifold('root');
+  draft.edit({ room_0: 1, room_1: 0 });
+  const saving = draft.save();
+  b.drafts.feed(wired(0b01, 0b01), true);
+  b.answers[0]?.({ kind: 'done' });
+  await b.settle();
+  const between = stateOf(draft);
+  assert.deepEqual([between.shown?.room_0, between.shown?.room_1, between.overtaken], [1, 0, false]);
+  b.answers[1]?.({ kind: 'done' });
+  await b.settle();
+  assert.equal(stateOf(draft).saving, true, 'taken, and not seen yet');
+  b.drafts.feed(wired(0b10, 0b01), true);
+  await saving;
+  const after = stateOf(draft);
+  assert.deepEqual([after.changed, after.saving, after.said, b.asked.length], [false, false, { kind: 'way' }, 2]);
+});
+
+test('a manifold saved in part keeps only the rest unsaved', async () => {
+  const b = bench();
+  b.drafts.feed(wired(0b01, 0b10), true);
+  const draft = b.drafts.manifold('root');
+  draft.edit({ loops_0: '80', loops_1: '40' });
+  const saving = draft.save();
+  b.answers[0]?.({ kind: 'done' });
+  await b.settle();
+  const zones = new Map(wired(0b01, 0b10).zones);
+  zones.set(0, zone({ zone: 0, unit: '1', name: 'Hall', channels: 0b01, loops: 80 }));
+  b.drafts.feed({ ...wired(0b01, 0b10), zones }, true);
+  b.answers[1]?.({ kind: 'lost' });
+  await saving;
+  assert.match(stateOf(draft).error ?? '', /No answer/);
+  assert.equal(stateOf(draft).overtaken, false);
+  void draft.save();
+  assert.deepEqual(b.asked.at(-1), { type: 'zone_settings', zone: 1, loops: 40 });
+  assert.equal(b.asked.length, 3);
+});
+
 test('a week that could not be read is not asked for again at every message', async () => {
   const b = bench();
   b.drafts.feed(house(), true);
@@ -187,5 +243,7 @@ test('what was set waits for the devices it is for, and says which does not answ
   assert.equal(why(stale('5-2'), 0), null, 'another room’s');
   const never = house({ devices: new Map([...house().devices].filter(([path]) => path !== '1')) });
   assert.match(why(never, null) ?? '', /Hall’s room unit/, 'one that never answered');
+  assert.equal(arrival(stale('1'), '5', true).kind, 'there', 'a device’s own');
+  assert.equal(arrival(stale('5', 'coordinator'), '5', true).kind, 'waits');
   assert.match(why(stale('5', 'coordinator'), 1) ?? '', /Coordinator does not answer/);
 });

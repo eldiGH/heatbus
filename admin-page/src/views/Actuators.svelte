@@ -1,8 +1,8 @@
-<!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those a room sets to the other
-     type (`Place.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round. -->
+<!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those set to the other
+     type (`Manifold.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round. -->
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
-  import { TYPES } from '../lib/place.ts';
+  import { TYPES } from '../lib/manifold.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
 
@@ -28,7 +28,9 @@
     <div class="card-top">
       <div>
         <div class="label">Actuators</div>
-        <p class="hint">What the valves do without power. A channel set apart in its room is always the other type.</p>
+        <p class="hint">
+          What the valves do without power. A channel set apart on its coordinator’s page is always the other type.
+        </p>
       </div>
       <Said sign={$draft.said} />
     </div>
