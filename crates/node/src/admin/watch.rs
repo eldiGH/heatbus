@@ -891,7 +891,7 @@ mod tests {
         }
         let path = "15-15-15-15-15-15-15-15".len();
         let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
-        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
     }

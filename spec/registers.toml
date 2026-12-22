@@ -360,6 +360,10 @@ bits = [
   { name = "clamped", bit = 6, doc = "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
   { name = "no_clock", bit = 7, doc = "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
   { name = "condensation_capped", bit = 8, doc = "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+  { name = "open_minutes_1", bit = 12, doc = "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
+  { name = "open_minutes_2", bit = 13, doc = "2 min of them." },
+  { name = "open_minutes_4", bit = 14, doc = "4 min of them." },
+  { name = "open_minutes_8", bit = 15, doc = "8 min of them." },
 ]
 
 [[bitfield]]

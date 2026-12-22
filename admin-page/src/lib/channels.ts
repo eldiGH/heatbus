@@ -2,7 +2,7 @@
 // zone, whether its loop is open and why, and whether its actuators are fed. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
-import { degrees, failsafeWords } from './format.ts';
+import { degrees, failsafeWords, minimumWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 
 /** A channel's state at a glance: its loop open, held open or closed, or the channel in no zone. */
@@ -36,6 +36,7 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
   if (zone.target === null) return null;
   // The guard's floor lies above what the room is set to.
   const guard = zone.setpoint !== null && zone.target > zone.setpoint ? ', the condensation guard’s floor' : '';
+  if (open && zone.openMinutes > 0) return minimumWords(zone);
   if (open) return `Its room heats to ${degrees(zone.target)}${guard}`;
   return `Its room is warm enough: ${degrees(zone.current)}, to ${degrees(zone.target)}${guard}`;
 }

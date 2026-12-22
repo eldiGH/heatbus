@@ -4,7 +4,10 @@
 //! (§5.7, 0x0400).
 //!
 //! - **Phase 1, hysteresis** (§10.3): ±0.3 °C around the target, at least
-//!   15 minutes open ([`HysteresisConfig::DEFAULT`]).
+//!   15 minutes open ([`HysteresisConfig::DEFAULT`]), but where the
+//!   setpoint is lowered meanwhile, by whomever: a decision, not a
+//!   temperature that jumps (owner, 22.12.2026). While only that minimum
+//!   keeps a loop open, the zone's flags tell the minutes left.
 //! - **The target** is the unit's effective setpoint, or the condensation
 //!   guard's floor where that is higher (§10.5): the floor the coordinator
 //!   keeps on the unit, so the glass and the loop agree.
@@ -66,6 +69,22 @@ const _: () = assert!(
 
 /// The safe duty's cycle (§10.4 level 2): many times an actuator's travel.
 const SAFE: TpiConfig = TpiConfig { cycle_s: 30 * 60, min_on_s: 5 * 60, phase_s: 0, kp: 0.0 };
+
+/// The bits of the zone's flags that hold how many minutes the minimum
+/// on-time alone still keeps its loop open.
+const OPEN_MINUTES: u16 =
+    zone_flags::OPEN_MINUTES_1 | zone_flags::OPEN_MINUTES_2 | zone_flags::OPEN_MINUTES_4 | zone_flags::OPEN_MINUTES_8;
+const _: () = assert!(
+    OPEN_MINUTES >> OPEN_MINUTES.trailing_zeros() == 15 && HysteresisConfig::DEFAULT.min_on_s <= 15 * 60,
+    "the minutes left fit their bits, the lowest first"
+);
+
+/// How many minutes the minimum on-time (§10.3) still keeps open the loop
+/// of a zone with these `zone_flags`, though its room is warm enough; 0
+/// where it is not what keeps it open.
+pub const fn open_minutes(flags: u16) -> u16 {
+    (flags & OPEN_MINUTES) >> OPEN_MINUTES.trailing_zeros()
+}
 
 /// What a zone's room unit shows now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +191,8 @@ struct Zone {
     hysteresis: Hysteresis,
     /// The last valid temperature and target, and when.
     last: Option<(CentiCelsius, DeciCelsius, bool, u32)>,
+    /// The last valid setpoint: one below it ends an opening's minimum.
+    setpoint: Option<DeciCelsius>,
     state: ZoneState,
     /// The temperature the state held when the version last moved: one
     /// that moves past [`deadband::TEMP_AIR`] from it moves the version.
@@ -195,7 +216,8 @@ impl Default for Regulator {
 impl Regulator {
     /// At boot: no zone regulated yet.
     pub const fn new() -> Regulator {
-        const ZONE: Zone = Zone { hysteresis: Hysteresis::new(), last: None, state: ZoneState::NONE, announced: None };
+        const ZONE: Zone =
+            Zone { hysteresis: Hysteresis::new(), last: None, setpoint: None, state: ZoneState::NONE, announced: None };
         Regulator { boot: BootGate::new(), zones: [ZONE; ZONES], version: 0 }
     }
 
@@ -262,6 +284,9 @@ impl Zone {
             let guarded = reading.floor.is_some_and(|f| f > setpoint);
             let target = if guarded { reading.floor.unwrap_or(setpoint) } else { setpoint };
             self.last = Some((temperature, target, guarded, now_s));
+            if self.setpoint.replace(setpoint).is_some_and(|was| setpoint < was) {
+                self.hysteresis.lowered();
+            }
         }
         let age_s = self.last.map(|(.., at)| now_s.saturating_sub(at));
         let freshness = failsafe::freshness(&StalenessConfig::DEFAULT, age_s);
@@ -278,6 +303,12 @@ impl Zone {
                 }
                 let centi = CentiCelsius(target.0.saturating_mul(10));
                 let open = self.hysteresis.step(&HysteresisConfig::DEFAULT, centi, temperature, now_s);
+                if let Some(left) = self.hysteresis.held_s(&HysteresisConfig::DEFAULT, centi, temperature, now_s)
+                    && boot.released()
+                {
+                    let minutes = u16::try_from(left.div_ceil(60)).unwrap_or(u16::MAX);
+                    flags |= (minutes << OPEN_MINUTES.trailing_zeros()) & OPEN_MINUTES;
+                }
                 (open, if open { 100 } else { 0 }, Some(target), Some(temperature))
             } else {
                 flags |= zone_flags::LOST;
@@ -360,8 +391,30 @@ mod tests {
         assert_ne!(r.version(), v);
         r.step(60, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(r.zone(0).unwrap().is_open(), "warm again, but open for 15 minutes at least");
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 15, "14 min 3 s left");
+        let v = r.version();
+        r.step(63, true, &only_zone_0(Some(reading(2040, 200))));
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 14);
+        assert_ne!(r.version(), v, "the parent reads it again each minute");
+        r.step(64, true, &only_zone_0(Some(reading(2010, 200))));
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 0, "open for the room again");
         r.step(3 + 15 * 60, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(!r.zone(0).unwrap().is_open());
+    }
+
+    #[test]
+    fn a_setpoint_lowered_below_the_room_closes_its_loop_at_once_and_a_lowered_floor_does_not() {
+        let mut r = Regulator::new();
+        r.step(0, true, &only_zone_0(Some(reading(2160, 250))));
+        assert!(r.zone(0).unwrap().is_open());
+        r.step(60, true, &only_zone_0(Some(reading(2160, 160))));
+        assert_eq!(r.zone(0).unwrap().flags, zone_flags::REGULATED, "owner's bench, 22.12.2026: 25.0 to 16.0 °C");
+        // The guard's floor falls by itself: the minimum stands.
+        let floor = |floor| Some(Reading { floor: Some(DeciCelsius(floor)), ..reading(2160, 160) });
+        r.step(100, true, &only_zone_0(floor(220)));
+        r.step(160, true, &only_zone_0(floor(200)));
+        assert!(r.zone(0).unwrap().is_open());
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 14);
     }
 
     #[test]

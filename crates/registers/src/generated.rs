@@ -2043,6 +2043,14 @@ pub mod bits {
         pub const NO_CLOCK: u16 = 0x0080; // bit 7
         /// The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
         pub const CONDENSATION_CAPPED: u16 = 0x0100; // bit 8
+        /// Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026).
+        pub const OPEN_MINUTES_1: u16 = 0x1000; // bit 12
+        /// 2 min of them.
+        pub const OPEN_MINUTES_2: u16 = 0x2000; // bit 13
+        /// 4 min of them.
+        pub const OPEN_MINUTES_4: u16 = 0x4000; // bit 14
+        /// 8 min of them.
+        pub const OPEN_MINUTES_8: u16 = 0x8000; // bit 15
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2059,6 +2067,10 @@ pub mod bits {
                 crate::Bit { name: "clamped", bit: 6, doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
                 crate::Bit { name: "no_clock", bit: 7, doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
                 crate::Bit { name: "condensation_capped", bit: 8, doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+                crate::Bit { name: "open_minutes_1", bit: 12, doc: "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
+                crate::Bit { name: "open_minutes_2", bit: 13, doc: "2 min of them." },
+                crate::Bit { name: "open_minutes_4", bit: 14, doc: "4 min of them." },
+                crate::Bit { name: "open_minutes_8", bit: 15, doc: "8 min of them." },
             ],
         };
     }

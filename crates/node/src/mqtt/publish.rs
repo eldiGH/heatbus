@@ -809,6 +809,7 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("duty").fixed(i64::from(duty), 2);
     j.key("open").bool(flags & zone_flags::OPEN != 0);
     j.key("action").string(if flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
+    j.key("open_minutes").int(regulate::open_minutes(flags).into());
     j.key("regulation");
     if !regulated {
         j.null();

@@ -748,6 +748,10 @@ One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the 
 | 6 | `0x0040` | `clamped` | The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3). |
 | 7 | `0x0080` | `no_clock` | An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4). |
 | 8 | `0x0100` | `condensation_capped` | The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong. |
+| 12 | `0x1000` | `open_minutes_1` | Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026). |
+| 13 | `0x2000` | `open_minutes_2` | 2 min of them. |
+| 14 | `0x4000` | `open_minutes_4` | 4 min of them. |
+| 15 | `0x8000` | `open_minutes_8` | 8 min of them. |
 
 ### `HouseSet`
 

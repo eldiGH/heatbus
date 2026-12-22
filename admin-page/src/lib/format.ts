@@ -85,6 +85,13 @@ export function errorWords(errors: readonly string[]): string {
   return errors.map((name) => ERRORS[name] ?? name.replaceAll('_', ' ')).join('. ');
 }
 
+/** Why the loop of a room that is warm enough is still open; `null` where it is not that. */
+export function minimumWords(zone: Zone): string | null {
+  return zone.openMinutes === 0
+    ? null
+    : `Warm enough: stays open ${zone.openMinutes} min more, as a loop opens for at least 15`;
+}
+
 /** What the failsafe does with a zone that has no reading to regulate on (§10.5); `null` where it regulates. */
 export function failsafeWords(zone: Zone): string | null {
   switch (zone.regulation) {

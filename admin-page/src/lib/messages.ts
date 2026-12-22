@@ -81,6 +81,9 @@ export interface Zone {
   duty: number;
   /** Whether its loop is open now. */
   open: boolean;
+  /** How many minutes more its loop stays open though the room is warm enough, as one opens for at least 15 (§10.3);
+   * 0 where that is not why it is open. */
+  openMinutes: number;
   regulation: Regulation | null;
   condensationFloor: number | null;
   condensationCapped: boolean;
@@ -408,7 +411,19 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const humidity = f.number('humidity');
   const floor = f.number('condensation_floor');
   const regulation = f.string('regulation');
-  const { mode, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
+  const {
+    mode,
+    normal,
+    min,
+    max,
+    week,
+    duty,
+    open,
+    open_minutes: openMinutes,
+    stale,
+    clamped,
+    condensation_capped: capped,
+  } = m;
   if (!f.ok) return null;
   if (mode !== 'auto' && mode !== 'manual') return null;
   if (typeof normal !== 'number' || typeof duty !== 'number') return null;
@@ -423,6 +438,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const lengths = lengthsOf(channels, m.lengths);
   if (lengths === null) return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
+  if (typeof openMinutes !== 'number') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
   let hold: Zone['hold'] = null;
@@ -470,6 +486,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     humidity,
     duty,
     open,
+    openMinutes,
     regulation: regulation as Regulation | null,
     condensationFloor: floor,
     condensationCapped: capped,

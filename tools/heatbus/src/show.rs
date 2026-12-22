@@ -14,6 +14,7 @@ use heatbus_registers::enums::{
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
 use heatbus_node::config::Actuators;
+use heatbus_node::regulate::open_minutes;
 
 /// `major << 8 | minor` as `major.minor`.
 pub fn version(v: u16) -> String {
@@ -62,6 +63,12 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
     for (bit, note) in notes {
         if entry.flags & bit != 0 {
             let _ = write!(out, "; {note}");
+        }
+    }
+    match open_minutes(entry.flags) {
+        0 => {}
+        left => {
+            let _ = write!(out, "; warm enough: open {left} min more, as a loop opens for at least 15");
         }
     }
     if entry.flags & (zone_flags::LOST | zone_flags::HOLDING) != 0 || entry.duty_pct != 100 {

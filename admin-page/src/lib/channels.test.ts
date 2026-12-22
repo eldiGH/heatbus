@@ -26,6 +26,8 @@ test('an open channel says what its room heats to, a closed one that it is warm 
   assert.equal(warm.feed, 'Normally open, fed');
   const guarded = channelWords(channel(), zone({ target: 19, setpoint: 18 }));
   assert.equal(guarded.why, 'Its room heats to 19.0°, the condensation guard’s floor');
+  const minimum = channelWords(channel(), zone({ current: 21.6, target: 16, openMinutes: 6 }));
+  assert.equal(minimum.why, 'Warm enough: stays open 6 min more, as a loop opens for at least 15');
 });
 
 test('the failsafe, the minimum length and a zone nobody regulates are each said', () => {
