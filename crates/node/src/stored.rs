@@ -49,8 +49,8 @@ pub const NAME: u16 = ITEMS + 5;
 /// coordinator's zone region.
 pub const ZONE_UNIT: u16 = ITEMS + 6;
 /// Where a zone's actuators are ([`crate::config::Actuators`]): the board's
-/// path, the channels and those of the other type, 4 bytes each, high byte
-/// first; stored where it was set, none included. A coordinator's zone
+/// path, the channels and the normally closed ones, 4 bytes each, high byte
+/// first (until 22.12.2026 those of the other type than the house's); stored where it was set, none included. A coordinator's zone
 /// region. One board; a second would take a tag of its own, which a
 /// rollback carries over untouched.
 pub const ZONE_ACTUATORS: u16 = ITEMS + 7;
@@ -111,6 +111,10 @@ pub const HTTPS_CHAIN_KEY: u16 = ITEMS + 24;
 /// Beside [`ZONE_ACTUATORS`] rather than in it, so a firmware before them
 /// still reads where the actuators are. A coordinator's zone region.
 pub const ZONE_LENGTHS: u16 = ITEMS + 25;
+/// Those of a zone's channels whose actuators are normally open whatever
+/// the house's are ([`crate::config::Actuators::no`]): 4 bytes, high byte
+/// first, where there are any. Beside [`ZONE_ACTUATORS`], as the lengths.
+pub const ZONE_CHANNELS_NO: u16 = ITEMS + 26;
 /// The admin page's groups' names, a tag a group, the first group's first,
 /// each as [`NAME`]; stored only where it has one. The root's layout region.
 pub const GROUP_NAMES: core::ops::Range<u16> = ITEMS + 0x80..ITEMS + 0xA0;

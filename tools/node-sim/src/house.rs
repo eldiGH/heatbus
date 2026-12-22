@@ -363,7 +363,8 @@ impl House {
                 lengths_dm: core::array::from_fn(of),
                 board: if room.on_root { Path::HERE } else { child },
                 channels: room.channels,
-                other: if room.name == OTHER_TYPE { room.channels } else { 0 },
+                nc: if room.name == OTHER_TYPE { room.channels } else { 0 },
+                no: 0,
             });
             zone.name = Text::of(room.name).expect("a short name");
             if !room.unit.is_empty() {
@@ -744,7 +745,7 @@ mod tests {
         let mut house = run(House::at(1, wednesday(11)), 30_000);
         for text in [
             // The study's unit and channel to the garage; the bedroom's unit to a zone not in use.
-            r#"{"type":"zone_settings","id":1,"zone":9,"unit":"5-2","board":"5","channels":2,"channels_other":2,"lengths":"61.5"}"#,
+            r#"{"type":"zone_settings","id":1,"zone":9,"unit":"5-2","board":"5","channels":2,"channels_nc":2,"lengths":"61.5"}"#,
             r#"{"type":"zone_settings","id":2,"zone":4,"unit":null}"#,
             r#"{"type":"zone_settings","id":3,"zone":20,"unit":"5-1"}"#,
         ] {
@@ -762,7 +763,7 @@ mod tests {
         assert_eq!([1, 2].map(|port| below.zone_on(port)), [Some(20), Some(9)]);
         assert_eq!(below.channel_zone(1), Some(9));
         assert_eq!(below.zones[5].actuators.channels, 0, "the study's");
-        assert_eq!((below.zones[9].actuators.other, below.zones[9].actuators.lengths_dm[1]), (0b10, 615));
+        assert_eq!((below.zones[9].actuators.nc, below.zones[9].actuators.lengths_dm[1]), (0b10, 615));
         let regulated = |k| house.root.zone_entry(&house.root_ports, k).is_some_and(|[f, ..]| f & REGULATED != 0);
         assert_eq!([4, 5, 9, 20].map(regulated), [false, false, true, true]);
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");

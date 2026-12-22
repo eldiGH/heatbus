@@ -7,15 +7,18 @@ import {
   chooseType,
   lengthError,
   lengthsWrong,
+  followers,
   loopsOf,
   manifoldCommands,
   manifoldForm,
   manifoldLosses,
   manifoldTaken,
   maskWords,
+  reliesOn,
   roomChoices,
   roomLoops,
   roomsOn,
+  typeChoices,
   typeLength,
 } from './manifold.ts';
 import type { Channel, Zone } from './messages.ts';
@@ -33,7 +36,7 @@ const HALL = zone({
   unit: '1',
   board: 'root',
   channels: 0b11,
-  other: 0b10,
+  nc: 0b10,
   lengths: new Map([[0, 82.5]]),
 });
 const STUDY = zone({ zone: 1, name: 'Study', unit: '5-2', board: '5', channels: 0b10 });
@@ -66,17 +69,17 @@ test('a manifold is its channels’ rooms, types and lengths, and its own least 
   assert.deepEqual(formOf(), {
     minOpen: '30.5',
     room_0: 0,
-    type_0: 'normally_open',
+    type_0: 'house',
     length_0: '82.5',
     room_1: 0,
     type_1: 'normally_closed',
     length_1: '',
     // A zone the feed tells nothing of: the board's channel does.
     room_2: 7,
-    type_2: 'normally_open',
+    type_2: 'house',
     length_2: '',
     room_3: null,
-    type_3: 'normally_open',
+    type_3: 'house',
     length_3: '',
   });
   assert.deepEqual(roomsOn(formOf()), [0, 7]);
@@ -87,7 +90,7 @@ test('a manifold is its channels’ rooms, types and lengths, and its own least 
 });
 
 test('a room’s channels are its own message’s, not what the board told before it', () => {
-  const zones = new Map([...HOUSE.zones, [0, { ...HALL, channels: 0b1000, other: 0 }] as [number, Zone]]);
+  const zones = new Map([...HOUSE.zones, [0, { ...HALL, channels: 0b1000, nc: 0 }] as [number, Zone]]);
   const form = formOf({ ...HOUSE, zones });
   assert.deepEqual([form.room_0, form.room_1, form.room_3], [null, null, 0]);
 });
@@ -104,8 +107,8 @@ test('a length is metres to a tenth, a comma or a point, and held as the root te
 });
 
 test('a channel keeps its actuators and its loop from room to room', () => {
-  assert.deepEqual(chooseRoom(HOUSE, 1, 2), { room_1: 2 });
-  assert.deepEqual(chooseRoom(HOUSE, 1, null), { room_1: null, type_1: 'normally_open' });
+  assert.deepEqual(chooseRoom(1, 2), { room_1: 2 });
+  assert.deepEqual(chooseRoom(1, null), { room_1: null, type_1: 'house' });
   assert.deepEqual(
     [chooseType(3, 'normally_closed'), typeLength(2, '7')],
     [{ type_3: 'normally_closed' }, { length_2: '7' }],
@@ -113,6 +116,43 @@ test('a channel keeps its actuators and its loop from room to room', () => {
   const form = { ...formOf(), length_1: 'far' };
   assert.ok(lengthsWrong(form));
   assert.ok(!lengthsWrong({ ...form, room_1: null }), 'one not in use counts for nothing');
+});
+
+test('a channel’s own type stays as it is when the house’s changes, and one as the house follows it', () => {
+  const house: House = { ...HOUSE, actuators: 'normally_closed' };
+  const form = formOf(house);
+  assert.deepEqual([form.type_0, form.type_1], ['house', 'normally_closed']);
+  assert.equal(form.type_2, 'normally_open', 'the board tells that it is not NC');
+  assert.deepEqual(manifoldCommands(HOUSE, 'root', { type_0: 'normally_open' }), [
+    {
+      type: 'zone_settings',
+      zone: 0,
+      board: 'root',
+      channels: 0b11,
+      channels_nc: 0b10,
+      channels_no: 0b01,
+      lengths: '82.5 0',
+    },
+  ]);
+  assert.deepEqual(
+    typeChoices('normally_closed').map(([, words]) => words),
+    ['As the house (normally closed)', 'Normally open', 'Normally closed'],
+  );
+});
+
+test('the channels as the house are told by coordinator, before its type is changed', () => {
+  assert.deepEqual(followers(HOUSE), [
+    { board: 'root', name: 'The root coordinator', count: 2, rooms: ['Hall, channel 1', 'Zone 8, channel 3'] },
+    { board: '5', name: 'The coordinator on port 5', count: 1, rooms: ['Study, channel 2'] },
+  ]);
+  const own = new Map([[0, { ...HALL, no: 0b01 }] as [number, Zone]]);
+  assert.deepEqual(followers({ ...HOUSE, zones: own, devices: new Map() }), [], 'each has its own type');
+});
+
+test('a channel whose room is regulated on another coordinator says so', () => {
+  assert.equal(reliesOn(STUDY, '5'), null);
+  assert.equal(reliesOn({ ...STUDY, board: 'root' }, 'root'), 'Regulated by the coordinator on port 5');
+  assert.equal(reliesOn(ATTIC, 'root'), null, 'no room unit');
 });
 
 test('a room’s loops are counted together, and one not known is said', () => {
@@ -131,18 +171,19 @@ test('a room’s loops are counted together, and one not known is said', () => {
 
 test('a save is a message a room it changes, and the board’s own last', () => {
   const commands = (change: Partial<ManifoldForm>, path = 'root') => manifoldCommands(HOUSE, path, change);
-  const zoned = (zone: number, channels: number, other: number, more = {}) => ({
+  const zoned = (zone: number, channels: number, nc: number, more = {}) => ({
     type: 'zone_settings',
     zone,
     board: 'root',
     channels,
-    channels_other: other,
+    channels_nc: nc,
+    channels_no: 0,
     ...more,
   });
   assert.deepEqual(commands({}), []);
   assert.deepEqual(commands({ type_0: 'normally_closed' }), [zoned(0, 0b11, 0b11, { lengths: '82.5 0' })]);
   assert.deepEqual(commands({ room_1: 2 }), [zoned(2, 0b10, 0b10)], 'the root takes it from the Hall itself');
-  assert.deepEqual(commands({ room_1: null, type_1: 'normally_open' }), [zoned(0, 0b01, 0, { lengths: '82.5' })]);
+  assert.deepEqual(commands({ room_1: null, type_1: 'house' }), [zoned(0, 0b01, 0, { lengths: '82.5' })]);
   assert.deepEqual(commands({ room_2: null }), [zoned(7, 0, 0)], 'one the feed tells nothing of');
   assert.deepEqual(commands({ room_3: 1, length_3: '61,5' }), [zoned(1, 0b1000, 0, { lengths: '61.5' })], 'comes here');
   assert.deepEqual(commands({ length_0: '', minOpen: '' }), [
@@ -150,17 +191,13 @@ test('a save is a message a room it changes, and the board’s own last', () => 
     { type: 'board_settings', path: 'root', min_open: 0 },
   ]);
   // Changed over: each message's channels are the room's in the end.
-  assert.deepEqual(commands({ room_1: 7, room_2: 0, type_1: 'normally_open' }), [
+  assert.deepEqual(commands({ room_1: 7, room_2: 0, type_1: 'house' }), [
     zoned(7, 0b10, 0),
     zoned(0, 0b101, 0, { lengths: '82.5 0' }),
   ]);
   // A channel that one room lets go of before the other takes it brings its length all the same.
   const lengths = new Map([[1, 40]]);
-  const both = new Map([
-    ...HOUSE.zones,
-    [0, { ...HALL, channels: 1, other: 0 }],
-    [2, { ...ATTIC, channels: 2, lengths }],
-  ]);
+  const both = new Map([...HOUSE.zones, [0, { ...HALL, channels: 1, nc: 0 }], [2, { ...ATTIC, channels: 2, lengths }]]);
   assert.deepEqual(manifoldCommands({ ...HOUSE, zones: both }, 'root', { room_0: 2, room_1: 0 }), [
     zoned(2, 0b01, 0, { lengths: '82.5' }),
     zoned(0, 0b10, 0, { lengths: '40' }),

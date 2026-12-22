@@ -75,7 +75,7 @@ setpoint = "21.5 °C"
 [zone.actuators]
 board = "here"
 channels = "0,2"
-other = "2"
+nc = "2"
 lengths = "0: 42.5 m, 2: 20.0 m"
 
 [[zone]]

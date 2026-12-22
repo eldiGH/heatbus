@@ -28,10 +28,12 @@
 //!   does (§9.4): `wall_hold`, for how many seconds it is held, 0 for good,
 //!   and `wall_forever`, whether it may be kept for good all the same, where
 //!   its loops are (§10.2): the coordinator `board` (`"root"`, `"2"`), its
-//!   `channels` and those `channels_other` of the other type than the
-//!   house's, masks, bit c for channel c, `channels` 0 for none; `loops`,
-//!   their length together in m, `null` while unknown; `week`, a number that moves whenever its week changes (its
-//!   `schedule_version`: the page then reads the week again,
+//!   `channels`, 0 for none, and those of them `channels_nc` and
+//!   `channels_no` that are normally closed or open whatever the house's
+//!   are, masks, bit c for channel c; `lengths`, how long the loop on each
+//!   is in m, the lowest channel's first, `null` for one unknown; `week`, a
+//!   number that moves whenever its week changes (its `schedule_version`:
+//!   the page then reads the week again,
 //!   `super::feed`), and its state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
 //! - `rollout`, one a coordinator, the root's `path` `"root"`: what the
@@ -383,15 +385,15 @@ impl Watcher {
 fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: Summary) {
     let config = v.c.config();
     let on_board = |z: &&crate::config::Zone| z.actuators.board == board;
-    let (held, other) = config
+    let (held, closed, opened) = config
         .zones
         .iter()
         .filter(on_board)
-        .fold((0, 0), |(c, o), z| (c | z.actuators.channels, o | z.actuators.other));
-    // The house's type, or the other where the channel's zone says so.
+        .fold((0, 0, 0), |(c, nc, no), z| (c | z.actuators.channels, nc | z.actuators.nc, no | z.actuators.no));
+    // The channel's own type, or the house's.
     let nc = match config.house.actuator_type() {
-        ActuatorType::NormallyOpen => held & other,
-        ActuatorType::NormallyClosed => held & !other,
+        ActuatorType::NormallyOpen => closed,
+        ActuatorType::NormallyClosed => held & !opened,
     };
     j.key("channels").open().key("zones").open_array();
     for bit in (0..count.min(CHANNELS)).map(|ch| 1u32 << ch) {
@@ -548,8 +550,8 @@ mod tests {
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
         assert_eq!(first[1]["week"], 0);
-        let loops = ["board", "channels", "channels_other", "lengths"].map(|key| first[1][key].clone());
-        assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, []]));
+        let loops = ["board", "channels", "channels_nc", "channels_no", "lengths"].map(|key| first[1][key].clone());
+        assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, 0, []]));
         let guard = ["guard", "guard_margin", "guard_max"].map(|key| first[1][key].clone());
         assert_eq!(serde_json::json!(guard), serde_json::json!([true, 5, 22]));
         assert_eq!(first[2]["name"], "Attic");
@@ -658,7 +660,7 @@ mod tests {
         // On the root's own: zone 7 on channels 0 and 1, the second of the
         // other type than the house's, which is normally open.
         let mut config = Config::DEFAULT;
-        config.zones[7].set_actuators(Actuators { channels: 0b11, other: 0b10, ..Actuators::NONE });
+        config.zones[7].set_actuators(Actuators { channels: 0b11, nc: 0b10, ..Actuators::NONE });
         config.zones[5].set_actuators(below);
         let mut c = Coordinator::new(&BOARD, config);
         let mut ports = vec![Port::Coordinator(child)];
@@ -906,7 +908,7 @@ mod tests {
         config.zones[ZONES - 1].set_actuators(crate::config::Actuators {
             board: Path::HERE,
             channels: u32::MAX,
-            other: u32::MAX,
+            nc: u32::MAX,
             ..crate::config::Actuators::NONE
         });
         let c = Coordinator::new(&WIDE, config);

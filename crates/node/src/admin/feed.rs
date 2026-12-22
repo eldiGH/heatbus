@@ -35,9 +35,9 @@
 //!   path from the root (`"2-1"`), `null` for none, which leaves any other
 //!   zone that has it; `board`, the coordinator whose actuator channels are
 //!   its loops' (`"root"`, `"2"`), `channels`, those, and
-//!   `channels_other`, those of them whose actuators are of the other type
-//!   than the house's, both masks, bit c for channel c, which leave any
-//!   other zone of that board's; and `lengths`, how long the loop on each of
+//!   `channels_nc` and `channels_no`, those of them whose actuators are
+//!   normally closed or open whatever the house's are, all masks, bit c for
+//!   channel c, which leave any other zone of that board's; and `lengths`, how long the loop on each of
 //!   the message's `channels` is, the lowest channel's first, in m, 0 for
 //!   unknown, in a string with a space between them (`"60 55.5"`), as this
 //!   flat JSON holds no list; without it a length stays with its channel. All are set or none, as by one write on the bus;
@@ -212,7 +212,7 @@ type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`; the others, which are no plain number, are
 /// [`places_in`]'s.
-const ZONE_SETTINGS: [Setting; 11] = [
+const ZONE_SETTINGS: [Setting; 12] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
@@ -223,7 +223,8 @@ const ZONE_SETTINGS: [Setting; 11] = [
     ("mode", &co::ZONE_MODE),
     ("normal", &co::MANUAL_SETPOINT),
     ("channels", &co::ZONE_CHANNELS),
-    ("channels_other", &co::ZONE_CHANNELS_OTHER),
+    ("channels_nc", &co::ZONE_CHANNELS_NC),
+    ("channels_no", &co::ZONE_CHANNELS_NO),
 ];
 
 /// The house's, in `house_settings`.
@@ -656,11 +657,12 @@ fn lengths_of(text: &str, value: &str) -> Option<[Option<(&'static Reg, u32)>; C
 }
 
 /// `actuators` as a zone's messages carry them, members of the object open
-/// in `json`: `board`, `channels`, `channels_other`, and `lengths`, in m by
+/// in `json`: `board`, `channels`, `channels_nc`, `channels_no`, and `lengths`, in m by
 /// channel, the lowest first, `null` for one unknown.
 pub(super) fn actuators(json: &mut Json<'_>, actuators: &Actuators) -> Option<()> {
     json.key("board").string(publish::path_text(actuators.board).as_str()?);
-    json.key("channels").int(actuators.channels.into()).key("channels_other").int(actuators.other.into());
+    json.key("channels").int(actuators.channels.into());
+    json.key("channels_nc").int(actuators.nc.into()).key("channels_no").int(actuators.no.into());
     json.key("lengths").open_array();
     for (ch, &length) in actuators.lengths_dm.iter().enumerate() {
         if actuators.channels & 1 << ch != 0 {
@@ -1408,11 +1410,11 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
         };
         let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
-        let whole = r#""zone":2,"unit":"1-2","board":"1","channels":6,"channels_other":4,"lengths":"80.5 0""#;
+        let whole = r#""zone":2,"unit":"1-2","board":"1","channels":6,"channels_nc":4,"lengths":"80.5 0""#;
         assert_eq!(answer(&mut c, whole), serde_json::Value::Null);
         let zone = c.config().zones[2];
         assert_eq!(zone.unit, path(&[1, 2]));
-        let on = Actuators { board: path(&[1]), channels: 0b110, other: 0b100, ..Actuators::NONE };
+        let on = Actuators { board: path(&[1]), channels: 0b110, nc: 0b100, ..Actuators::NONE };
         let mut lengths_dm = [0; CHANNELS];
         lengths_dm[1] = 805;
         assert_eq!(zone.actuators, Actuators { lengths_dm, ..on });
@@ -1421,7 +1423,7 @@ mod tests {
         assert_eq!(answer(&mut c, r#""zone":3,"unit":"1-2","board":"1","channels":4"#), serde_json::Value::Null);
         let [had, has] = [2, 3].map(|k| c.config().zones[k]);
         assert_eq!((had.unit, has.unit), (Path::HERE, path(&[1, 2])));
-        assert_eq!((had.actuators.channels, had.actuators.other, has.actuators.channels), (0b10, 0, 0b100));
+        assert_eq!((had.actuators.channels, had.actuators.nc, has.actuators.channels), (0b10, 0, 0b100));
         let changes = c.take_changes();
         assert!(changes.zone(2) && changes.zone(3));
         for bad in [
@@ -1442,7 +1444,9 @@ mod tests {
             r#""board":"root","channels":1073741824"#,
             r#""channels":-1"#,
             r#""channels":4294967296"#,
-            r#""channels_other":1"#,
+            r#""channels_nc":1"#,
+            r#""channels_no":1"#,
+            r#""channels":2,"channels_nc":2,"channels_no":2"#,
             r#""channels":2,"lengths":"1000.1""#,
             r#""channels":2,"lengths":"far""#,
             r#""channels":2,"lengths":"-1""#,
@@ -1820,14 +1824,14 @@ mod tests {
         assert_eq!(sent(&mut c, house), Value::Null);
         assert_eq!(read(&mut c, "read_house")["set"], json!({ "accent": "amber", "tz_offset": -210 }));
         let settings = format!(
-            r#"{{"type":"zone_settings","zone":5,"name":"{}","min":16.5,"guard":false,"mode":"manual","normal":21,"unit":null,"board":"1","channels":3,"channels_other":2,"lengths":"42.5 0","id":1}}"#,
+            r#"{{"type":"zone_settings","zone":5,"name":"{}","min":16.5,"guard":false,"mode":"manual","normal":21,"unit":null,"board":"1","channels":3,"channels_nc":2,"lengths":"42.5 0","id":1}}"#,
             base64_of(Name::of("Dół \"A\"").unwrap().bytes())
         );
         assert_eq!(sent(&mut c, &settings), Value::Null);
         let first = zone(&mut c, 0);
         let set = json!({
             "min": 16.5, "guard": 0, "mode": "manual", "normal": 21, "unit": null, "board": "1", "channels": 3,
-            "channels_other": 2, "lengths": [42.5, null],
+            "channels_nc": 2, "channels_no": 0, "lengths": [42.5, null],
         });
         assert_eq!(
             (&first["zone"], &first["name"], &first["week"], &first["set"]),
@@ -1986,7 +1990,8 @@ mod tests {
         zone.set_actuators(Actuators {
             board: far,
             channels: u32::MAX,
-            other: u32::MAX,
+            nc: 0x5555_5555,
+            no: 0xAAAA_AAAA,
             lengths_dm: [9_999; CHANNELS],
         });
         zone.policy.override_duration_s = 65_534;
@@ -2008,7 +2013,7 @@ mod tests {
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
         let room = |told: serde_json::Value| MAX_MESSAGE - told.to_string().len();
         let zone = told(&mut c, r#"{"type":"read_zone","zone":0,"id":4294967295}"#);
-        assert_eq!(zone["set"].as_object().unwrap().len(), Zone::SETTINGS.len() + 5);
+        assert_eq!(zone["set"].as_object().unwrap().len(), Zone::SETTINGS.len() + 6);
         // Its six numbers at their defaults here may each be two characters longer, `30.5` for `30`.
         assert!(room(zone) >= 6 * 2);
         let house = told(&mut c, r#"{"type":"read_house","id":4294967295}"#);

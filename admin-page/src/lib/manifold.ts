@@ -15,6 +15,9 @@ import { type House, parent, zonesInOrder } from './tree.ts';
 /** The most a length can be, m (`zone_length_0`, `min_open_length`). */
 const MOST_METRES = 1000;
 
+/** Which way a channel's actuators work: as the house's setting says, whatever that is, or a way of their own. */
+export type ChannelType = 'house' | ActuatorType;
+
 type RoomField = `room_${number}`;
 type TypeField = `type_${number}`;
 type LengthField = `length_${number}`;
@@ -26,7 +29,7 @@ export interface ManifoldForm {
   /** The zone each channel serves; `null` for none. */
   [room: RoomField]: number | null;
   /** Which way each channel's actuators work; the house's way for one that serves none. */
-  [type: TypeField]: ActuatorType;
+  [type: TypeField]: ChannelType;
   /** The length of each channel's loop, m, as typed; empty while unknown. It counts for nothing while the channel
    * serves no room, and is there again once it does. */
   [length: LengthField]: string;
@@ -53,9 +56,22 @@ export const TYPES: readonly (readonly [ActuatorType, string])[] = [
   ['normally_closed', 'Normally closed'],
 ];
 
-/** The other type than `type`. */
-function otherType(type: ActuatorType): ActuatorType {
-  return type === 'normally_open' ? 'normally_closed' : 'normally_open';
+/** What a channel's actuators can be, in words, where the house's are `type`. */
+export function typeChoices(type: ActuatorType | null): readonly (readonly [ChannelType, string])[] {
+  const house = TYPES.find(([value]) => value === type)?.[1].toLowerCase();
+  return [['house', house === undefined ? 'As the house' : `As the house (${house})`], ...TYPES];
+}
+
+/** Which way channel `channel` of `zone` works: its own way where it has one. */
+function typeIn(zone: Zone, channel: number): ChannelType {
+  if (has(zone.nc, channel)) return 'normally_closed';
+  return has(zone.no, channel) ? 'normally_open' : 'house';
+}
+
+/** Which way a channel works of a zone the feed tells nothing of: the board tells only that it is NC, or not. */
+function typeTold(nc: boolean, house: ActuatorType): ChannelType {
+  const told = nc ? 'normally_closed' : 'normally_open';
+  return told === house ? 'house' : told;
 }
 
 /** The length typed as `text`, m: `null` for none, `undefined` for what is no length. A comma is a point. */
@@ -99,8 +115,7 @@ export function manifoldForm(house: House, path: string): ManifoldForm | null {
     const room = roomOf(house, path, channel);
     form[roomField(channel)] = room;
     const zone = room === null ? undefined : house.zones.get(room);
-    const other = zone ? has(zone.other, channel) : room !== null && nc !== (type === 'normally_closed');
-    form[typeField(channel)] = other ? otherType(type) : type;
+    form[typeField(channel)] = zone ? typeIn(zone, channel) : room === null ? 'house' : typeTold(nc, type);
     form[lengthField(channel)] = lengthText(zone?.lengths.get(channel) ?? null);
   }
   return form;
@@ -139,7 +154,7 @@ function merged(form: ManifoldForm, change: Partial<ManifoldForm>): ManifoldForm
 }
 
 /** What changes where channel `channel` has actuators of `type`. */
-export function chooseType(channel: number, type: ActuatorType): Partial<ManifoldForm> {
+export function chooseType(channel: number, type: ChannelType): Partial<ManifoldForm> {
   const change: Partial<ManifoldForm> = {};
   change[typeField(channel)] = type;
   return change;
@@ -154,10 +169,10 @@ export function typeLength(channel: number, text: string): Partial<ManifoldForm>
 
 /** What changes where channel `channel` serves `room`, or none. Its actuators stay as they are, until it serves none;
  * its loop is the same whatever room it is said to heat. */
-export function chooseRoom(house: House, channel: number, room: number | null): Partial<ManifoldForm> {
+export function chooseRoom(channel: number, room: number | null): Partial<ManifoldForm> {
   const change: Partial<ManifoldForm> = {};
   change[roomField(channel)] = room;
-  if (room === null && house.actuators) change[typeField(channel)] = house.actuators;
+  if (room === null) change[typeField(channel)] = 'house';
   return change;
 }
 
@@ -260,6 +275,51 @@ export function loopsOf(zone: Zone): { board: string; name: string; sub: string 
   };
 }
 
+/** The channels of a coordinator whose actuators are as the house's setting says. */
+export interface Followers {
+  board: string;
+  /** "The root coordinator". */
+  name: string;
+  /** How many channels. */
+  count: number;
+  /** "Living room, channels 1 and 2", a room each. */
+  rooms: string[];
+}
+
+/** Every channel in use whose actuators are as the house's setting says, by coordinator: what changing it turns. */
+export function followers(house: House): Followers[] {
+  const boards = new Map<string, Followers>();
+  const add = (board: string, zone: number, channels: readonly number[]) => {
+    if (channels.length === 0) return;
+    const of = boards.get(board) ?? { board, name: capital(boardWords(board)), count: 0, rooms: [] };
+    of.count += channels.length;
+    of.rooms.push(`${roomName(house, zone)}, ${channelWords(channels)}`);
+    boards.set(board, of);
+  };
+  for (const zone of zonesInOrder(house.zones)) {
+    add(zone.board, zone.zone, channelsIn((zone.channels & ~(zone.nc | zone.no)) >>> 0));
+  }
+  // Of a zone the feed tells nothing of, only its board does.
+  for (const { path, channels } of house.devices.values()) {
+    const untold = new Map<number, number[]>();
+    for (const [channel, { zone, nc }] of (channels ?? []).entries()) {
+      if (zone === null || house.zones.has(zone) || !house.actuators) continue;
+      if (typeTold(nc, house.actuators) === 'house') untold.set(zone, [...(untold.get(zone) ?? []), channel]);
+    }
+    for (const [zone, its] of untold) add(path, zone, its);
+  }
+  // The root first, as in the tree.
+  const place = ({ board }: Followers) => (board === 'root' ? '' : board);
+  return [...boards.values()].sort((a, b) => place(a).localeCompare(place(b), 'en', { numeric: true }));
+}
+
+/** What the loops of `zone` on the coordinator at `path` depend on besides it: the lines to the coordinator whose port
+ * its room unit is on. `null` where the unit is on the same one, or there is none. */
+export function reliesOn(zone: Zone, path: string): string | null {
+  const regulator = zone.unit === null ? null : parent(zone.unit);
+  return regulator === null || regulator === path ? null : `Regulated by ${boardWords(regulator)}`;
+}
+
 /** What saving `form` for the coordinator at `path` takes from the rooms, a sentence each. */
 export function manifoldLosses(house: House, path: string, form: ManifoldForm): string[] {
   const here = new Set(roomsOn(form));
@@ -274,19 +334,18 @@ export function manifoldLosses(house: House, path: string, form: ManifoldForm): 
   });
 }
 
-/** What a channel of a zone's has: whether its actuators are of the other type than the house's, and how long its loop
- * is, m, 0 for unknown. */
+/** What a channel of a zone's has: which way its actuators work, and how long its loop is, m, 0 for unknown. */
 interface Loop {
-  other: boolean;
+  type: ChannelType;
   length: number;
 }
 
-/** The channels of `form` that serve `zone`, `type` being the house's. */
-function wired(form: ManifoldForm, zone: number, type: ActuatorType): Map<number, Loop> {
+/** The channels of `form` that serve `zone`. */
+function wired(form: ManifoldForm, zone: number): Map<number, Loop> {
   return new Map(
     serving(form, zone).map((channel) => {
       const length = metres(form[lengthField(channel)] ?? '') ?? 0;
-      return [channel, { other: form[typeField(channel)] !== type, length }];
+      return [channel, { type: form[typeField(channel)] ?? 'house', length }];
     }),
   );
 }
@@ -294,9 +353,9 @@ function wired(form: ManifoldForm, zone: number, type: ActuatorType): Map<number
 function sameLoops(a: ReadonlyMap<number, Loop>, b: ReadonlyMap<number, Loop>): boolean {
   return (
     a.size === b.size &&
-    [...a].every(([channel, { other, length }]) => {
+    [...a].every(([channel, { type, length }]) => {
       const loop = b.get(channel);
-      return loop?.other === other && loop.length === length;
+      return loop?.type === type && loop.length === length;
     })
   );
 }
@@ -313,8 +372,7 @@ function maskOf(channels: Iterable<number>): number {
  */
 export function manifoldCommands(house: House, path: string, change: Partial<ManifoldForm>): Command[] | null {
   const before = manifoldForm(house, path);
-  const { actuators: type } = house;
-  if (!before || !type) return null;
+  if (!before) return null;
   const form = merged(before, change);
   const changed = channelsOf(form).filter((channel) =>
     [roomField(channel), typeField(channel), lengthField(channel)].some((field) => field in change),
@@ -322,18 +380,20 @@ export function manifoldCommands(house: House, path: string, change: Partial<Man
   const rooms = new Set([form, before].flatMap((f) => changed.flatMap((channel) => f[roomField(channel)] ?? [])));
 
   // What each room has here as the messages come in: a channel on another coordinator is none.
-  const now = new Map([...rooms].map((room) => [room, wired(before, room, type)]));
+  const now = new Map([...rooms].map((room) => [room, wired(before, room)]));
   const commands: Command[] = [];
   for (const room of rooms) {
-    const gets = wired(form, room, type);
+    const gets = wired(form, room);
     if (sameLoops(now.get(room) ?? new Map<number, Loop>(), gets)) continue;
-    const others = [...gets].filter(([, { other }]) => other).map(([channel]) => channel);
+    const typed = (type: ChannelType) =>
+      maskOf([...gets].flatMap(([channel, loop]) => (loop.type === type ? [channel] : [])));
     const settings: ZoneSettings = {
       type: 'zone_settings',
       zone: room,
       board: path,
       channels: maskOf(gets.keys()),
-      channels_other: maskOf(others),
+      channels_nc: typed('normally_closed'),
+      channels_no: typed('normally_open'),
     };
     // Said where one is known or typed: of a zone the feed tells nothing of, the root keeps what it has.
     const said = [...gets].some(([channel, { length }]) => length > 0 || lengthField(channel) in change);

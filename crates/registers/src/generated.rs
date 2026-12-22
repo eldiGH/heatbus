@@ -2114,7 +2114,7 @@ pub mod bits {
 
     /// `ZoneActuatorsSet`: Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.
     pub mod zone_actuators_set {
-        /// `zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them.
+        /// `zone_board`, `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them.
         pub const ACTUATORS: u16 = 0x0001; // bit 0
 
         /// The bitfield as the spec describes it.
@@ -2123,7 +2123,7 @@ pub mod bits {
             doc: "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
+                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
             ],
         };
     }
@@ -5925,7 +5925,7 @@ pub mod coordinator {
 
     /// `0x00c3` `channel_actuator`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.
+    /// Which way the selected channel's actuators work: normally closed or open where its zone's `zone_channels_nc` or `zone_channels_no` holds the channel, else the house's `actuator_type`. A view, as `channel_zone` is.
     pub const CHANNEL_ACTUATOR: crate::Reg = crate::Reg {
         name: "channel_actuator",
         addr: 0x00c3,
@@ -5941,7 +5941,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is.",
+        doc: "Which way the selected channel's actuators work: normally closed or open where its zone's `zone_channels_nc` or `zone_channels_no` holds the channel, else the house's `actuator_type`. A view, as `channel_zone` is.",
     };
 
     /// `0x00c4` `channel_valve`: u16, R, since protocol 1.1, provisional.
@@ -6282,7 +6282,7 @@ pub mod coordinator {
 
     /// `0x0120` `zone_board`: u32, R/W, since protocol 1.1, provisional.
     ///
-    /// The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).
+    /// The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).
     pub const ZONE_BOARD: crate::Reg = crate::Reg {
         name: "zone_board",
         addr: 0x0120,
@@ -6298,7 +6298,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
+        doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
     };
 
     /// `0x0122` `zone_channels`: u32, R/W, since protocol 1.1, provisional.
@@ -6322,11 +6322,11 @@ pub mod coordinator {
         doc: "The channels of `zone_board` whose actuators serve the selected zone: bit c for channel c; 0, the default, for none. On this board, a channel past `channel_count` gets 03, and a channel another zone holds moves to this zone, so a channel is in one zone at most. See `zone_board`.",
     };
 
-    /// `0x0124` `zone_channels_other`: u32, R/W, since protocol 1.1, provisional.
+    /// `0x0124` `zone_channels_nc`: u32, R/W, since protocol 1.1, provisional.
     ///
-    /// Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`.
-    pub const ZONE_CHANNELS_OTHER: crate::Reg = crate::Reg {
-        name: "zone_channels_other",
+    /// Those of `zone_channels` whose actuators are normally closed whatever the house's `actuator_type` is (owner, 22.12.2026; until then this held those of the other type than the house's, which turned with it); 0, the default, for none. One in neither this nor `zone_channels_no` is as the house. A channel not in `zone_channels`, or written into both, gets 03; one written into one of them leaves the other. Where neither is written, a channel keeps its type, also where it comes from another zone of that board. See `zone_board`.
+    pub const ZONE_CHANNELS_NC: crate::Reg = crate::Reg {
+        name: "zone_channels_nc",
         addr: 0x0124,
         ty: crate::Type::U32,
         access: crate::Access::ReadWrite,
@@ -6340,12 +6340,12 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`.",
+        doc: "Those of `zone_channels` whose actuators are normally closed whatever the house's `actuator_type` is (owner, 22.12.2026; until then this held those of the other type than the house's, which turned with it); 0, the default, for none. One in neither this nor `zone_channels_no` is as the house. A channel not in `zone_channels`, or written into both, gets 03; one written into one of them leaves the other. Where neither is written, a channel keeps its type, also where it comes from another zone of that board. See `zone_board`.",
     };
 
     /// `0x0127` `zone_actuators_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8).
+    /// Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0149, one setting) were set; else they are at the firmware's defaults (§12.8).
     pub const ZONE_ACTUATORS_SET: crate::Reg = crate::Reg {
         name: "zone_actuators_set",
         addr: 0x0127,
@@ -6361,7 +6361,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8).",
+        doc: "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0149, one setting) were set; else they are at the firmware's defaults (§12.8).",
     };
 
     /// `0x0128` `zone_length_0`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
@@ -7034,6 +7034,27 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         doc: "The length of the loop on channel 31 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0148` `zone_channels_no`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`.
+    pub const ZONE_CHANNELS_NO: crate::Reg = crate::Reg {
+        name: "zone_channels_no",
+        addr: 0x0148,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`.",
     };
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
@@ -8138,7 +8159,7 @@ pub mod coordinator {
         ZONE_SET,
         ZONE_BOARD,
         ZONE_CHANNELS,
-        ZONE_CHANNELS_OTHER,
+        ZONE_CHANNELS_NC,
         ZONE_ACTUATORS_SET,
         ZONE_LENGTH_0,
         ZONE_LENGTH_1,
@@ -8172,6 +8193,7 @@ pub mod coordinator {
         ZONE_LENGTH_29,
         ZONE_LENGTH_30,
         ZONE_LENGTH_31,
+        ZONE_CHANNELS_NO,
         ZONE_STATE_VERSION,
         ABOVE_ZONES_0,
         ABOVE_ZONES_1,

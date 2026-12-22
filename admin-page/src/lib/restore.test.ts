@@ -116,7 +116,8 @@ class Root {
             ? {
                 board: loops.board,
                 channels: loops.channels,
-                channels_other: loops.other,
+                channels_nc: loops.nc,
+                channels_no: loops.no,
                 lengths: channelsIn(loops.channels).map((channel) => loops.lengths.get(channel) ?? null),
               }
             : {}),
@@ -165,7 +166,7 @@ class Root {
         this.held = { ...this.held, house: values(HOUSE.map(({ member }) => member)) };
         break;
       case 'zone_settings': {
-        const { zone: number, name, unit, board, channels = 0, channels_other: other = 0 } = command;
+        const { zone: number, name, unit, board, channels = 0, channels_nc: nc = 0, channels_no: no = 0 } = command;
         const lengths = (command.lengths ?? '')
           .split(' ')
           .filter(Boolean)
@@ -179,7 +180,7 @@ class Root {
           ...(unit === 'default' || unit === undefined ? {} : { unit }),
           ...(board === 'default' || board === undefined
             ? {}
-            : { loops: { board, channels, other, lengths: lengthsOf(channels, lengths) ?? new Map() } }),
+            : { loops: { board, channels, nc, no, lengths: lengthsOf(channels, lengths) ?? new Map() } }),
         });
         break;
       }

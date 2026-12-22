@@ -109,18 +109,11 @@ impl Config {
         self.zones.iter().position(|z| z.actuators.board.is_here() && z.actuators.channels & bit != 0)
     }
 
-    /// Which way this board's channel `ch`'s actuators work: the house's
-    /// type, or the other where its zone says so (`channel_actuator`).
+    /// Which way this board's channel `ch`'s actuators work: as its zone
+    /// says, else the house's type (`channel_actuator`).
     pub fn channel_type(&self, ch: usize) -> ActuatorType {
-        let house = self.house.actuator_type();
-        let other = self.channel_zone(ch).and_then(|k| self.zones.get(k)).is_some_and(|z| {
-            u32::try_from(ch).ok().and_then(|ch| 1u32.checked_shl(ch)).is_some_and(|bit| z.actuators.other & bit != 0)
-        });
-        match (house, other) {
-            (house, false) => house,
-            (ActuatorType::NormallyOpen, true) => ActuatorType::NormallyClosed,
-            (ActuatorType::NormallyClosed, true) => ActuatorType::NormallyOpen,
-        }
+        let zone = self.channel_zone(ch).and_then(|k| self.zones.get(k));
+        zone.and_then(|z| z.actuators.type_of(ch)).unwrap_or_else(|| self.house.actuator_type())
     }
 
     /// The port, numbered from 1, of zone `k`'s room unit, if the unit is
@@ -254,9 +247,12 @@ pub struct Actuators {
     pub board: Path,
     /// Its channels, bit c for channel c; 0 for none.
     pub channels: u32,
-    /// Those of `channels` whose actuators are of the other type than the
-    /// house's.
-    pub other: u32,
+    /// Those of `channels` whose actuators are normally closed, whatever
+    /// the house's type is (owner, 22.12.2026).
+    pub nc: u32,
+    /// Those of `channels` whose actuators are normally open, whatever the
+    /// house's type is; one in neither is of the house's.
+    pub no: u32,
     /// The length of the loop on each of its channels in 0.1 m (§10.6;
     /// owner, 22.12.2026), by channel; 0 while unknown, and for a channel
     /// that is none of its.
@@ -267,6 +263,7 @@ const _: () = assert!(
     (co::ZONE_LENGTH_31.addr - co::ZONE_LENGTH_0.addr) as usize + 1 == CHANNELS,
     "a length a channel, one after another"
 );
+const _: () = assert!(co::ZONE_CHANNELS_NO.addr == co::ZONE_LENGTH_31.addr + 1, "`Actuators::rest` is one write");
 
 /// The channel whose length `addr` holds, a register of the zone's page.
 pub fn length_channel(addr: u16) -> Option<usize> {
@@ -275,28 +272,47 @@ pub fn length_channel(addr: u16) -> Option<usize> {
 
 impl Actuators {
     /// None.
-    pub const NONE: Actuators = Actuators { board: Path::HERE, channels: 0, other: 0, lengths_dm: [0; CHANNELS] };
+    pub const NONE: Actuators = Actuators { board: Path::HERE, channels: 0, nc: 0, no: 0, lengths_dm: [0; CHANNELS] };
 
     /// Whether there are none.
     pub const fn is_none(&self) -> bool {
         self.channels == 0
     }
 
-    /// As `zone_board`, `zone_channels` and `zone_channels_other` show them.
+    /// Which way channel `ch`'s actuators work where that is set for the
+    /// channel itself; `None` for the house's way.
+    pub fn type_of(&self, ch: usize) -> Option<ActuatorType> {
+        let bit = 1u32.checked_shl(u32::try_from(ch).ok()?)?;
+        if self.nc & bit != 0 {
+            Some(ActuatorType::NormallyClosed)
+        } else {
+            (self.no & bit != 0).then_some(ActuatorType::NormallyOpen)
+        }
+    }
+
+    /// As `zone_board`, `zone_channels` and `zone_channels_nc` show them;
+    /// [`Actuators::rest`] is the rest.
     pub const fn words(&self) -> [u16; 6] {
         let [b1, b2] = self.board.to_words();
         let [c1, c2] = split(self.channels);
-        let [o1, o2] = split(self.other);
-        [b1, b2, c1, c2, o1, o2]
+        let [n1, n2] = split(self.nc);
+        [b1, b2, c1, c2, n1, n2]
+    }
+
+    /// As `zone_length_0` to `zone_length_31` and `zone_channels_no` show
+    /// them, one after another.
+    pub fn rest(&self) -> [u16; CHANNELS + 2] {
+        let no = split(self.no);
+        core::array::from_fn(|i| self.lengths_dm.get(i).copied().unwrap_or_else(|| no[i - CHANNELS]))
     }
 
     /// The actuators of `zone_board`'s path, `zone_channels`,
-    /// `zone_channels_other` and the channels' lengths, if the path is one
-    /// and the other type's channels and those with a length are among the
-    /// channels.
-    pub fn of(board: u32, channels: u32, other: u32, lengths_dm: [u16; CHANNELS]) -> Option<Actuators> {
-        let actuators = Actuators { board: Path::from_raw(board).ok()?, channels, other, lengths_dm };
-        (actuators == actuators.only(channels)).then_some(actuators)
+    /// `zone_channels_nc`, `zone_channels_no` and the channels' lengths, if
+    /// the path is one, the channels with a type of their own and those
+    /// with a length are among the channels, and none is of both types.
+    pub fn of(board: u32, channels: u32, nc: u32, no: u32, lengths_dm: [u16; CHANNELS]) -> Option<Actuators> {
+        let actuators = Actuators { board: Path::from_raw(board).ok()?, channels, nc, no, lengths_dm };
+        (nc & no == 0 && actuators == actuators.only(channels)).then_some(actuators)
     }
 
     /// Those of its channels that are in `mask`, each as it is.
@@ -304,7 +320,7 @@ impl Actuators {
     pub fn only(&self, mask: u32) -> Actuators {
         let channels = self.channels & mask;
         let lengths_dm = core::array::from_fn(|ch| if channels & 1 << ch == 0 { 0 } else { self.lengths_dm[ch] });
-        Actuators { board: self.board, channels, other: self.other & channels, lengths_dm }
+        Actuators { board: self.board, channels, nc: self.nc & channels, no: self.no & channels, lengths_dm }
     }
 
     /// The length of its loops together in 0.1 m, as far as known: they
@@ -320,13 +336,14 @@ impl Actuators {
         if self.board.first() == Some(port) { Actuators { board: self.board.rest(), ..*self } } else { Actuators::NONE }
     }
 
-    /// As stored: the board's path, the channels and the other type's, 4
-    /// bytes each, high byte first; the lengths have an entry of their own.
+    /// As stored: the board's path, the channels and the normally closed
+    /// ones, 4 bytes each, high byte first; the normally open ones and the
+    /// lengths have entries of their own.
     fn bytes(&self) -> [u8; 12] {
         let mut bytes = [0; 12];
         bytes[..4].copy_from_slice(&self.board.raw().to_be_bytes());
         bytes[4..8].copy_from_slice(&self.channels.to_be_bytes());
-        bytes[8..].copy_from_slice(&self.other.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.nc.to_be_bytes());
         bytes
     }
 
@@ -334,7 +351,7 @@ impl Actuators {
     fn from_bytes(value: &[u8]) -> Option<Actuators> {
         let word = |at: usize| Some(u32::from_be_bytes(value.get(at..at + 4)?.try_into().ok()?));
         (value.len() == 12).then_some(())?;
-        Actuators::of(word(0)?, word(4)?, word(8)?, [0; CHANNELS])
+        Actuators::of(word(0)?, word(4)?, word(8)?, 0, [0; CHANNELS])
     }
 
     /// The known lengths as stored, into `out`: the channel, a byte, then
@@ -366,6 +383,12 @@ fn lengths(value: &[u8]) -> Option<[u16; CHANNELS]> {
             (length > 0 && co::ZONE_LENGTH_0.accepts(length.into())).then_some(length)?;
     }
     Some(lengths)
+}
+
+/// The channels stored as `value` ([`stored::ZONE_CHANNELS_NO`]), if there
+/// are any.
+fn channels_no(value: &[u8]) -> Option<u32> {
+    value.try_into().ok().map(u32::from_be_bytes).filter(|&no| no != 0)
 }
 
 /// A u32 as two registers, high word first.
@@ -820,6 +843,9 @@ impl Settings for Zone {
             if n > 0 {
                 w.put(stored::ZONE_LENGTHS, &lengths[..n])?;
             }
+            if self.actuators.no != 0 {
+                w.put(stored::ZONE_CHANNELS_NO, &self.actuators.no.to_be_bytes())?;
+            }
         }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
@@ -846,10 +872,12 @@ impl Settings for Zone {
             zone.set_unit(unit);
         }
         if let Some(actuators) = entries.get(stored::ZONE_ACTUATORS).and_then(Actuators::from_bytes) {
-            // A length of a channel that is none of its, as an older
-            // firmware that took the channel leaves it, counts for nothing.
+            // A length or a type of a channel that is none of its, as an
+            // older firmware that took the channel leaves it, counts for
+            // nothing.
             let lengths_dm = entries.get(stored::ZONE_LENGTHS).and_then(lengths).unwrap_or([0; CHANNELS]);
-            zone.set_actuators(Actuators { lengths_dm, ..actuators }.only(actuators.channels));
+            let no = entries.get(stored::ZONE_CHANNELS_NO).and_then(channels_no).unwrap_or(0) & !actuators.nc;
+            zone.set_actuators(Actuators { no, lengths_dm, ..actuators }.only(actuators.channels));
         }
         zone
     }
@@ -862,6 +890,7 @@ impl Settings for Zone {
             || (tag == stored::ZONE_UNIT && unit(value).is_some())
             || (tag == stored::ZONE_ACTUATORS && Actuators::from_bytes(value).is_some())
             || (tag == stored::ZONE_LENGTHS && lengths(value).is_some())
+            || (tag == stored::ZONE_CHANNELS_NO && channels_no(value).is_some())
             // Taken, so a save drops it.
             || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
@@ -996,8 +1025,8 @@ mod tests {
         assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
     }
 
-    fn actuators(board: &[u8], channels: u32, other: u32) -> Actuators {
-        Actuators { board: Path::from_hops(board).unwrap(), channels, other, ..Actuators::NONE }
+    fn actuators(board: &[u8], channels: u32, nc: u32) -> Actuators {
+        Actuators { board: Path::from_hops(board).unwrap(), channels, nc, ..Actuators::NONE }
     }
 
     /// Lengths in 0.1 m, by channel, the rest unknown.
@@ -1009,14 +1038,14 @@ mod tests {
     fn a_zones_actuators_and_their_lengths_are_stored_where_set_and_shown_on_its_boards_channels() {
         let mut zone = Zone::DEFAULT;
         let lengths_dm = lengths_of(&[(3, 425)]);
-        zone.set_actuators(Actuators { lengths_dm, ..actuators(&[], 0b1010, 0b1000) });
+        zone.set_actuators(Actuators { lengths_dm, no: 0b10, ..actuators(&[], 0b1010, 0b1000) });
         let stored = payload(|w| zone.encode(w));
-        assert_eq!(tags(&stored), [stored::ZONE_ACTUATORS, stored::ZONE_LENGTHS]);
+        assert_eq!(tags(&stored), [stored::ZONE_ACTUATORS, stored::ZONE_LENGTHS, stored::ZONE_CHANNELS_NO]);
         assert_eq!(Zone::from_payload(&stored), zone);
         let mut none = Zone::DEFAULT;
         none.set_actuators(Actuators::NONE);
         assert_eq!(Zone::from_payload(&payload(|w| none.encode(w))), none, "none, set, is stored");
-        assert!(!Zone::takes(stored::ZONE_ACTUATORS, &actuators(&[], 0b10, 0b01).bytes()), "other outside channels");
+        assert!(!Zone::takes(stored::ZONE_ACTUATORS, &actuators(&[], 0b10, 0b01).bytes()), "NC outside channels");
         assert!(Zone::takes(stored::ZONE_LENGTHS, &[31, 0x27, 0x10]), "1000.0 m on the last channel");
         for bad in [&[][..], &[3, 1], &[32, 0, 1], &[3, 0, 0], &[3, 0x27, 0x11]] {
             assert!(!Zone::takes(stored::ZONE_LENGTHS, bad), "{bad:?}");
@@ -1034,12 +1063,13 @@ mod tests {
         config.zones[4].set_actuators(actuators(&[2], 0b1, 0));
         assert_eq!((config.channel_zone(1), config.channel_zone(3)), (Some(3), Some(3)));
         assert_eq!((config.channel_zone(0), config.channel_zone(2)), (None, None), "zone 4's are on [2]");
-        assert_eq!(config.channel_type(1), ActuatorType::NormallyOpen, "the house's");
-        assert_eq!(config.channel_type(3), ActuatorType::NormallyClosed, "the other");
+        assert_eq!(config.channel_type(1), ActuatorType::NormallyOpen, "its own");
+        assert_eq!(config.channel_type(3), ActuatorType::NormallyClosed, "its own");
         config.house.own[HOUSE_OWN - 1] = ActuatorType::NormallyClosed.raw();
         assert_eq!(
             (config.channel_type(1), config.channel_type(3)),
-            (ActuatorType::NormallyClosed, ActuatorType::NormallyOpen)
+            (ActuatorType::NormallyOpen, ActuatorType::NormallyClosed),
+            "each has its own, whatever the house's"
         );
         assert_eq!(config.zones[4].actuators.below(2), actuators(&[], 0b1, 0));
         assert_eq!(config.zones[4].actuators.below(1), Actuators::NONE);

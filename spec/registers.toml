@@ -385,7 +385,7 @@ name = "ZoneActuatorsSet"
 doc = "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults."
 provisional = true
 bits = [
-  { name = "actuators", bit = 0, doc = "`zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
+  { name = "actuators", bit = 0, doc = "`zone_board`, `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
 ]
 
 [[bitfield]]
@@ -1652,7 +1652,7 @@ access = "r"
 enum = "ActuatorType"
 since_minor = 1
 provisional = true
-doc = "Which way the selected channel's actuators work: the house's `actuator_type`, or the other where its zone's `zone_channels_other` holds the channel. A view, as `channel_zone` is."
+doc = "Which way the selected channel's actuators work: normally closed or open where its zone's `zone_channels_nc` or `zone_channels_no` holds the channel, else the house's `actuator_type`. A view, as `channel_zone` is."
 
 [[block.register]]
 addr = 0x00C4
@@ -2309,7 +2309,7 @@ access = "rw"
 na = 0xFFFFFFFF
 since_minor = 1
 provisional = true
-doc = "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more)."
+doc = "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more)."
 
 [[block.register]]
 addr = 0x0122
@@ -2322,12 +2322,12 @@ doc = "The channels of `zone_board` whose actuators serve the selected zone: bit
 
 [[block.register]]
 addr = 0x0124
-name = "zone_channels_other"
+name = "zone_channels_nc"
 type = "u32"
 access = "rw"
 since_minor = 1
 provisional = true
-doc = "Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`."
+doc = "Those of `zone_channels` whose actuators are normally closed whatever the house's `actuator_type` is (owner, 22.12.2026; until then this held those of the other type than the house's, which turned with it); 0, the default, for none. One in neither this nor `zone_channels_no` is as the house. A channel not in `zone_channels`, or written into both, gets 03; one written into one of them leaves the other. Where neither is written, a channel keeps its type, also where it comes from another zone of that board. See `zone_board`."
 
 [[block.register]]
 addr = 0x0127
@@ -2337,7 +2337,7 @@ access = "r"
 bitfield = "ZoneActuatorsSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8)."
+doc = "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0149, one setting) were set; else they are at the firmware's defaults (§12.8)."
 
 [[block.register]]
 addr = 0x0128
@@ -2722,6 +2722,15 @@ range = [0, 10000]
 since_minor = 1
 provisional = true
 doc = "The length of the loop on channel 31 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0148
+name = "zone_channels_no"
+type = "u32"
+access = "rw"
+since_minor = 1
+provisional = true
+doc = "Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`."
 
 [[block.register]]
 addr = 0x0400

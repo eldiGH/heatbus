@@ -9,6 +9,7 @@
     error,
     saving,
     locked,
+    save = 'Save',
     ondiscard,
     onsave,
   }: {
@@ -20,6 +21,8 @@
     saving: boolean;
     /** It cannot be saved now. */
     locked: boolean;
+    /** What the button that saves says, where saving does more than is seen above it. */
+    save?: string;
     ondiscard: () => void;
     onsave: () => void;
   } = $props();
@@ -37,7 +40,7 @@
   </div>
   <button type="button" class="button" disabled={saving} onclick={ondiscard}>Discard</button>
   <button type="button" class="button primary" disabled={locked} onclick={onsave}>
-    {#if saving}<span class="spinner" aria-hidden="true"></span> Saving…{:else}Save{/if}
+    {#if saving}<span class="spinner" aria-hidden="true"></span> Saving…{:else}{save}{/if}
   </button>
 </div>
 

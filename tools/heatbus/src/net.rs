@@ -195,7 +195,7 @@ impl Network {
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
         let first = co::SETPOINT_MIN.addr;
-        let words = read(m, first, co::ZONE_LENGTH_31.addr - first + 1)?;
+        let words = read(m, first, co::ZONE_CHANNELS_NO.addr + 2 - first)?;
         let at = |addr: u16| words[usize::from(addr - first)];
         let long = |addr: u16| u32::from(at(addr)) << 16 | u32::from(at(addr + 1));
         let name_at = usize::from(coordinator::NAME - first);
@@ -211,7 +211,8 @@ impl Network {
             actuators: Actuators::of(
                 long(co::ZONE_BOARD.addr),
                 long(co::ZONE_CHANNELS.addr),
-                long(co::ZONE_CHANNELS_OTHER.addr),
+                long(co::ZONE_CHANNELS_NC.addr),
+                long(co::ZONE_CHANNELS_NO.addr),
                 core::array::from_fn(|ch| words[usize::from(co::ZONE_LENGTH_0.addr - first) + ch]),
             )
             .ok_or_else(|| anyhow!("zone {k}'s actuators are not valid"))?,
@@ -353,7 +354,7 @@ impl Network {
         })
     }
 
-    /// Write where zone `k`'s actuators are, then their loops' lengths.
+    /// Write where zone `k`'s actuators are, then their loops' lengths and the normally open ones.
     pub fn set_actuators(&mut self, k: u16, actuators: Actuators) -> Result<()> {
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
@@ -362,8 +363,8 @@ impl Network {
                 "zone {k}'s actuators: the board must be this coordinator or one through its ports, with those channels"
             )
         })?;
-        write_words(m, co::ZONE_LENGTH_0.addr, &actuators.lengths_dm)
-            .with_context(|| format!("the lengths of zone {k}'s loops"))
+        write_words(m, co::ZONE_LENGTH_0.addr, &actuators.rest())
+            .with_context(|| format!("the lengths and types of zone {k}'s loops"))
     }
 
     /// Reset where zone `k`'s actuators are: unset, the coordinator takes

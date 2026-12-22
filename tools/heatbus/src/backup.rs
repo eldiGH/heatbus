@@ -250,9 +250,12 @@ pub struct ActuatorsBackup {
     pub board: String,
     /// Its channels: "0,2", or "none".
     pub channels: String,
-    /// Those of them of the other type than the house's.
+    /// Those of them that are normally closed, whatever the house's are.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub other: String,
+    pub nc: String,
+    /// Those that are normally open; one in neither is as the house.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub no: String,
     /// How long the loop on each is, those known: "0: 42.5 m, 2: 20.0 m".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lengths: String,
@@ -264,7 +267,8 @@ impl ActuatorsBackup {
         ActuatorsBackup {
             board: if a.board.is_here() { "here".to_owned() } else { unit_text(a.board) },
             channels: list(a.channels),
-            other: if a.other == 0 { String::new() } else { list(a.other) },
+            nc: if a.nc == 0 { String::new() } else { list(a.nc) },
+            no: if a.no == 0 { String::new() } else { list(a.no) },
             lengths: setting::length_list(&a.lengths_dm),
         }
     }
@@ -272,9 +276,10 @@ impl ActuatorsBackup {
     fn actuators(&self) -> Result<Actuators> {
         let board = if self.board.trim() == "here" { Path::HERE } else { self.board.parse()? };
         let channels = setting::channels(&self.channels)?;
-        let other = setting::channels(&self.other)?;
-        anyhow::ensure!(other & !channels == 0, "the other type's channels must be among the channels");
-        let mut actuators = Actuators { board, channels, other, ..Actuators::NONE };
+        let (nc, no) = (setting::channels(&self.nc)?, setting::channels(&self.no)?);
+        anyhow::ensure!((nc | no) & !channels == 0, "the channels of `nc` and `no` must be among the channels");
+        anyhow::ensure!(nc & no == 0, "a channel is normally closed or normally open, not both");
+        let mut actuators = Actuators { board, channels, nc, no, ..Actuators::NONE };
         for (ch, length) in setting::lengths(&self.lengths)? {
             anyhow::ensure!(channels & 1 << ch != 0, "the channel {ch}, with a length, must be among the channels");
             actuators.lengths_dm[ch] = length;
@@ -659,7 +664,8 @@ mod tests {
             actuators: Some(ActuatorsBackup::of(&Actuators {
                 board: Path::from_hops(&[1]).unwrap(),
                 channels: 0b101,
-                other: 0b100,
+                nc: 0b100,
+                no: 0,
                 lengths_dm: core::array::from_fn(|ch| if ch == 2 { 425 } else { 0 }),
             })),
             settings,
@@ -672,7 +678,7 @@ mod tests {
         assert!(text.contains("min_open = \"30.0 m\""), "{text}");
         assert!(text.contains("[[group]]\nname = \"Upstairs\"\nzones = [5, 4]"), "{text}");
         let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
-        assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
+        assert_eq!((a.board, a.channels, a.nc), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
         assert_eq!((a.lengths_dm[2], a.length_dm()), (425, 425));
         let elsewhere = ActuatorsBackup { lengths: "1: 20 m".into(), ..backup.zones[0].actuators.clone().unwrap() };
         assert!(elsewhere.actuators().is_err(), "a length of a channel not among its");

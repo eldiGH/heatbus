@@ -24,9 +24,10 @@ export const ZONES = 48;
 export interface Loops {
   /** Their coordinator's path, as the feed has it: `root`, `2-1`. */
   board: string;
-  /** Its channels, bit c for channel c, and those of the other type than the house's. */
+  /** Its channels, bit c for channel c, and those normally closed or normally open whatever the house's are. */
   channels: number;
-  other: number;
+  nc: number;
+  no: number;
   /** How long the loop on each of them is, m, by channel; none for one unknown. */
   lengths: ReadonlyMap<number, number>;
 }
@@ -228,12 +229,13 @@ export function writeBackup(config: Config): string {
       ]),
     );
     if (zone.loops) {
-      const { board, channels, other, lengths } = zone.loops;
+      const { board, channels, nc, no, lengths } = zone.loops;
       tables.push(
         table('[zone.actuators]', [
           ['board', board === 'root' ? 'here' : showPath(board)],
           ['channels', showChannels(channels)],
-          ['other', other === 0 ? null : showChannels(other)],
+          ['nc', nc === 0 ? null : showChannels(nc)],
+          ['no', no === 0 ? null : showChannels(no)],
           ['lengths', lengths.size === 0 ? null : showLengths(lengths)],
         ]),
       );
@@ -408,10 +410,12 @@ function readLoops(what: string, value: unknown): Loops {
   const loops = {
     board: board.trim() === 'here' ? 'root' : readPath(t.place('board'), board),
     channels,
-    other: readChannels(t.place('other'), t.text('other') ?? ''),
+    nc: readChannels(t.place('nc'), t.text('nc') ?? ''),
+    no: readChannels(t.place('no'), t.text('no') ?? ''),
     lengths: readLengths(t.place('lengths'), t.text('lengths') ?? '', channels),
   };
   t.end();
+  if ((loops.nc & loops.no) !== 0) throw new Fault(`${what}: a channel is normally closed or normally open, not both.`);
   return loops;
 }
 
@@ -494,7 +498,7 @@ export function sameZone(a: ZoneConfig, b: ZoneConfig): boolean {
       number,
       name,
       unit === null ? 'none' : unit,
-      loops && [loops.board, loops.channels, loops.other, showLengths(loops.lengths)],
+      loops && [loops.board, loops.channels, loops.nc, loops.no, showLengths(loops.lengths)],
       showAll(ZONE, settings),
     ]);
   return plain(a) === plain(b) && sameWeek(a.week, b.week);

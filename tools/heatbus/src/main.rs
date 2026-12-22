@@ -670,13 +670,14 @@ fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
 }
 
 /// The keys of a zone's actuators, beside its page's settings.
-const ACTUATOR_KEYS: [&str; 5] = ["board", "channels", "other", "lengths", "actuators"];
+const ACTUATOR_KEYS: [&str; 6] = ["board", "channels", "nc", "no", "lengths", "actuators"];
 
 /// What each of [`ACTUATOR_KEYS`] takes and does, for `--help`.
-const ACTUATOR_HELP: [(&str, &str, &str); 5] = [
+const ACTUATOR_HELP: [(&str, &str, &str); 6] = [
     ("board", "here, or a path: 1, 2,1", "the coordinator whose channels drive the zone, from this one"),
     ("channels", "channel numbers: 0,2", "the channels that drive the zone (`heatbus channels` shows them)"),
-    ("other", "channel numbers: 2", "those of them whose actuators are of the other type than the house's"),
+    ("nc", "channel numbers: 2", "those of them that are normally closed, whatever the house's are"),
+    ("no", "channel numbers: 2", "those that are normally open; in neither, one is as the house"),
     ("lengths", "0:42.5,2:20, or none", "how long the loop on each of them is, m; 0 forgets one, none all"),
     ("actuators", "none, default", "none: no actuators; default: forget them, and learn them from below"),
 ];
@@ -846,7 +847,15 @@ fn actuator_change(held: Actuators, changes: &[String]) -> Result<Change<Actuato
                 }
             }
             "channels" => actuators.channels = setting::channels(value)?,
-            "other" => actuators.other = setting::channels(value)?,
+            // Set to one type, a channel leaves the other.
+            "nc" => {
+                actuators.nc = setting::channels(value)?;
+                actuators.no &= !actuators.nc;
+            }
+            "no" => {
+                actuators.no = setting::channels(value)?;
+                actuators.nc &= !actuators.no;
+            }
             "lengths" => lengths = Some(setting::lengths(value)?),
             "actuators" if value == "none" => actuators = Actuators::NONE,
             "actuators" if value == "default" => reset = true,
@@ -854,7 +863,7 @@ fn actuator_change(held: Actuators, changes: &[String]) -> Result<Change<Actuato
         }
         write = true;
     }
-    // Channels dropped take their other type and their length with them.
+    // Channels dropped take their type and their length with them.
     let mut actuators = actuators.only(actuators.channels);
     match lengths {
         Some(lengths) if lengths.is_empty() => actuators.lengths_dm = Actuators::NONE.lengths_dm,
@@ -916,8 +925,8 @@ fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Res
     let mut lines: Vec<(u32, String)> = Vec::new();
     for page in pages.iter().filter(|p| p.actuators.board == coordinator) {
         for ch in (0..32).filter(|c| page.actuators.channels & 1 << c != 0) {
-            let other = page.actuators.other & 1 << ch != 0;
-            let actuator = co::ACTUATOR_TYPE.display(u32::from(house ^ u16::from(other))).to_string();
+            let actuator = page.actuators.type_of(usize::try_from(ch)?).map_or(house, ActuatorType::raw);
+            let actuator = co::ACTUATOR_TYPE.display(actuator.into()).to_string();
             lines.push((ch, show::channel(u16::try_from(ch)?, Some(page), &actuator)));
         }
     }
@@ -989,7 +998,7 @@ mod tests {
     #[test]
     fn a_zones_actuators_change_by_their_keys_and_a_wrong_one_changes_nothing() {
         let lengths = |of: [u16; 2]| core::array::from_fn(|ch| of.get(ch).copied().unwrap_or(0));
-        let held = Actuators { channels: 0b11, other: 0b10, lengths_dm: lengths([300, 70]), ..Actuators::NONE };
+        let held = Actuators { channels: 0b11, nc: 0b10, lengths_dm: lengths([300, 70]), ..Actuators::NONE };
         let parse =
             |changes: &[&str]| actuator_change(held, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
         assert_eq!(parse(&[]).unwrap(), Change::Keep);
@@ -997,10 +1006,11 @@ mod tests {
         assert_eq!(parse(&["lengths=0:42.5"]).unwrap(), one([425, 70]), "the other stays");
         assert_eq!(parse(&["lengths=1:0"]).unwrap(), one([300, 0]));
         assert_eq!(parse(&["lengths=none"]).unwrap(), one([0, 0]));
-        let dropped = Actuators { channels: 0b01, other: 0, lengths_dm: lengths([300, 0]), ..held };
+        let dropped = Actuators { channels: 0b01, nc: 0, lengths_dm: lengths([300, 0]), ..held };
         assert_eq!(parse(&["channels=0"]).unwrap(), Change::Set(dropped), "type and length go with a channel");
         let Change::Set(moved) = parse(&["board=1"]).unwrap() else { panic!("set") };
         assert_eq!((moved.channels, moved.length_dm()), (0b11, 0), "other loops there");
+        assert_eq!(parse(&["no=0,1"]).unwrap(), Change::Set(Actuators { nc: 0, no: 0b11, ..held }));
         assert_eq!(parse(&["actuators=default"]).unwrap(), Change::Reset);
         assert!(parse(&["lengths=2:42.5"]).is_err(), "no channel of its");
         assert!(parse(&["lengths=0:42.5", "actuators=some"]).is_err());

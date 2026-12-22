@@ -51,8 +51,8 @@ pub(super) fn word(config: &Config, k: usize, ch: usize, addr: u16) -> Option<u1
     if let Some(i) = addr.checked_sub(co::ZONE_BOARD.addr).map(usize::from).filter(|&i| i < 6) {
         return config.zones.get(k).map(|z| z.actuators.words()[i]);
     }
-    if let Some(ch) = length_channel(addr) {
-        return config.zones.get(k).map(|z| z.actuators.lengths_dm[ch]);
+    if let Some(i) = addr.checked_sub(co::ZONE_LENGTH_0.addr).map(usize::from).filter(|&i| i < CHANNELS + 2) {
+        return config.zones.get(k).map(|z| z.actuators.rest()[i]);
     }
     if addr == co::ZONE_ACTUATORS_SET.addr {
         return config.zones.get(k).map(Zone::actuators_set_word);
@@ -95,7 +95,8 @@ enum UnitWrite {
 struct ActuatorsWrite {
     board: Option<u32>,
     channels: Option<u32>,
-    other: Option<u32>,
+    nc: Option<u32>,
+    no: Option<u32>,
     /// By channel.
     lengths: [Option<u16>; CHANNELS],
     /// `zone_board`'s "not available" value: none, and unset.
@@ -163,13 +164,16 @@ impl Staged {
             (self.ports.0[i], self.ports.1) = (word, self.ports.1.with(i));
         } else if let Some(i) = setting(&Manifold::SETTINGS, reg.addr) {
             stage(&mut self.manifold, i, reg, word, Manifold::DEFAULT.words());
-        } else if [co::ZONE_BOARD.addr, co::ZONE_CHANNELS.addr, co::ZONE_CHANNELS_OTHER.addr].contains(&reg.addr) {
+        } else if [co::ZONE_BOARD.addr, co::ZONE_CHANNELS.addr, co::ZONE_CHANNELS_NC.addr, co::ZONE_CHANNELS_NO.addr]
+            .contains(&reg.addr)
+        {
             let w = self.actuators.get_or_insert_default();
             match reg.addr {
                 a if a == co::ZONE_BOARD.addr && bits == na::U32 => w.reset = true,
                 a if a == co::ZONE_BOARD.addr => w.board = Some(bits),
                 a if a == co::ZONE_CHANNELS.addr => w.channels = Some(bits),
-                _ => w.other = Some(bits),
+                a if a == co::ZONE_CHANNELS_NC.addr => w.nc = Some(bits),
+                _ => w.no = Some(bits),
             }
         } else if let Some(ch) = length_channel(reg.addr) {
             self.actuators.get_or_insert_default().lengths[ch] = Some(word);
@@ -239,8 +243,8 @@ impl Staged {
 
 /// The actuators zone `k` of `config` has with `w` written, if valid on
 /// `board`: a board through one of its ports, and on this board only
-/// channels it has. A length not written stays with its channel, whichever
-/// zone had it: the pipe is the same.
+/// channels it has. A length or a type not written stays with its channel,
+/// whichever zone had it: the pipe is the same, and so is the actuator.
 fn actuators(config: &Config, k: usize, w: ActuatorsWrite, board: &Board) -> Option<Actuators> {
     let held = config.zones.get(k)?.actuators;
     let path = w.board.unwrap_or_else(|| held.board.raw());
@@ -249,7 +253,11 @@ fn actuators(config: &Config, k: usize, w: ActuatorsWrite, board: &Board) -> Opt
     let kept = |ch: usize| there().find(|a| a.channels & 1 << ch != 0).map_or(0, |a| a.lengths_dm[ch]);
     let lengths =
         core::array::from_fn(|ch| w.lengths[ch].unwrap_or_else(|| if channels & 1 << ch == 0 { 0 } else { kept(ch) }));
-    let new = Actuators::of(path, channels, w.other.unwrap_or(held.other), lengths)?;
+    // Set to one type, a channel leaves the other.
+    let typed = |of: fn(&Actuators) -> u32| there().fold(0, |mask, a| mask | of(a)) & channels;
+    let nc = w.nc.unwrap_or_else(|| typed(|a| a.nc) & !w.no.unwrap_or(0));
+    let no = w.no.unwrap_or_else(|| typed(|a| a.no) & !w.nc.unwrap_or(0));
+    let new = Actuators::of(path, channels, nc, no, lengths)?;
     if new.board.first().is_some_and(|port| !(1..=board.ports.len()).contains(&usize::from(port))) {
         return None;
     }

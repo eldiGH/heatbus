@@ -6,7 +6,6 @@
   import { channelWords, openWords } from '../lib/channels.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
-    TYPES,
     channelsOf,
     chooseRoom,
     chooseType,
@@ -14,10 +13,12 @@
     lengthField,
     lengthsWrong,
     manifoldLosses,
+    reliesOn,
     roomChoices,
     roomField,
     roomLoops,
     roomName,
+    typeChoices,
     typeField,
     typeLength,
   } from '../lib/manifold.ts';
@@ -62,7 +63,8 @@
       const zone = channel.zone === null ? undefined : house.zones.get(channel.zone);
       const name = channel.zone === null ? null : roomName(house, channel.zone);
       const length = zone?.lengths.get(number);
-      return { number, zone, name, words: channelWords(channel, zone), length };
+      const relies = zone ? reliesOn(zone, path) : null;
+      return { number, zone, name, words: channelWords(channel, zone), length, relies };
     }),
   );
   let summary = $derived(openWords(channels));
@@ -76,6 +78,7 @@
         }))
       : [],
   );
+  let types = $derived(typeChoices(house.actuators));
   /** What each room has here together, as the form is filled in. */
   let loops = $derived(form ? roomLoops(form) : []);
   /** Whether its firmware has a least length to set. */
@@ -159,7 +162,7 @@
               value={room === null ? '' : String(room)}
               onchange={(event) => {
                 const { value } = event.currentTarget;
-                draft.edit(chooseRoom(house, channel, value === '' ? null : Number(value)));
+                draft.edit(chooseRoom(channel, value === '' ? null : Number(value)));
               }}
             >
               {#each roomChoices(house, path, room) as [value, words] (value)}<option {value}>{words}</option>{/each}
@@ -171,13 +174,11 @@
                 disabled={locked}
                 value={type}
                 onchange={(event) => {
-                  const chosen = TYPES.find(([value]) => value === event.currentTarget.value);
+                  const chosen = types.find(([value]) => value === event.currentTarget.value);
                   if (chosen) draft.edit(chooseType(channel, chosen[0]));
                 }}
               >
-                {#each TYPES as [value, words] (value)}
-                  <option {value}>{words}{value === house.actuators ? ', as the house' : ''}</option>
-                {/each}
+                {#each types as [value, words] (value)}<option {value}>{words}</option>{/each}
               </select>
               <!-- None for a room the feed tells nothing of: nothing would show that it was taken. -->
               {#if house.zones.has(room)}
@@ -247,7 +248,7 @@
   {:else}
     <div class="part" in:appear>
       <ul class="rows">
-        {#each rows as { number, zone, name, words, length } (number)}
+        {#each rows as { number, zone, name, words, length, relies } (number)}
           <li>
             <svelte:element
               this={zone ? 'a' : 'div'}
@@ -261,6 +262,7 @@
                 {#if name !== null}
                   <span class="sub figures">{words.feed}{length === undefined ? '' : `, ${length} m of loop`}</span>
                 {/if}
+                {#if relies}<span class="sub">{relies}: open while the line to it is down</span>{/if}
               </span>
               {#if name !== null}<span class="valve {words.flow}">{words.valve}</span>{/if}
               {#if zone}<span class="chevron" aria-hidden="true">›</span>{/if}

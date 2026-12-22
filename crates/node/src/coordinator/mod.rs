@@ -2660,8 +2660,8 @@ pub(crate) mod tests {
             (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
             (coordinator(), vec![]),
         ];
-        // Zone 7, a bathroom with no room unit: channels 0 and 2 of K3, 2
-        // the other type, 38.0 m on 0 and 20.5 m on 2.
+        // Zone 7, a bathroom with no room unit: channels 0 and 2 of K3, 0
+        // normally open and 2 normally closed, 38.0 m on 0 and 20.5 m on 2.
         let board = Path::from_hops(&[1, 1]).unwrap();
         let [hi, lo] = board.to_words();
         let (root, _) = &mut chain[0];
@@ -2669,6 +2669,7 @@ pub(crate) mod tests {
         write(&mut bank, co::ZONE.addr, &[7]).unwrap();
         write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 0b101, 0, 0b100]).unwrap();
         write(&mut bank, co::ZONE_LENGTH_0.addr, &[380, 0, 205]).unwrap();
+        write(&mut bank, co::ZONE_CHANNELS_NO.addr, &[0, 0b001]).unwrap();
         run_chain(&mut chain, 0, 30_000);
         let held = |k: &Coordinator| k.config().zones[7].actuators;
         let mut lengths_dm = [0; CHANNELS];
@@ -2676,7 +2677,8 @@ pub(crate) mod tests {
         let at = |hops: &[u8]| Actuators {
             board: Path::from_hops(hops).unwrap(),
             channels: 0b101,
-            other: 0b100,
+            nc: 0b100,
+            no: 0b001,
             lengths_dm,
         };
         assert_eq!(held(&chain[1].0), at(&[1]), "K2 holds it without K1's hop");
@@ -3363,13 +3365,26 @@ pub(crate) mod tests {
                 "{words:?}"
             );
         }
-        // Zone 5 takes channel 3: it leaves zone 2, its other type and its
-        // length with it, and the length is zone 5's.
+        // Zone 5 takes channel 3: it leaves zone 2, its type and its length
+        // with it, and both are zone 5's.
         write(&mut bank, co::ZONE_CHANNELS.addr, &[0, 0b1000]).unwrap();
         assert_eq!(c.config().zones[2].actuators.channels, 0b10);
         assert_eq!([2, 5].map(|k| c.config().zones[k].actuators.lengths_dm[3]), [0, 425]);
-        assert_eq!(c.config().zones[2].actuators.other, 0);
+        assert_eq!(c.config().zones[2].actuators.nc, 0);
         assert_eq!(c.config().channel_zone(3), Some(5));
+        // Its type is its own, whatever the house's is: set to one, it
+        // leaves the other; in neither, it is as the house.
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ACTUATOR_TYPE.addr, &[ActuatorType::NormallyClosed.raw()]).unwrap();
+        assert_eq!(c.config().channel_type(3), ActuatorType::NormallyClosed);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE_CHANNELS_NO.addr, &[0, 0b1000]).unwrap();
+        assert_eq!(read(&mut bank, co::ZONE_CHANNELS_NC.addr, 2).unwrap(), [0, 0]);
+        assert_eq!(exception(write(&mut bank, co::ZONE_CHANNELS_NO.addr, &[0, 1])), Exception::IllegalDataValue);
+        assert_eq!(c.config().channel_type(3), ActuatorType::NormallyOpen);
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, co::ZONE_CHANNELS_NO.addr, &[0, 0]).unwrap();
+        assert_eq!(c.config().channel_type(3), ActuatorType::NormallyClosed, "the house's");
         // On the board at port 2, its channels are its own to check.
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE_BOARD.addr, &[0, 2, 0x8000, 0, 0, 0]).unwrap();

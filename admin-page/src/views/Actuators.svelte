@@ -1,15 +1,21 @@
-<!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those set to the other
-     type (`Manifold.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round. -->
+<!-- Which way the house's actuators work, in the settings (§6.2): every channel's but those with a type of
+     their own (`Manifold.svelte`). A draft until saved (`lib/draft.ts`), as a wrong type turns the heating round:
+     every channel it would change is listed first (owner, 22.12.2026). -->
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
-  import { TYPES } from '../lib/manifold.ts';
+  import { TYPES, followers } from '../lib/manifold.ts';
+  import { href } from '../lib/route.ts';
+  import type { House } from '../lib/tree.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
+  import { fold } from './moves.ts';
 
   let {
+    house,
     live,
     drafts,
   }: {
+    house: House;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
     /** The page's drafts, kept above the views. */
@@ -21,6 +27,8 @@
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
+  let turned = $derived($draft.changed ? followers(house) : []);
+  let count = $derived(turned.reduce((sum, { count: channels }) => sum + channels, 0));
 </script>
 
 {#if form}
@@ -29,7 +37,8 @@
       <div>
         <div class="label">Actuators</div>
         <p class="hint">
-          What the valves do without power. A channel set apart on its coordinator’s page is always the other type.
+          What the valves do without power. A channel can have a type of its own, on its coordinator’s page: this does
+          not change it.
         </p>
       </div>
       <Said sign={$draft.said} />
@@ -50,6 +59,25 @@
       </select>
     </label>
 
+    {#if count > 0}
+      <div class="turned" role="status" transition:fold>
+        <strong>This changes {count === 1 ? '1 channel' : `${count} channels`}</strong>
+        <p>
+          They are set to “As the house”. Where the actuator fitted is not of the new type, its valve will open when it
+          should close. To keep a channel as it is, give it a type of its own first.
+        </p>
+        <ul>
+          {#each turned as { board, name, rooms } (board)}
+            <li>
+              <a href={href({ view: 'device', path: board })}>{name}</a>
+              <ul>
+                {#each rooms as room (room)}<li>{room}</li>{/each}
+              </ul>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
     {#if $draft.changed}
       <DraftBar
         what="The type was"
@@ -57,6 +85,7 @@
         error={$draft.error}
         saving={$draft.saving}
         {locked}
+        save={count === 0 ? 'Save' : count === 1 ? 'Change 1 channel' : `Change ${count} channels`}
         ondiscard={() => {
           draft.discard();
         }}
@@ -69,5 +98,34 @@
 <style>
   .card {
     max-width: 640px;
+  }
+  .turned {
+    margin-top: 12px;
+    padding: 12px 14px;
+    font-size: 13.5px;
+    background: color-mix(in srgb, var(--wait) 10%, transparent);
+    border-radius: 8px;
+  }
+  .turned strong {
+    color: var(--wait);
+  }
+  .turned p {
+    margin: 4px 0 10px;
+  }
+  .turned ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .turned li + li {
+    margin-top: 8px;
+  }
+  .turned ul ul li {
+    margin: 2px 0 0;
+    color: var(--muted);
+  }
+  .turned a {
+    font-weight: 600;
+    color: inherit;
   }
 </style>

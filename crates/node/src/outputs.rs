@@ -246,11 +246,11 @@ mod tests {
     use crate::config::Actuators;
 
     /// Zone 0 on channel 0, zone 1 on channels 1 and 2, the last of the
-    /// other type; zone 2 on channel 3; channel 4 in no zone.
+    /// house's other type; zone 2 on channel 3; channel 4 in no zone.
     fn config() -> Config {
         let mut c = Config::DEFAULT;
         c.zones[0].actuators = Actuators { board: Path::HERE, channels: 0b1, ..Actuators::NONE };
-        c.zones[1].actuators = Actuators { board: Path::HERE, channels: 0b110, other: 0b100, ..Actuators::NONE };
+        c.zones[1].actuators = Actuators { board: Path::HERE, channels: 0b110, nc: 0b100, ..Actuators::NONE };
         c.zones[2].actuators = Actuators { board: Path::HERE, channels: 0b1000, ..Actuators::NONE };
         c
     }

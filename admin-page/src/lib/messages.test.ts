@@ -118,7 +118,7 @@ test('Retry-After in seconds, at least one', () => {
 // As `heatbus_node::admin::watch`'s tests and the simulated house send them.
 test('a zone, a device and what went', () => {
   const zone = parse(
-    '{"type":"zone","zone":3,"unit":null,"min":5,"max":24.5,"guard":false,"guard_margin":3.5,"guard_max":21,"wall_hold":7200,"wall_forever":true,"board":"5","channels":2147483653,"channels_other":4,"lengths":[82.5,null,7],"week":3,"name":"Hall","mode":"auto","normal":18,"setpoint":null,"target":null,' +
+    '{"type":"zone","zone":3,"unit":null,"min":5,"max":24.5,"guard":false,"guard_margin":3.5,"guard_max":21,"wall_hold":7200,"wall_forever":true,"board":"5","channels":2147483653,"channels_nc":4,"channels_no":1,"lengths":[82.5,null,7],"week":3,"name":"Hall","mode":"auto","normal":18,"setpoint":null,"target":null,' +
       '"source":null,"hold":{"until":"2026-12-20T18:00:00Z","then":20},"next":{"at":"2026-12-21T06:00:00Z",' +
       '"setpoint":21},"current":null,"humidity":null,"duty":0,"open":false,"action":"idle","regulation":null,' +
       '"condensation_floor":null,"condensation_capped":false,"clamped":false,"stale":true}',
@@ -130,11 +130,12 @@ test('a zone, a device and what went', () => {
   assert.deepEqual([zone.guard, zone.guardMargin, zone.guardMax], [false, 3.5, 21]);
   assert.deepEqual([zone.wallHold, zone.wallForever], [7200, true]);
   assert.deepEqual(
-    [zone.board, zone.channels, zone.other, [...zone.lengths]],
+    [zone.board, zone.channels, zone.nc, zone.no, [...zone.lengths]],
     [
       '5',
       0x8000_0005,
       4,
+      1,
       [
         [0, 82.5],
         [31, 7],

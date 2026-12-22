@@ -9,7 +9,7 @@
   import type { View } from '../lib/link.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
-  import { zoneOf } from '../lib/tree.ts';
+  import { hops, parent, zoneOf } from '../lib/tree.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Manifold from './Manifold.svelte';
@@ -44,6 +44,8 @@
   let zone = $derived(zoneOf(view.house.zones, path));
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
+  /** The coordinator whose port it is on, for a room unit. */
+  let above = $derived(device?.kind === 'room_unit' ? view.house.devices.get(parent(path) ?? '') : undefined);
   let marks = $derived(view.house.marks.get(path));
   /** Where its update stands. */
   let update = $derived(device && standing(view.house, device));
@@ -149,6 +151,19 @@
           <NewRoom unit={device.path} house={view.house} {live} {ask} />
         {/if}
       </section>
+
+      {#if above}
+        <section class="card">
+          <div class="label">Its coordinator</div>
+          <a class="row-link" href={href({ view: 'device', path: above.path })}>
+            <span class="what">
+              <span class="name">{deviceName(above, undefined)}</span>
+              <span class="sub">On its port {hops(path)?.at(-1)}</span>
+            </span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </a>
+        </section>
+      {/if}
 
       <section class="card">
         <div class="label">Readings</div>

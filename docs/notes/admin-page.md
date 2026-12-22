@@ -315,13 +315,51 @@ The owner found the wiring hard to configure and to maintain: a room's loops wer
 - **Manifold:** what every channel does, as before, with how long its loop is, the least length kept open, and under them each room's loops together. "Edit" turns the rows into a room, an actuator type and a length a channel, and the least length, all one draft with one save (`src/lib/manifold.ts`). Looking comes first as wiring is set once and looked at often. A channel keeps its type and its length from room to room, as the actuator stays on the valve and the pipe on the manifold; one set to no room goes back to the house's type.
 - **A save is a message a room it changes** (`zone_settings`) and one to the board for its least length, last, as only that needs the board to answer. The rooms that get a channel come first: the root takes it from the room that had it, so two rooms are changed over in one save. The messages are not one transaction: where one fails, the draft keeps only what is not set yet. The feed tells halves of a save between its messages, so the draft is told only once all of it is seen (`Drafts.manifold`).
 - **What a save takes from a room is said first:** one left without a channel, and one whose loops leave another coordinator, as a room's are on one.
+- **A channel's actuators are as the house, normally open or normally closed (owner, 22.12.2026):** the first follows the setting, the other two stay whatever it says. Before, a channel was only "the other type than the house's", shown as one of two names, so changing the house's setting changed what every channel said.
+- **Changing the house's type says first what it changes (owner, 22.12.2026):** the draft in Settings lists every channel in use that is as the house, by coordinator, each a link, what happens where the actuator fitted is not of the new type, and how to keep one as it is; the button that saves says "Change 9 channels" (`followers`, `views/Actuators.svelte`). No dialog on top: the draft already waits for that button. With no such channel it saves as any setting.
+- **A channel whose room is regulated on another coordinator says so,** and that it is open while the line to it is down (`reliesOn`): the owner asked for such a mapping to be kept as short as can be. It works however far apart the two are (`tree.md`, "A zone's state reaches the board with its channels").
+- **A room unit's page** links to its coordinator, with the port (owner, 22.12.2026).
 - **Ports:** a row a port with what is on it, its room's temperature and whether it answers, or what the port waits for, and the parent by name, with a link, on the line it is reached by (owner, 22.12.2026); "Change" sets the modes. "Rooms it regulates" is gone: those were the rooms of the units on its ports.
 - **A room's page** sets its room unit alone, and says where its loops are, with a link there; one with none leads to the coordinator its unit hangs on.
 - **A length a channel, not a room (owner, 22.12.2026):** a room of three loops had one field, at the bottom, and the person added them up. Now it is in the channel's line, and "Loops by room" only shows the sums, which the least length is counted from (§10.6); one that lacks a channel's says so ("71.5 m without channel 2") rather than look whole. The room's page says the same. In registers: `tree.md`, "Zone mapping and actuators".
 - **On the feed** a zone has `lengths` in place of `loops`: an entry for each of its `channels`, the lowest first, `null` for one unknown. `zone_settings` takes `lengths` as a string, `"60 55.5 0"`, 0 for unknown, as its JSON is flat, only beside `channels`; without it each stays with its channel. A zone on 32 channels is the longest message, so the root's longest is 960 bytes (768 before) and a request's buffer 2432 (2240). A page saves the lengths of every channel a room gets, as a channel one message lets go of may be another's in the next.
-- **In a backup** they are in `[zone.actuators]`, `lengths = "0: 42.5 m, 2: 20.0 m"`; one from before, with a zone's `loop`, is refused by both the page and the tool until that line is taken out. The tool: `heatbus zone NAME lengths=0:42.5,2:20`.
+- **In a backup** they are in `[zone.actuators]`, `lengths = "0: 42.5 m, 2: 20.0 m"`; one from before, with a zone's `loop`, is refused by both the page and the tool until that line is taken out, and so is one with `other`, now `nc` and `no`. The tool: `heatbus zone NAME lengths=0:42.5,2:20`.
 - **Tried 22.12.2026** in headless Chrome at 1280 and 390 px wide against node-sim's house: two channels changed over, a room brought from the other coordinator onto a free channel as normally closed, and the least length, in one save, seen 0.7 s after it; a wrong length not to be saved; no console error, nothing wider than the screen.
-- **On the bench (22.12.2026, release 0.182):** on every device 2 min 41 s after the PC began, no problems. From K1's page in the owner's Chrome: the Living room's loops brought from K1 to K2's channel 1, one of the Bedroom's channels made normally closed, a length and the least length, in one save, seen after 1.9 s, and K2 read over the bus had them; put back from the page, 1.2 s on K1 and 1.7 s on K2 (backup compared: the same). No console error. 0.182 lacks the review's fixes: a save right after the feed is back is refused at once rather than after 40 s, a room made meanwhile gets its length, and what a failed save did set is not called changed elsewhere. It also has a length a room; the lengths by channel are not on the bench yet, only tried in the browser as above (two channels changed over, each length staying with its channel, a wrong one not to be saved; saved in 0.6 s).
+- **On the bench (22.12.2026, release 0.182):** on every device 2 min 41 s after the PC began, no problems. From K1's page in the owner's Chrome: the Living room's loops brought from K1 to K2's channel 1, one of the Bedroom's channels made normally closed, a length and the least length, in one save, seen after 1.9 s, and K2 read over the bus had them; put back from the page, 1.2 s on K1 and 1.7 s on K2 (backup compared: the same). No console error. 0.182 lacks the review's fixes: a save right after the feed is back is refused at once rather than after 40 s, a room made meanwhile gets its length, and what a failed save did set is not called changed elsewhere. It also has a length a room; the lengths by channel came with 0.183, uploaded by the owner, who likes the channels' card now; before that they were tried in the browser as above (two channels changed over, each length staying with its channel, a wrong one not to be saved; saved in 0.6 s).
+
+## Rooms and devices: what each page is for (22.12.2026, open: to talk through with the owner in a session of its own)
+
+The owner finds that a room's page and its room unit's page say the same, and asks what the second is for. Nothing here is decided but what is marked as the owner's words.
+
+**What the owner said (22.12.2026):**
+
+- A room's page makes sense: control, and reading back. **All the readings belong there,** for anyone to see the state of the room.
+- Of a room unit's page: "not sure what to place here". Perhaps settings of the unit itself; sensors' health, what is fitted, uptime and other facts of the device. The firmware's version fits there and not on a room's page. The links to the coordinator and the room are liked.
+- Not convinced that a unit needs a page of its own.
+- A coordinator's page is not in question: its manifold and ports are liked.
+
+**What is there now:**
+
+- A room (`views/Room.svelte`): its readings with their ages and graph, its control, week, settings, and its room unit and where its loops are (`Place.svelte`).
+- A room unit (`views/Device.svelte`): link, firmware, update and errors; its room; its coordinator; the same five readings with their ages again.
+
+**What a room unit knows that the page does not show** (`spec/registers.toml`):
+
+- on the feed already (`crates/node/src/admin/watch.rs`): `temp_mcu`, `v_supply`, `error_count`, `voc` and `nox`: only the page has to show them;
+- in the root's mirror, not on the feed: `sensor_flags` (which of the five sensors are fitted, and which healthy), `uptime` (left off as it changes each second: the time of its start would not), `board`, `last_error_code` and `last_error_age`;
+- writable on the unit, set by nothing but the bus: `cal_temp_offset`, `cal_rh_offset`, `cal_co2_offset`, `cal_pressure_offset`; `cmd` can restart it;
+- on its coordinator only: how many polls failed. A line that is getting worse shows there first.
+
+**Claude's proposal, to start from:** a room's page answers "how is this room", the unit's "is this device well, and what do I do if not".
+
+- The room's page keeps every reading (with VOC and NOx) and all control. A sensor that fails is said at its reading, where it is missed.
+- The unit's page loses the readings and gets: the sensors, fitted, healthy or missing, each with its calibration offset (one place to correct a thermometer, with the measured value beside it); link and its quality; firmware and update; uptime and last restart; supply and chip temperature; errors with when; "Restart". Links to its room and coordinator.
+- It keeps a page of its own, as a unit in no room yet has no room's page to be on, and a coordinator is a device too; but a small one, reached from the room by one line ("Room unit: well, 0.183").
+- The alternative: no page, the same as a folded part at the room page's end, and a unit without a room handled in the devices' tree. Fewer places, but a device's troubles are then in two kinds of place.
+
+**To settle with the owner:** a page or a folded part; whether calibration is wanted on the page now or once the case's own heat is measured (B9); whether a restart from the page is wanted; which facts are worth a register or a feed member (the feed's volume is not measured in a full house, `next.md`); whether the devices' tree shows a unit's temperature at all.
+
+**Limits to keep:** the root is near the edge of its flash and RAM (`network.md`, `firmware/CLAUDE.md`), a message is at most 960 bytes, and a value that changes each second must not be on the feed.
 
 ## The MQTT broker as built (21.12.2026; proposals)
 

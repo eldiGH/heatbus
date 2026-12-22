@@ -194,7 +194,7 @@ fn configure(net: &mut Network) {
     net.name_zone(0, "Living room").unwrap();
     net.set_unit(0, Path::from_hops(&[1]).unwrap()).unwrap();
     let lengths_dm = core::array::from_fn(|ch| if ch == 0 { 425 } else { 0 });
-    net.set_actuators(0, Actuators { channels: 0b101, other: 0b100, lengths_dm, ..Actuators::NONE }).unwrap();
+    net.set_actuators(0, Actuators { channels: 0b101, nc: 0b100, lengths_dm, ..Actuators::NONE }).unwrap();
     net.set_min_open_length(300).unwrap();
     net.set_grid(0, &week::parse("mon-fri 06:30-08:00 21.0").unwrap()).unwrap();
     net.set_zone(47, changes(&setting::ZONE, &[("guard", "off")])).unwrap();

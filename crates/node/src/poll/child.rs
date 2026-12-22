@@ -207,11 +207,11 @@ impl fmt::Display for Kept {
 /// `zone_set`, a gap.
 pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 /// Its length.
-pub const PAGE_LEN: usize = (co::ZONE_LENGTH_31.addr - co::ZONE.addr) as usize;
+pub const PAGE_LEN: usize = (co::ZONE_CHANNELS_NO.addr + 1 - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
 /// The most a [`Job`] writes: the settings, the guard's limit, the manual
 /// setpoint, the unit, the name, the grid, the actuators and their lengths.
-pub const JOB_WORDS: usize = 239;
+pub const JOB_WORDS: usize = 241;
 /// The most runs a [`Job`] writes: one each, the grid in two.
 const JOB_RUNS: usize = 9;
 

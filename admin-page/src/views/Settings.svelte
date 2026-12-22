@@ -89,7 +89,7 @@
 
 <Groups {house} {live} {drafts} />
 <Glass {live} {drafts} />
-<Actuators {live} {drafts} />
+<Actuators {house} {live} {drafts} />
 <Clock {live} {drafts} />
 <Network network={house.network} {trial} {now} {live} {ask} {drafts} />
 <Mqtt mqtt={house.mqtt} {live} {ask} {drafts} />

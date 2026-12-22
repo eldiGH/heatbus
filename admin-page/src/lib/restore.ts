@@ -147,7 +147,9 @@ function zoneOf(told: Readonly<Record<string, unknown>>): ZoneConfig | null {
   const channels = numberOf(set.channels) ?? 0;
   const lengths = lengthsOf(channels, set.lengths) ?? new Map<number, number>();
   const loops: Loops | null =
-    typeof board === 'string' ? { board, channels, other: numberOf(set.channels_other) ?? 0, lengths } : null;
+    typeof board === 'string'
+      ? { board, channels, nc: numberOf(set.channels_nc) ?? 0, no: numberOf(set.channels_no) ?? 0, lengths }
+      : null;
   return {
     number,
     name: text(told.name),
@@ -176,7 +178,8 @@ function zoneCommand({ number, name, unit, loops, settings }: ZoneConfig): Comma
       ? {
           board: loops.board,
           channels: loops.channels,
-          channels_other: loops.other,
+          channels_nc: loops.nc,
+          channels_no: loops.no,
           lengths: channelsIn(loops.channels)
             .map((channel) => loops.lengths.get(channel) ?? 0)
             .join(' '),

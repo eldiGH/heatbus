@@ -50,10 +50,12 @@ export interface Zone {
   wallHold: number;
   wallForever: boolean;
   /** Where its loops are (§10.2): the coordinator whose actuator channels they are on, those channels, bit c for
-   * channel c, 0 for none, and those of them whose actuators are of the other type than the house's. */
+   * channel c, 0 for none, and those of them whose actuators are normally closed
+   * or normally open whatever the house's are. */
   board: string;
   channels: number;
-  other: number;
+  nc: number;
+  no: number;
   /** How long the loop on each of those channels is, m, by channel; none for one unknown. */
   lengths: ReadonlyMap<number, number>;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
@@ -416,8 +418,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
   const { wall_hold: wallHold, wall_forever: wallForever } = m;
   if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
-  const { board, channels, channels_other: other } = m;
-  if (typeof board !== 'string' || !isMask(channels) || !isMask(other)) return null;
+  const { board, channels, channels_nc: nc, channels_no: no } = m;
+  if (typeof board !== 'string' || !isMask(channels) || !isMask(nc) || !isMask(no)) return null;
   const lengths = lengthsOf(channels, m.lengths);
   if (lengths === null) return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
@@ -453,7 +455,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     wallForever,
     board,
     channels,
-    other,
+    nc,
+    no,
     lengths,
     week,
     mode,

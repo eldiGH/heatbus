@@ -366,15 +366,16 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
     out
 }
 
-/// Where a zone's actuators are: "channels 0, 2 here (2 the other type)".
+/// Where a zone's actuators are: "channels 0, 2 here (2 normally closed)".
 pub fn actuators(a: &Actuators) -> String {
     if a.is_none() {
         return "none".to_owned();
     }
     let board = if a.board.is_here() { "here".to_owned() } else { format!("of the coordinator at {}", a.board) };
-    let other =
-        if a.other == 0 { String::new() } else { format!(" ({} the other type)", setting::channel_list(a.other)) };
-    format!("channels {} {board}{other}", setting::channel_list(a.channels))
+    let own =
+        |mask, words| if mask == 0 { String::new() } else { format!(" ({} {words})", setting::channel_list(mask)) };
+    let (nc, no) = (own(a.nc, "normally closed"), own(a.no, "normally open"));
+    format!("channels {} {board}{nc}{no}", setting::channel_list(a.channels))
 }
 
 /// How long the loops on `a`'s channels are, and together: "0: 42.5 m, 2:

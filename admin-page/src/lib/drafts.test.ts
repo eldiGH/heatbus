@@ -220,7 +220,8 @@ test('a manifold saved in part keeps only the rest unsaved', async () => {
     zone: 1,
     board: 'root',
     channels: 0b10,
-    channels_other: 0,
+    channels_nc: 0,
+    channels_no: 0,
     lengths: '40',
   });
   assert.equal(b.asked.length, 3);

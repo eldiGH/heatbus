@@ -57,7 +57,8 @@ test('the shared file is read, and written back word for word', () => {
   assert.deepEqual(living?.loops, {
     board: 'root',
     channels: 0b101,
-    other: 0b100,
+    nc: 0b100,
+    no: 0,
     lengths: new Map([
       [0, 42.5],
       [2, 20],
@@ -65,7 +66,7 @@ test('the shared file is read, and written back word for word', () => {
   });
   assert.deepEqual(
     [third?.unit, third?.name, third?.loops],
-    [null, '', { board: '2-1', channels: 0, other: 0, lengths: new Map() }],
+    [null, '', { board: '2-1', channels: 0, nc: 0, no: 0, lengths: new Map() }],
   );
   assert.deepEqual(third?.settings, { wall_forever: 1, guard_max: 23, wall_hold: 0 });
   assert.equal(attic?.name, 'Attic "north"');

@@ -192,7 +192,7 @@ fn compare(
         taken = true;
     }
 
-    let (took, lengths) = actuators(zone, zones, &mut job, port, page);
+    let (took, rest) = actuators(zone, zones, &mut job, port, page);
     taken |= took;
 
     let name: [u16; NAME_REGISTERS] = core::array::from_fn(|n| zone.name.word(n));
@@ -217,8 +217,8 @@ fn compare(
 
     // Last: a child of a build before them refuses them, and what stands
     // after them in the job with them.
-    if let Some(lengths) = lengths {
-        job.push(co::ZONE_LENGTH_0.addr, &lengths);
+    if let Some(rest) = rest {
+        job.push(co::ZONE_LENGTH_0.addr, &rest);
     }
 
     if job.is_empty() {
@@ -283,21 +283,23 @@ fn manual(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, on
 /// this is, with `zone`'s, the parent's: they go down by their board's path
 /// as the unit does, and are taken from the child where the parent never
 /// set them and none of `zones` has one of their channels. Whether it took
-/// them, and the lengths to write after the rest of the zone.
+/// them, and what to write after the rest of the zone ([`Actuators::rest`]).
 fn actuators(
     zone: &mut Zone,
     zones: &[Zone; ZONES],
     job: &mut Job,
     port: u8,
     page: &[u16; PAGE_LEN],
-) -> (bool, Option<[u16; CHANNELS]>) {
+) -> (bool, Option<[u16; CHANNELS + 2]>) {
     let word = |addr: u16| page[usize::from(addr - PAGE_FIRST)];
     let long = |addr: u16| u32::from(word(addr)) << 16 | u32::from(word(addr + 1));
     let set = word(co::ZONE_ACTUATORS_SET.addr);
     let held = set & zone_actuators_set::ACTUATORS != 0;
     let lengths = core::array::from_fn(|ch| page[usize::from(co::ZONE_LENGTH_0.addr - PAGE_FIRST) + ch]);
     let (board, channels) = (long(co::ZONE_BOARD.addr), long(co::ZONE_CHANNELS.addr));
-    let theirs = Actuators::of(board, channels, long(co::ZONE_CHANNELS_OTHER.addr), lengths).unwrap_or(Actuators::NONE);
+    let theirs =
+        Actuators::of(board, channels, long(co::ZONE_CHANNELS_NC.addr), long(co::ZONE_CHANNELS_NO.addr), lengths)
+            .unwrap_or(Actuators::NONE);
     let (mut taken, mut write) = (false, None);
     if zone.actuators_set() {
         let wanted = zone.actuators.below(port);
@@ -305,7 +307,7 @@ fn actuators(
             // The lengths too where only the channels differ: the child
             // leaves a channel its length where it is not told one.
             job.push(co::ZONE_BOARD.addr, &wanted.words());
-            write = Some(wanted.lengths_dm);
+            write = Some(wanted.rest());
         }
     } else if held
         && !theirs.is_none()

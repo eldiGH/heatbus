@@ -54,7 +54,8 @@ export interface ZoneSettings {
   unit?: string | null;
   board?: string;
   channels?: number;
-  channels_other?: number;
+  channels_nc?: number;
+  channels_no?: number;
   /** How long the loop on each of `channels` is, m, the lowest channel's first, 0 for unknown, a space between. */
   lengths?: string;
 }
