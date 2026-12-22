@@ -232,7 +232,7 @@ export type ActuatorType = 'normally_open' | 'normally_closed';
 export interface HouseSettings {
   type: 'house';
   glass: Glass;
-  /** Which way its actuators work, but where a channel's are of the other type. */
+  /** Which way its actuators work, but for the channels with a type of their own. */
   actuators: ActuatorType;
   timeZone: TimeZone;
 }

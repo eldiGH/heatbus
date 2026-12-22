@@ -572,6 +572,6 @@ Q0 is channel 0. With the notch on top, the pins run 1–8 down the left and 9�
 
 To check the chip alone, without the firmware's timing, drive the pins through the probe: IO_BANK0's `GPIOn_CTRL` (`0x40028004 + 8n`) set to `0xF005` forces the pin high, `0xE005` low, `0x0005` gives it back (`probe-rs write --chip RP235x --probe … b32 ADDR VALUE`). OE low, SRCLR high, eight shifts of 0 and a latch clear it; then SER high, one shift and a latch light Q0, and each further shift and latch moves the light on.
 
-To check the firmware's: put a zone's actuators on the board (`heatbus zone NAME board=1 channels=0 other=0`, channel 0 of the other type than the house's), move its setpoint above and below the room, and watch the LED; the log says `channels fed: …` at each change. Clear them after with `actuators=none`, then `actuators=default`: a restore alone lets the parent learn them back from the child.
+To check the firmware's: put a zone's actuators on the board (`heatbus zone NAME board=1 channels=0 nc=0`, channel 0 normally closed), move its setpoint above and below the room, and watch the LED; the log says `channels fed: …` at each change. Clear them after with `actuators=none`, then `actuators=default`: a restore alone lets the parent learn them back from the child.
 
 On the bench (19.12.2026, release 0.98): the probe's walk went Q0 to Q7; Bedroom on channel 0 as NC lit Q0 while heating and put it out at once below the room; with two zones, the second channel came on 30 s after the first (`channels fed: 00000100`, then `00000001` 30 s later).
