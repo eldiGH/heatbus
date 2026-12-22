@@ -42,6 +42,11 @@ function difference<T extends object>(form: T, from: T): Partial<T> {
   return change;
 }
 
+/** Whether two forms hold the same, in the same fields. */
+function same<T extends object>(a: T, b: T): boolean {
+  return fields(difference(a, b)).length === 0 && fields(difference(b, a)).length === 0;
+}
+
 /** A form of settings being edited. */
 export class Draft<T extends object> {
   readonly #effects: DraftEffects<T>;
@@ -79,7 +84,7 @@ export class Draft<T extends object> {
   /** The feed tells the form as the root holds it. */
   feed(form: T): void {
     const before = this.#saved;
-    if (before !== null && fields(difference(form, before)).length === 0) return;
+    if (before !== null && same(form, before)) return;
     const change = difference({ ...form, ...this.#change }, form);
     const theirs = (key: keyof T) => before !== null && form[key] !== before[key] && form[key] !== this.#sent[key];
     this.#saved = form;
@@ -117,6 +122,8 @@ export class Draft<T extends object> {
     const outcome = await this.#effects.write(sent);
     this.#sent = {};
     if (outcome.kind !== 'done') {
+      // The root may have taken some of it, and tells that as it holds it.
+      for (const key of fields(sent)) if (this.#change[key] === edited[key]) this.#change[key] = sent[key];
       this.#set({ saving: false, error: outcomeWords(outcome) });
       return;
     }

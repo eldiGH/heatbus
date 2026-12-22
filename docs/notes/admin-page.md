@@ -319,6 +319,7 @@ The owner found the wiring hard to configure and to maintain: a room's loops wer
 - **A room's page** sets its room unit alone, and says where its loops are, with a link there; one with none leads to the coordinator its unit hangs on.
 - **No new registers and nothing new on the feed.**
 - **Tried 22.12.2026** in headless Chrome at 1280 and 390 px wide against node-sim's house: two channels changed over, a room brought from the other coordinator onto a free channel as normally closed, and the least length, in one save, seen 0.7 s after it; a wrong length not to be saved; no console error, nothing wider than the screen.
+- **On the bench (22.12.2026, release 0.182):** on every device 2 min 41 s after the PC began, no problems. From K1's page in the owner's Chrome: the Living room's loops brought from K1 to K2's channel 1, one of the Bedroom's channels made normally closed, a length and the least length, in one save, seen after 1.9 s, and K2 read over the bus had them; put back from the page, 1.2 s on K1 and 1.7 s on K2 (backup compared: the same). No console error. 0.182 lacks the review's fixes: a save right after the feed is back is refused at once rather than after 40 s, a room made meanwhile gets its length, and what a failed save did set is not called changed elsewhere.
 
 ## The MQTT broker as built (21.12.2026; proposals)
 

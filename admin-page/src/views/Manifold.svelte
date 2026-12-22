@@ -54,7 +54,7 @@
   let form = $derived($draft.shown);
   /** One left unsaved is open when the page is opened again. */
   let editing = $derived(form !== null && (opened || $draft.changed || $draft.saving));
-  let locked = $derived(!live || $draft.saving);
+  let locked = $derived(!live || house.confirming !== null || $draft.saving);
 
   let rows = $derived(
     channels.map((channel, number) => {

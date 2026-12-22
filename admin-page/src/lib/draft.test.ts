@@ -128,3 +128,37 @@ test('a save refused or lost keeps the changes and says why until the next', asy
   b.draft.edit({ min: 17 });
   assert.equal(b.state().error, null);
 });
+
+test('a field told of later is there to be changed, and one no longer told is gone with its change', () => {
+  const draft = new Draft<Record<string, string>>({
+    write: () => Promise.resolve({ kind: 'done' }),
+    taken: (form) => form,
+    after: () => () => undefined,
+  });
+  let state: DraftState<Record<string, string>> | null = null;
+  const now = () => {
+    draft.subscribe((s) => (state = s))();
+    assert.ok(state);
+    return state;
+  };
+  draft.feed({ hall: '80' });
+  draft.edit({ hall: '90' });
+  draft.feed({ hall: '80', attic: '' });
+  assert.deepEqual([now().shown, now().overtaken], [{ hall: '90', attic: '' }, false]);
+  draft.edit({ attic: '60' });
+  assert.equal(now().shown?.attic, '60');
+  draft.feed({ hall: '80' });
+  assert.deepEqual(now().shown, { hall: '90' });
+});
+
+test('what a failed save sent and the root took all the same is not called changed elsewhere', async () => {
+  const b = bench();
+  b.draft.feed(FORM);
+  b.draft.edit({ name: 'Porch ', min: 10 });
+  void b.draft.save();
+  await b.answer({ kind: 'lost' });
+  b.draft.feed({ ...FORM, name: 'Porch' });
+  assert.deepEqual([b.state().overtaken, b.state().changed], [false, true]);
+  void b.draft.save();
+  assert.deepEqual(b.sent.at(-1), { min: 10 });
+});

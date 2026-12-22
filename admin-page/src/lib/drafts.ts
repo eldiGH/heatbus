@@ -200,8 +200,9 @@ export class Drafts {
         after: this.#effects.after,
         taken: manifoldTaken,
         write: async (change) => {
+          const commands = this.#house && manifoldCommands(this.#house, path, change);
+          if (commands === null) return { kind: 'lost' };
           saving = true;
-          const commands = this.#house ? manifoldCommands(this.#house, path, change) : [];
           const outcome = await holds.seen(change, await this.#all(commands));
           saving = false;
           if (told) editor.feed(told);

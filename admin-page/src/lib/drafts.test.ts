@@ -219,6 +219,19 @@ test('a manifold saved in part keeps only the rest unsaved', async () => {
   assert.equal(b.asked.length, 3);
 });
 
+test('a manifold saved before the whole house is told again asks nothing, and says so at once', async () => {
+  const b = bench();
+  b.drafts.feed(wired(0b01, 0b10), true);
+  const draft = b.drafts.manifold('root');
+  draft.edit({ loops_0: '80' });
+  const confirming = { zones: new Set<number>(), devices: new Set<string>(), clocks: 0 };
+  b.drafts.feed({ ...wired(0b01, 0b10), confirming }, true);
+  await draft.save();
+  const { saving, changed, error } = stateOf(draft);
+  assert.deepEqual([b.asked.length, saving, changed], [0, false, true]);
+  assert.match(error ?? '', /No answer/);
+});
+
 test('a week that could not be read is not asked for again at every message', async () => {
   const b = bench();
   b.drafts.feed(house(), true);

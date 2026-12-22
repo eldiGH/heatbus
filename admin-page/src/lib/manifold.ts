@@ -253,11 +253,12 @@ function wired(form: ManifoldForm, zone: number, type: ActuatorType): Wired {
  * The messages that set `change` on the manifold of the coordinator at `path`, in their order. The root takes a
  * channel given to a room from the one that had it, so the rooms that get one come first, and one that only loses
  * what they took needs no message. The board's own length is last: it alone needs the board to answer.
+ * `null` while the feed has not told all of the manifold.
  */
-export function manifoldCommands(house: House, path: string, change: Partial<ManifoldForm>): Command[] {
+export function manifoldCommands(house: House, path: string, change: Partial<ManifoldForm>): Command[] | null {
   const before = manifoldForm(house, path);
   const { actuators: type } = house;
-  if (!before || !type) return [];
+  if (!before || !type) return null;
   const form = merged(before, change);
   const changed = channelsOf(form).filter((channel) => roomField(channel) in change || typeField(channel) in change);
   const rooms = new Set([form, before].flatMap((f) => changed.flatMap((channel) => f[roomField(channel)] ?? [])));
