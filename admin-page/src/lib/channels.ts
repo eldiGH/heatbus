@@ -11,7 +11,7 @@ export type Flow = 'open' | 'kept' | 'closed' | 'unused';
 /** What a channel does, in words. */
 export interface ChannelWords {
   flow: Flow;
-  /** Its valve, as it is told to be, since nothing measures it: "Valve open", "Valve opening" while it waits for
+  /** Its valve, as it is told to be, since nothing measures it: "Valve open", "Valve about to open" while it waits for
    * power, "Not in use". */
   valve: string;
   /** Why, from its zone's state; `null` where there is nothing to say. */
@@ -55,15 +55,27 @@ export function channelWords(channel: Channel, zone: Zone | undefined): ChannelW
     case 'kept_open':
       return {
         flow: 'kept',
-        valve: waits ? 'Valve opening' : 'Valve held open',
+        valve: waits ? 'Valve about to open' : 'Valve held open',
         why: 'The minimum open pipe length holds it open',
         type,
         power,
       };
     case 'open':
-      return { flow: 'open', valve: waits ? 'Valve opening' : 'Valve open', why: reason(zone, true), type, power };
+      return {
+        flow: 'open',
+        valve: waits ? 'Valve about to open' : 'Valve open',
+        why: reason(zone, true),
+        type,
+        power,
+      };
     case 'closed':
-      return { flow: 'closed', valve: waits ? 'Valve closing' : 'Valve closed', why: reason(zone, false), type, power };
+      return {
+        flow: 'closed',
+        valve: waits ? 'Valve about to close' : 'Valve closed',
+        why: reason(zone, false),
+        type,
+        power,
+      };
   }
 }
 

@@ -45,7 +45,7 @@ test('the failsafe, the minimum length and a zone nobody regulates are each said
   const kept = channelWords(channel({ valve: 'kept_open', nc: true, feed: 'waiting' }), zone());
   assert.deepEqual(kept, {
     flow: 'kept',
-    valve: 'Valve opening',
+    valve: 'Valve about to open',
     why: 'The minimum open pipe length holds it open',
     type: 'Normally closed',
     power: 'waiting for power',
@@ -74,8 +74,8 @@ test('a channel in no zone is not in use, and not counted', () => {
 
 test('a channel waiting for power moves its valve only once it comes', () => {
   const valve = (change: Partial<Channel>) => channelWords(channel(change), zone()).valve;
-  assert.equal(valve({ nc: true, feed: 'waiting' }), 'Valve opening');
-  assert.equal(valve({ valve: 'closed', feed: 'waiting' }), 'Valve closing');
+  assert.equal(valve({ nc: true, feed: 'waiting' }), 'Valve about to open');
+  assert.equal(valve({ valve: 'closed', feed: 'waiting' }), 'Valve about to close');
   assert.equal(valve({ valve: 'kept_open' }), 'Valve held open');
   assert.equal(valve({ valve: 'closed', feed: 'on' }), 'Valve closed');
   const waits = channel({ feed: 'waiting' });
