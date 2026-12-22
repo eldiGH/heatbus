@@ -193,6 +193,10 @@ struct Zone {
     last: Option<(CentiCelsius, DeciCelsius, bool, u32)>,
     /// The last valid setpoint: one below it ends an opening's minimum.
     setpoint: Option<DeciCelsius>,
+    /// Whether the room is warm enough to close: from the regulator's
+    /// threshold until [`deadband::TEMP_AIR`] below it, so that a reading on
+    /// it does not move the version each second.
+    warm: bool,
     state: ZoneState,
     /// The temperature the state held when the version last moved: one
     /// that moves past [`deadband::TEMP_AIR`] from it moves the version.
@@ -216,8 +220,14 @@ impl Default for Regulator {
 impl Regulator {
     /// At boot: no zone regulated yet.
     pub const fn new() -> Regulator {
-        const ZONE: Zone =
-            Zone { hysteresis: Hysteresis::new(), last: None, setpoint: None, state: ZoneState::NONE, announced: None };
+        const ZONE: Zone = Zone {
+            hysteresis: Hysteresis::new(),
+            last: None,
+            setpoint: None,
+            warm: false,
+            state: ZoneState::NONE,
+            announced: None,
+        };
         Regulator { boot: BootGate::new(), zones: [ZONE; ZONES], version: 0 }
     }
 
@@ -303,7 +313,10 @@ impl Zone {
                 }
                 let centi = CentiCelsius(target.0.saturating_mul(10));
                 let open = self.hysteresis.step(&HysteresisConfig::DEFAULT, centi, temperature, now_s);
-                if let Some(left) = self.hysteresis.held_s(&HysteresisConfig::DEFAULT, centi, temperature, now_s)
+                let over = i32::from(temperature.0) - i32::from(centi.0) - i32::from(HysteresisConfig::DEFAULT.band.0);
+                self.warm = over >= if self.warm { 1 - deadband::TEMP_AIR } else { 0 };
+                if let Some(left) = self.hysteresis.left_s(&HysteresisConfig::DEFAULT, now_s)
+                    && self.warm
                     && boot.released()
                 {
                     let minutes = u16::try_from(left.div_ceil(60)).unwrap_or(u16::MAX);
@@ -400,6 +413,22 @@ mod tests {
         assert_eq!(open_minutes(r.zone(0).unwrap().flags), 0, "open for the room again");
         r.step(3 + 15 * 60, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(!r.zone(0).unwrap().is_open());
+    }
+
+    #[test]
+    fn a_reading_on_the_edge_of_warm_enough_does_not_move_the_version_each_second() {
+        let mut r = Regulator::new();
+        r.step(0, true, &only_zone_0(Some(reading(1970, 200))));
+        r.step(61, true, &only_zone_0(Some(reading(2030, 200))));
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 14);
+        let v = r.version();
+        for s in 62..120 {
+            let edge = if s % 2 == 0 { 2029 } else { 2030 };
+            r.step(s, true, &only_zone_0(Some(reading(edge, 200))));
+        }
+        assert_eq!(r.version(), v);
+        r.step(120, true, &only_zone_0(Some(reading(2025, 200))));
+        assert_eq!(open_minutes(r.zone(0).unwrap().flags), 0, "0.05 °C below: open for the room again");
     }
 
     #[test]
