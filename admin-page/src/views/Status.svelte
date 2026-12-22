@@ -6,11 +6,14 @@
 
   let {
     status,
+    firmware,
     restarting,
     now,
     onretry,
   }: {
     status: Status;
+    /** The root's firmware, as the feed last said. */
+    firmware: string | null;
     /** Whether the root, lost, restarts (`restarts`). */
     restarting: boolean;
     now: number;
@@ -40,6 +43,10 @@
 <div class="pill {status.kind}" role="status" aria-live="polite">
   <span class={restarting ? 'spinner' : 'dot'} aria-hidden="true"></span>
   <span class="figures">{label}</span>
+  <!-- Only while it is sure: a root that restarts may come back with another. -->
+  {#if status.kind === 'live' && firmware !== null}
+    <span class="figures version" title="The root's firmware">{firmware}</span>
+  {/if}
   {#if retryIn !== null}
     <button type="button" onclick={onretry} title="Try now">
       {retryIn < 1000 ? 'trying' : `retry in ${Math.ceil(retryIn / 1000)} s`}
@@ -61,6 +68,10 @@
     border-radius: 999px;
     transition: color var(--move) var(--ease);
     white-space: nowrap;
+  }
+  .version {
+    font-weight: 450;
+    color: var(--muted);
   }
   .dot {
     position: relative;

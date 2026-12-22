@@ -392,6 +392,10 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **Tried 22.12.2026** in headless Chrome against node-sim's house with a signed release uploaded: "Restarting" within the second the image was whole, until the page was live again.
 - **On the bench (22.12.2026, release 0.171):** on every device 2 min 32 s after the PC began, no problems. K1's page in the owner's Chrome, `cmd = reboot` written over the bus: "Restarting" at the next look, live again by itself after 8.4 s. Before an upload's own restart too (0.173 uploaded by the owner to 0.171, K1's log): the feeds closed with 1001 0.26 s before the boot. The owner's page did not show it: K1's log has no page loaded between 09:15 and the upload, so it most likely still ran the script of a release before, which knows no goodbye (next section). The signs with it, on the Bedroom: a setpoint "Set" after 1.1 and 2.0 s, a limit "Saved" after 3.5 and 4.1 s, a draft kept over a look at Devices; no console message; put back (backup compared).
 
+## The root's version in the header (22.12.2026, the owner asked for it)
+
+The header's status reads "Live 0.176": the root's firmware from the feed's `hello`, so told anew at every connection, on every page. Not shown while the link is not live, as a root that restarts may come back with another.
+
 ## The page renewed after an update, as built (22.12.2026; the owner asked for it, how is a proposal)
 
 - **The problem:** a page left open over an update went on with its old script for as long as it was open, however many releases the root had since.

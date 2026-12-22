@@ -135,7 +135,7 @@
     <span>heatbus</span>
   </a>
   <nav class="top" aria-label="Sections"><Tabs {section} {alarms} /></nav>
-  <Status status={view.status} {restarting} {now} {onretry} />
+  <Status status={view.status} firmware={view.hello?.firmware.join('.') ?? null} {restarting} {now} {onretry} />
 </header>
 
 <!-- Outside `main`, which is dimmed meanwhile. -->
