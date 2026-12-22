@@ -1,15 +1,16 @@
 <!-- The house's release (§12.7), at the head of the devices: one quiet line while every device runs it, with the way
      to install another; a card while one is under way or went wrong: what the house does about it in a sentence, and
+     how many devices are where, and
      its controls (hold it, let it run, try again after a failure). A release chosen from this computer opens the
      card too (`Upload.svelte`). How far each device is, its row below says. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
   import { Act, type Command, type Outcome, type Seen, after } from '../lib/control.ts';
-  import { type Overview, type Phase, atRest, controls, phaseWords, rootFailure } from '../lib/updates.ts';
+  import { type Overview, type Phase, atRest, controls, phaseWords, rootFailure, tally } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import UploadPart from './Upload.svelte';
-  import { fold } from './moves.ts';
+  import { appear, fold } from './moves.ts';
 
   let {
     overview: o,
@@ -30,6 +31,7 @@
   /** What failed on the root, where the rollout's own sentence is of something else. */
   let failure = $derived(rootFailure(o));
   let quiet = $derived(atRest(o));
+  let counts = $derived(quiet ? [] : tally(o));
   let root = $derived(o.rows.find((row) => row.device.path === 'root')?.device);
   let can = $derived(controls(o, $upload.kind));
   /** Whether nothing is chosen yet, so that the card has no part for it. */
@@ -104,9 +106,6 @@
     <div class="part" transition:fold>
       <div class="card-top">
         <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
-        {#if o.current < o.rows.length}
-          <span class="count figures">{o.current} of {o.rows.length} run it</span>
-        {/if}
       </div>
       {#if failure !== null && o.phase !== 'refused'}
         <p class="phase bad" transition:fold>{failure}</p>
@@ -117,6 +116,13 @@
     <p class={['phase', TONE[o.phase], { quiet }]}>{phaseWords(o, live)}</p>
     {#if quiet && unchosen}{@render choose('Install a release')}{/if}
   </div>
+  {#if counts.length > 0}
+    <ul class="counts figures" aria-label="Devices" transition:fold>
+      {#each counts as { word, count, bad } (word)}
+        <li class={{ bad }} in:appear><b>{count}</b> {word}</li>
+      {/each}
+    </ul>
+  {/if}
   {#if buttons}
     <div class="buttons" transition:fold>
       {#if can.retry}
@@ -187,9 +193,24 @@
     justify-content: space-between;
     gap: 8px 16px;
   }
-  .count {
-    font-size: 13.5px;
+  /* The numbers stand out, the words do not; no dots, which in the rows below say something else. */
+  .counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 18px;
+    margin: 8px 0 0;
+    padding: 0;
+    font-size: 14px;
     color: var(--muted);
+    list-style: none;
+  }
+  .counts b {
+    font-weight: 650;
+    color: var(--text);
+  }
+  .counts .bad,
+  .counts .bad b {
+    color: var(--bad);
   }
   .phase {
     margin: 10px 0 0;

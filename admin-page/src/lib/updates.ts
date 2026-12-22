@@ -395,6 +395,68 @@ export function controls(o: Overview, upload: UploadState['kind']): Controls {
   };
 }
 
+/** How many devices are where, as the release's card counts them: `word` as in "2 receiving". */
+export interface Tally {
+  word: string;
+  count: number;
+  /** Whether it is a failure. */
+  bad: boolean;
+}
+
+/** The card's words, in the order they stand in, whatever the counts: a word does not change its place. */
+const TALLIED = [
+  'done',
+  'failed',
+  'trying',
+  'restarting',
+  'receiving',
+  'waiting',
+  'paused',
+  'held back',
+  'behind',
+  'not known yet',
+] as const;
+
+/** Under which of the card's words a device counts; its own row says it closer (`standingWords`). */
+function tallied(s: Standing, phase: Phase): (typeof TALLIED)[number] {
+  switch (s.kind) {
+    case 'current':
+    case 'refused':
+    case 'back':
+      // The last two are the root's, which did not take an image, or went back from it: it runs the release there is.
+      return 'done';
+    case 'failed':
+    case 'trying':
+    case 'receiving':
+    case 'paused':
+      return s.kind;
+    case 'settling':
+      return 'restarting';
+    case 'holding':
+    case 'on_trial':
+    case 'cut_off':
+      return 'waiting';
+    case 'halted':
+      return 'held back';
+    case 'behind':
+      // Its turn comes only while something is under way.
+      return UNDER_WAY.includes(phase) || phase === 'waiting' ? 'waiting' : 'behind';
+    case 'unknown':
+      return 'not known yet';
+  }
+}
+
+/** How many devices are where, without the words that count none; empty where every device runs the release. */
+export function tally(o: Overview): Tally[] {
+  if (o.current === o.rows.length) return [];
+  const words = o.rows.map((row) => tallied(row.standing, o.phase));
+  return TALLIED.map((word) => ({
+    word,
+    count: words.filter((w) => w === word).length,
+    bad: word === 'failed',
+  })).filter(({ count }) => count > 0);
+}
+
 /** Whether a halt is left of a device that was given up on and runs the release after all. */
 function lateOnly(o: Overview): boolean {
   return o.current === o.rows.length;

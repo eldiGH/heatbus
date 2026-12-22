@@ -18,6 +18,7 @@ import {
   release,
   standing,
   standingWords,
+  tally,
   updateTroubles,
   whileLost,
 } from './updates.ts';
@@ -57,6 +58,13 @@ function of(h: House, path: string) {
   return standing(h, d);
 }
 
+/** The card's counts, as they read. */
+function counts(h: House): string {
+  return tally(overview(h))
+    .map(({ word, count }) => `${count} ${word}`)
+    .join(', ');
+}
+
 test('a house on one version is done, with nothing to say of any device', () => {
   const h = house({}, rollout('root', [port('done'), null, port('done')]), rollout('3', [port('done')]));
   const o = overview(h);
@@ -64,6 +72,7 @@ test('a house on one version is done, with nothing to say of any device', () => 
   assert.equal(o.current, 4);
   assert.equal(phaseWords(o), 'Every device runs 0.2.');
   assert.ok(o.rows.every((row) => standingWords(row.standing, o.release) === null));
+  assert.equal(counts(h), '', 'the sentence says it');
 });
 
 test('the root taking an image is the release, and how far it is', () => {
@@ -74,6 +83,7 @@ test('the root taking an image is the release, and how far it is', () => {
   const o = overview(h);
   assert.equal(o.phase, 'receiving');
   assert.equal(o.current, 0);
+  assert.equal(counts(h), '1 receiving, 3 waiting');
   assert.equal(phaseWords(o), 'The root is receiving 0.3: 20 %.');
   assert.equal(overview(house({}, update({ state: 'ready', version: '0.3' }))).phase, 'ready');
 });
@@ -93,6 +103,7 @@ test('while the root tries the release, each device says what its coordinator do
   assert.deepEqual(of(h, '3-1'), { kind: 'settling' });
   const o = overview(h);
   assert.equal(o.phase, 'trial');
+  assert.equal(counts(h), '1 trying, 1 restarting, 1 receiving, 1 waiting');
   assert.equal(standingWords(of(h, '1'), o.release), 'Receiving 0.2: 40 %');
   assert.equal(standingWords(of(h, '3'), o.release), 'Has 0.2, waiting for the go');
   assert.deepEqual(
@@ -111,6 +122,18 @@ test('after the go a device at 100 % tries the release, and one that restarted o
   assert.deepEqual(of(h, '3'), { kind: 'current' }, 'its coordinator still waits, and the feed already shows it');
   assert.deepEqual(of(h, '3-1'), { kind: 'receiving', progress: 12, version: '0.2' });
   assert.equal(overview(h).phase, 'rolling');
+  assert.equal(counts(h), '2 done, 1 trying, 1 receiving');
+});
+
+test('the counts tell a turn still to come from one that does not come by itself', () => {
+  const old = { '1': '0.1', '3-1': '0.1' };
+  assert.equal(counts(house(old)), '2 done, 2 behind');
+  const cut: PortRollout = { ...port('settling'), error: 'cut_off' };
+  assert.equal(counts(house(old, rollout('root', [cut, null, port('done')]))), '2 done, 2 waiting');
+  const paused = rollout('root', [port('paused'), null, port('done')], { paused: true });
+  assert.equal(counts(house(old, paused, rollout('3', [port('paused')], { paused: true }))), '2 done, 2 paused');
+  const unknown = house({ '1': '0.1', '3-1': null }, rollout('root', [port('sending', 5), null, port('done')]));
+  assert.equal(counts(unknown), '2 done, 1 receiving, 1 not known yet');
 });
 
 test('a device that failed halts the rollout, named with why, and every other says that it is held back', () => {
@@ -130,6 +153,11 @@ test('a device that failed halts the rollout, named with why, and every other sa
   assert.deepEqual(of(h, '3'), { kind: 'current' }, 'it runs the release: only its rollout is held');
   const o = overview(h);
   assert.equal(o.phase, 'halted');
+  assert.equal(counts(h), '2 done, 1 failed, 1 held back');
+  assert.deepEqual(
+    tally(o).map(({ bad }) => bad),
+    [false, true, false],
+  );
   assert.equal(
     phaseWords(o),
     'Attic did not take 0.2, so the rollout is halted: the other devices keep the version they run. ' +
@@ -171,6 +199,7 @@ test('a device given up on that runs the release after all is current, and the h
   assert.deepEqual(of(h, '3'), { kind: 'current' });
   const o = overview(h);
   assert.deepEqual([o.phase, o.current], ['halted', 4]);
+  assert.equal(counts(h), '');
   assert.match(phaseWords(o), /^Every device runs 0.2, but one was given up on/);
   assert.equal(updateTroubles(h)[0]?.severity, 'note');
 });
