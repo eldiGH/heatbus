@@ -61,12 +61,13 @@ test('every port says what is on it, or what it waits for', () => {
   const boards = new Map([
     ['2', { ...BOARD, ports: [...BOARD.ports, 'room_unit', 'uplink_master'] as Board['ports'] }],
   ]);
-  const all = { ...house('2'), boards };
+  const devices = new Map([...house('2').devices, ['root', device('root', { kind: 'coordinator' })]]);
+  const all = { ...house('2'), devices, boards };
   const rows = portsOf(all, '2').map(({ port, device, name, sub }) => [port, device?.path, name, sub]);
   assert.deepEqual(rows, [
     [1, '2-1', 'Hall', 'Room unit, heating, to 21.5°'],
     [2, '2-2', 'Coordinator', 'Answers'],
-    [3, undefined, 'The line to its parent', null],
+    [3, 'root', 'Root coordinator', 'Its parent: the line it is reached by'],
     [4, undefined, 'Nothing found', null],
     [5, undefined, 'Nothing answers', 'Set up for a room unit'],
     [6, undefined, 'Nothing answers', 'Set up for a coordinator'],
@@ -79,6 +80,8 @@ test('every port says what is on it, or what it waits for', () => {
   assert.deepEqual(first({ devices: new Map() }), ['Hall', 'Its room unit is not found here']);
   const silent = new Map([['2-1', device('2-1', { stale: true })]]);
   assert.deepEqual(first({ devices: silent }), ['Hall', 'Does not answer']);
+  const alone = new Map([['root', { ...BOARD, path: 'root', uplink: null }]]);
+  assert.equal(portsOf({ ...house('root'), boards: alone }, 'root')[2]?.device, undefined, 'the root has no parent');
   const old = portsOf(house('2'), '2').map(({ port }) => port);
   assert.deepEqual(old, [1, 2], 'a coordinator that tells no ports: those with a device');
 });

@@ -7,7 +7,7 @@ import type { Outcome } from './control.ts';
 import { degrees, deviceName, heating, zoneName } from './format.ts';
 import type { Board, Device, PortMode, Zone } from './messages.ts';
 import { type Choice, has } from './place.ts';
-import { type House, below, hops, zoneOf } from './tree.ts';
+import { type House, below, hops, parent, zoneOf } from './tree.ts';
 
 /** A port's field in the form, and in the message. */
 type PortField = `port_${number}`;
@@ -87,7 +87,7 @@ export function onPort(house: House, path: string, port: number): Device | undef
 /** One port of a coordinator, as its page lists it. */
 export interface PortRow {
   port: number;
-  /** The device on it, if the root holds one. */
+  /** The device on it, if the root holds one; its parent on the line it is reached by. */
   device: Device | undefined;
   /** What is on it, and what more there is to say of that. */
   name: string;
@@ -106,7 +106,7 @@ function portWords(device: Device | undefined, zone: Zone | undefined, mode: Por
   if (zone) return [zoneName(zone), 'Its room unit is not found here'];
   switch (mode) {
     case 'uplink_slave':
-      return ['The line to its parent', null];
+      return ['A line to a parent', null];
     case 'actuator_out':
       return ['Actuators', null];
     case 'room_unit':
@@ -122,7 +122,10 @@ function portWords(device: Device | undefined, zone: Zone | undefined, mode: Por
 /** Every port of the coordinator at `path`, port 1 first; only those with a device where it does not tell its ports. */
 export function portsOf(house: House, path: string): PortRow[] {
   const board = house.boards.get(path);
+  const above = parent(path);
   const row = (port: number, mode: PortMode | null): PortRow => {
+    const up = mode === 'uplink_slave' && above !== null ? house.devices.get(above) : undefined;
+    if (up) return { port, device: up, name: deviceName(up, undefined), sub: 'Its parent: the line it is reached by' };
     const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
     const device = onPort(house, path, port);
     const [name, sub] = portWords(device, zone, mode);
