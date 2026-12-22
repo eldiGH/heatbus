@@ -68,7 +68,8 @@ function typeIn(zone: Zone, channel: number): ChannelType {
   return has(zone.no, channel) ? 'normally_open' : 'house';
 }
 
-/** Which way a channel works of a zone the feed tells nothing of: the board tells only that it is NC, or not. */
+/** Which way a channel works of a zone the feed tells nothing of: the board tells only that it is NC, or not, so one
+ * with a way of its own that is the house's too reads as the house. */
 function typeTold(nc: boolean, house: ActuatorType): ChannelType {
   const told = nc ? 'normally_closed' : 'normally_open';
   return told === house ? 'house' : told;

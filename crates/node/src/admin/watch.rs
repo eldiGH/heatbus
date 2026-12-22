@@ -868,8 +868,8 @@ mod tests {
     /// `true`, and its limits and margin a digit and a tenth each, `22.5`
     /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
     /// longest, `65534` for `0`, four more; the paths of its unit and its
-    /// loops' board at theirs for `1` and `root`, the board's channels, two masks of ten
-    /// digits for `0`, and the length of the loop on each, `999.9`; and a
+    /// loops' board at theirs for `1` and `root`, the board's channels, three
+    /// masks of ten digits for `0`, and the length of the loop on each, `999.9`; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -890,7 +890,7 @@ mod tests {
             }
         }
         let path = "15-15-15-15-15-15-15-15".len();
-        let loops = (path - "1".len()) + (path - "root".len()) + 2 * 9 + CHANNELS * "999.9,".len();
+        let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
         assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
