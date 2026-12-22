@@ -1,5 +1,5 @@
 // What a coordinator's actuator channels do, in words (docs/notes/admin-page.md, "The structure"): each one's
-// zone, whether its loop is open and why, and whether its actuators are fed. The why is the zone's own state, as
+// zone, whether its loop is open and why, and whether its actuators are powered. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
 import { degrees, failsafeWords, minimumWords } from './format.ts';
@@ -11,12 +11,15 @@ export type Flow = 'open' | 'kept' | 'closed' | 'unused';
 /** What a channel does, in words. */
 export interface ChannelWords {
   flow: Flow;
-  /** Its valve: "Open", "Held open", "Closed", "Not in use". */
+  /** Its valve, as it is told to be, since nothing measures it: "Valve open", "Valve opening" while it waits for
+   * power, "Not in use". */
   valve: string;
   /** Why, from its zone's state; `null` where there is nothing to say. */
   why: string | null;
-  /** Its actuators: their type, and whether they are fed. */
-  feed: string;
+  /** Its actuators' type. */
+  type: string;
+  /** Whether they are powered. */
+  power: string;
 }
 
 /** Why a zone's loop is open or closed, from its regulation. */
@@ -44,17 +47,32 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
 /** What `channel` does, with its zone as the feed tells it (`undefined` where it tells none). */
 export function channelWords(channel: Channel, zone: Zone | undefined): ChannelWords {
   const type = channel.nc ? 'Normally closed' : 'Normally open';
-  if (channel.zone === null) return { flow: 'unused', valve: 'Not in use', why: null, feed: 'Never fed' };
-  const fed = { on: 'fed', off: 'not fed', waiting: 'waiting its turn to be fed' }[channel.feed];
-  const feed = `${type}, ${fed}`;
+  if (channel.zone === null) return { flow: 'unused', valve: 'Not in use', why: null, type, power: 'no power' };
+  const power = { on: 'powered', off: 'no power', waiting: 'waiting for power' }[channel.feed];
+  // Power opens a normally closed actuator and closes a normally open one: until it comes, the valve is as it was.
+  const waits = channel.feed === 'waiting';
   switch (channel.valve) {
     case 'kept_open':
-      return { flow: 'kept', valve: 'Held open', why: 'The minimum open pipe length holds it open', feed };
+      return {
+        flow: 'kept',
+        valve: waits ? 'Valve opening' : 'Valve held open',
+        why: 'The minimum open pipe length holds it open',
+        type,
+        power,
+      };
     case 'open':
-      return { flow: 'open', valve: 'Open', why: reason(zone, true), feed };
+      return { flow: 'open', valve: waits ? 'Valve opening' : 'Valve open', why: reason(zone, true), type, power };
     case 'closed':
-      return { flow: 'closed', valve: 'Closed', why: reason(zone, false), feed };
+      return { flow: 'closed', valve: waits ? 'Valve closing' : 'Valve closed', why: reason(zone, false), type, power };
   }
+}
+
+/** Why channels wait for power, said once for all that do (§10.4: an actuator's inrush lasts up to two minutes); `null`
+ * with none waiting. */
+export function waitingWords(channels: readonly Channel[]): string | null {
+  const count = channels.filter((channel) => channel.zone !== null && channel.feed === 'waiting').length;
+  if (count === 0) return null;
+  return `${count} waiting for power: channels start one at a time, 30 s apart`;
 }
 
 /** How many of a board's channels in use are open, in words; `null` with none in use. */

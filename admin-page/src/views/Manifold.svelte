@@ -3,7 +3,7 @@
      has together. All of it is set here, after "Edit", a line a channel: a draft until saved (`lib/draft.ts`), and what
      it takes from a room is said first. -->
 <script lang="ts">
-  import { channelWords, openWords } from '../lib/channels.ts';
+  import { channelWords, openWords, waitingWords } from '../lib/channels.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
     channelsOf,
@@ -68,6 +68,7 @@
     }),
   );
   let summary = $derived(openWords(channels));
+  let waiting = $derived(waitingWords(channels));
   let wiring = $derived(
     form
       ? channelsOf(form).map((channel) => ({
@@ -125,6 +126,7 @@
     <div>
       <div class="label">Manifold</div>
       {#if summary}<span class="sub figures">{summary}</span>{/if}
+      {#if waiting}<div class="sub figures" transition:fold>{waiting}</div>{/if}
     </div>
     <div class="right">
       <Said sign={$draft.said} />
@@ -261,13 +263,17 @@
               <span class="number figures" aria-label="Channel {number + 1}">{number + 1}</span>
               <span class="what">
                 <span class="name">{name ?? words.valve}</span>
-                {#if words.why}<span class="sub">{words.why}</span>{/if}
                 {#if name !== null}
-                  <span class="sub figures">{words.feed}{length === undefined ? '' : `, ${length} m of loop`}</span>
+                  <!-- Not at the row's end: "Open" beside the chevron reads as a button (owner, 22.12.2026). -->
+                  <span class="sub">
+                    <span class="valve {words.flow}">{words.valve}</span>{words.why ? ` · ${words.why}` : ''}
+                  </span>
+                  <span class="sub figures">
+                    {words.type}{length === undefined ? '' : `, ${length} m of loop`} · {words.power}
+                  </span>
                 {/if}
                 {#if relies}<span class="sub">{relies}: open while the line to it is down</span>{/if}
               </span>
-              {#if name !== null}<span class="valve {words.flow}">{words.valve}</span>{/if}
               {#if zone}<span class="chevron" aria-hidden="true">›</span>{/if}
             </svelte:element>
           </li>
@@ -391,7 +397,6 @@
     color: var(--faint);
   }
   .valve {
-    flex: none;
     font-weight: 600;
     color: var(--muted);
     transition: color var(--slow) var(--ease);

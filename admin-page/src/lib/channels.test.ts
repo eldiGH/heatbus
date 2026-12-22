@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { channelWords, openWords } from './channels.ts';
+import { channelWords, openWords, waitingWords } from './channels.ts';
 import type { Channel } from './messages.ts';
 import { zone } from './testing.ts';
 
@@ -17,13 +17,14 @@ test('an open channel says what its room heats to, a closed one that it is warm 
   const heats = channelWords(channel(), zone({ target: 21.5, setpoint: 21.5 }));
   assert.deepEqual(heats, {
     flow: 'open',
-    valve: 'Open',
+    valve: 'Valve open',
     why: 'Its room heats to 21.5°',
-    feed: 'Normally open, not fed',
+    type: 'Normally open',
+    power: 'no power',
   });
   const warm = channelWords(channel({ valve: 'closed', feed: 'on' }), zone({ current: 21.7, target: 21.5 }));
   assert.equal(warm.why, 'Its room is warm enough: 21.7°, to 21.5°');
-  assert.equal(warm.feed, 'Normally open, fed');
+  assert.deepEqual([warm.type, warm.power], ['Normally open', 'powered']);
   const guarded = channelWords(channel(), zone({ target: 19, setpoint: 18 }));
   assert.equal(guarded.why, 'Its room heats to 19.0°, the condensation guard’s floor');
   const minimum = channelWords(channel(), zone({ current: 21.6, target: 16, openMinutes: 6 }));
@@ -44,9 +45,10 @@ test('the failsafe, the minimum length and a zone nobody regulates are each said
   const kept = channelWords(channel({ valve: 'kept_open', nc: true, feed: 'waiting' }), zone());
   assert.deepEqual(kept, {
     flow: 'kept',
-    valve: 'Held open',
+    valve: 'Valve opening',
     why: 'The minimum open pipe length holds it open',
-    feed: 'Normally closed, waiting its turn to be fed',
+    type: 'Normally closed',
+    power: 'waiting for power',
   });
   const nobody = 'Nothing regulates its room: open, as a failsafe';
   assert.equal(channelWords(channel(), zone({ regulation: null })).why, nobody);
@@ -60,11 +62,26 @@ test('a channel in no zone is not in use, and not counted', () => {
     flow: 'unused',
     valve: 'Not in use',
     why: null,
-    feed: 'Never fed',
+    type: 'Normally open',
+    power: 'no power',
   });
   assert.equal(openWords([unused]), null);
   assert.equal(
     openWords([channel(), channel({ valve: 'kept_open' }), channel({ valve: 'closed' }), unused]),
     '2 of 3 open',
   );
+});
+
+test('a channel waiting for power moves its valve only once it comes', () => {
+  const valve = (change: Partial<Channel>) => channelWords(channel(change), zone()).valve;
+  assert.equal(valve({ nc: true, feed: 'waiting' }), 'Valve opening');
+  assert.equal(valve({ valve: 'closed', feed: 'waiting' }), 'Valve closing');
+  assert.equal(valve({ valve: 'kept_open' }), 'Valve held open');
+  assert.equal(valve({ valve: 'closed', feed: 'on' }), 'Valve closed');
+  const waits = channel({ feed: 'waiting' });
+  assert.equal(
+    waitingWords([waits, channel(), waits]),
+    '2 waiting for power: channels start one at a time, 30 s apart',
+  );
+  assert.equal(waitingWords([channel()]), null);
 });
