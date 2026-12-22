@@ -59,7 +59,7 @@ export type LogoutResult =
 
 /**
  * The longest a request waits for its answer. Above the worst the root takes:
- * a handshake (1.7 s), a wait for a free connection (2 s) and a change
+ * a handshake (1.7 s), a wait for a free connection (4 s) and a change
  * of the password (1.2 s). Without it a root that is off keeps a request
  * waiting for the browser's own limit, a minute or more.
  */

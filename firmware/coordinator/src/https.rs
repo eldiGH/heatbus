@@ -190,8 +190,12 @@ static SLOTS: Slots = Slots::new(CONNECTIONS);
 static BUSY_SLOT: Slots = Slots::new(1);
 /// How long a connection waits for a slot before it gets the busy page: a
 /// browser opens connections for a page's files at once, which a slot
-/// soon frees for.
-const SLOT_WAIT: Duration = Duration::from_secs(2);
+/// soon frees for: once the one before is idle for [`IDLE`], and a browser
+/// that was shown a self-signed certificate makes every connection twice.
+/// At 2 s a page loaded beside another's feed was refused its stylesheet
+/// (bench, 22.12.2026). Below the 5 s the page waits for its feed
+/// (`SILENT_MS`, `admin-page/src/lib/link.ts`).
+const SLOT_WAIT: Duration = Duration::from_secs(4);
 /// How long the busy page's connection takes in what its client sends
 /// before it is closed.
 const LINGER: Duration = Duration::from_millis(500);
