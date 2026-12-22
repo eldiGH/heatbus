@@ -50,12 +50,13 @@ export interface ZoneSettings {
   guard_max?: number;
   wall_hold?: number;
   wall_forever?: boolean;
-  /** Its unit's path (`lib/place.ts`); its loops' coordinator and channels, and their length, m (`lib/manifold.ts`). */
+  /** Its unit's path (`lib/place.ts`); its loops' coordinator and channels (`lib/manifold.ts`). */
   unit?: string | null;
   board?: string;
   channels?: number;
   channels_other?: number;
-  loops?: number | null;
+  /** How long the loop on each of `channels` is, m, the lowest channel's first, 0 for unknown, a space between. */
+  lengths?: string;
 }
 
 /** The message that sets the fields of `change` for the zone numbered `zone`. */

@@ -33,8 +33,8 @@
 //!
 //! Where its actuators are goes down by their board's path in the same way,
 //! and comes up where the parent never set them, nor gave one of their
-//! channels to another zone; the loop length goes down
-//! as a setting. A child shows no zone by its channels, so the parent keeps
+//! channels to another zone, the length of each channel's loop with them.
+//! A child shows no zone by its channels, so the parent keeps
 //! checking every zone it has kept on it ([`ChildPoller::kept_zones`]):
 //! actuators moved to another board are cleared on the first.
 //!
@@ -56,11 +56,11 @@
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_actuators_set;
-use heatbus_registers::{Reg, coordinator as co, na};
+use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::crc32::checksum;
 
 use super::{GRID, GRID_LEN, NAME};
-use crate::config::{Actuators, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
@@ -272,25 +272,27 @@ fn manual(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, on
     (send, taken)
 }
 
-/// Compare the zone's actuators and loop length on the child on `port`,
-/// whose zone `page` this is, with `zone`'s, the parent's: the actuators
-/// go down by their board's path as the unit does, and are taken from the
-/// child where the parent never set them and none of `zones` has one of
-/// their channels; the loop length goes down as a setting. Whether it took
-/// the actuators.
+/// Compare the zone's actuators on the child on `port`, whose zone `page`
+/// this is, with `zone`'s, the parent's: they go down by their board's path
+/// as the unit does, and are taken from the child where the parent never
+/// set them and none of `zones` has one of their channels. Whether it took
+/// them.
 fn actuators(zone: &mut Zone, zones: &[Zone; ZONES], job: &mut Job, port: u8, page: &[u16; PAGE_LEN]) -> bool {
     let word = |addr: u16| page[usize::from(addr - PAGE_FIRST)];
     let long = |addr: u16| u32::from(word(addr)) << 16 | u32::from(word(addr + 1));
     let set = word(co::ZONE_ACTUATORS_SET.addr);
     let held = set & zone_actuators_set::ACTUATORS != 0;
-    let theirs =
-        Actuators::of(long(co::ZONE_BOARD.addr), long(co::ZONE_CHANNELS.addr), long(co::ZONE_CHANNELS_OTHER.addr))
-            .unwrap_or(Actuators::NONE);
+    let lengths = core::array::from_fn(|ch| page[usize::from(co::ZONE_LENGTH_0.addr - PAGE_FIRST) + ch]);
+    let (board, channels) = (long(co::ZONE_BOARD.addr), long(co::ZONE_CHANNELS.addr));
+    let theirs = Actuators::of(board, channels, long(co::ZONE_CHANNELS_OTHER.addr), lengths).unwrap_or(Actuators::NONE);
     let mut taken = false;
     if zone.actuators_set() {
         let wanted = zone.actuators.below(port);
         if !held || theirs != wanted {
+            // The lengths too where only the channels differ: the child
+            // leaves a channel its length where it is not told one.
             job.push(co::ZONE_BOARD.addr, &wanted.words());
+            job.push(co::ZONE_LENGTH_0.addr, &wanted.lengths_dm);
         }
     } else if held
         && !theirs.is_none()
@@ -299,10 +301,6 @@ fn actuators(zone: &mut Zone, zones: &[Zone; ZONES], job: &mut Job, port: u8, pa
     {
         zone.set_actuators(Actuators { board, ..theirs });
         taken = true;
-    }
-    let length = (set & zone_actuators_set::ZONE_LOOP_LENGTH != 0).then(|| word(co::ZONE_LOOP_LENGTH.addr));
-    if length != zone.loop_length_dm {
-        job.push(co::ZONE_LOOP_LENGTH.addr, &[zone.loop_length_dm.unwrap_or(na::U16)]);
     }
     taken
 }
@@ -315,9 +313,9 @@ fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
 }
 
 /// A checksum of what the parent wants of a zone: settings, what is set,
-/// its unit, actuators, loop length, name and grid.
+/// its unit, actuators, their loops' lengths, name and grid.
 fn digest(zone: &Zone) -> u32 {
-    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + 1;
+    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + CHANNELS;
     let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
     let words = zone.words();
     let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();
@@ -328,7 +326,7 @@ fn digest(zone: &Zone) -> u32 {
         .chain([set_hi, set_lo])
         .chain(zone.unit.to_words())
         .chain(zone.actuators.words())
-        .chain([zone.loop_length_dm.unwrap_or(na::U16)]);
+        .chain(zone.actuators.lengths_dm);
     let name = (0..NAME_REGISTERS).map(|n| zone.name.word(n));
     for (chunk, word) in bytes.chunks_exact_mut(2).zip(head.chain(name)) {
         chunk.copy_from_slice(&word.to_be_bytes());

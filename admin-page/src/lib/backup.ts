@@ -10,7 +10,7 @@ import { TomlError, parse } from 'smol-toml';
 
 import { base64 } from './base64.ts';
 import { GROUPS, type RoomGroup, nameError } from './layout.ts';
-import type { PortMode } from './messages.ts';
+import { type PortMode, channelsIn } from './messages.ts';
 import { certificate } from './mqtt.ts';
 import { nameFault } from './name.ts';
 import { Fault, HOUSE, type Values, ZONE, readAll, readMetres, showAll, showMetres } from './values.ts';
@@ -27,6 +27,8 @@ export interface Loops {
   /** Its channels, bit c for channel c, and those of the other type than the house's. */
   channels: number;
   other: number;
+  /** How long the loop on each of them is, m, by channel; none for one unknown. */
+  lengths: ReadonlyMap<number, number>;
 }
 
 /** What was set of one zone. */
@@ -37,8 +39,6 @@ export interface ZoneConfig {
   /** Its room unit's path as the feed has it, `null` for none; absent where that was not set. */
   unit?: string | null;
   loops?: Loops;
-  /** Its loops' length, m. */
-  length?: number;
   week: Week;
   /** Its settings, under their names in `zone_settings`. */
   settings: Values;
@@ -111,15 +111,34 @@ function readPath(what: string, text: string): string {
   return hops.join('-');
 }
 
-/** The channels in `mask`. */
-function channelsOf(mask: number): number[] {
-  return Array.from({ length: 32 }, (_, c) => c).filter((c) => Math.floor(mask / 2 ** c) % 2 === 1);
-}
-
 /** A mask of channels as a list, `0,2`, or `none`. */
 function showChannels(mask: number): string {
-  const channels = channelsOf(mask);
+  const channels = channelsIn(mask);
   return channels.length === 0 ? 'none' : channels.join(',');
+}
+
+/** Loops' lengths by channel as a list, `0: 42.5 m, 2: 20.0 m`. */
+function showLengths(lengths: ReadonlyMap<number, number>): string {
+  const known = [...lengths].sort(([a], [b]) => a - b);
+  return known.map(([channel, metres]) => `${channel}: ${showMetres(metres)}`).join(', ');
+}
+
+/** The lengths of `text`, as `showLengths` writes them, none for 0; a `Fault` for one of a channel not in `channels`. */
+function readLengths(what: string, text: string, channels: number): ReadonlyMap<number, number> {
+  const lengths = new Map<number, number>();
+  if (text.trim() === 'none' || text.trim() === '') return lengths;
+  for (const entry of text.split(',')) {
+    const [, channel, metres] = /^\s*(\d{1,2})\s*:(.*)$/.exec(entry) ?? [];
+    if (channel === undefined || metres === undefined) {
+      throw new Fault(`${what}: “${text}” is no list of lengths, like 0: 42.5 m, 2: 20 m.`);
+    }
+    if (!channelsIn(channels).includes(Number(channel))) {
+      throw new Fault(`${what}: channel ${channel} is none of the room’s.`);
+    }
+    const length = readMetres(what, metres);
+    if (length > 0) lengths.set(Number(channel), length);
+  }
+  return lengths;
 }
 
 /** The mask of `text`, `0,2` or `none`; a `Fault` where it is none. */
@@ -204,18 +223,18 @@ export function writeBackup(config: Config): string {
         ['number', zone.number],
         ['name', zone.name],
         ['unit', zone.unit === null ? 'none' : zone.unit === undefined ? null : showPath(zone.unit)],
-        ['loop', zone.length === undefined ? null : showMetres(zone.length)],
         ['week', showWeek(zone.week)],
         ...showAll(ZONE, zone.settings),
       ]),
     );
     if (zone.loops) {
-      const { board, channels, other } = zone.loops;
+      const { board, channels, other, lengths } = zone.loops;
       tables.push(
         table('[zone.actuators]', [
           ['board', board === 'root' ? 'here' : showPath(board)],
           ['channels', showChannels(channels)],
           ['other', other === 0 ? null : showChannels(other)],
+          ['lengths', lengths.size === 0 ? null : showLengths(lengths)],
         ]),
       );
     }
@@ -385,10 +404,12 @@ function readBoards(tables: readonly Table[]): Map<string, number> {
 function readLoops(what: string, value: unknown): Loops {
   const t = new Table(what, value);
   const board = t.text('board') ?? '';
+  const channels = readChannels(t.place('channels'), t.text('channels') ?? '');
   const loops = {
     board: board.trim() === 'here' ? 'root' : readPath(t.place('board'), board),
-    channels: readChannels(t.place('channels'), t.text('channels') ?? ''),
+    channels,
     other: readChannels(t.place('other'), t.text('other') ?? ''),
+    lengths: readLengths(t.place('lengths'), t.text('lengths') ?? '', channels),
   };
   t.end();
   return loops;
@@ -402,8 +423,8 @@ function notShared(zone: ZoneConfig, others: Iterable<ZoneConfig>): void {
       throw new Fault(`Zone ${number}: unit: zone ${other.number} has this room unit already.`);
     }
     if (loops === undefined || other.loops?.board !== loops.board) continue;
-    const theirs = new Set(channelsOf(other.loops.channels));
-    const twice = channelsOf(loops.channels).find((c) => theirs.has(c));
+    const theirs = new Set(channelsIn(other.loops.channels));
+    const twice = channelsIn(loops.channels).find((c) => theirs.has(c));
     if (twice !== undefined) {
       throw new Fault(`Zone ${number}: actuators: zone ${other.number} has channel ${twice} already.`);
     }
@@ -422,13 +443,11 @@ function readZones(tables: readonly Table[]): ZoneConfig[] {
     if (fault !== null) throw new Fault(`${what}: name: ${fault}`);
     const unit = t.text('unit');
     const loops = t.take('actuators');
-    const length = t.text('loop');
     const zone: ZoneConfig = {
       number,
       name,
       ...(unit === undefined ? {} : { unit: unit.trim() === 'none' ? null : readPath(`${what}: unit`, unit) }),
       ...(loops === undefined ? {} : { loops: readLoops(`${what}: actuators`, loops) }),
-      ...(length === undefined ? {} : { length: readMetres(`${what}: loop`, length) }),
       week: readWeek(what, t.text('week') ?? ''),
       // Every other member is a setting.
       settings: readAll(ZONE, what, t.texts()),
@@ -470,7 +489,13 @@ export function readBackup(text: string): { config: Config } | { error: string }
 
 /** Whether `a` and `b` say the same of a zone. */
 export function sameZone(a: ZoneConfig, b: ZoneConfig): boolean {
-  const plain = ({ number, name, unit, loops, length, settings }: ZoneConfig) =>
-    JSON.stringify([number, name, unit === null ? 'none' : unit, loops, length, showAll(ZONE, settings)]);
+  const plain = ({ number, name, unit, loops, settings }: ZoneConfig) =>
+    JSON.stringify([
+      number,
+      name,
+      unit === null ? 'none' : unit,
+      loops && [loops.board, loops.channels, loops.other, showLengths(loops.lengths)],
+      showAll(ZONE, settings),
+    ]);
   return plain(a) === plain(b) && sameWeek(a.week, b.week);
 }

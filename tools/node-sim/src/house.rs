@@ -102,8 +102,8 @@ struct Room {
     on_root: bool,
     /// Its channels there, bit c for channel c.
     channels: u32,
-    /// Its loops' length together, 0.1 m.
-    loops_dm: u16,
+    /// The length of the loop on each of them, 0.1 m, the lowest first.
+    lengths_dm: &'static [u16],
 }
 
 /// The zone whose actuators are of the other type than the house's.
@@ -127,7 +127,7 @@ const ROOMS: [Room; 10] = [
         start: 20.6,
         on_root: true,
         channels: 0b11,
-        loops_dm: 1200,
+        lengths_dm: &[650, 550],
     },
     Room {
         name: "Kitchen",
@@ -137,7 +137,7 @@ const ROOMS: [Room; 10] = [
         start: 20.9,
         on_root: true,
         channels: 0b100,
-        loops_dm: 700,
+        lengths_dm: &[700],
     },
     Room {
         name: "Hall",
@@ -147,7 +147,7 @@ const ROOMS: [Room; 10] = [
         start: 19.3,
         on_root: true,
         channels: 0b1000,
-        loops_dm: 400,
+        lengths_dm: &[400],
     },
     Room {
         name: "Bathroom",
@@ -157,7 +157,7 @@ const ROOMS: [Room; 10] = [
         start: 22.1,
         on_root: true,
         channels: 0b1_0000,
-        loops_dm: 350,
+        lengths_dm: &[350],
     },
     Room {
         name: "Bedroom",
@@ -167,7 +167,7 @@ const ROOMS: [Room; 10] = [
         start: 19.4,
         on_root: false,
         channels: 0b1,
-        loops_dm: 800,
+        lengths_dm: &[800],
     },
     Room {
         name: "Study",
@@ -177,7 +177,7 @@ const ROOMS: [Room; 10] = [
         start: 20.2,
         on_root: false,
         channels: 0b10,
-        loops_dm: 600,
+        lengths_dm: &[600],
     },
     Room {
         name: "Children's room",
@@ -187,7 +187,7 @@ const ROOMS: [Room; 10] = [
         start: 21.3,
         on_root: false,
         channels: 0b100,
-        loops_dm: 750,
+        lengths_dm: &[750],
     },
     Room {
         name: "Guest room",
@@ -197,7 +197,7 @@ const ROOMS: [Room; 10] = [
         start: 17.6,
         on_root: false,
         channels: 0b1000,
-        loops_dm: 650,
+        lengths_dm: &[650],
     },
     Room {
         name: "Upper bathroom",
@@ -207,7 +207,7 @@ const ROOMS: [Room; 10] = [
         start: 22.4,
         on_root: true,
         channels: 0b10_0000,
-        loops_dm: 300,
+        lengths_dm: &[300],
     },
     Room {
         name: "Garage",
@@ -217,7 +217,7 @@ const ROOMS: [Room; 10] = [
         start: 0.0,
         on_root: true,
         channels: 0b100_0000,
-        loops_dm: 500,
+        lengths_dm: &[500],
     },
 ];
 
@@ -357,12 +357,14 @@ impl House {
         root.manifold.min_open_dm = MIN_OPEN_DM;
         let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
         for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
+            let mut lengths = room.lengths_dm.iter().copied();
+            let of = |ch: usize| if room.channels & 1 << ch == 0 { 0 } else { lengths.next().unwrap_or(0) };
             zone.set_actuators(Actuators {
+                lengths_dm: core::array::from_fn(of),
                 board: if room.on_root { Path::HERE } else { child },
                 channels: room.channels,
                 other: if room.name == OTHER_TYPE { room.channels } else { 0 },
             });
-            zone.set_loop_length(Some(room.loops_dm));
             zone.name = Text::of(room.name).expect("a short name");
             if !room.unit.is_empty() {
                 zone.set_unit(Path::from_hops(room.unit).expect("a short path"));
@@ -742,7 +744,7 @@ mod tests {
         let mut house = run(House::at(1, wednesday(11)), 30_000);
         for text in [
             // The study's unit and channel to the garage; the bedroom's unit to a zone not in use.
-            r#"{"type":"zone_settings","id":1,"zone":9,"unit":"5-2","board":"5","channels":2,"channels_other":2,"loops":61.5}"#,
+            r#"{"type":"zone_settings","id":1,"zone":9,"unit":"5-2","board":"5","channels":2,"channels_other":2,"lengths":"61.5"}"#,
             r#"{"type":"zone_settings","id":2,"zone":4,"unit":null}"#,
             r#"{"type":"zone_settings","id":3,"zone":20,"unit":"5-1"}"#,
         ] {
@@ -760,7 +762,7 @@ mod tests {
         assert_eq!([1, 2].map(|port| below.zone_on(port)), [Some(20), Some(9)]);
         assert_eq!(below.channel_zone(1), Some(9));
         assert_eq!(below.zones[5].actuators.channels, 0, "the study's");
-        assert_eq!((below.zones[9].actuators.other, below.zones[9].loop_length_dm), (0b10, Some(615)));
+        assert_eq!((below.zones[9].actuators.other, below.zones[9].actuators.lengths_dm[1]), (0b10, 615));
         let regulated = |k| house.root.zone_entry(&house.root_ports, k).is_some_and(|[f, ..]| f & REGULATED != 0);
         assert_eq!([4, 5, 9, 20].map(regulated), [false, false, true, true]);
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");

@@ -1,25 +1,25 @@
 // A coordinator's manifold (§6.2, §10.2, §10.6), as its page edits it: for each actuator channel the room whose loops
-// it opens and closes and which way its actuators work, how long each room's loops are together, and the least length
-// kept open. The one place these are set.
+// it opens and closes, which way its actuators work and how long its loop is, and the least length kept open. The one
+// place these are set. How long a room's loops are together follows from them.
 //
 // The root holds the wiring by room: the channels a room has on one coordinator. So a save is a message a room it
 // changes, and one to the board for its least length; a room is on one coordinator at most, and comes here whole.
 
 import type { Command } from './control.ts';
 import { pathWords, zoneName } from './format.ts';
-import type { ActuatorType, Zone } from './messages.ts';
+import { type ActuatorType, type Zone, channelsIn } from './messages.ts';
 import { type Choice, has } from './place.ts';
 import type { ZoneSettings } from './settings.ts';
 import { type House, parent, zonesInOrder } from './tree.ts';
 
-/** The most a length can be, m (`zone_loop_length`, `min_open_length`). */
+/** The most a length can be, m (`zone_length_0`, `min_open_length`). */
 const MOST_METRES = 1000;
 
 type RoomField = `room_${number}`;
 type TypeField = `type_${number}`;
-type LoopsField = `loops_${number}`;
+type LengthField = `length_${number}`;
 
-/** A manifold as its form holds it: channels by their number from 0, rooms by their zone's. */
+/** A manifold as its form holds it: channels by their number from 0. */
 export interface ManifoldForm {
   /** The least length of loops kept open, m, as typed; empty for none. */
   minOpen: string;
@@ -27,8 +27,9 @@ export interface ManifoldForm {
   [room: RoomField]: number | null;
   /** Which way each channel's actuators work; the house's way for one that serves none. */
   [type: TypeField]: ActuatorType;
-  /** The length of each room's loops together, m, as typed; empty while unknown. Of every room, as any can come here. */
-  [loops: LoopsField]: string;
+  /** The length of each channel's loop, m, as typed; empty while unknown. It counts for nothing while the channel
+   * serves no room, and is there again once it does. */
+  [length: LengthField]: string;
 }
 
 /** The field of the zone that channel `channel` serves. */
@@ -41,9 +42,9 @@ export function typeField(channel: number): TypeField {
   return `type_${channel}`;
 }
 
-/** The field of the length of zone `zone`'s loops. */
-export function loopsField(zone: number): LoopsField {
-  return `loops_${zone}`;
+/** The field of the length of channel `channel`'s loop. */
+export function lengthField(channel: number): LengthField {
+  return `length_${channel}`;
 }
 
 /** The two types, in words. */
@@ -70,17 +71,11 @@ export function lengthError(text: string): string | null {
   return metres(text) === undefined ? `A length in metres, up to ${MOST_METRES}, such as 82.5.` : null;
 }
 
-/** `text` as the root tells it back; what is no length as it is. */
-function told(text: string): string {
-  const length = metres(text);
-  return length === undefined ? text : lengthText(length);
-}
-
 function lengthText(length: number | null): string {
   return length === null ? '' : String(length);
 }
 
-/** The least length `metres` as the form holds it: 0 is none. */
+/** The length `metres` as the form holds it where 0 is none. */
 function leastText(metres: number | null): string {
   return metres === 0 ? '' : lengthText(metres);
 }
@@ -106,8 +101,8 @@ export function manifoldForm(house: House, path: string): ManifoldForm | null {
     const zone = room === null ? undefined : house.zones.get(room);
     const other = zone ? has(zone.other, channel) : room !== null && nc !== (type === 'normally_closed');
     form[typeField(channel)] = other ? otherType(type) : type;
+    form[lengthField(channel)] = lengthText(zone?.lengths.get(channel) ?? null);
   }
-  for (const zone of house.zones.values()) form[loopsField(zone.zone)] = lengthText(zone.loops);
   return form;
 }
 
@@ -115,12 +110,17 @@ export function manifoldForm(house: House, path: string): ManifoldForm | null {
 export function manifoldTaken(form: ManifoldForm): ManifoldForm {
   const taken: ManifoldForm = { ...form, minOpen: leastText(metres(form.minOpen) ?? null) };
   if (metres(form.minOpen) === undefined) taken.minOpen = form.minOpen;
-  for (const key of Object.keys(form)) if (isLoops(key)) taken[key] = told(form[key] ?? '');
+  for (const channel of channelsOf(form)) taken[lengthField(channel)] = toldLength(form, channel);
   return taken;
 }
 
-function isLoops(key: string): key is LoopsField {
-  return key.startsWith('loops_');
+/** The length of channel `channel`'s loop as the root tells it back: 0 is unknown, and one in use for no room has
+ * none. What is no length is as it was typed. */
+function toldLength(form: ManifoldForm, channel: number): string {
+  const text = form[lengthField(channel)] ?? '';
+  if (form[roomField(channel)] === null) return '';
+  const length = metres(text);
+  return length === undefined ? text : leastText(length);
 }
 
 /** The channels of `form`, by number. */
@@ -145,37 +145,66 @@ export function chooseType(channel: number, type: ActuatorType): Partial<Manifol
   return change;
 }
 
-/** What changes where the length of zone `zone`'s loops is typed as `text`. */
-export function typeLoops(zone: number, text: string): Partial<ManifoldForm> {
+/** What changes where the length of channel `channel`'s loop is typed as `text`. */
+export function typeLength(channel: number, text: string): Partial<ManifoldForm> {
   const change: Partial<ManifoldForm> = {};
-  change[loopsField(zone)] = text;
+  change[lengthField(channel)] = text;
   return change;
 }
 
-/** What changes where `form`'s channel `channel` serves `room`, or none. Its actuators stay as they are, until it
- * serves none; and a room no longer here takes back what was typed of its loops, which nothing shows any more. */
-export function chooseRoom(
-  house: House,
-  form: ManifoldForm,
-  channel: number,
-  room: number | null,
-): Partial<ManifoldForm> {
+/** What changes where channel `channel` serves `room`, or none. Its actuators stay as they are, until it serves none;
+ * its loop is the same whatever room it is said to heat. */
+export function chooseRoom(house: House, channel: number, room: number | null): Partial<ManifoldForm> {
   const change: Partial<ManifoldForm> = {};
   change[roomField(channel)] = room;
   if (room === null && house.actuators) change[typeField(channel)] = house.actuators;
-  const left = form[roomField(channel)] ?? null;
-  const zone = left === null ? undefined : house.zones.get(left);
-  if (zone && !roomsOn(merged(form, change)).includes(zone.zone)) {
-    change[loopsField(zone.zone)] = lengthText(zone.loops);
-  }
   return change;
 }
 
-/** Whether a length on the form is none the root would take: one of a room not here counts for nothing. */
+/** The channels of `form` that serve zone `zone`, or any where none is given. */
+function serving(form: ManifoldForm, zone?: number): number[] {
+  return channelsOf(form).filter((channel) => {
+    const room = form[roomField(channel)] ?? null;
+    return zone === undefined ? room !== null : room === zone;
+  });
+}
+
+/** Whether a length on the form is none the root would take: one of a channel not in use counts for nothing. */
 export function lengthsWrong(form: ManifoldForm): boolean {
-  return [form.minOpen, ...roomsOn(form).map((room) => form[loopsField(room)] ?? '')].some(
-    (text) => lengthError(text) !== null,
-  );
+  const texts = serving(form).map((channel) => form[lengthField(channel)] ?? '');
+  return [form.minOpen, ...texts].some((text) => lengthError(text) !== null);
+}
+
+/** How long the loops on `channels` are together, `length` telling each one's, m: "115 m". One not known is said
+ * rather than left out of a total that then reads as the whole. */
+function together(channels: readonly number[], length: (channel: number) => number | null): string {
+  const unknown = channels.filter((channel) => length(channel) === null);
+  if (unknown.length === channels.length) return 'length not known';
+  // In tenths, as the sum of fractions is not exact.
+  const tenths = channels.reduce((sum, channel) => sum + Math.round((length(channel) ?? 0) * 10), 0);
+  return `${tenths / 10} m${unknown.length === 0 ? '' : ` without ${channelWords(unknown)}`}`;
+}
+
+/** A room's loops on a manifold, for its summary. */
+export interface RoomLoops {
+  room: number;
+  /** "Channels 1 and 2". */
+  channels: string;
+  /** "115 m", "60 m without channel 2", "Length not known". */
+  length: string;
+}
+
+/** The loops of each room on `form`, as it is filled in: what the least length kept open is counted from (§10.6). */
+export function roomLoops(form: ManifoldForm): RoomLoops[] {
+  return roomsOn(form).map((room) => {
+    const channels = serving(form, room);
+    // 0 is unknown, and so is what is no length.
+    const length = together(channels, (channel) => {
+      const typed = metres(form[lengthField(channel)] ?? '') ?? 0;
+      return typed > 0 ? typed : null;
+    });
+    return { room, channels: capital(channelWords(channels)), length: capital(length) };
+  });
 }
 
 /** Zone `zone`'s name; its number where the feed tells nothing of it. */
@@ -200,11 +229,20 @@ export function roomChoices(house: House, path: string, chosen: number | null): 
   return [['', 'Not in use'], ...rooms];
 }
 
-/** "channel 2", "channels 1, 2 and 3": those of `mask`, counted from 1. */
+/** "channel 2", "channels 1, 2 and 3": `channels`, by their number from 0, counted from 1. */
+function channelWords(channels: readonly number[]): string {
+  const numbers = channels.map((channel) => channel + 1);
+  const last = numbers.at(-1) ?? 0;
+  return numbers.length < 2 ? `channel ${last}` : `channels ${numbers.slice(0, -1).join(', ')} and ${last}`;
+}
+
+/** Those of `mask`, as `channelWords` says them. */
 export function maskWords(mask: number): string {
-  const channels = Array.from({ length: 32 }, (_, channel) => channel).flatMap((c) => (has(mask, c) ? [c + 1] : []));
-  const last = channels.at(-1) ?? 0;
-  return channels.length < 2 ? `channel ${last}` : `channels ${channels.slice(0, -1).join(', ')} and ${last}`;
+  return channelWords(channelsIn(mask));
+}
+
+function capital(words: string): string {
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
 /** Where `zone`'s loops are, for its page, and the coordinator whose page sets them: the one its unit hangs on where it
@@ -214,11 +252,11 @@ export function loopsOf(zone: Zone): { board: string; name: string; sub: string 
     const board = (zone.unit && parent(zone.unit)) ?? 'root';
     return { board, name: 'No loops yet', sub: `Its channels are chosen on the page of ${boardWords(board)}` };
   }
-  const words = maskWords(zone.channels);
+  const length = together(channelsIn(zone.channels), (channel) => zone.lengths.get(channel) ?? null);
   return {
     board: zone.board,
-    name: `${words.charAt(0).toUpperCase()}${words.slice(1)}`,
-    sub: `On ${boardWords(zone.board)}, ${zone.loops === null ? 'loops of unknown length' : `${zone.loops} m of loops`}`,
+    name: capital(maskWords(zone.channels)),
+    sub: `On ${boardWords(zone.board)}, ${length}`,
   };
 }
 
@@ -236,17 +274,35 @@ export function manifoldLosses(house: House, path: string, form: ManifoldForm): 
   });
 }
 
-/** The channels a zone has on one coordinator, and those of them of the other type than the house's. */
-interface Wired {
-  channels: number;
-  other: number;
+/** What a channel of a zone's has: whether its actuators are of the other type than the house's, and how long its loop
+ * is, m, 0 for unknown. */
+interface Loop {
+  other: boolean;
+  length: number;
 }
 
 /** The channels of `form` that serve `zone`, `type` being the house's. */
-function wired(form: ManifoldForm, zone: number, type: ActuatorType): Wired {
-  const bits = channelsOf(form).filter((channel) => form[roomField(channel)] === zone);
-  const mask = (channels: number[]) => channels.reduce((all, channel) => all | (1 << channel), 0) >>> 0;
-  return { channels: mask(bits), other: mask(bits.filter((channel) => form[typeField(channel)] !== type)) };
+function wired(form: ManifoldForm, zone: number, type: ActuatorType): Map<number, Loop> {
+  return new Map(
+    serving(form, zone).map((channel) => {
+      const length = metres(form[lengthField(channel)] ?? '') ?? 0;
+      return [channel, { other: form[typeField(channel)] !== type, length }];
+    }),
+  );
+}
+
+function sameLoops(a: ReadonlyMap<number, Loop>, b: ReadonlyMap<number, Loop>): boolean {
+  return (
+    a.size === b.size &&
+    [...a].every(([channel, { other, length }]) => {
+      const loop = b.get(channel);
+      return loop?.other === other && loop.length === length;
+    })
+  );
+}
+
+function maskOf(channels: Iterable<number>): number {
+  return [...channels].reduce((mask, channel) => mask | (1 << channel), 0) >>> 0;
 }
 
 /**
@@ -260,33 +316,31 @@ export function manifoldCommands(house: House, path: string, change: Partial<Man
   const { actuators: type } = house;
   if (!before || !type) return null;
   const form = merged(before, change);
-  const changed = channelsOf(form).filter((channel) => roomField(channel) in change || typeField(channel) in change);
+  const changed = channelsOf(form).filter((channel) =>
+    [roomField(channel), typeField(channel), lengthField(channel)].some((field) => field in change),
+  );
   const rooms = new Set([form, before].flatMap((f) => changed.flatMap((channel) => f[roomField(channel)] ?? [])));
-  for (const key of Object.keys(change)) if (isLoops(key)) rooms.add(Number(key.slice('loops_'.length)));
 
-  // What each room has as the messages come in.
-  const now = new Map<number, Wired>();
-  for (const room of rooms) {
-    const zone = house.zones.get(room);
-    // Its channels on another coordinator are none here.
-    const elsewhere = zone !== undefined && zone.board !== path;
-    now.set(room, elsewhere ? { channels: 0, other: 0 } : wired(before, room, type));
-  }
+  // What each room has here as the messages come in: a channel on another coordinator is none.
+  const now = new Map([...rooms].map((room) => [room, wired(before, room, type)]));
   const commands: Command[] = [];
   for (const room of rooms) {
-    const settings: ZoneSettings = { type: 'zone_settings', zone: room };
-    const [had, gets] = [now.get(room), wired(form, room, type)];
-    if (had?.channels !== gets.channels || had.other !== gets.other) {
-      Object.assign(settings, { board: path, channels: gets.channels, channels_other: gets.other });
-      for (const [other, { channels, other: apart }] of now) {
-        now.set(other, { channels: (channels & ~gets.channels) >>> 0, other: (apart & ~gets.channels) >>> 0 });
-      }
-      now.set(room, gets);
-    }
-    const loops = change[loopsField(room)];
-    const length = loops === undefined ? undefined : metres(loops);
-    if (length !== undefined) settings.loops = length;
-    if (Object.keys(settings).length > 2) commands.push(settings);
+    const gets = wired(form, room, type);
+    if (sameLoops(now.get(room) ?? new Map<number, Loop>(), gets)) continue;
+    const others = [...gets].filter(([, { other }]) => other).map(([channel]) => channel);
+    const settings: ZoneSettings = {
+      type: 'zone_settings',
+      zone: room,
+      board: path,
+      channels: maskOf(gets.keys()),
+      channels_other: maskOf(others),
+    };
+    // Said where one is known or typed: of a zone the feed tells nothing of, the root keeps what it has.
+    const said = [...gets].some(([channel, { length }]) => length > 0 || lengthField(channel) in change);
+    if (said) settings.lengths = [...gets.values()].map(({ length }) => length).join(' ');
+    commands.push(settings);
+    for (const loops of now.values()) for (const channel of gets.keys()) loops.delete(channel);
+    now.set(room, gets);
   }
   const least = change.minOpen === undefined ? undefined : metres(change.minOpen);
   if (least !== undefined) commands.push({ type: 'board_settings', path, min_open: least ?? 0 });

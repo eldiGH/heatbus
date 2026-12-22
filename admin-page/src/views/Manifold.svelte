@@ -1,6 +1,7 @@
 <!-- A coordinator's manifold (`lib/manifold.ts`): its actuator channels, each with its room, whether its loop is open
-     and why, and its actuators (`lib/channels.ts`), how long each room's loops are, and the least length kept open. All
-     of it is set here, after "Edit": a draft until saved (`lib/draft.ts`), and what it takes from a room is said first. -->
+     and why, its actuators (`lib/channels.ts`) and how long its loop is, the least length kept open, and what each room
+     has together. All of it is set here, after "Edit", a line a channel: a draft until saved (`lib/draft.ts`), and what
+     it takes from a room is said first. -->
 <script lang="ts">
   import { channelWords, openWords } from '../lib/channels.ts';
   import type { Drafts } from '../lib/drafts.ts';
@@ -10,15 +11,15 @@
     chooseRoom,
     chooseType,
     lengthError,
+    lengthField,
     lengthsWrong,
-    loopsField,
     manifoldLosses,
     roomChoices,
     roomField,
+    roomLoops,
     roomName,
-    roomsOn,
     typeField,
-    typeLoops,
+    typeLength,
   } from '../lib/manifold.ts';
   import type { Channel } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
@@ -60,7 +61,8 @@
     channels.map((channel, number) => {
       const zone = channel.zone === null ? undefined : house.zones.get(channel.zone);
       const name = channel.zone === null ? null : roomName(house, channel.zone);
-      return { number, zone, name, words: channelWords(channel, zone) };
+      const length = zone?.lengths.get(number);
+      return { number, zone, name, words: channelWords(channel, zone), length };
     }),
   );
   let summary = $derived(openWords(channels));
@@ -70,18 +72,12 @@
           channel,
           room: form[roomField(channel)] ?? null,
           type: form[typeField(channel)],
+          text: form[lengthField(channel)] ?? '',
         }))
       : [],
   );
-  /** The rooms here with their loops' length; none is told of a room the feed tells nothing of. */
-  let loops = $derived(
-    form
-      ? roomsOn(form).flatMap((room) => {
-          const text = form[loopsField(room)];
-          return text === undefined ? [] : [{ room, name: roomName(house, room), text }];
-        })
-      : [],
-  );
+  /** What each room has here together, as the form is filled in. */
+  let loops = $derived(form ? roomLoops(form) : []);
   /** Whether its firmware has a least length to set. */
   let hasLeast = $derived((house.boards.get(path)?.minOpen ?? null) !== null);
   let lost = $derived(form && $draft.changed ? manifoldLosses(house, path, form) : []);
@@ -92,25 +88,15 @@
   }
 </script>
 
-{#snippet length(
-  label: string,
-  hint: string | null,
-  value: string,
-  none: string,
-  off: boolean,
-  set: (text: string) => void,
-)}
-  <label class="setting">
-    <span>
-      {label}
-      {#if hint}<span class="hint">{hint}</span>{/if}
-    </span>
+{#snippet metres(label: string, value: string, none: string, off: boolean, set: (text: string) => void)}
+  <span class="metres">
     <input
-      class="input length"
+      class="input"
       type="text"
       inputmode="decimal"
       autocomplete="off"
       placeholder={none}
+      aria-label={label}
       aria-invalid={lengthError(value) !== null}
       disabled={off}
       {value}
@@ -118,10 +104,17 @@
         set(event.currentTarget.value);
       }}
     />
-  </label>
-  {#if lengthError(value)}
-    <p class="wrong" transition:fold role="alert">{lengthError(value)}</p>
-  {/if}
+    <span class="sub" aria-hidden="true">m</span>
+  </span>
+{/snippet}
+
+{#snippet totals()}
+  {#each loops as { room, channels: on, length } (room)}
+    <div>
+      <dt>{roomName(house, room)}<span class="hint">{on}</span></dt>
+      <dd class="figures">{length}</dd>
+    </div>
+  {/each}
 {/snippet}
 
 <section class="card manifold">
@@ -152,8 +145,11 @@
 
   {#if form && editing}
     <div class="part" in:appear>
+      <div class="wiring heads sub" aria-hidden="true">
+        <span></span><span>Room</span><span>Actuators</span><span>Loop’s length</span>
+      </div>
       <ul class="rows">
-        {#each wiring as { channel, room, type } (channel)}
+        {#each wiring as { channel, room, type, text } (channel)}
           <li class="wiring">
             <span class="number figures" aria-hidden="true">{channel + 1}</span>
             <select
@@ -163,7 +159,7 @@
               value={room === null ? '' : String(room)}
               onchange={(event) => {
                 const { value } = event.currentTarget;
-                draft.edit(chooseRoom(house, form, channel, value === '' ? null : Number(value)));
+                draft.edit(chooseRoom(house, channel, value === '' ? null : Number(value)));
               }}
             >
               {#each roomChoices(house, path, room) as [value, words] (value)}<option {value}>{words}</option>{/each}
@@ -183,36 +179,50 @@
                   <option {value}>{words}{value === house.actuators ? ', as the house' : ''}</option>
                 {/each}
               </select>
+              <!-- None for a room the feed tells nothing of: nothing would show that it was taken. -->
+              {#if house.zones.has(room)}
+                {@render metres(
+                  `Length of the loop on channel ${channel + 1}, m`,
+                  text,
+                  'Not known',
+                  locked,
+                  (typed) => {
+                    draft.edit(typeLength(channel, typed));
+                  },
+                )}
+                {#if lengthError(text)}
+                  <p class="wrong" transition:fold role="alert">{lengthError(text)}</p>
+                {/if}
+              {/if}
             {/if}
           </li>
         {/each}
       </ul>
 
-      {#if loops.length > 0}
-        <div class="lengths" transition:fold>
-          <div class="label">Length of the loops, m</div>
-          <p class="hint">All of a room’s loops together.</p>
-          {#each loops as { room, name, text } (room)}
-            {@render length(name, null, text, 'Not known', locked, (typed) => {
-              draft.edit(typeLoops(room, typed));
+      {#if hasLeast}
+        <div class="least">
+          <div class="setting">
+            <span>
+              Always keep open
+              <span class="hint">
+                {stale
+                  ? 'The coordinator keeps this itself: it can be set once it answers.'
+                  : 'Loops kept open however warm the rooms are, for the pump.'}
+              </span>
+            </span>
+            {@render metres('Always keep open, m', form.minOpen, 'None', locked || stale, (typed) => {
+              draft.edit({ minOpen: typed });
             })}
-          {/each}
+          </div>
+          {#if lengthError(form.minOpen)}
+            <p class="wrong" transition:fold role="alert">{lengthError(form.minOpen)}</p>
+          {/if}
         </div>
       {/if}
-      {#if hasLeast}
-        <div class="lengths">
-          {@render length(
-            'Always keep open, m',
-            stale
-              ? 'The coordinator keeps this itself: it can be set once it answers.'
-              : 'Loops kept open however warm the rooms are, for the pump.',
-            form.minOpen,
-            'None',
-            locked || stale,
-            (typed) => {
-              draft.edit({ minOpen: typed });
-            },
-          )}
+      {#if loops.length > 0}
+        <div class="together">
+          <div class="label">Loops by room</div>
+          <dl class="facts">{@render totals()}</dl>
         </div>
       {/if}
 
@@ -237,7 +247,7 @@
   {:else}
     <div class="part" in:appear>
       <ul class="rows">
-        {#each rows as { number, zone, name, words } (number)}
+        {#each rows as { number, zone, name, words, length } (number)}
           <li>
             <svelte:element
               this={zone ? 'a' : 'div'}
@@ -248,7 +258,9 @@
               <span class="what">
                 <span class="name">{name ?? words.valve}</span>
                 {#if words.why}<span class="sub">{words.why}</span>{/if}
-                {#if name !== null}<span class="sub">{words.feed}</span>{/if}
+                {#if name !== null}
+                  <span class="sub figures">{words.feed}{length === undefined ? '' : `, ${length} m of loop`}</span>
+                {/if}
               </span>
               {#if name !== null}<span class="valve {words.flow}">{words.valve}</span>{/if}
               {#if zone}<span class="chevron" aria-hidden="true">›</span>{/if}
@@ -259,20 +271,20 @@
         {/each}
       </ul>
       {#if form && (loops.length > 0 || hasLeast)}
-        <dl class="facts loops">
-          {#each loops as { room, name, text } (room)}
-            <div>
-              <dt>{name}, loops</dt>
-              <dd class="figures">{text ? `${text} m` : 'Length not known'}</dd>
-            </div>
-          {/each}
-          {#if hasLeast}
-            <div>
-              <dt>Always kept open</dt>
-              <dd class="figures">{form.minOpen === '' ? 'No least length' : `${form.minOpen} m`}</dd>
-            </div>
+        <div class="together">
+          <dl class="facts">
+            {#if hasLeast}
+              <div>
+                <dt>Always kept open</dt>
+                <dd class="figures">{form.minOpen === '' ? 'No least length' : `${form.minOpen} m`}</dd>
+              </div>
+            {/if}
+          </dl>
+          {#if loops.length > 0}
+            <div class="label">Loops by room</div>
+            <dl class="facts">{@render totals()}</dl>
           {/if}
-        </dl>
+        </div>
       {/if}
     </div>
   {/if}
@@ -292,13 +304,21 @@
   .rows {
     margin-top: 6px;
   }
-  .loops {
+  .together,
+  .least {
+    padding-top: 14px;
     border-top: 1px solid var(--line);
+  }
+  .together .facts {
+    max-width: 640px;
+  }
+  .facts + .label {
+    margin-top: 18px;
   }
   .wiring {
     padding: 9px 0;
     display: grid;
-    grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1fr) 126px;
     align-items: center;
     gap: 8px 12px;
   }
@@ -306,33 +326,43 @@
     width: 100%;
     min-width: 0;
   }
-  .lengths {
-    max-width: 640px;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
+  .wiring .wrong {
+    grid-column: 2 / -1;
+    margin: 0;
   }
-  .lengths + .lengths {
-    padding-top: 0;
+  .heads {
+    padding-bottom: 0;
   }
-  .setting .hint {
+  .hint {
     display: block;
   }
-  .setting > .length {
-    width: 110px;
+  .metres {
+    width: 126px;
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .metres .input {
+    width: 100%;
+    min-width: 0;
   }
   .wrong {
     margin: 0 0 8px;
     font-size: 13px;
     color: var(--wait);
   }
-  /* On a phone a channel's actuators stand below its room. */
+  /* On a phone a channel's actuators and its loop's length stand below its room. */
   @media (max-width: 560px) {
     .wiring {
       grid-template-columns: 26px minmax(0, 1fr);
     }
-    .wiring .type {
+    .wiring .type,
+    .wiring .metres {
       grid-column: 2;
+    }
+    .heads {
+      display: none;
     }
   }
   .plain:hover {

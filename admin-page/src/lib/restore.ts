@@ -26,6 +26,7 @@ import {
 import type { BoardSettings } from './board.ts';
 import { type Command, type Outcome, outcomeWords } from './control.ts';
 import { encodeLayout } from './layout.ts';
+import { channelsIn, lengthsOf } from './messages.ts';
 import type { MqttSettings } from './mqtt.ts';
 import { nameBytes } from './name.ts';
 import type { House } from './tree.ts';
@@ -142,17 +143,16 @@ function zoneOf(told: Readonly<Record<string, unknown>>): ZoneConfig | null {
   const number = numberOf(told.zone);
   if (number === null) return null;
   const set = members(told.set);
-  const [unit, board, length] = [set.unit, set.board, numberOf(set.loops)];
+  const { unit, board } = set;
+  const channels = numberOf(set.channels) ?? 0;
+  const lengths = lengthsOf(channels, set.lengths) ?? new Map<number, number>();
   const loops: Loops | null =
-    typeof board === 'string'
-      ? { board, channels: numberOf(set.channels) ?? 0, other: numberOf(set.channels_other) ?? 0 }
-      : null;
+    typeof board === 'string' ? { board, channels, other: numberOf(set.channels_other) ?? 0, lengths } : null;
   return {
     number,
     name: text(told.name),
     ...(unit === null || typeof unit === 'string' ? { unit } : {}),
     ...(loops === null ? {} : { loops }),
-    ...(length === null ? {} : { length }),
     week: BLANK,
     settings: valuesOf(ZONE, set),
   };
@@ -164,7 +164,7 @@ function whole(settings: readonly Setting[], values: Values): Record<string, Val
 }
 
 /** The message that makes a zone what `zone` says, all but its week. */
-function zoneCommand({ number, name, unit, loops, length, settings }: ZoneConfig): Command {
+function zoneCommand({ number, name, unit, loops, settings }: ZoneConfig): Command {
   // The forms' own type has no `default`: only a restore sends one.
   const command: Record<string, Value | null> & { type: 'zone_settings'; zone: number } = {
     type: 'zone_settings',
@@ -172,8 +172,16 @@ function zoneCommand({ number, name, unit, loops, length, settings }: ZoneConfig
     name: base64(nameBytes(name)),
     ...whole(ZONE, settings),
     unit: unit === undefined ? 'default' : unit,
-    ...(loops ? { board: loops.board, channels: loops.channels, channels_other: loops.other } : { board: 'default' }),
-    loops: length ?? null,
+    ...(loops
+      ? {
+          board: loops.board,
+          channels: loops.channels,
+          channels_other: loops.other,
+          lengths: channelsIn(loops.channels)
+            .map((channel) => loops.lengths.get(channel) ?? 0)
+            .join(' '),
+        }
+      : { board: 'default' }),
   };
   return command;
 }

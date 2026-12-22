@@ -203,19 +203,26 @@ test('a manifold saved in part keeps only the rest unsaved', async () => {
   const b = bench();
   b.drafts.feed(wired(0b01, 0b10), true);
   const draft = b.drafts.manifold('root');
-  draft.edit({ loops_0: '80', loops_1: '40' });
+  draft.edit({ length_0: '80', length_1: '40' });
   const saving = draft.save();
   b.answers[0]?.({ kind: 'done' });
   await b.settle();
   const zones = new Map(wired(0b01, 0b10).zones);
-  zones.set(0, zone({ zone: 0, unit: '1', name: 'Hall', channels: 0b01, loops: 80 }));
+  zones.set(0, zone({ zone: 0, unit: '1', name: 'Hall', channels: 0b01, lengths: new Map([[0, 80]]) }));
   b.drafts.feed({ ...wired(0b01, 0b10), zones }, true);
   b.answers[1]?.({ kind: 'lost' });
   await saving;
   assert.match(stateOf(draft).error ?? '', /No answer/);
   assert.equal(stateOf(draft).overtaken, false);
   void draft.save();
-  assert.deepEqual(b.asked.at(-1), { type: 'zone_settings', zone: 1, loops: 40 });
+  assert.deepEqual(b.asked.at(-1), {
+    type: 'zone_settings',
+    zone: 1,
+    board: 'root',
+    channels: 0b10,
+    channels_other: 0,
+    lengths: '40',
+  });
   assert.equal(b.asked.length, 3);
 });
 
@@ -223,7 +230,7 @@ test('a manifold saved before the whole house is told again asks nothing, and sa
   const b = bench();
   b.drafts.feed(wired(0b01, 0b10), true);
   const draft = b.drafts.manifold('root');
-  draft.edit({ loops_0: '80' });
+  draft.edit({ length_0: '80' });
   const confirming = { zones: new Set<number>(), devices: new Set<string>(), clocks: 0 };
   b.drafts.feed({ ...wired(0b01, 0b10), confirming }, true);
   await draft.save();

@@ -54,8 +54,8 @@ export interface Zone {
   board: string;
   channels: number;
   other: number;
-  /** Its loops' length together, m; `null` while unknown. */
-  loops: number | null;
+  /** How long the loop on each of those channels is, m, by channel; none for one unknown. */
+  lengths: ReadonlyMap<number, number>;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
   week: number;
   mode: 'auto' | 'manual';
@@ -406,7 +406,6 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const humidity = f.number('humidity');
   const floor = f.number('condensation_floor');
   const regulation = f.string('regulation');
-  const loops = f.number('loops');
   const { mode, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
   if (!f.ok) return null;
   if (mode !== 'auto' && mode !== 'manual') return null;
@@ -419,6 +418,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
   const { board, channels, channels_other: other } = m;
   if (typeof board !== 'string' || !isMask(channels) || !isMask(other)) return null;
+  const lengths = lengthsOf(channels, m.lengths);
+  if (lengths === null) return null;
   if (typeof open !== 'boolean' || typeof stale !== 'boolean') return null;
   if (typeof clamped !== 'boolean' || typeof capped !== 'boolean') return null;
   if (regulation !== null && !REGULATIONS.includes(regulation)) return null;
@@ -453,7 +454,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     board,
     channels,
     other,
-    loops,
+    lengths,
     week,
     mode,
     normal,
@@ -472,6 +473,25 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     clamped,
     stale,
   };
+}
+
+/** The lengths of the loops on `channels`, a mask, by channel, from `value`, which has one for each, the lowest
+ * channel's first, `null` for one unknown; `null` where it is not that. */
+export function lengthsOf(channels: number, value: unknown): ReadonlyMap<number, number> | null {
+  const on = channelsIn(channels);
+  if (!Array.isArray(value) || value.length !== on.length) return null;
+  const lengths = new Map<number, number>();
+  for (const [i, channel] of on.entries()) {
+    const length: unknown = value[i];
+    if (typeof length === 'number') lengths.set(channel, length);
+    else if (length !== null) return null;
+  }
+  return lengths;
+}
+
+/** The channels in `mask`, bit c for channel c, the lowest first. */
+export function channelsIn(mask: number): number[] {
+  return Array.from({ length: 32 }, (_, channel) => channel).filter((c) => Math.floor(mask / 2 ** c) % 2 === 1);
 }
 
 /** Whether `value` is a mask of a board's channels. */

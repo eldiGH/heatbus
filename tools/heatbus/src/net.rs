@@ -55,8 +55,6 @@ pub struct ZonePage {
     pub schedule_version: u16,
     /// Where its actuators are, from the coordinator at the port.
     pub actuators: Actuators,
-    /// Its loops' length in 0.1 m, while known.
-    pub loop_length: Option<u16>,
     /// `zone_actuators_set`.
     pub actuators_set: u16,
 }
@@ -197,7 +195,7 @@ impl Network {
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
         let first = co::SETPOINT_MIN.addr;
-        let words = read(m, first, co::ZONE_ACTUATORS_SET.addr - first + 1)?;
+        let words = read(m, first, co::ZONE_LENGTH_31.addr - first + 1)?;
         let at = |addr: u16| words[usize::from(addr - first)];
         let long = |addr: u16| u32::from(at(addr)) << 16 | u32::from(at(addr + 1));
         let name_at = usize::from(coordinator::NAME - first);
@@ -214,9 +212,9 @@ impl Network {
                 long(co::ZONE_BOARD.addr),
                 long(co::ZONE_CHANNELS.addr),
                 long(co::ZONE_CHANNELS_OTHER.addr),
+                core::array::from_fn(|ch| words[usize::from(co::ZONE_LENGTH_0.addr - first) + ch]),
             )
             .ok_or_else(|| anyhow!("zone {k}'s actuators are not valid"))?,
-            loop_length: Some(at(co::ZONE_LOOP_LENGTH.addr)).filter(|&l| l != na::U16),
             actuators_set: at(co::ZONE_ACTUATORS_SET.addr),
         })
     }
@@ -355,7 +353,7 @@ impl Network {
         })
     }
 
-    /// Write where zone `k`'s actuators are, as one setting.
+    /// Write where zone `k`'s actuators are, then their loops' lengths.
     pub fn set_actuators(&mut self, k: u16, actuators: Actuators) -> Result<()> {
         let m = &mut self.master;
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
@@ -363,7 +361,9 @@ impl Network {
             format!(
                 "zone {k}'s actuators: the board must be this coordinator or one through its ports, with those channels"
             )
-        })
+        })?;
+        write_words(m, co::ZONE_LENGTH_0.addr, &actuators.lengths_dm)
+            .with_context(|| format!("the lengths of zone {k}'s loops"))
     }
 
     /// Reset where zone `k`'s actuators are: unset, the coordinator takes
@@ -373,14 +373,6 @@ impl Network {
         write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
         write_words(m, co::ZONE_BOARD.addr, &[na::U16, na::U16])
             .with_context(|| format!("resetting zone {k}'s actuators"))
-    }
-
-    /// Write zone `k`'s loop length in 0.1 m; `None` resets it.
-    pub fn set_loop_length(&mut self, k: u16, length: Option<u16>) -> Result<()> {
-        let m = &mut self.master;
-        write_words(m, co::ZONE.addr, &[k]).with_context(|| format!("selecting zone {k}"))?;
-        write_words(m, co::ZONE_LOOP_LENGTH.addr, &[length.unwrap_or(na::U16)])
-            .with_context(|| format!("zone {k}'s loop length"))
     }
 
     /// The house's page.
@@ -870,7 +862,6 @@ mod tests {
             unit: Path::HERE,
             schedule_version: 0,
             actuators: Actuators::NONE,
-            loop_length: None,
             actuators_set: 0,
         }
     }

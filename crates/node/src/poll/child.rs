@@ -202,16 +202,16 @@ impl fmt::Display for Kept {
     }
 }
 
-/// The zone page a parent reads: the selected zone's settings to
-/// `zone_actuators_set`. A child of an earlier 1.1 build reads 0 past
+/// The zone page a parent reads: the selected zone's settings to its
+/// channels' lengths. A child of an earlier 1.1 build reads 0 past
 /// `zone_set`, a gap.
 pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 /// Its length.
-pub const PAGE_LEN: usize = (co::ZONE_ACTUATORS_SET.addr - co::ZONE.addr) as usize;
+pub const PAGE_LEN: usize = (co::ZONE_LENGTH_31.addr - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
 /// The most a [`Job`] writes: the settings, the guard's limit, the manual
-/// setpoint, the unit, the name, the grid, the actuators and the loop length.
-pub const JOB_WORDS: usize = 208;
+/// setpoint, the unit, the name, the grid, the actuators and their lengths.
+pub const JOB_WORDS: usize = 239;
 /// The most runs a [`Job`] writes: one each, the grid in two.
 const JOB_RUNS: usize = 9;
 
@@ -2200,7 +2200,7 @@ pub(crate) mod tests {
         assert_eq!(child.own().unwrap()[usize::from(Summary::FIRST)..][..2], [0, 0], "none open");
         // Zone 5, regulated nowhere, on the child's channel 2: open.
         k2.restore(|config| {
-            config.zones[5].set_actuators(Actuators { board: Path::HERE, channels: 0b100, other: 0 });
+            config.zones[5].set_actuators(Actuators { channels: 0b100, ..Actuators::NONE });
         });
         k2.advance(4_000, &mut ports);
         let sent = run(&mut child, &mut k2, &ports, (4_000, 6_000), |_| false);

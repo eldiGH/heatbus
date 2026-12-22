@@ -42,7 +42,7 @@ use sha2::{Digest as _, Sha256};
 use crate::house::{BOARD, House};
 
 /// The longest request taken: the root's.
-const REQUEST_BYTES: usize = 2240;
+const REQUEST_BYTES: usize = 2432;
 /// How long a request may take to arrive, as on the root.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection takes in what its client sends after the answer,

@@ -234,9 +234,6 @@ pub struct ZoneBackup {
     /// Where its actuators are, where that was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actuators: Option<ActuatorsBackup>,
-    /// Its loops' length, where it was set: "38.0 m".
-    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
-    pub loop_length: Option<String>,
     /// Its week, as `heatbus schedule` writes it; empty for an empty grid.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub week: String,
@@ -256,6 +253,9 @@ pub struct ActuatorsBackup {
     /// Those of them of the other type than the house's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub other: String,
+    /// How long the loop on each is, those known: "0: 42.5 m, 2: 20.0 m".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lengths: String,
 }
 
 impl ActuatorsBackup {
@@ -265,6 +265,7 @@ impl ActuatorsBackup {
             board: if a.board.is_here() { "here".to_owned() } else { unit_text(a.board) },
             channels: list(a.channels),
             other: if a.other == 0 { String::new() } else { list(a.other) },
+            lengths: setting::length_list(&a.lengths_dm),
         }
     }
 
@@ -273,7 +274,12 @@ impl ActuatorsBackup {
         let channels = setting::channels(&self.channels)?;
         let other = setting::channels(&self.other)?;
         anyhow::ensure!(other & !channels == 0, "the other type's channels must be among the channels");
-        Ok(Actuators { board, channels, other })
+        let mut actuators = Actuators { board, channels, other, ..Actuators::NONE };
+        for (ch, length) in setting::lengths(&self.lengths)? {
+            anyhow::ensure!(channels & 1 << ch != 0, "the channel {ch}, with a length, must be among the channels");
+            actuators.lengths_dm[ch] = length;
+        }
+        Ok(actuators)
     }
 }
 
@@ -375,7 +381,6 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             number: page.number,
             unit: page.unit_set().then(|| unit_text(page.unit)),
             actuators: page.actuators_given().then(|| ActuatorsBackup::of(&page.actuators)),
-            loop_length: page.loop_length.map(|l| setting::LOOP.show(l)),
             name: page.name,
             week: if grid == Grid::EMPTY { String::new() } else { week::format(&grid) },
             settings: set_settings(&setting::ZONE, &page.words, page.set),
@@ -420,7 +425,6 @@ struct Checked<'a> {
     grid: Grid,
     unit: Option<Path>,
     actuators: Option<Actuators>,
-    loop_length: Option<u16>,
 }
 
 impl Checked<'_> {
@@ -433,7 +437,6 @@ impl Checked<'_> {
             grid: week::parse(&zone.week).context("its week")?,
             unit: zone.unit.as_deref().map(parse_unit).transpose().context("its unit")?,
             actuators: zone.actuators.as_ref().map(ActuatorsBackup::actuators).transpose().context("its actuators")?,
-            loop_length: zone.loop_length.as_deref().map(|l| setting::LOOP.parse(l)).transpose().context("its loop")?,
         })
     }
 
@@ -571,10 +574,6 @@ fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'
         None if page.actuators_given() => net.reset_actuators(k)?,
         _ => {}
     }
-    let length = from_file.and_then(|z| z.loop_length);
-    if page.loop_length != length {
-        net.set_loop_length(k, length)?;
-    }
     let grid = from_file.map_or(Grid::EMPTY, |z| z.grid);
     if net.grid(k)? != grid {
         net.set_grid(k, &grid)?;
@@ -661,19 +660,22 @@ mod tests {
                 board: Path::from_hops(&[1]).unwrap(),
                 channels: 0b101,
                 other: 0b100,
+                lengths_dm: core::array::from_fn(|ch| if ch == 2 { 425 } else { 0 }),
             })),
-            loop_length: Some("42.5 m".into()),
             settings,
         });
         let text = toml::to_string(&backup).unwrap();
         assert!(text.contains("[[zone]]") && text.contains("name = \"Living room\""), "{text}");
         assert!(text.contains("setpoint = \"21.0 °C\"") && text.contains("unit = \"2,1\""), "{text}");
-        assert!(text.contains("loop = \"42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
+        assert!(text.contains("lengths = \"2: 42.5 m\"") && text.contains("channels = \"0,2\""), "{text}");
         assert!(text.contains("[network]\nroot = true\nwifi = \"home\"\n"), "{text}");
         assert!(text.contains("min_open = \"30.0 m\""), "{text}");
         assert!(text.contains("[[group]]\nname = \"Upstairs\"\nzones = [5, 4]"), "{text}");
         let a = backup.zones[0].actuators.as_ref().unwrap().actuators().unwrap();
         assert_eq!((a.board, a.channels, a.other), (Path::from_hops(&[1]).unwrap(), 0b101, 0b100));
+        assert_eq!((a.lengths_dm[2], a.length_dm()), (425, 425));
+        let elsewhere = ActuatorsBackup { lengths: "1: 20 m".into(), ..backup.zones[0].actuators.clone().unwrap() };
+        assert!(elsewhere.actuators().is_err(), "a length of a channel not among its");
         assert_eq!(parse_unit("2,1").unwrap(), Path::from_hops(&[2, 1]).unwrap());
         assert_eq!(parse_unit("none").unwrap(), Path::HERE);
         assert_eq!(toml::from_str::<Backup>(&text).unwrap(), backup);

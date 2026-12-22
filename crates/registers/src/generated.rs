@@ -2114,10 +2114,8 @@ pub mod bits {
 
     /// `ZoneActuatorsSet`: Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.
     pub mod zone_actuators_set {
-        /// `zone_board`, `zone_channels` and `zone_channels_other`, one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them.
+        /// `zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them.
         pub const ACTUATORS: u16 = 0x0001; // bit 0
-        /// `zone_loop_length`.
-        pub const ZONE_LOOP_LENGTH: u16 = 0x0002; // bit 1
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2125,8 +2123,7 @@ pub mod bits {
             doc: "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels` and `zone_channels_other`, one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
-                crate::Bit { name: "zone_loop_length", bit: 1, doc: "`zone_loop_length`." },
+                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
             ],
         };
     }
@@ -5991,7 +5988,7 @@ pub mod coordinator {
 
     /// `0x00d0` `min_open_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
     ///
-    /// The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone whose `zone_loop_length` is unknown counts as 0 and is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the "not available" value resets it.
+    /// The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the "not available" value resets it.
     pub const MIN_OPEN_LENGTH: crate::Reg = crate::Reg {
         name: "min_open_length",
         addr: 0x00d0,
@@ -6007,12 +6004,12 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone whose `zone_loop_length` is unknown counts as 0 and is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it.",
+        doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
+    /// Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.
     pub const ZONE: crate::Reg = crate::Reg {
         name: "zone",
         addr: 0x0100,
@@ -6028,7 +6025,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
+        doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
     };
 
     /// `0x0101` `setpoint_min`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
@@ -6285,7 +6282,7 @@ pub mod coordinator {
 
     /// `0x0120` `zone_board`: u32, R/W, since protocol 1.1, provisional.
     ///
-    /// The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels` and `zone_channels_other` one setting, `zone_actuators_set` bit 0: a write to any of them sets all three, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).
+    /// The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).
     pub const ZONE_BOARD: crate::Reg = crate::Reg {
         name: "zone_board",
         addr: 0x0120,
@@ -6301,7 +6298,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels` and `zone_channels_other` one setting, `zone_actuators_set` bit 0: a write to any of them sets all three, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
+        doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
     };
 
     /// `0x0122` `zone_channels`: u32, R/W, since protocol 1.1, provisional.
@@ -6346,30 +6343,9 @@ pub mod coordinator {
         doc: "Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`.",
     };
 
-    /// `0x0126` `zone_loop_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
-    ///
-    /// The length of the selected zone's loops together, for the minimum open pipe length (§10.6): a zone's loops open and close together, so their total is what the rule needs (owner, 16.12.2026). "not available", the default, while unknown. Stored; writing the "not available" value resets it (§12.8). A parent keeps it on every child that holds the zone, as the zone's settings.
-    pub const ZONE_LOOP_LENGTH: crate::Reg = crate::Reg {
-        name: "zone_loop_length",
-        addr: 0x0126,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "m",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((0, 10000)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        doc: "The length of the selected zone's loops together, for the minimum open pipe length (§10.6): a zone's loops open and close together, so their total is what the rule needs (owner, 16.12.2026). \"not available\", the default, while unknown. Stored; writing the \"not available\" value resets it (§12.8). A parent keeps it on every child that holds the zone, as the zone's settings.",
-    };
-
     /// `0x0127` `zone_actuators_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's actuator settings (0x0120–0x0126) were set; the others are at the firmware's defaults (§12.8).
+    /// Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8).
     pub const ZONE_ACTUATORS_SET: crate::Reg = crate::Reg {
         name: "zone_actuators_set",
         addr: 0x0127,
@@ -6385,7 +6361,679 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which of the selected zone's actuator settings (0x0120–0x0126) were set; the others are at the firmware's defaults (§12.8).",
+        doc: "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8).",
+    };
+
+    /// `0x0128` `zone_length_0`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 0 of `zone_board`, for the minimum open pipe length (§10.6; owner, 22.12.2026: a length a channel, where one a zone was before); 0, the default, while unknown. Part of the setting `zone_board` names: a write of one alone keeps the rest. A channel not in `zone_channels` has none: one other than 0 gets 03. One not written stays with its channel, also where the channel comes from another zone of that board.
+    pub const ZONE_LENGTH_0: crate::Reg = crate::Reg {
+        name: "zone_length_0",
+        addr: 0x0128,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 0 of `zone_board`, for the minimum open pipe length (§10.6; owner, 22.12.2026: a length a channel, where one a zone was before); 0, the default, while unknown. Part of the setting `zone_board` names: a write of one alone keeps the rest. A channel not in `zone_channels` has none: one other than 0 gets 03. One not written stays with its channel, also where the channel comes from another zone of that board.",
+    };
+
+    /// `0x0129` `zone_length_1`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 1 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_1: crate::Reg = crate::Reg {
+        name: "zone_length_1",
+        addr: 0x0129,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 1 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012a` `zone_length_2`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 2 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_2: crate::Reg = crate::Reg {
+        name: "zone_length_2",
+        addr: 0x012a,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 2 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012b` `zone_length_3`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 3 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_3: crate::Reg = crate::Reg {
+        name: "zone_length_3",
+        addr: 0x012b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 3 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012c` `zone_length_4`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 4 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_4: crate::Reg = crate::Reg {
+        name: "zone_length_4",
+        addr: 0x012c,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 4 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012d` `zone_length_5`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 5 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_5: crate::Reg = crate::Reg {
+        name: "zone_length_5",
+        addr: 0x012d,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 5 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012e` `zone_length_6`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 6 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_6: crate::Reg = crate::Reg {
+        name: "zone_length_6",
+        addr: 0x012e,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 6 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x012f` `zone_length_7`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 7 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_7: crate::Reg = crate::Reg {
+        name: "zone_length_7",
+        addr: 0x012f,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 7 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0130` `zone_length_8`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 8 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_8: crate::Reg = crate::Reg {
+        name: "zone_length_8",
+        addr: 0x0130,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 8 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0131` `zone_length_9`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 9 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_9: crate::Reg = crate::Reg {
+        name: "zone_length_9",
+        addr: 0x0131,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 9 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0132` `zone_length_10`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 10 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_10: crate::Reg = crate::Reg {
+        name: "zone_length_10",
+        addr: 0x0132,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 10 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0133` `zone_length_11`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 11 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_11: crate::Reg = crate::Reg {
+        name: "zone_length_11",
+        addr: 0x0133,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 11 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0134` `zone_length_12`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 12 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_12: crate::Reg = crate::Reg {
+        name: "zone_length_12",
+        addr: 0x0134,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 12 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0135` `zone_length_13`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 13 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_13: crate::Reg = crate::Reg {
+        name: "zone_length_13",
+        addr: 0x0135,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 13 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0136` `zone_length_14`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 14 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_14: crate::Reg = crate::Reg {
+        name: "zone_length_14",
+        addr: 0x0136,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 14 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0137` `zone_length_15`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 15 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_15: crate::Reg = crate::Reg {
+        name: "zone_length_15",
+        addr: 0x0137,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 15 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0138` `zone_length_16`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 16 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_16: crate::Reg = crate::Reg {
+        name: "zone_length_16",
+        addr: 0x0138,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 16 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0139` `zone_length_17`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 17 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_17: crate::Reg = crate::Reg {
+        name: "zone_length_17",
+        addr: 0x0139,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 17 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013a` `zone_length_18`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 18 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_18: crate::Reg = crate::Reg {
+        name: "zone_length_18",
+        addr: 0x013a,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 18 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013b` `zone_length_19`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 19 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_19: crate::Reg = crate::Reg {
+        name: "zone_length_19",
+        addr: 0x013b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 19 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013c` `zone_length_20`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 20 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_20: crate::Reg = crate::Reg {
+        name: "zone_length_20",
+        addr: 0x013c,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 20 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013d` `zone_length_21`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 21 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_21: crate::Reg = crate::Reg {
+        name: "zone_length_21",
+        addr: 0x013d,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 21 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013e` `zone_length_22`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 22 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_22: crate::Reg = crate::Reg {
+        name: "zone_length_22",
+        addr: 0x013e,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 22 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x013f` `zone_length_23`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 23 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_23: crate::Reg = crate::Reg {
+        name: "zone_length_23",
+        addr: 0x013f,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 23 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0140` `zone_length_24`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 24 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_24: crate::Reg = crate::Reg {
+        name: "zone_length_24",
+        addr: 0x0140,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 24 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0141` `zone_length_25`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 25 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_25: crate::Reg = crate::Reg {
+        name: "zone_length_25",
+        addr: 0x0141,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 25 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0142` `zone_length_26`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 26 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_26: crate::Reg = crate::Reg {
+        name: "zone_length_26",
+        addr: 0x0142,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 26 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0143` `zone_length_27`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 27 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_27: crate::Reg = crate::Reg {
+        name: "zone_length_27",
+        addr: 0x0143,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 27 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0144` `zone_length_28`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 28 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_28: crate::Reg = crate::Reg {
+        name: "zone_length_28",
+        addr: 0x0144,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 28 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0145` `zone_length_29`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 29 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_29: crate::Reg = crate::Reg {
+        name: "zone_length_29",
+        addr: 0x0145,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 29 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0146` `zone_length_30`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 30 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_30: crate::Reg = crate::Reg {
+        name: "zone_length_30",
+        addr: 0x0146,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 30 of `zone_board`, as `zone_length_0`.",
+    };
+
+    /// `0x0147` `zone_length_31`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
+    ///
+    /// The length of the loop on channel 31 of `zone_board`, as `zone_length_0`.
+    pub const ZONE_LENGTH_31: crate::Reg = crate::Reg {
+        name: "zone_length_31",
+        addr: 0x0147,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "m",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 10000)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "The length of the loop on channel 31 of `zone_board`, as `zone_length_0`.",
     };
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
@@ -7491,8 +8139,39 @@ pub mod coordinator {
         ZONE_BOARD,
         ZONE_CHANNELS,
         ZONE_CHANNELS_OTHER,
-        ZONE_LOOP_LENGTH,
         ZONE_ACTUATORS_SET,
+        ZONE_LENGTH_0,
+        ZONE_LENGTH_1,
+        ZONE_LENGTH_2,
+        ZONE_LENGTH_3,
+        ZONE_LENGTH_4,
+        ZONE_LENGTH_5,
+        ZONE_LENGTH_6,
+        ZONE_LENGTH_7,
+        ZONE_LENGTH_8,
+        ZONE_LENGTH_9,
+        ZONE_LENGTH_10,
+        ZONE_LENGTH_11,
+        ZONE_LENGTH_12,
+        ZONE_LENGTH_13,
+        ZONE_LENGTH_14,
+        ZONE_LENGTH_15,
+        ZONE_LENGTH_16,
+        ZONE_LENGTH_17,
+        ZONE_LENGTH_18,
+        ZONE_LENGTH_19,
+        ZONE_LENGTH_20,
+        ZONE_LENGTH_21,
+        ZONE_LENGTH_22,
+        ZONE_LENGTH_23,
+        ZONE_LENGTH_24,
+        ZONE_LENGTH_25,
+        ZONE_LENGTH_26,
+        ZONE_LENGTH_27,
+        ZONE_LENGTH_28,
+        ZONE_LENGTH_29,
+        ZONE_LENGTH_30,
+        ZONE_LENGTH_31,
         ZONE_STATE_VERSION,
         ABOVE_ZONES_0,
         ABOVE_ZONES_1,
@@ -7550,12 +8229,12 @@ pub mod coordinator {
         doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
-    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
+    /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).
     pub const RANGE_SCHEDULE: crate::RangeDef = crate::RangeDef {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
-        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
+        doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
     /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.

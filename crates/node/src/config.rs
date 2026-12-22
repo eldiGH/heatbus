@@ -257,11 +257,25 @@ pub struct Actuators {
     /// Those of `channels` whose actuators are of the other type than the
     /// house's.
     pub other: u32,
+    /// The length of the loop on each of its channels in 0.1 m (§10.6;
+    /// owner, 22.12.2026), by channel; 0 while unknown, and for a channel
+    /// that is none of its.
+    pub lengths_dm: [u16; CHANNELS],
+}
+
+const _: () = assert!(
+    (co::ZONE_LENGTH_31.addr - co::ZONE_LENGTH_0.addr) as usize + 1 == CHANNELS,
+    "a length a channel, one after another"
+);
+
+/// The channel whose length `addr` holds, a register of the zone's page.
+pub fn length_channel(addr: u16) -> Option<usize> {
+    addr.checked_sub(co::ZONE_LENGTH_0.addr).map(usize::from).filter(|&ch| ch < CHANNELS)
 }
 
 impl Actuators {
     /// None.
-    pub const NONE: Actuators = Actuators { board: Path::HERE, channels: 0, other: 0 };
+    pub const NONE: Actuators = Actuators { board: Path::HERE, channels: 0, other: 0, lengths_dm: [0; CHANNELS] };
 
     /// Whether there are none.
     pub const fn is_none(&self) -> bool {
@@ -276,12 +290,27 @@ impl Actuators {
         [b1, b2, c1, c2, o1, o2]
     }
 
-    /// The actuators of `zone_board`'s path, `zone_channels` and
-    /// `zone_channels_other`, if the path is one and the other type's
-    /// channels are among the channels.
-    pub fn of(board: u32, channels: u32, other: u32) -> Option<Actuators> {
-        let board = Path::from_raw(board).ok()?;
-        (other & !channels == 0).then_some(Actuators { board, channels, other })
+    /// The actuators of `zone_board`'s path, `zone_channels`,
+    /// `zone_channels_other` and the channels' lengths, if the path is one
+    /// and the other type's channels and those with a length are among the
+    /// channels.
+    pub fn of(board: u32, channels: u32, other: u32, lengths_dm: [u16; CHANNELS]) -> Option<Actuators> {
+        let actuators = Actuators { board: Path::from_raw(board).ok()?, channels, other, lengths_dm };
+        (actuators == actuators.only(channels)).then_some(actuators)
+    }
+
+    /// Those of its channels that are in `mask`, each as it is.
+    #[must_use]
+    pub fn only(&self, mask: u32) -> Actuators {
+        let channels = self.channels & mask;
+        let lengths_dm = core::array::from_fn(|ch| if channels & 1 << ch == 0 { 0 } else { self.lengths_dm[ch] });
+        Actuators { board: self.board, channels, other: self.other & channels, lengths_dm }
+    }
+
+    /// The length of its loops together in 0.1 m, as far as known: they
+    /// open and close together (§10.6).
+    pub fn length_dm(&self) -> u16 {
+        self.lengths_dm.iter().fold(0, |sum, &length| sum.saturating_add(length))
     }
 
     /// As the child on `port` holds them: without that first hop where the
@@ -292,7 +321,7 @@ impl Actuators {
     }
 
     /// As stored: the board's path, the channels and the other type's, 4
-    /// bytes each, high byte first.
+    /// bytes each, high byte first; the lengths have an entry of their own.
     fn bytes(&self) -> [u8; 12] {
         let mut bytes = [0; 12];
         bytes[..4].copy_from_slice(&self.board.raw().to_be_bytes());
@@ -305,8 +334,38 @@ impl Actuators {
     fn from_bytes(value: &[u8]) -> Option<Actuators> {
         let word = |at: usize| Some(u32::from_be_bytes(value.get(at..at + 4)?.try_into().ok()?));
         (value.len() == 12).then_some(())?;
-        Actuators::of(word(0)?, word(4)?, word(8)?)
+        Actuators::of(word(0)?, word(4)?, word(8)?, [0; CHANNELS])
     }
+
+    /// The known lengths as stored, into `out`: the channel, a byte, then
+    /// its length, high byte first, each. How many bytes.
+    fn length_bytes(&self, out: &mut [u8; LENGTH_BYTES * CHANNELS]) -> usize {
+        let known = (0u8..).zip(self.lengths_dm).filter(|&(_, length)| length > 0);
+        let mut n = 0;
+        for ((ch, length), entry) in known.zip(out.chunks_exact_mut(LENGTH_BYTES)) {
+            let [high, low] = length.to_be_bytes();
+            entry.copy_from_slice(&[ch, high, low]);
+            n += LENGTH_BYTES;
+        }
+        n
+    }
+}
+
+/// The bytes of one length stored ([`stored::ZONE_LENGTHS`]).
+const LENGTH_BYTES: usize = 3;
+
+/// The lengths stored as `value`, by channel, if they are valid.
+fn lengths(value: &[u8]) -> Option<[u16; CHANNELS]> {
+    let mut lengths = [0; CHANNELS];
+    let entries = value.chunks_exact(LENGTH_BYTES);
+    (!value.is_empty() && entries.remainder().is_empty()).then_some(())?;
+    for entry in entries {
+        let &[ch, high, low] = entry else { return None };
+        let length = u16::from_be_bytes([high, low]);
+        *lengths.get_mut(usize::from(ch))? =
+            (length > 0 && co::ZONE_LENGTH_0.accepts(length.into())).then_some(length)?;
+    }
+    Some(lengths)
 }
 
 /// A u32 as two registers, high word first.
@@ -405,9 +464,6 @@ pub struct Zone {
     pub unit: Path,
     /// Where its actuators are, a setting, bit [`ACTUATORS`] in `set`.
     pub actuators: Actuators,
-    /// The length of its loops together in 0.1 m, while known (§10.6), a
-    /// setting, bit [`LOOP_LENGTH`] in `set`.
-    pub loop_length_dm: Option<u16>,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -422,15 +478,9 @@ const _: () = assert!(
 );
 
 /// The actuators' bit in [`Zone::set`], past `zone_set`'s 16:
-/// `zone_actuators_set` shows it, and [`LOOP_LENGTH`]'s, from bit 0.
+/// `zone_actuators_set` shows it as its bit 0.
 pub const ACTUATORS: usize = 24;
-/// The loop length's bit in [`Zone::set`].
-pub const LOOP_LENGTH: usize = ACTUATORS + 1;
-const _: () = assert!(
-    heatbus_registers::bits::zone_actuators_set::ACTUATORS == 1
-        && 1 << (LOOP_LENGTH - ACTUATORS) == heatbus_registers::bits::zone_actuators_set::ZONE_LOOP_LENGTH,
-    "zone_actuators_set's bits"
-);
+const _: () = assert!(heatbus_registers::bits::zone_actuators_set::ACTUATORS == 1, "zone_actuators_set's bit");
 
 /// How many settings a zone has.
 const ZONE_SETTINGS: usize = POLICY.len() + 5;
@@ -621,7 +671,6 @@ impl Zone {
         name: Name::EMPTY,
         unit: Path::HERE,
         actuators: Actuators::NONE,
-        loop_length_dm: None,
         set: Set::NONE,
     };
 
@@ -677,7 +726,6 @@ impl Zone {
             name,
             unit: Path::HERE,
             actuators: Actuators::NONE,
-            loop_length_dm: None,
             set,
         })
     }
@@ -704,20 +752,9 @@ impl Zone {
         self.set.contains(ACTUATORS)
     }
 
-    /// Set its loops' length, `None` to reset it.
-    pub const fn set_loop_length(&mut self, length_dm: Option<u16>) {
-        self.loop_length_dm = length_dm;
-        self.set = if length_dm.is_some() {
-            self.set.with(LOOP_LENGTH)
-        } else {
-            self.set.without(Set::NONE.with(LOOP_LENGTH))
-        };
-    }
-
     /// `zone_actuators_set`.
     pub const fn actuators_set_word(&self) -> u16 {
-        // Two bits, below 2^16.
-        ((self.set.bits() >> ACTUATORS) & 0b11) as u16
+        self.actuators_set() as u16
     }
 
     /// Set the manual setpoint, as the parent or a change at the wall does.
@@ -778,9 +815,11 @@ impl Settings for Zone {
         }
         if self.actuators_set() {
             w.put(stored::ZONE_ACTUATORS, &self.actuators.bytes())?;
-        }
-        if let Some(length) = self.loop_length_dm {
-            w.put(stored::ZONE_LOOP_LENGTH, &length.to_be_bytes())?;
+            let mut lengths = [0; LENGTH_BYTES * CHANNELS];
+            let n = self.actuators.length_bytes(&mut lengths);
+            if n > 0 {
+                w.put(stored::ZONE_LENGTHS, &lengths[..n])?;
+            }
         }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
@@ -807,10 +846,10 @@ impl Settings for Zone {
             zone.set_unit(unit);
         }
         if let Some(actuators) = entries.get(stored::ZONE_ACTUATORS).and_then(Actuators::from_bytes) {
-            zone.set_actuators(actuators);
-        }
-        if let Some(length) = entries.get(stored::ZONE_LOOP_LENGTH).and_then(|v| item(&co::ZONE_LOOP_LENGTH, v)) {
-            zone.set_loop_length(Some(length));
+            // A length of a channel that is none of its, as an older
+            // firmware that took the channel leaves it, counts for nothing.
+            let lengths_dm = entries.get(stored::ZONE_LENGTHS).and_then(lengths).unwrap_or([0; CHANNELS]);
+            zone.set_actuators(Actuators { lengths_dm, ..actuators }.only(actuators.channels));
         }
         zone
     }
@@ -822,7 +861,9 @@ impl Settings for Zone {
             || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
             || (tag == stored::ZONE_UNIT && unit(value).is_some())
             || (tag == stored::ZONE_ACTUATORS && Actuators::from_bytes(value).is_some())
-            || (tag == stored::ZONE_LOOP_LENGTH && item(&co::ZONE_LOOP_LENGTH, value).is_some())
+            || (tag == stored::ZONE_LENGTHS && lengths(value).is_some())
+            // Taken, so a save drops it.
+            || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
 }
 
@@ -956,22 +997,37 @@ mod tests {
     }
 
     fn actuators(board: &[u8], channels: u32, other: u32) -> Actuators {
-        Actuators { board: Path::from_hops(board).unwrap(), channels, other }
+        Actuators { board: Path::from_hops(board).unwrap(), channels, other, ..Actuators::NONE }
+    }
+
+    /// Lengths in 0.1 m, by channel, the rest unknown.
+    fn lengths_of(known: &[(usize, u16)]) -> [u16; CHANNELS] {
+        core::array::from_fn(|ch| known.iter().find(|(c, _)| *c == ch).map_or(0, |&(_, length)| length))
     }
 
     #[test]
-    fn a_zones_actuators_and_loop_length_are_stored_where_set_and_shown_on_its_boards_channels() {
+    fn a_zones_actuators_and_their_lengths_are_stored_where_set_and_shown_on_its_boards_channels() {
         let mut zone = Zone::DEFAULT;
-        zone.set_actuators(actuators(&[], 0b1010, 0b1000));
-        zone.set_loop_length(Some(425));
+        let lengths_dm = lengths_of(&[(3, 425)]);
+        zone.set_actuators(Actuators { lengths_dm, ..actuators(&[], 0b1010, 0b1000) });
         let stored = payload(|w| zone.encode(w));
-        assert_eq!(tags(&stored), [stored::ZONE_ACTUATORS, stored::ZONE_LOOP_LENGTH]);
+        assert_eq!(tags(&stored), [stored::ZONE_ACTUATORS, stored::ZONE_LENGTHS]);
         assert_eq!(Zone::from_payload(&stored), zone);
         let mut none = Zone::DEFAULT;
         none.set_actuators(Actuators::NONE);
         assert_eq!(Zone::from_payload(&payload(|w| none.encode(w))), none, "none, set, is stored");
         assert!(!Zone::takes(stored::ZONE_ACTUATORS, &actuators(&[], 0b10, 0b01).bytes()), "other outside channels");
-        assert!(!Zone::takes(stored::ZONE_LOOP_LENGTH, &na::U16.to_be_bytes()), "a reset is never stored");
+        assert!(Zone::takes(stored::ZONE_LENGTHS, &[31, 0x27, 0x10]), "1000.0 m on the last channel");
+        for bad in [&[][..], &[3, 1], &[32, 0, 1], &[3, 0, 0], &[3, 0x27, 0x11]] {
+            assert!(!Zone::takes(stored::ZONE_LENGTHS, bad), "{bad:?}");
+        }
+        // Channel 3 taken from it by a firmware that leaves the lengths as
+        // they are, and channel 4 with one of no use.
+        let left = payload(|w| {
+            w.put(stored::ZONE_ACTUATORS, &actuators(&[], 0b10, 0).bytes())?;
+            w.put(stored::ZONE_LENGTHS, &[1, 0, 70, 3, 1, 0xA9])
+        });
+        assert_eq!(Zone::from_payload(&left).actuators.lengths_dm, lengths_of(&[(1, 70)]));
 
         let mut config = Config::DEFAULT;
         config.zones[3] = zone;
@@ -1055,9 +1111,9 @@ mod tests {
         for tag in 0..=0x3000 {
             let house = appearance.contains(&tag) || time_zone.contains(&tag);
             assert_eq!(House::takes(tag, &valid(tag)), house, "0x{tag:04X}");
-            // The mode's 0 is auto, a loop length's 0.0 m in range; the
-            // manual setpoint's 0.0 °C is out of range.
-            let items = [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE, stored::ZONE_LOOP_LENGTH];
+            // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of
+            // range. A retired tag is taken at any value, to be dropped.
+            let items = [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE, stored::RETIRED_ZONE_LOOP_LENGTH];
             let zone = policy.contains(&tag) || items.contains(&tag);
             assert_eq!(Zone::takes(tag, &valid(tag)), zone, "0x{tag:04X}");
         }

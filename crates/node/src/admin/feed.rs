@@ -37,8 +37,10 @@
 //!   its loops' (`"root"`, `"2"`), `channels`, those, and
 //!   `channels_other`, those of them whose actuators are of the other type
 //!   than the house's, both masks, bit c for channel c, which leave any
-//!   other zone of that board's; and `loops`, its loops' length together in
-//!   m, `null` for unknown. All are set or none, as by one write on the bus;
+//!   other zone of that board's; and `lengths`, how long the loop on each of
+//!   the message's `channels` is, the lowest channel's first, in m, 0 for
+//!   unknown, in a string with a space between them (`"60 55.5"`), as this
+//!   flat JSON holds no list; without it a length stays with its channel. All are set or none, as by one write on the bus;
 //!   what the message leaves out stays as it is. A zone out of use is taken
 //!   into use so, by a `unit` or a `name`.
 //!
@@ -153,7 +155,7 @@ use heatbus_registers::{Kind, Reg, coordinator as co, na};
 use crate::baseline::ZoneCommand;
 use crate::board;
 use crate::clock::UNIX_2000_S;
-use crate::config::{House, Ports, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
@@ -175,11 +177,11 @@ use crate::update::Receiver;
 use super::session::Session;
 use super::websocket::{Close, Frame, Opcode};
 
-/// The longest message the root sends: a zone with the longest name, a hold
-/// and a next change is the longest (`watch`'s
+/// The longest message the root sends: a zone with the longest name, a hold,
+/// a next change and a loop on each of a board's channels is the longest (`watch`'s
 /// `the_longest_zone_and_device_fit`), then a coordinator with every
 /// channel a board can have, every error flag and the longest path.
-pub const MAX_MESSAGE: usize = 768;
+pub const MAX_MESSAGE: usize = 960;
 
 /// The longest message the page sends: the owner's root certificate for the
 /// MQTT broker, its base64 and what is around it. The platform's buffer
@@ -610,7 +612,7 @@ fn path_of(value: &str) -> Option<Path> {
 }
 
 /// Where the message `text` puts a zone, as [`settings_in`] gives its
-/// settings: its `unit`, its `board` and its `loops`.
+/// settings: its `unit`, its `board` and its loops' `lengths`.
 fn places_in(text: &str) -> impl Iterator<Item = Result<(&'static Reg, u32), Exception>> {
     let text = text.trim();
     // A path of eight hops 15 is `zone_unit`'s and `zone_board`'s "not available" value, a reset.
@@ -625,13 +627,48 @@ fn places_in(text: &str) -> impl Iterator<Item = Result<(&'static Reg, u32), Exc
         DEFAULT => Some(na::U32),
         _ => path_of(value).and_then(raw),
     });
-    let loops = field(text, "loops").map(|value| match value {
-        "null" => Some(u32::from(na::U16)),
-        _ => co::ZONE_LOOP_LENGTH.parse(value).ok().filter(|&bits| bits != u32::from(na::U16)),
-    });
-    [(&co::ZONE_UNIT, unit), (&co::ZONE_BOARD, board), (&co::ZONE_LOOP_LENGTH, loops)]
+    let invalid = Exception::IllegalDataValue;
+    let lengths = match field(text, "lengths").map(|value| lengths_of(text, value)) {
+        Some(Some(lengths)) => lengths.map(|length| length.map(Ok)),
+        Some(None) => core::array::from_fn(|ch| (ch == 0).then_some(Err(invalid))),
+        None => [None; CHANNELS],
+    };
+    [(&co::ZONE_UNIT, unit), (&co::ZONE_BOARD, board)]
         .into_iter()
-        .filter_map(|(reg, bits)| Some(bits?.map(|bits| (reg, bits)).ok_or(Exception::IllegalDataValue)))
+        .filter_map(move |(reg, bits)| Some(bits?.map(|bits| (reg, bits)).ok_or(invalid)))
+        .chain(lengths.into_iter().flatten())
+}
+
+/// The lengths that `value`, the `lengths` of the message `text`, gives its
+/// `channels`, as many as those, each with its register.
+fn lengths_of(text: &str, value: &str) -> Option<[Option<(&'static Reg, u32)>; CHANNELS]> {
+    let channels = co::ZONE_CHANNELS.parse(field(text, "channels")?).ok()?;
+    let mut lengths = value.strip_prefix('"')?.strip_suffix('"')?.split(' ').filter(|length| !length.is_empty());
+    let mut all = [None; CHANNELS];
+    for (addr, length) in (co::ZONE_LENGTH_0.addr..).zip(&mut all).enumerate().filter_map(|(ch, entry)| {
+        // Those of the message's channels alone.
+        (channels & 1 << ch != 0).then_some(entry)
+    }) {
+        let reg = co::BLOCK.at(addr)?;
+        *length = Some((reg, reg.parse(lengths.next()?).ok()?));
+    }
+    lengths.next().is_none().then_some(all)
+}
+
+/// `actuators` as a zone's messages carry them, members of the object open
+/// in `json`: `board`, `channels`, `channels_other`, and `lengths`, in m by
+/// channel, the lowest first, `null` for one unknown.
+pub(super) fn actuators(json: &mut Json<'_>, actuators: &Actuators) -> Option<()> {
+    json.key("board").string(publish::path_text(actuators.board).as_str()?);
+    json.key("channels").int(actuators.channels.into()).key("channels_other").int(actuators.other.into());
+    json.key("lengths").open_array();
+    for (ch, &length) in actuators.lengths_dm.iter().enumerate() {
+        if actuators.channels & 1 << ch != 0 {
+            json.fixed_or_null((length > 0).then_some(length.into()), 1);
+        }
+    }
+    json.close_array();
+    Some(())
 }
 
 /// The name written as `chars`, a JSON string, in a message.
@@ -712,12 +749,7 @@ fn zone_set(json: &mut Json<'_>, k: usize, zone: &Zone) -> Option<()> {
         }
     }
     if zone.actuators_set() {
-        let loops = &zone.actuators;
-        json.key("board").string(publish::path_text(loops.board).as_str()?);
-        json.key("channels").int(loops.channels.into()).key("channels_other").int(loops.other.into());
-    }
-    if let Some(length) = zone.loop_length_dm {
-        json.key("loops").fixed(length.into(), 1);
+        actuators(json, &zone.actuators)?;
     }
     json.close();
     Some(())
@@ -1366,7 +1398,7 @@ mod tests {
 
     #[test]
     fn where_a_zone_is_is_set_from_the_page_and_leaves_the_zone_that_had_it() {
-        use crate::config::{Actuators, Config};
+        use crate::config::Config;
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
         let mut answer = |c: &mut Coordinator, members: &str| -> serde_json::Value {
@@ -1376,12 +1408,14 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(result).unwrap()["error"].clone()
         };
         let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
-        let whole = r#""zone":2,"unit":"1-2","board":"1","channels":6,"channels_other":4,"loops":80.5"#;
+        let whole = r#""zone":2,"unit":"1-2","board":"1","channels":6,"channels_other":4,"lengths":"80.5 0""#;
         assert_eq!(answer(&mut c, whole), serde_json::Value::Null);
         let zone = c.config().zones[2];
         assert_eq!(zone.unit, path(&[1, 2]));
-        assert_eq!(zone.actuators, Actuators { board: path(&[1]), channels: 0b110, other: 0b100 });
-        assert_eq!(zone.loop_length_dm, Some(805));
+        let on = Actuators { board: path(&[1]), channels: 0b110, other: 0b100, ..Actuators::NONE };
+        let mut lengths_dm = [0; CHANNELS];
+        lengths_dm[1] = 805;
+        assert_eq!(zone.actuators, Actuators { lengths_dm, ..on });
         assert!(c.has_news() && c.take_changes().zone(2));
         // Another zone takes its unit and one of its channels.
         assert_eq!(answer(&mut c, r#""zone":3,"unit":"1-2","board":"1","channels":4"#), serde_json::Value::Null);
@@ -1409,19 +1443,23 @@ mod tests {
             r#""channels":-1"#,
             r#""channels":4294967296"#,
             r#""channels_other":1"#,
-            r#""loops":1000.1"#,
-            r#""loops":"far""#,
-            r#""loops":6553.5"#,
+            r#""channels":2,"lengths":"1000.1""#,
+            r#""channels":2,"lengths":"far""#,
+            r#""channels":2,"lengths":"-1""#,
+            r#""channels":2,"lengths":80.5"#,
+            r#""channels":2,"lengths":"80.5 70""#,
+            r#""channels":6,"lengths":"80.5""#,
+            r#""lengths":"80.5""#,
         ] {
             assert_eq!(answer(&mut c, &format!(r#""zone":3,"min":16,{bad}"#)), "invalid_payload", "{bad}");
         }
         assert_eq!(c.config().zones[3], has);
         // None of each, which is set: a child that still holds one gives it up.
-        let none = r#""zone":3,"unit":null,"board":"root","channels":0,"loops":null"#;
+        let none = r#""zone":3,"unit":null,"board":"root","channels":0,"lengths":"""#;
         assert_eq!(answer(&mut c, none), serde_json::Value::Null);
         let zone = c.config().zones[3];
         assert!(zone.unit.is_here() && zone.unit_set() && zone.actuators_set());
-        assert_eq!((zone.actuators, zone.loop_length_dm), (Actuators::NONE, None));
+        assert_eq!(zone.actuators, Actuators::NONE);
     }
 
     #[test]
@@ -1782,14 +1820,14 @@ mod tests {
         assert_eq!(sent(&mut c, house), Value::Null);
         assert_eq!(read(&mut c, "read_house")["set"], json!({ "accent": "amber", "tz_offset": -210 }));
         let settings = format!(
-            r#"{{"type":"zone_settings","zone":5,"name":"{}","min":16.5,"guard":false,"mode":"manual","normal":21,"unit":null,"board":"1","channels":3,"channels_other":2,"loops":42.5,"id":1}}"#,
+            r#"{{"type":"zone_settings","zone":5,"name":"{}","min":16.5,"guard":false,"mode":"manual","normal":21,"unit":null,"board":"1","channels":3,"channels_other":2,"lengths":"42.5 0","id":1}}"#,
             base64_of(Name::of("Dół \"A\"").unwrap().bytes())
         );
         assert_eq!(sent(&mut c, &settings), Value::Null);
         let first = zone(&mut c, 0);
         let set = json!({
             "min": 16.5, "guard": 0, "mode": "manual", "normal": 21, "unit": null, "board": "1", "channels": 3,
-            "channels_other": 2, "loops": 42.5,
+            "channels_other": 2, "lengths": [42.5, null],
         });
         assert_eq!(
             (&first["zone"], &first["name"], &first["week"], &first["set"]),
@@ -1839,7 +1877,7 @@ mod tests {
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let set = [
             r#"{"type":"house_settings","accent":"blue","tz_offset":-300,"id":1}"#,
-            r#"{"type":"zone_settings","zone":2,"min":16,"guard":false,"mode":"manual","normal":21,"unit":"1","board":"root","channels":1,"loops":10,"id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":16,"guard":false,"mode":"manual","normal":21,"unit":"1","board":"root","channels":1,"lengths":"10","id":1}"#,
             r#"{"type":"board_settings","path":"root","min_open":30,"id":1}"#,
         ];
         for text in set {
@@ -1848,7 +1886,7 @@ mod tests {
         assert!(c.config().house != House::DEFAULT && c.config().manifold.min_open_dm == 300);
         let back = [
             r#"{"type":"house_settings","accent":"default","tz_offset":"default","id":1}"#,
-            r#"{"type":"zone_settings","zone":2,"min":"default","guard":"default","mode":"default","normal":"default","unit":"default","board":"default","loops":null,"id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":"default","guard":"default","mode":"default","normal":"default","unit":"default","board":"default","id":1}"#,
             r#"{"type":"board_settings","path":"root","min_open":"default","id":1}"#,
         ];
         for text in back {
@@ -1936,7 +1974,7 @@ mod tests {
     /// as two.
     #[test]
     fn the_longest_of_what_was_set_fits() {
-        use crate::config::{Actuators, Config};
+        use crate::config::Config;
         let mut config = Config::DEFAULT;
         let quotes = |n: usize| "\"".repeat(n);
         let far = Path::from_hops(&[15, 15, 15, 15, 15, 15, 15, 14]).unwrap();
@@ -1945,8 +1983,12 @@ mod tests {
         zone.grid.0[0] = 1;
         zone.set = Set::first(Zone::SETTINGS.len());
         zone.set_unit(far);
-        zone.set_actuators(Actuators { board: far, channels: u32::MAX, other: u32::MAX });
-        zone.set_loop_length(Some(9_999));
+        zone.set_actuators(Actuators {
+            board: far,
+            channels: u32::MAX,
+            other: u32::MAX,
+            lengths_dm: [9_999; CHANNELS],
+        });
         zone.policy.override_duration_s = 65_534;
         zone.mode = ZoneMode::Manual;
         config.house.set = Set::first(House::SETTINGS.len());

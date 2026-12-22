@@ -18,7 +18,9 @@ use heatbus_registers::enums::PortMode;
 use heatbus_registers::{Reg, coordinator as co, na};
 
 use super::{Board, Changes};
-use crate::config::{ACTUATORS, Actuators, Config, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone};
+use crate::config::{
+    ACTUATORS, Actuators, CHANNELS, Config, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone, length_channel,
+};
 use crate::request;
 use crate::stored::Set;
 
@@ -49,8 +51,8 @@ pub(super) fn word(config: &Config, k: usize, ch: usize, addr: u16) -> Option<u1
     if let Some(i) = addr.checked_sub(co::ZONE_BOARD.addr).map(usize::from).filter(|&i| i < 6) {
         return config.zones.get(k).map(|z| z.actuators.words()[i]);
     }
-    if addr == co::ZONE_LOOP_LENGTH.addr {
-        return config.zones.get(k).map(|z| z.loop_length_dm.unwrap_or(na::U16));
+    if let Some(ch) = length_channel(addr) {
+        return config.zones.get(k).map(|z| z.actuators.lengths_dm[ch]);
     }
     if addr == co::ZONE_ACTUATORS_SET.addr {
         return config.zones.get(k).map(Zone::actuators_set_word);
@@ -87,22 +89,15 @@ enum UnitWrite {
     Reset,
 }
 
-/// A write of the selected zone's `zone_loop_length`.
-#[derive(Clone, Copy)]
-enum LengthWrite {
-    /// Its loops' length, in 0.1 m.
-    Set(u16),
-    /// Its "not available" value: unknown and unset, the default.
-    Reset,
-}
-
-/// A write of the selected zone's actuators: each of the three registers
-/// as written, or a reset.
+/// A write of the selected zone's actuators: each of their registers as
+/// written, or a reset.
 #[derive(Clone, Copy, Default)]
 struct ActuatorsWrite {
     board: Option<u32>,
     channels: Option<u32>,
     other: Option<u32>,
+    /// By channel.
+    lengths: [Option<u16>; CHANNELS],
     /// `zone_board`'s "not available" value: none, and unset.
     reset: bool,
 }
@@ -119,8 +114,6 @@ pub(super) struct Staged {
     zone: Option<([u16; Zone::SETTINGS.len()], Set)>,
     /// The selected zone's actuators, as written.
     actuators: Option<ActuatorsWrite>,
-    /// Its loop length as written.
-    loop_length: Option<LengthWrite>,
     /// The zone chosen.
     k: usize,
     /// The channel chosen.
@@ -138,7 +131,6 @@ impl Staged {
             unit: None,
             zone: None,
             actuators: None,
-            loop_length: None,
             k,
             ch,
         }
@@ -179,8 +171,8 @@ impl Staged {
                 a if a == co::ZONE_CHANNELS.addr => w.channels = Some(bits),
                 _ => w.other = Some(bits),
             }
-        } else if reg.addr == co::ZONE_LOOP_LENGTH.addr {
-            self.loop_length = Some(if word == na::U16 { LengthWrite::Reset } else { LengthWrite::Set(word) });
+        } else if let Some(ch) = length_channel(reg.addr) {
+            self.actuators.get_or_insert_default().lengths[ch] = Some(word);
         } else if let Some(i) = setting(&Zone::SETTINGS, reg.addr) {
             let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
             let staged = self.zone.get_or_insert_with(|| (held.words(), held.set));
@@ -205,7 +197,7 @@ impl Staged {
         let house = House::from_words(self.house.0, self.house.1).ok_or(invalid)?;
         let ports = Ports::from_words(self.ports.0, self.ports.1).ok_or(invalid)?;
         let manifold = Manifold::from_words(self.manifold.0, self.manifold.1).ok_or(invalid)?;
-        if self.zone.is_none() && self.unit.is_none() && self.actuators.is_none() && self.loop_length.is_none() {
+        if self.zone.is_none() && self.unit.is_none() && self.actuators.is_none() {
             return Ok(Checked { house, ports, manifold, zone: None, moved: 0, k: self.k, ch: self.ch });
         }
         let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
@@ -215,7 +207,6 @@ impl Staged {
                 Zone {
                     unit: held.unit,
                     actuators: held.actuators,
-                    loop_length_dm: held.loop_length_dm,
                     ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)?
                 }
             }
@@ -239,26 +230,26 @@ impl Staged {
             if w.reset {
                 (zone.actuators, zone.set) = (Actuators::NONE, zone.set.without(Set::NONE.with(ACTUATORS)));
             } else {
-                zone.set_actuators(actuators(&zone.actuators, w, board).ok_or(invalid)?);
+                zone.set_actuators(actuators(config, self.k, w, board).ok_or(invalid)?);
             }
-        }
-        match self.loop_length {
-            Some(LengthWrite::Set(length)) => zone.set_loop_length(Some(length)),
-            Some(LengthWrite::Reset) => zone.set_loop_length(None),
-            None => {}
         }
         Ok(Checked { house, ports, manifold, zone: Some(zone), moved, k: self.k, ch: self.ch })
     }
 }
 
-/// The actuators `held` become with `w` written, if valid on `board`: a
-/// board through one of its ports, and on this board only channels it has.
-fn actuators(held: &Actuators, w: ActuatorsWrite, board: &Board) -> Option<Actuators> {
-    let new = Actuators::of(
-        w.board.unwrap_or_else(|| held.board.raw()),
-        w.channels.unwrap_or(held.channels),
-        w.other.unwrap_or(held.other),
-    )?;
+/// The actuators zone `k` of `config` has with `w` written, if valid on
+/// `board`: a board through one of its ports, and on this board only
+/// channels it has. A length not written stays with its channel, whichever
+/// zone had it: the pipe is the same.
+fn actuators(config: &Config, k: usize, w: ActuatorsWrite, board: &Board) -> Option<Actuators> {
+    let held = config.zones.get(k)?.actuators;
+    let path = w.board.unwrap_or_else(|| held.board.raw());
+    let channels = w.channels.unwrap_or(held.channels);
+    let there = || config.zones.iter().map(|z| &z.actuators).filter(|a| a.board.raw() == path);
+    let kept = |ch: usize| there().find(|a| a.channels & 1 << ch != 0).map_or(0, |a| a.lengths_dm[ch]);
+    let lengths =
+        core::array::from_fn(|ch| w.lengths[ch].unwrap_or_else(|| if channels & 1 << ch == 0 { 0 } else { kept(ch) }));
+    let new = Actuators::of(path, channels, w.other.unwrap_or(held.other), lengths)?;
     if new.board.first().is_some_and(|port| !(1..=board.ports.len()).contains(&usize::from(port))) {
         return None;
     }
@@ -312,8 +303,7 @@ impl Checked {
             for (j, zone) in config.zones.iter_mut().enumerate().filter(|(j, _)| *j != self.k) {
                 let theirs = zone.actuators;
                 if theirs.board == mine.board && theirs.channels & mine.channels != 0 {
-                    let channels = theirs.channels & !mine.channels;
-                    zone.set_actuators(Actuators { channels, other: theirs.other & channels, ..theirs });
+                    zone.set_actuators(theirs.only(!mine.channels));
                     changes.zones |= 1 << j;
                 }
             }

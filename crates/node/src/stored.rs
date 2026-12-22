@@ -54,9 +54,10 @@ pub const ZONE_UNIT: u16 = ITEMS + 6;
 /// region. One board; a second would take a tag of its own, which a
 /// rollback carries over untouched.
 pub const ZONE_ACTUATORS: u16 = ITEMS + 7;
-/// A zone's loops' length (§10.6), u16 in 0.1 m as `zone_loop_length`. A
-/// coordinator's zone region.
-pub const ZONE_LOOP_LENGTH: u16 = ITEMS + 8;
+/// Retired, never to be used again: the length of a zone's loops together,
+/// u16 in 0.1 m, before each channel had its own ([`ZONE_LENGTHS`];
+/// 22.12.2026). A coordinator's zone region takes it, so a save drops it.
+pub const RETIRED_ZONE_LOOP_LENGTH: u16 = ITEMS + 8;
 /// The root's Wi-Fi network's name ([`crate::network`]), its bytes padding
 /// included; stored only where it has one. A coordinator's network region.
 pub const WIFI_SSID: u16 = ITEMS + 9;
@@ -105,6 +106,11 @@ pub const HTTPS_CHAIN: u16 = ITEMS + 23;
 /// Its private key, a P-256 scalar, 32 bytes. Never read over the bus, nor
 /// kept in a backup. The root's certificate region.
 pub const HTTPS_CHAIN_KEY: u16 = ITEMS + 24;
+/// The lengths of the loops on a zone's channels (§10.6), those known: 3
+/// bytes each, the channel, then the length in 0.1 m, high byte first.
+/// Beside [`ZONE_ACTUATORS`] rather than in it, so a firmware before them
+/// still reads where the actuators are. A coordinator's zone region.
+pub const ZONE_LENGTHS: u16 = ITEMS + 25;
 /// The admin page's groups' names, a tag a group, the first group's first,
 /// each as [`NAME`]; stored only where it has one. The root's layout region.
 pub const GROUP_NAMES: core::ops::Range<u16> = ITEMS + 0x80..ITEMS + 0xA0;

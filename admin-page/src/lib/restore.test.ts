@@ -6,7 +6,7 @@ import { type Config, noZone, readBackup, writeBackup } from './backup.ts';
 import { base64 } from './base64.ts';
 import { type Command, type Outcome, encode } from './control.ts';
 import { decodeLayout } from './layout.ts';
-import type { Board, PortMode } from './messages.ts';
+import { type Board, type PortMode, channelsIn, lengthsOf } from './messages.ts';
 import { Backups, stepsTo } from './restore.ts';
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
@@ -108,12 +108,18 @@ class Root {
       case 'read_zone': {
         const zone = zones.find(({ number }) => number >= command.zone);
         if (!zone) return { kind: 'done', told: { zone: null } };
-        const { number, name, unit, loops, length, settings } = zone;
+        const { number, name, unit, loops, settings } = zone;
         const set = {
           ...settings,
           ...(unit === undefined ? {} : { unit }),
-          ...(loops ? { board: loops.board, channels: loops.channels, channels_other: loops.other } : {}),
-          ...(length === undefined ? {} : { loops: length }),
+          ...(loops
+            ? {
+                board: loops.board,
+                channels: loops.channels,
+                channels_other: loops.other,
+                lengths: channelsIn(loops.channels).map((channel) => loops.lengths.get(channel) ?? null),
+              }
+            : {}),
         };
         const week = zone.week.some((cell) => cell !== null);
         return { kind: 'done', told: { zone: number, name, week, set } };
@@ -159,7 +165,11 @@ class Root {
         this.held = { ...this.held, house: values(HOUSE.map(({ member }) => member)) };
         break;
       case 'zone_settings': {
-        const { zone: number, name, unit, board, channels = 0, channels_other = 0, loops } = command;
+        const { zone: number, name, unit, board, channels = 0, channels_other: other = 0 } = command;
+        const lengths = (command.lengths ?? '')
+          .split(' ')
+          .filter(Boolean)
+          .map((length) => Number(length) || null);
         const { week } = zone(number);
         this.held = { ...this.held, zones: this.held.zones.filter((z) => z.number !== number) };
         put(number, {
@@ -167,8 +177,9 @@ class Root {
           name: text(name).replaceAll('\0', ''),
           settings: values(ZONE.map(({ member }) => member)),
           ...(unit === 'default' || unit === undefined ? {} : { unit }),
-          ...(board === 'default' || board === undefined ? {} : { loops: { board, channels, other: channels_other } }),
-          ...(loops === null || loops === undefined ? {} : { length: loops }),
+          ...(board === 'default' || board === undefined
+            ? {}
+            : { loops: { board, channels, other, lengths: lengthsOf(channels, lengths) ?? new Map() } }),
         });
         break;
       }
@@ -299,7 +310,7 @@ test('only what differs is sent, and what is set but not in the file goes back t
     ['the house’s settings', 'Living room', 'the root’s ports and least open length'],
   );
   const zone = steps[1]?.command as unknown as Record<string, unknown>;
-  assert.deepEqual([zone.max, zone.min, zone.unit, zone.loops], ['default', 16, '1', 42.5]);
+  assert.deepEqual([zone.max, zone.min, zone.unit, zone.lengths], ['default', 16, '1', '42.5 20']);
   assert.deepEqual(steps[2]?.command, { type: 'board_settings', path: 'root', min_open: 'default' });
 });
 

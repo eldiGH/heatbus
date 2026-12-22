@@ -1725,7 +1725,7 @@ impl Bank<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::{Actuators, House, Manifold, Ports};
+    use crate::config::{Actuators, CHANNELS, House, Manifold, Ports};
     use crate::name::Name;
     use crate::poll::RoomUnitPoller;
     use crate::poll::child::{self, ChildPoller};
@@ -2661,25 +2661,33 @@ pub(crate) mod tests {
             (coordinator(), vec![]),
         ];
         // Zone 7, a bathroom with no room unit: channels 0 and 2 of K3, 2
-        // the other type, 38.0 m of loops.
+        // the other type, 38.0 m on 0 and 20.5 m on 2.
         let board = Path::from_hops(&[1, 1]).unwrap();
         let [hi, lo] = board.to_words();
         let (root, _) = &mut chain[0];
         let mut bank = root.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[7]).unwrap();
-        write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 0b101, 0, 0b100, 380]).unwrap();
+        write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 0b101, 0, 0b100]).unwrap();
+        write(&mut bank, co::ZONE_LENGTH_0.addr, &[380, 0, 205]).unwrap();
         run_chain(&mut chain, 0, 30_000);
-        let held = |k: &Coordinator| (k.config().zones[7].actuators, k.config().zones[7].loop_length_dm);
-        let at = |hops: &[u8]| Actuators { board: Path::from_hops(hops).unwrap(), channels: 0b101, other: 0b100 };
-        assert_eq!(held(&chain[1].0), (at(&[1]), Some(380)), "K2 holds it without K1's hop");
-        assert_eq!(held(&chain[2].0), (at(&[]), Some(380)), "K3's own channels");
+        let held = |k: &Coordinator| k.config().zones[7].actuators;
+        let mut lengths_dm = [0; CHANNELS];
+        (lengths_dm[0], lengths_dm[2]) = (380, 205);
+        let at = |hops: &[u8]| Actuators {
+            board: Path::from_hops(hops).unwrap(),
+            channels: 0b101,
+            other: 0b100,
+            lengths_dm,
+        };
+        assert_eq!(held(&chain[1].0), at(&[1]), "K2 holds it without K1's hop");
+        assert_eq!(held(&chain[2].0), at(&[]), "K3's own channels");
         assert_eq!((chain[2].0.config().channel_zone(0), chain[2].0.config().channel_zone(2)), (Some(7), Some(7)));
         assert_eq!(chain[1].0.config().channel_zone(0), None, "not K2's");
 
         // K3 replaced by a blank board: restored from above.
         chain[2].0 = coordinator();
         run_chain(&mut chain, 30_000, 60_000);
-        assert_eq!(held(&chain[2].0), (at(&[]), Some(380)), "restored");
+        assert_eq!(held(&chain[2].0), at(&[]), "restored");
 
         // Moved to K2's own channel 5: K3 lets go of it.
         let [hi, lo] = Path::from_hops(&[1]).unwrap().to_words();
@@ -2689,6 +2697,22 @@ pub(crate) mod tests {
         assert_eq!(chain[1].0.config().channel_zone(5), Some(7));
         assert_eq!(chain[2].0.config().zones[7].actuators, Actuators::NONE);
         assert_eq!(chain[2].0.config().channel_zone(0), None);
+        assert_eq!(chain[1].0.config().zones[7].actuators.lengths_dm, [0; CHANNELS], "K3's lengths are not K2's");
+
+        // Channel 5's length, then the channel given to zone 9: its length
+        // goes with it, on K2 as on the root.
+        let (root, _) = &mut chain[0];
+        let mut bank = root.bank(&[], 90_000);
+        write(&mut bank, co::ZONE_LENGTH_0.addr + 5, &[610]).unwrap();
+        write(&mut bank, co::ZONE.addr, &[9]).unwrap();
+        write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 1 << 5, 0, 0]).unwrap();
+        run_chain(&mut chain, 90_000, 120_000);
+        for (k, _) in &chain[..2] {
+            let [had, has] = [7, 9].map(|z| k.config().zones[z].actuators);
+            assert_eq!((had.channels, had.lengths_dm), (0, [0; CHANNELS]));
+            assert_eq!((has.channels, has.lengths_dm[5], has.length_dm()), (1 << 5, 610, 610));
+        }
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 120_000), 0, "nothing left on its way");
     }
 
     /// A command for `reg` of the board at `hops`, as its registers.
@@ -2990,7 +3014,7 @@ pub(crate) mod tests {
         // root has both in another.
         for (below, root) in [(3, 5), (5, 3)] {
             let (mut theirs, mut ours) = (Config::DEFAULT, Config::DEFAULT);
-            let actuators = Actuators { board: Path::HERE, channels: 1, other: 0 };
+            let actuators = Actuators { channels: 1, ..Actuators::NONE };
             theirs.zones[below].set_unit(Path::from_hops(&[1]).unwrap());
             theirs.zones[below].set_actuators(actuators);
             ours.zones[root].set_unit(Path::from_hops(&[1, 1]).unwrap());
@@ -3283,12 +3307,17 @@ pub(crate) mod tests {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[2]).unwrap();
-        assert_eq!(read(&mut bank, co::ZONE_BOARD.addr, 8).unwrap(), [0, 0, 0, 0, 0, 0, na::U16, 0], "none, unset");
+        assert_eq!(read(&mut bank, co::ZONE_BOARD.addr, 40).unwrap(), [0; 40], "none, unset");
 
-        // Channels 1 and 3 of this board, 3 the other type; 42.5 m.
-        write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b1010, 0, 0b1000, 425]).unwrap();
-        let set = zone_actuators_set::ACTUATORS | zone_actuators_set::ZONE_LOOP_LENGTH;
-        assert_eq!(read(&mut bank, co::ZONE_ACTUATORS_SET.addr, 1).unwrap(), [set]);
+        // Channels 1 and 3 of this board, 3 the other type; 42.5 m on 3.
+        write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b1010, 0, 0b1000]).unwrap();
+        let length = |ch: u16| co::ZONE_LENGTH_0.addr + ch;
+        write(&mut bank, length(3), &[425]).unwrap();
+        assert_eq!(read(&mut bank, length(0), 4).unwrap(), [0, 0, 0, 425]);
+        for (ch, bad) in [(2, 425), (3, 10_001), (3, na::U16)] {
+            assert_eq!(exception(write(&mut bank, length(ch), &[bad])), Exception::IllegalDataValue, "{ch}: {bad}");
+        }
+        assert_eq!(read(&mut bank, co::ZONE_ACTUATORS_SET.addr, 1).unwrap(), [zone_actuators_set::ACTUATORS]);
         write(&mut bank, co::CHANNEL.addr, &[3]).unwrap();
         assert_eq!(read(&mut bank, co::CHANNEL_ZONE.addr, 2).unwrap(), [2, ActuatorType::NormallyClosed.raw()]);
         write(&mut bank, co::CHANNEL.addr, &[0]).unwrap();
@@ -3305,9 +3334,11 @@ pub(crate) mod tests {
                 "{words:?}"
             );
         }
-        // Zone 5 takes channel 3: it leaves zone 2, its other type with it.
+        // Zone 5 takes channel 3: it leaves zone 2, its other type and its
+        // length with it, and the length is zone 5's.
         write(&mut bank, co::ZONE_CHANNELS.addr, &[0, 0b1000]).unwrap();
         assert_eq!(c.config().zones[2].actuators.channels, 0b10);
+        assert_eq!([2, 5].map(|k| c.config().zones[k].actuators.lengths_dm[3]), [0, 425]);
         assert_eq!(c.config().zones[2].actuators.other, 0);
         assert_eq!(c.config().channel_zone(3), Some(5));
         // On the board at port 2, its channels are its own to check.
@@ -3364,7 +3395,7 @@ pub(crate) mod tests {
     fn booting_every_regulated_zone_is_open_so_an_no_house_feeds_nothing() {
         use heatbus_registers::enums::Valve;
         let mut config = mapped();
-        config.zones[0].set_actuators(Actuators { board: Path::HERE, channels: 0b1, other: 0 });
+        config.zones[0].set_actuators(Actuators { channels: 0b1, ..Actuators::NONE });
         let mut c = Coordinator::new(&BOARD, config);
         let mut b = bench();
         with_port(&mut b, |ports| c.advance(0, ports));
@@ -3378,7 +3409,7 @@ pub(crate) mod tests {
         // Zone 0 is regulated on K2, its unit on K2's port; its loops are on
         // K1's channel 0.
         let mut t = Tree::new();
-        t.k[0].config.zones[0].set_actuators(Actuators { board: Path::HERE, channels: 0b1, other: 0 });
+        t.k[0].config.zones[0].set_actuators(Actuators { channels: 0b1, ..Actuators::NONE });
         let closed = |t: &Tree| t.k[1].regulator().zone(0).is_some_and(|z| z.flags != 0 && !z.is_open());
         t.until(closed);
         t.until(|t| t.k[0].outputs().valve(0) == Valve::Closed);
@@ -3396,7 +3427,7 @@ pub(crate) mod tests {
         use heatbus_registers::enums::Valve;
         // Zone 5, regulated above K1, has its loops on K2's channel 2.
         let mut t = Tree::new();
-        let board = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, other: 0 };
+        let board = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, ..Actuators::NONE };
         t.k[0].config.zones[5].set_actuators(board);
         t.until(|t| t.k[1].config().channel_zone(2) == Some(5));
         t.run(1_000);
@@ -3458,7 +3489,7 @@ pub(crate) mod tests {
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[0]).unwrap();
         write(&mut bank, co::ZONE_BOARD.addr, &[0, 0, 0, 0b1, 0, 0]).unwrap();
-        write(&mut bank, co::ZONE_LOOP_LENGTH.addr, &[284]).unwrap();
+        write(&mut bank, co::ZONE_LENGTH_0.addr, &[284]).unwrap();
         let mut b = bench();
         b.run_until(5_000);
         with_port(&mut b, |ports| c.advance(5_000, ports));
@@ -3997,7 +4028,7 @@ pub(crate) mod tests {
     #[test]
     fn actuators_moved_off_a_child_during_its_safe_mode_are_cleared_on_it_after() {
         let (mut k1, mut k1_ports, mut k2, mut k2_ports) = agreed_tree();
-        let on = |port: u8| Actuators { board: Path::from_hops(&[port]).unwrap(), channels: 1, other: 0 };
+        let on = |port: u8| Actuators { board: Path::from_hops(&[port]).unwrap(), channels: 1, ..Actuators::NONE };
         assert!(k1.change_zone(7, |zone| zone.set_actuators(on(1))));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
         assert_eq!(k2.config().zones[7].actuators.channels, 1);

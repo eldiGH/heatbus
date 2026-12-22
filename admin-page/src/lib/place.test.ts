@@ -29,7 +29,7 @@ function house(zones: Zone[], devices: Device[]): House {
   };
 }
 
-const HALL = zone({ zone: 0, name: 'Hall', unit: '1', board: 'root', channels: 0b11, other: 0b10, loops: 82.5 });
+const HALL = zone({ zone: 0, name: 'Hall', unit: '1', board: 'root', channels: 0b11, other: 0b10 });
 const STUDY = zone({ zone: 1, name: 'Study', unit: '5-2', board: '5', channels: 0b10 });
 const ATTIC = zone({ zone: 2, name: 'Attic', unit: null });
 const HOUSE = house(

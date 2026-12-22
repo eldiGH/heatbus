@@ -54,9 +54,19 @@ test('the shared file is read, and written back word for word', () => {
     ],
   );
   const [living, third, attic] = read.zones;
-  assert.deepEqual(living?.loops, { board: 'root', channels: 0b101, other: 0b100 });
-  assert.equal(living.length, 42.5);
-  assert.deepEqual([third?.unit, third?.name, third?.loops], [null, '', { board: '2-1', channels: 0, other: 0 }]);
+  assert.deepEqual(living?.loops, {
+    board: 'root',
+    channels: 0b101,
+    other: 0b100,
+    lengths: new Map([
+      [0, 42.5],
+      [2, 20],
+    ]),
+  });
+  assert.deepEqual(
+    [third?.unit, third?.name, third?.loops],
+    [null, '', { board: '2-1', channels: 0, other: 0, lengths: new Map() }],
+  );
   assert.deepEqual(third?.settings, { wall_forever: 1, guard_max: 23, wall_hold: 0 });
   assert.equal(attic?.name, 'Attic "north"');
   assert.equal('unit' in attic, false);
@@ -113,6 +123,10 @@ test('a file that is no backup is refused, with what is wrong', () => {
     ['[[zone]]\nnumber = 3\nunit = "here"\n', /no path/],
     ['[[zone]]\nnumber = 3\nweek = "mon 06:15-07:00 20"\n', /half hour|range/],
     ['[[zone]]\nnumber = 3\nactuators = { board = "here", channels = "32" }\n', /no list of channels/],
+    ...['1: 20 m', '42.5 m', '0: far'].map((lengths): [string, RegExp] => [
+      `[[zone]]\nnumber = 3\nactuators = { board = "here", channels = "0,2", lengths = "${lengths}" }\n`,
+      /Zone 3: actuators: lengths/,
+    ]),
     ['[[group]]\nname = ""\n', /needs a name/],
     ['[[group]]\nname = "Up"\nzones = [48]\n', /0 to 47/],
     ['[[group]]\nname = "Up"\nzones = [1]\n[[group]]\nname = "Down"\nzones = [2, 1]\n', /zone 1 is in a group/],

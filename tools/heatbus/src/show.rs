@@ -358,15 +358,9 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
     out += &settings(&setting::ZONE, &page.words, page.set);
     let given = if page.actuators_given() { "" } else { "  (default: taken from below)" };
     let _ = writeln!(out, "  {:<17} {}{given}", "actuators", actuators(&page.actuators));
-    let length = page.loop_length.map_or(setting::NA_U16, |l| l);
-    let default = if page.loop_length.is_none() { "  (default)" } else { "" };
-    let _ = writeln!(
-        out,
-        "  {:<17} {:<16}{default:<12} {}",
-        setting::LOOP.key,
-        setting::LOOP.show(length),
-        setting::LOOP.about
-    );
+    if !page.actuators.is_none() {
+        let _ = writeln!(out, "  {:<17} {}", "lengths", lengths(&page.actuators));
+    }
     let week = if week.is_empty() { "  (empty: the manual setpoint all week)\n".to_owned() } else { indent(week) };
     let _ = write!(out, "  week:\n{week}");
     out
@@ -383,15 +377,34 @@ pub fn actuators(a: &Actuators) -> String {
     format!("channels {} {board}{other}", setting::channel_list(a.channels))
 }
 
-/// An actuator channel's line: its number, its zone, its actuators' type.
-pub fn channel(number: u16, zone: Option<&ZonePage>, actuator: &str) -> String {
-    let zone = zone.map_or_else(
+/// How long the loops on `a`'s channels are, and together: "0: 42.5 m, 2:
+/// 20.0 m; 62.5 m together"; a total that lacks a channel's says so.
+fn lengths(a: &Actuators) -> String {
+    let known = a.lengths_dm.iter().enumerate().filter(|&(_, &length)| length > 0);
+    let unknown = known.fold(a.channels, |mask, (ch, _)| mask & !(1 << ch));
+    let known = setting::length_list(&a.lengths_dm);
+    if known.is_empty() {
+        return "not known".to_owned();
+    }
+    let together = setting::length(a.length_dm());
+    match unknown {
+        0 => format!("{known}; {together} together"),
+        _ => format!("{known}; {together} without {}, not known", setting::channel_list(unknown)),
+    }
+}
+
+/// An actuator channel's line: its number, its zone, its actuators' type
+/// and, where known, its loop's length.
+pub fn channel(number: u16, page: Option<&ZonePage>, actuator: &str) -> String {
+    let zone = page.map_or_else(
         || "unfed".to_owned(),
         |z| {
             if z.name.is_empty() { format!("zone {}", z.number) } else { format!("zone {} {}", z.number, z.name) }
         },
     );
-    format!("channel {number:<2} {zone:<28} {actuator}")
+    let length = page.and_then(|z| z.actuators.lengths_dm.get(usize::from(number))).filter(|&&length| length > 0);
+    let length = length.map_or_else(String::new, |&length| format!(", {}", setting::length(length)));
+    format!("channel {number:<2} {zone:<28} {actuator}{length}")
 }
 
 /// Where a zone's room unit is: its path, as `status` lists devices.

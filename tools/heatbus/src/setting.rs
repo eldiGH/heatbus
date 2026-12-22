@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail, ensure};
+use heatbus_node::config::CHANNELS;
 use heatbus_registers::{Kind, Reg, coordinator as co};
 
 /// How a setting's value reads and is written.
@@ -135,13 +136,10 @@ pub const HOUSE: [Setting; 12] = [
 /// The "not available" value of a 16-bit setting.
 pub const NA_U16: u16 = heatbus_registers::na::U16;
 
-/// A zone's loop length, beside its page's settings (0x0126).
-pub const LOOP: Setting = Setting {
-    key: "loop",
-    reg: &co::ZONE_LOOP_LENGTH,
-    shape: Shape::Metres,
-    about: "the length of its loops together",
-};
+/// The length of the loop on one of a zone's channels, beside its page's
+/// settings (0x0128 and after); 0 while unknown.
+const LENGTH: Setting =
+    Setting { key: "lengths", reg: &co::ZONE_LENGTH_0, shape: Shape::Metres, about: "the length of a channel's loop" };
 
 /// A board's minimum open pipe length (§10.6), set with `channels`.
 pub const MIN_OPEN: Setting = Setting {
@@ -428,6 +426,39 @@ pub fn channels(text: &str) -> Result<u32> {
     })
 }
 
+/// The lengths of channels' loops in 0.1 m, as [`length_list`] writes them:
+/// `0: 42.5 m, 2: 20 m`, or `none`.
+pub fn lengths(text: &str) -> Result<Vec<(usize, u16)>> {
+    let text = text.trim();
+    if text == "none" || text.is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(|entry| {
+            let (channel, length) = entry
+                .split_once(':')
+                .ok_or_else(|| anyhow!("{entry:?}: a channel and its loop's length, as 0:42.5,2:20, or none"))?;
+            let channel = channel.trim();
+            let ch = channel.parse().ok().filter(|&ch| ch < CHANNELS);
+            let dm = LENGTH.parse(length)?;
+            ensure!(LENGTH.reg.accepts(dm.into()), "{length:?}: a loop is 0 to 1000 m long");
+            Ok((ch.ok_or_else(|| anyhow!("{channel:?}: channels are 0 to 31"))?, dm))
+        })
+        .collect()
+}
+
+/// The known ones of `lengths_dm`, by channel: `0: 42.5 m, 2: 20.0 m`;
+/// empty for none.
+pub fn length_list(lengths_dm: &[u16; CHANNELS]) -> String {
+    let known = lengths_dm.iter().enumerate().filter(|&(_, &length)| length > 0);
+    known.map(|(ch, &length)| format!("{ch}: {}", LENGTH.show(length))).collect::<Vec<_>>().join(", ")
+}
+
+/// A loop's length in 0.1 m: `42.5 m`.
+pub fn length(dm: u16) -> String {
+    LENGTH.show(dm)
+}
+
 /// A channel mask as a list: `0, 2`, or `none`.
 pub fn channel_list(mask: u32) -> String {
     if mask == 0 {
@@ -439,6 +470,19 @@ pub fn channel_list(mask: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_lengths_read_as_written_and_a_wrong_one_is_refused() {
+        let mut dm = [0; CHANNELS];
+        (dm[0], dm[31]) = (425, 10_000);
+        assert_eq!(length_list(&dm), "0: 42.5 m, 31: 1000.0 m");
+        assert_eq!(lengths(&length_list(&dm)).unwrap(), [(0, 425), (31, 10_000)]);
+        assert_eq!(lengths("2:20").unwrap(), [(2, 200)]);
+        assert_eq!((lengths("none").unwrap(), length_list(&[0; CHANNELS])), (vec![], String::new()));
+        for bad in ["42.5", "32:1", "x:1", "0:far", "0:1000.1", "0:1,,"] {
+            assert!(lengths(bad).is_err(), "{bad}");
+        }
+    }
 
     fn round_trip(settings: &'static [Setting], key: &str, text: &str, shown: &str) {
         let s = find(settings, key).unwrap();

@@ -60,7 +60,6 @@ min_open = "42.5 m"
 number = 0
 name = "Living room"
 unit = "1"
-loop = "42.5 m"
 week = """
 mon 06:30-08:00 21.0  22:00-24:00 18.5
 sat 00:00-24:00 21.5
@@ -77,6 +76,7 @@ setpoint = "21.5 °C"
 board = "here"
 channels = "0,2"
 other = "2"
+lengths = "0: 42.5 m, 2: 20.0 m"
 
 [[zone]]
 number = 3

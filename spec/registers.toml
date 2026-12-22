@@ -385,8 +385,7 @@ name = "ZoneActuatorsSet"
 doc = "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults."
 provisional = true
 bits = [
-  { name = "actuators", bit = 0, doc = "`zone_board`, `zone_channels` and `zone_channels_other`, one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
-  { name = "zone_loop_length", bit = 1, doc = "`zone_loop_length`." },
+  { name = "actuators", bit = 0, doc = "`zone_board`, `zone_channels`, `zone_channels_other` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
 ]
 
 [[bitfield]]
@@ -1687,7 +1686,7 @@ na = 0xFFFF
 default = 0
 since_minor = 1
 provisional = true
-doc = "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone whose `zone_loop_length` is unknown counts as 0 and is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it."
+doc = "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it."
 
 [[block.register]]
 addr = 0x0020
@@ -2160,7 +2159,7 @@ access = "rw"
 range = [0, 47]
 since_minor = 1
 provisional = true
-doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0127, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
+doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
 
 [[block.register]]
 addr = 0x011E
@@ -2310,7 +2309,7 @@ access = "rw"
 na = 0xFFFFFFFF
 since_minor = 1
 provisional = true
-doc = "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels` and `zone_channels_other` one setting, `zone_actuators_set` bit 0: a write to any of them sets all three, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more)."
+doc = "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_other` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more)."
 
 [[block.register]]
 addr = 0x0122
@@ -2331,19 +2330,6 @@ provisional = true
 doc = "Those of `zone_channels` whose actuators are of the other type than the house's `actuator_type`, as where a failed head was replaced by one of the other type (owner, 16.12.2026); 0, the default, for none. A channel not in `zone_channels` gets 03. See `zone_board`."
 
 [[block.register]]
-addr = 0x0126
-name = "zone_loop_length"
-type = "u16"
-access = "rw"
-unit = "m"
-decimals = 1
-range = [0, 10000]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "The length of the selected zone's loops together, for the minimum open pipe length (§10.6): a zone's loops open and close together, so their total is what the rule needs (owner, 16.12.2026). \"not available\", the default, while unknown. Stored; writing the \"not available\" value resets it (§12.8). A parent keeps it on every child that holds the zone, as the zone's settings."
-
-[[block.register]]
 addr = 0x0127
 name = "zone_actuators_set"
 type = "u16"
@@ -2351,7 +2337,391 @@ access = "r"
 bitfield = "ZoneActuatorsSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's actuator settings (0x0120–0x0126) were set; the others are at the firmware's defaults (§12.8)."
+doc = "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0147, one setting) were set; else they are at the firmware's defaults (§12.8)."
+
+[[block.register]]
+addr = 0x0128
+name = "zone_length_0"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 0 of `zone_board`, for the minimum open pipe length (§10.6; owner, 22.12.2026: a length a channel, where one a zone was before); 0, the default, while unknown. Part of the setting `zone_board` names: a write of one alone keeps the rest. A channel not in `zone_channels` has none: one other than 0 gets 03. One not written stays with its channel, also where the channel comes from another zone of that board."
+
+[[block.register]]
+addr = 0x0129
+name = "zone_length_1"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 1 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012A
+name = "zone_length_2"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 2 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012B
+name = "zone_length_3"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 3 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012C
+name = "zone_length_4"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 4 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012D
+name = "zone_length_5"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 5 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012E
+name = "zone_length_6"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 6 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x012F
+name = "zone_length_7"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 7 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0130
+name = "zone_length_8"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 8 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0131
+name = "zone_length_9"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 9 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0132
+name = "zone_length_10"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 10 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0133
+name = "zone_length_11"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 11 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0134
+name = "zone_length_12"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 12 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0135
+name = "zone_length_13"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 13 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0136
+name = "zone_length_14"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 14 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0137
+name = "zone_length_15"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 15 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0138
+name = "zone_length_16"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 16 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0139
+name = "zone_length_17"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 17 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013A
+name = "zone_length_18"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 18 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013B
+name = "zone_length_19"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 19 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013C
+name = "zone_length_20"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 20 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013D
+name = "zone_length_21"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 21 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013E
+name = "zone_length_22"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 22 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x013F
+name = "zone_length_23"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 23 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0140
+name = "zone_length_24"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 24 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0141
+name = "zone_length_25"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 25 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0142
+name = "zone_length_26"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 26 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0143
+name = "zone_length_27"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 27 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0144
+name = "zone_length_28"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 28 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0145
+name = "zone_length_29"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 29 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0146
+name = "zone_length_30"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 30 of `zone_board`, as `zone_length_0`."
+
+[[block.register]]
+addr = 0x0147
+name = "zone_length_31"
+type = "u16"
+access = "rw"
+unit = "m"
+decimals = 1
+range = [0, 10000]
+since_minor = 1
+provisional = true
+doc = "The length of the loop on channel 31 of `zone_board`, as `zone_length_0`."
 
 [[block.register]]
 addr = 0x0400
@@ -2801,7 +3171,7 @@ doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent 
 first = 0x0100
 last = 0x03FF
 name = "schedule"
-doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0126, with `zone_actuators_set` at 0x0127. Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
+doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
 
 [[block.range]]
 first = 0x0400

@@ -324,10 +324,7 @@ impl Watcher {
         j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
         j.key("wall_hold").int(zone.policy.override_duration_s.into());
         j.key("wall_forever").bool(zone.policy.override_permanent);
-        let loops = &zone.actuators;
-        j.key("board").string(publish::path_text(loops.board).as_str()?);
-        j.key("channels").int(loops.channels.into()).key("channels_other").int(loops.other.into());
-        j.key("loops").fixed_or_null(zone.loop_length_dm.map(i64::from), 1);
+        feed::actuators(&mut j, &zone.actuators)?;
         j.key("week").int(v.c.schedule_version(k).into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
@@ -551,8 +548,8 @@ mod tests {
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
         assert_eq!(first[1]["week"], 0);
-        let loops = ["board", "channels", "channels_other", "loops"].map(|key| first[1][key].clone());
-        assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, null]));
+        let loops = ["board", "channels", "channels_other", "lengths"].map(|key| first[1][key].clone());
+        assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, []]));
         let guard = ["guard", "guard_margin", "guard_max"].map(|key| first[1][key].clone());
         assert_eq!(serde_json::json!(guard), serde_json::json!([true, 5, 22]));
         assert_eq!(first[2]["name"], "Attic");
@@ -653,14 +650,15 @@ mod tests {
         use crate::config::Actuators;
         let (mut child, mut k2, mut k2_ports) = crate::poll::child::tests::online();
         // On the child's board: zone 5, regulated nowhere, on its channel 2.
-        let below = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, other: 0 };
-        k2.restore(|config| config.zones[5].set_actuators(Actuators { board: Path::HERE, ..below }));
+        let below = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, ..Actuators::NONE };
+        let own = Actuators { board: Path::HERE, ..below };
+        k2.restore(|config| config.zones[5].set_actuators(own));
         k2.advance(2_500, &mut k2_ports);
         crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (2_500, 5_000), |_| false);
         // On the root's own: zone 7 on channels 0 and 1, the second of the
         // other type than the house's, which is normally open.
         let mut config = Config::DEFAULT;
-        config.zones[7].set_actuators(Actuators { board: Path::HERE, channels: 0b11, other: 0b10 });
+        config.zones[7].set_actuators(Actuators { channels: 0b11, other: 0b10, ..Actuators::NONE });
         config.zones[5].set_actuators(below);
         let mut c = Coordinator::new(&BOARD, config);
         let mut ports = vec![Port::Coordinator(child)];
@@ -869,7 +867,7 @@ mod tests {
     /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
     /// longest, `65534` for `0`, four more; the paths of its unit and its
     /// loops' board at theirs for `1` and `root`, the board's channels, two masks of ten
-    /// digits for `0`, and the loops' length, `999.9` for `null`; and a
+    /// digits for `0`, and the length of the loop on each, `999.9`; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -890,7 +888,7 @@ mod tests {
             }
         }
         let path = "15-15-15-15-15-15-15-15".len();
-        let loops = (path - "1".len()) + (path - "root".len()) + 2 * 9 + 1;
+        let loops = (path - "1".len()) + (path - "root".len()) + 2 * 9 + CHANNELS * "999.9,".len();
         assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
@@ -909,6 +907,7 @@ mod tests {
             board: Path::HERE,
             channels: u32::MAX,
             other: u32::MAX,
+            ..crate::config::Actuators::NONE
         });
         let c = Coordinator::new(&WIDE, config);
         let mut out = [0; MAX_MESSAGE];

@@ -670,13 +670,14 @@ fn ports(net: &mut Network, coordinator: Path) -> Result<()> {
 }
 
 /// The keys of a zone's actuators, beside its page's settings.
-const ACTUATOR_KEYS: [&str; 5] = ["board", "channels", "other", "loop", "actuators"];
+const ACTUATOR_KEYS: [&str; 5] = ["board", "channels", "other", "lengths", "actuators"];
 
-/// What each of [`ACTUATOR_KEYS`] but `loop` takes and does, for `--help`.
-const ACTUATOR_HELP: [(&str, &str, &str); 4] = [
+/// What each of [`ACTUATOR_KEYS`] takes and does, for `--help`.
+const ACTUATOR_HELP: [(&str, &str, &str); 5] = [
     ("board", "here, or a path: 1, 2,1", "the coordinator whose channels drive the zone, from this one"),
     ("channels", "channel numbers: 0,2", "the channels that drive the zone (`heatbus channels` shows them)"),
     ("other", "channel numbers: 2", "those of them whose actuators are of the other type than the house's"),
+    ("lengths", "0:42.5,2:20, or none", "how long the loop on each of them is, m; 0 forgets one, none all"),
     ("actuators", "none, default", "none: no actuators; default: forget them, and learn them from below"),
 ];
 
@@ -751,13 +752,11 @@ fn rows(table: &[(&str, &str, &str)]) -> Vec<setting::HelpRow> {
 
 /// `heatbus zone --help`'s list.
 fn zone_help() -> String {
-    let mut actuators = rows(&ACTUATOR_HELP);
-    actuators.extend(setting::help_rows(&[setting::LOOP], &[]));
     format!(
         "{}\n{}\nExamples:\n  heatbus zone salon mode=manual setpoint=21.5\n  \
-         heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 loop=38.5",
+         heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 lengths=0:42.5,2:20",
         setting::help(SETTINGS, &setting::help_rows(&setting::ZONE, &Zone::DEFAULT.words())),
-        setting::help("Its actuators", &actuators),
+        setting::help("Its actuators", &rows(&ACTUATOR_HELP)),
     )
 }
 
@@ -809,11 +808,15 @@ fn change_zone(net: &mut Network, k: u16, held: Actuators, changes: Vec<String>)
     let (actuators, settings): (Vec<String>, Vec<String>) =
         changes.into_iter().partition(|c| ACTUATOR_KEYS.iter().any(|k| c.starts_with(&format!("{k}="))));
     let settings = setting::parse_all(&setting::ZONE, &settings)?;
-    let actuators = ActuatorChanges::parse(held, &actuators)?;
+    let actuators = actuator_change(held, &actuators)?;
     if !settings.is_empty() {
         net.set_zone(k, settings)?;
     }
-    actuators.write(net, k)
+    match actuators {
+        Change::Keep => Ok(()),
+        Change::Set(actuators) => net.set_actuators(k, actuators),
+        Change::Reset => net.reset_actuators(k),
+    }
 }
 
 /// What the command line does to a setting.
@@ -827,59 +830,47 @@ enum Change<T> {
     Reset,
 }
 
-/// A zone's actuators and loop length, as the command line changes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ActuatorChanges {
-    actuators: Change<Actuators>,
-    loop_length: Change<u16>,
-}
-
-impl ActuatorChanges {
-    /// What `changes` (KEY=VALUE of [`ACTUATOR_KEYS`]) say, the rest of the
-    /// actuators as they are, `held`.
-    fn parse(held: Actuators, changes: &[String]) -> Result<ActuatorChanges> {
-        let (mut actuators, mut write, mut reset) = (held, false, false);
-        let mut loop_length = Change::Keep;
-        for change in changes {
-            let (key, value) = change.split_once('=').expect("partitioned by its key");
-            match key {
-                "board" => actuators.board = if value == "here" { Path::HERE } else { value.parse()? },
-                "channels" => actuators.channels = setting::channels(value)?,
-                "other" => actuators.other = setting::channels(value)?,
-                "actuators" if value == "none" => actuators = Actuators::NONE,
-                "actuators" if value == "default" => reset = true,
-                "actuators" => bail!("actuators=none or actuators=default"),
-                _ => {
-                    let length = setting::LOOP.parse(value)?;
-                    loop_length = if length == setting::NA_U16 { Change::Reset } else { Change::Set(length) };
-                    continue;
+/// What `changes` (KEY=VALUE of [`ACTUATOR_KEYS`]) do to a zone's
+/// actuators, the rest of them as they are, `held`.
+fn actuator_change(held: Actuators, changes: &[String]) -> Result<Change<Actuators>> {
+    let (mut actuators, mut write, mut reset) = (held, false, false);
+    let mut lengths = None;
+    for change in changes {
+        let (key, value) = change.split_once('=').expect("partitioned by its key");
+        match key {
+            "board" => {
+                let board = if value == "here" { Path::HERE } else { value.parse()? };
+                if board != actuators.board {
+                    // Other channels, and other loops on them.
+                    actuators = Actuators { board, lengths_dm: Actuators::NONE.lengths_dm, ..actuators };
                 }
             }
-            write = true;
+            "channels" => actuators.channels = setting::channels(value)?,
+            "other" => actuators.other = setting::channels(value)?,
+            "lengths" => lengths = Some(setting::lengths(value)?),
+            "actuators" if value == "none" => actuators = Actuators::NONE,
+            "actuators" if value == "default" => reset = true,
+            _ => bail!("actuators=none or actuators=default"),
         }
-        // Channels dropped take their other type with them.
-        actuators.other &= actuators.channels;
-        let actuators = match (reset, write) {
-            (true, _) => Change::Reset,
-            (false, true) => Change::Set(actuators),
-            (false, false) => Change::Keep,
-        };
-        Ok(ActuatorChanges { actuators, loop_length })
+        write = true;
     }
-
-    /// Write them to zone `k`.
-    fn write(self, net: &mut Network, k: u16) -> Result<()> {
-        match self.loop_length {
-            Change::Keep => {}
-            Change::Set(length) => net.set_loop_length(k, Some(length))?,
-            Change::Reset => net.set_loop_length(k, None)?,
+    // Channels dropped take their other type and their length with them.
+    let mut actuators = actuators.only(actuators.channels);
+    match lengths {
+        Some(lengths) if lengths.is_empty() => actuators.lengths_dm = Actuators::NONE.lengths_dm,
+        Some(lengths) => {
+            for (ch, length) in lengths {
+                ensure!(actuators.channels & 1 << ch != 0, "channel {ch} is none of the zone's");
+                actuators.lengths_dm[ch] = length;
+            }
         }
-        match self.actuators {
-            Change::Keep => Ok(()),
-            Change::Set(actuators) => net.set_actuators(k, actuators),
-            Change::Reset => net.reset_actuators(k),
-        }
+        None => {}
     }
+    Ok(match (reset, write) {
+        (true, _) => Change::Reset,
+        (false, true) => Change::Set(actuators),
+        (false, false) => Change::Keep,
+    })
 }
 
 /// What each actuator channel of the coordinator at `coordinator` drives,
@@ -997,17 +988,22 @@ mod tests {
 
     #[test]
     fn a_zones_actuators_change_by_their_keys_and_a_wrong_one_changes_nothing() {
-        let held = Actuators { board: Path::HERE, channels: 0b11, other: 0b10 };
+        let lengths = |of: [u16; 2]| core::array::from_fn(|ch| of.get(ch).copied().unwrap_or(0));
+        let held = Actuators { channels: 0b11, other: 0b10, lengths_dm: lengths([300, 70]), ..Actuators::NONE };
         let parse =
-            |changes: &[&str]| ActuatorChanges::parse(held, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
-        let keep = ActuatorChanges { actuators: Change::Keep, loop_length: Change::Keep };
-        assert_eq!(parse(&[]).unwrap(), keep);
-        assert_eq!(parse(&["loop=42.5"]).unwrap(), ActuatorChanges { loop_length: Change::Set(425), ..keep });
-        assert_eq!(parse(&["loop=default"]).unwrap(), ActuatorChanges { loop_length: Change::Reset, ..keep });
-        let one = Actuators { channels: 0b01, other: 0, ..held };
-        assert_eq!(parse(&["channels=0"]).unwrap().actuators, Change::Set(one), "the other type goes with its channel");
-        assert_eq!(parse(&["actuators=default"]).unwrap().actuators, Change::Reset);
-        assert!(parse(&["loop=42.5", "actuators=some"]).is_err());
+            |changes: &[&str]| actuator_change(held, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
+        assert_eq!(parse(&[]).unwrap(), Change::Keep);
+        let one = |of| Change::Set(Actuators { lengths_dm: lengths(of), ..held });
+        assert_eq!(parse(&["lengths=0:42.5"]).unwrap(), one([425, 70]), "the other stays");
+        assert_eq!(parse(&["lengths=1:0"]).unwrap(), one([300, 0]));
+        assert_eq!(parse(&["lengths=none"]).unwrap(), one([0, 0]));
+        let dropped = Actuators { channels: 0b01, other: 0, lengths_dm: lengths([300, 0]), ..held };
+        assert_eq!(parse(&["channels=0"]).unwrap(), Change::Set(dropped), "type and length go with a channel");
+        let Change::Set(moved) = parse(&["board=1"]).unwrap() else { panic!("set") };
+        assert_eq!((moved.channels, moved.length_dm()), (0b11, 0), "other loops there");
+        assert_eq!(parse(&["actuators=default"]).unwrap(), Change::Reset);
+        assert!(parse(&["lengths=2:42.5"]).is_err(), "no channel of its");
+        assert!(parse(&["lengths=0:42.5", "actuators=some"]).is_err());
     }
 
     #[test]

@@ -216,7 +216,7 @@ fn kept_open(channels: usize, config: &Config, zones: &Valves) -> u64 {
     let mut lengths = [0u16; CHANNELS];
     for (i, &k) in board[..n].iter().enumerate() {
         open[i] = zones.get(k).copied().flatten() != Some(Valve::Closed);
-        lengths[i] = config.zones.get(k).and_then(|z| z.loop_length_dm).unwrap_or(0);
+        lengths[i] = config.zones.get(k).map_or(0, |z| z.actuators.length_dm());
     }
     // The longest first, a tie to the lower zone; none of unknown length.
     let mut priority = [0usize; CHANNELS];
@@ -249,9 +249,9 @@ mod tests {
     /// other type; zone 2 on channel 3; channel 4 in no zone.
     fn config() -> Config {
         let mut c = Config::DEFAULT;
-        c.zones[0].actuators = Actuators { board: Path::HERE, channels: 0b1, other: 0 };
-        c.zones[1].actuators = Actuators { board: Path::HERE, channels: 0b110, other: 0b100 };
-        c.zones[2].actuators = Actuators { board: Path::HERE, channels: 0b1000, other: 0 };
+        c.zones[0].actuators = Actuators { board: Path::HERE, channels: 0b1, ..Actuators::NONE };
+        c.zones[1].actuators = Actuators { board: Path::HERE, channels: 0b110, other: 0b100, ..Actuators::NONE };
+        c.zones[2].actuators = Actuators { board: Path::HERE, channels: 0b1000, ..Actuators::NONE };
         c
     }
 
@@ -308,8 +308,8 @@ mod tests {
     fn manifold(min_open_dm: u16) -> (Config, Valves) {
         let mut c = Config::DEFAULT;
         for (k, length) in [284, 60, 70, 55].into_iter().enumerate() {
-            c.zones[k].actuators = Actuators { board: Path::HERE, channels: 1 << k, other: 0 };
-            c.zones[k].loop_length_dm = Some(length);
+            c.zones[k].actuators = Actuators { channels: 1 << k, ..Actuators::NONE };
+            c.zones[k].actuators.lengths_dm[k] = length;
         }
         c.manifold.min_open_dm = min_open_dm;
         let mut z = [None; ZONES];
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn a_zone_of_unknown_length_is_never_held_open_and_one_held_is_fed_as_open() {
         let (mut c, z) = manifold(10_000);
-        c.zones[3].loop_length_dm = None;
+        c.zones[3].actuators.lengths_dm[3] = 0;
         let mut o = Outputs::new();
         o.step(0, 8, &c, &z);
         assert_eq!(valves(&o), [Valve::KeptOpen, Valve::KeptOpen, Valve::KeptOpen, Valve::Closed], "all it can");
@@ -365,10 +365,25 @@ mod tests {
     }
 
     #[test]
+    fn a_zones_length_is_its_loops_together_as_far_as_known() {
+        // Zone 1 has channels 1, 4 and 5 too: 6.0 + 25.0 m, one unknown,
+        // longer than zone 0's 28.4 m.
+        let (mut c, z) = manifold(300);
+        let zone = &mut c.zones[1].actuators;
+        zone.channels |= 0b11_0000;
+        zone.lengths_dm[4] = 250;
+        assert_eq!(zone.length_dm(), 310);
+        let mut o = Outputs::new();
+        o.step(0, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::Closed, Valve::KeptOpen, Valve::Closed, Valve::Closed]);
+        assert_eq!([o.valve(4), o.valve(5)], [Valve::KeptOpen; 2], "its loops open together");
+    }
+
+    #[test]
     fn two_zones_of_one_length_hold_the_lower_open() {
         let (mut c, z) = manifold(60);
-        c.zones[1].loop_length_dm = Some(70);
-        c.zones[0].loop_length_dm = Some(10);
+        c.zones[1].actuators.lengths_dm[1] = 70;
+        c.zones[0].actuators.lengths_dm[0] = 10;
         let mut o = Outputs::new();
         o.step(0, 8, &c, &z);
         assert_eq!(valves(&o), [Valve::Closed, Valve::KeptOpen, Valve::Closed, Valve::Closed], "7.0 m, zones 1 and 2");
