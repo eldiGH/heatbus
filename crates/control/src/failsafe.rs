@@ -97,6 +97,12 @@ impl SwitchOnLimiter {
         SwitchOnLimiter { interval_s, last_on_s: None }
     }
 
+    /// From when on, in the caller's seconds, the next channel may be
+    /// switched on; `None` before the first.
+    pub fn next_on_s(&self) -> Option<u32> {
+        self.last_on_s.map(|t| t.wrapping_add(self.interval_s))
+    }
+
     /// Move `actual` toward `desired` (energise states per channel). Channels
     /// waiting to switch on go lowest index first.
     pub fn apply(&mut self, now_s: u32, desired: &[bool], actual: &mut [bool]) {
@@ -146,6 +152,7 @@ mod tests {
         let mut actual = [false; 3];
         l.apply(0, &[true, true, true], &mut actual);
         assert_eq!(actual, [true, false, false]);
+        assert_eq!(l.next_on_s(), Some(30));
         l.apply(29, &[true, true, true], &mut actual);
         assert_eq!(actual, [true, false, false]);
         l.apply(30, &[true, true, true], &mut actual);

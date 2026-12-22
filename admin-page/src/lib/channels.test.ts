@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { channelWords, openWords, waitingWords } from './channels.ts';
-import type { Channel } from './messages.ts';
+import { channelWords as wordsAt, openWords, waitingWords } from './channels.ts';
+import type { Channel, Zone } from './messages.ts';
 import { zone } from './testing.ts';
 
 const channel = (change: Partial<Channel> = {}): Channel => ({
@@ -10,8 +10,10 @@ const channel = (change: Partial<Channel> = {}): Channel => ({
   nc: false,
   valve: 'open',
   feed: 'off',
+  turn: null,
   ...change,
 });
+const channelWords = (told: Channel, its: Zone | undefined) => wordsAt(told, its, null);
 
 test('an open channel says what its room heats to, a closed one that it is warm enough', () => {
   const heats = channelWords(channel(), zone({ target: 21.5, setpoint: 21.5 }));
@@ -84,4 +86,14 @@ test('a channel waiting for power moves its valve only once it comes', () => {
     '2 waiting for power: channels start one at a time, 30 s apart',
   );
   assert.equal(waitingWords([channel()]), null);
+});
+
+test('a channel that waits counts down to its turn, where that is known', () => {
+  const valve = (turn: number | null, now: number | null) =>
+    wordsAt(channel({ nc: true, feed: 'waiting', turn }), zone(), now).valve;
+  assert.equal(valve(60_000, 19_500), 'Valve about to open in 41 s');
+  assert.equal(valve(90_000, 20_000), 'Valve about to open in 1:10');
+  assert.equal(valve(60_000, 60_000), 'Valve about to open', 'its turn, not told yet');
+  assert.equal(valve(60_000, null), 'Valve about to open');
+  assert.equal(valve(null, 60_000), 'Valve about to open');
 });

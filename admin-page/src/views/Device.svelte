@@ -179,7 +179,15 @@
     {:else}
       {#key path}
         {#if device.channels}
-          <Manifold {path} channels={device.channels} house={view.house} stale={device.stale} {live} {drafts} />
+          <Manifold
+            {path}
+            channels={device.channels}
+            house={view.house}
+            stale={device.stale}
+            {rootTime}
+            {live}
+            {drafts}
+          />
         {/if}
         <Ports {path} house={view.house} stale={device.stale} {live} {drafts} />
       {/key}

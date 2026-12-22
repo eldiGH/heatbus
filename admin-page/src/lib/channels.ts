@@ -4,6 +4,7 @@
 
 import { degrees, failsafeWords, minimumWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
+import { countdown } from './time.ts';
 
 /** A channel's state at a glance: its loop open, held open or closed, or the channel in no zone. */
 export type Flow = 'open' | 'kept' | 'closed' | 'unused';
@@ -11,7 +12,7 @@ export type Flow = 'open' | 'kept' | 'closed' | 'unused';
 /** What a channel does, in words. */
 export interface ChannelWords {
   flow: Flow;
-  /** Its valve, as it is told to be, since nothing measures it: "Valve open", "Valve about to open" while it waits for
+  /** Its valve, as it is told to be, since nothing measures it: "Valve open", "Valve about to open in 25 s" while it waits for
    * power, "Not in use". */
   valve: string;
   /** Why, from its zone's state; `null` where there is nothing to say. */
@@ -44,8 +45,15 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
   return `Its room is warm enough: ${degrees(zone.current)}, to ${degrees(zone.target)}${guard}`;
 }
 
-/** What `channel` does, with its zone as the feed tells it (`undefined` where it tells none). */
-export function channelWords(channel: Channel, zone: Zone | undefined): ChannelWords {
+/** What a valve that waits for power is about to do, and in how long where that is known. */
+function aboutTo(move: 'open' | 'close', turn: number | null, now: number | null): string {
+  const left = turn === null || now === null ? 0 : Math.ceil((turn - now) / 1000);
+  return `Valve about to ${move}${left > 0 ? ` in ${countdown(left)}` : ''}`;
+}
+
+/** What `channel` does, with its zone as the feed tells it (`undefined` where it tells none), at `now` by the root's
+ * clock (`null` while that is not known, or the channel is only as it was last told). */
+export function channelWords(channel: Channel, zone: Zone | undefined, now: number | null): ChannelWords {
   const type = channel.nc ? 'Normally closed' : 'Normally open';
   if (channel.zone === null) return { flow: 'unused', valve: 'Not in use', why: null, type, power: 'no power' };
   const power = { on: 'powered', off: 'no power', waiting: 'waiting for power' }[channel.feed];
@@ -55,7 +63,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined): ChannelW
     case 'kept_open':
       return {
         flow: 'kept',
-        valve: waits ? 'Valve about to open' : 'Valve held open',
+        valve: waits ? aboutTo('open', channel.turn, now) : 'Valve held open',
         why: 'The minimum open pipe length holds it open',
         type,
         power,
@@ -63,7 +71,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined): ChannelW
     case 'open':
       return {
         flow: 'open',
-        valve: waits ? 'Valve about to open' : 'Valve open',
+        valve: waits ? aboutTo('open', channel.turn, now) : 'Valve open',
         why: reason(zone, true),
         type,
         power,
@@ -71,7 +79,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined): ChannelW
     case 'closed':
       return {
         flow: 'closed',
-        valve: waits ? 'Valve about to close' : 'Valve closed',
+        valve: waits ? aboutTo('close', channel.turn, now) : 'Valve closed',
         why: reason(zone, false),
         type,
         power,

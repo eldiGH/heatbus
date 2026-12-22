@@ -34,6 +34,7 @@
     channels,
     house,
     stale,
+    rootTime,
     live,
     drafts,
   }: {
@@ -43,6 +44,8 @@
     house: House;
     /** Whether the coordinator is silent: its channels are then as it last told them. */
     stale: boolean;
+    /** The root's clock now, ms since the Unix epoch; `null` while it is not set. */
+    rootTime: number | null;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
     /** The page's drafts, kept above the views. */
@@ -64,7 +67,7 @@
       const name = channel.zone === null ? null : roomName(house, channel.zone);
       const length = zone?.lengths.get(number);
       const relies = zone ? reliesOn(zone, path) : null;
-      return { number, zone, name, words: channelWords(channel, zone), length, relies };
+      return { number, zone, name, words: channelWords(channel, zone, stale ? null : rootTime), length, relies };
     }),
   );
   let summary = $derived(openWords(channels));
@@ -265,7 +268,7 @@
                 <span class="name">{name ?? words.valve}</span>
                 {#if name !== null}
                   <!-- Not at the row's end: "Open" beside the chevron reads as a button (owner, 22.12.2026). -->
-                  <span class="sub">
+                  <span class="sub figures">
                     <span class="valve {words.flow}">{words.valve}</span>{words.why ? ` · ${words.why}` : ''}
                   </span>
                   <span class="sub figures">

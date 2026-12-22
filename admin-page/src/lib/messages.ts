@@ -121,6 +121,9 @@ export interface Channel {
   valve: 'closed' | 'open' | 'kept_open';
   /** Whether its actuators are fed: `waiting` where they are to be, one channel switched on at a time. */
   feed: 'off' | 'on' | 'waiting';
+  /** When one that waits gets its turn, in ms since the Unix epoch by the root's clock; `null` where it does not wait, or
+   * that is not known. */
+  turn: number | null;
 }
 
 /** A room unit's readings. */
@@ -519,6 +522,9 @@ function isMask(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+/** Between two channels switched on, ms: a copy of `heatbus_node::outputs::SWITCH_ON_INTERVAL_S`. */
+const TURN_MS = 30_000;
+
 /** The channels of a coordinator's `channels` member; `null` where it is malformed. */
 function channels(value: unknown): Channel[] | null {
   const m = members(value);
@@ -528,15 +534,21 @@ function channels(value: unknown): Channel[] | null {
   if (!masks.every(isMask)) return null;
   // A mask has 32 bits, so `>>>`, not a division.
   const has = (mask: unknown, channel: number) => (((mask as number) >>> channel) & 1) === 1;
+  // The lowest of those waiting is next, and one more every 30 s after it.
+  let turn = m.next === null ? null : time(m.next);
+  if (m.next !== null && turn === null) return null;
   const list: Channel[] = [];
   for (const [channel, zone] of (m.zones as unknown[]).entries()) {
     if (zone !== null && !(typeof zone === 'number' && Number.isInteger(zone) && zone >= 0)) return null;
+    const waits = !has(fed, channel) && has(waiting, channel);
     list.push({
       zone,
       nc: has(nc, channel),
       valve: has(kept, channel) ? 'kept_open' : has(open, channel) ? 'open' : 'closed',
-      feed: has(fed, channel) ? 'on' : has(waiting, channel) ? 'waiting' : 'off',
+      feed: has(fed, channel) ? 'on' : waits ? 'waiting' : 'off',
+      turn: waits ? turn : null,
     });
+    if (waits && turn !== null) turn += TURN_MS;
   }
   return list;
 }

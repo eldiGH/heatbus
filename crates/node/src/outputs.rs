@@ -60,6 +60,8 @@ pub struct Outputs {
     fed: [bool; CHANNELS],
     /// How often what the channels do changed (`channels_version`).
     version: u16,
+    /// When the last step was.
+    now_s: u32,
 }
 
 /// What every channel does now, bit c for channel c (`channels_open` to
@@ -115,6 +117,7 @@ impl Outputs {
             wanted: [false; CHANNELS],
             fed: [false; CHANNELS],
             version: 0,
+            now_s: 0,
         }
     }
 
@@ -123,6 +126,7 @@ impl Outputs {
     /// loops are to do, `zones`.
     pub fn step(&mut self, now_s: u32, channels: usize, config: &Config, zones: &Valves) {
         let before = self.summary();
+        self.now_s = now_s;
         let held = kept_open(channels, config, zones);
         for ch in 0..CHANNELS {
             let zone = if ch < channels { config.channel_zone(ch) } else { None };
@@ -163,14 +167,25 @@ impl Outputs {
     }
 
     /// Register `addr` of what every channel does at once
-    /// (`channels_version` to `channels_waiting`), on a board of `channels`
+    /// (`channels_version` to `channels_waiting`, `channels_next_on`), on a board of `channels`
     /// channels; `None` for any other register.
     pub fn word(&self, addr: u16, channels: usize) -> Option<u16> {
         match addr {
             a if a == co::CHANNELS_VERSION.addr => Some(self.version),
             a if a == co::CHANNELS_COUNT.addr => Some(u16::try_from(channels).unwrap_or(u16::MAX)),
+            a if a == co::CHANNELS_NEXT_ON.addr => {
+                let left = self.next_on_s().map_or(0, |at| at.wrapping_sub(self.now_s));
+                Some(u16::try_from(left).unwrap_or(u16::MAX))
+            }
             a => self.summary().words().get(usize::from(a.checked_sub(Summary::FIRST)?)).copied(),
         }
+    }
+
+    /// When the lowest channel that waits for its turn is switched on, in
+    /// seconds since boot; `None` with none waiting.
+    pub fn next_on_s(&self) -> Option<u32> {
+        let waits = (0..CHANNELS).any(|ch| self.feed(ch) == Feed::Waiting);
+        self.limiter.next_on_s().filter(|_| waits)
     }
 
     /// How often what the channels do changed since boot, wrapping
@@ -277,10 +292,15 @@ mod tests {
         // and open, and channel 3, NO and open, are unfed; channel 4 too.
         assert_eq!(o.fed(), 0b001, "one switched on at a time, the lowest first");
         assert_eq!(o.feed(2), Feed::Waiting);
+        let next = |o: &Outputs| o.word(co::CHANNELS_NEXT_ON.addr, 8);
+        assert_eq!((next(&o), o.next_on_s()), (Some(30), Some(30)));
+        let version = o.version();
         o.step(SWITCH_ON_INTERVAL_S - 1, 8, &c, &z);
         assert_eq!(o.fed(), 0b001);
+        assert_eq!((next(&o), o.version()), (Some(1), version), "it counts down and moves nothing");
         o.step(SWITCH_ON_INTERVAL_S, 8, &c, &z);
         assert_eq!(o.fed(), 0b101);
+        assert_eq!((next(&o), o.next_on_s()), (Some(0), None), "none waits");
         assert_eq!([o.feed(0), o.feed(1), o.feed(2), o.feed(4)], [Feed::On, Feed::Off, Feed::On, Feed::Off]);
     }
 

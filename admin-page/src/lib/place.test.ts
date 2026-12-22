@@ -18,7 +18,7 @@ import { EMPTY, type House } from './tree.ts';
 
 /** Channels, each in the zone given. */
 function channels(...zones: (number | null)[]): Channel[] {
-  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off' }));
+  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off', turn: null }));
 }
 
 function house(zones: Zone[], devices: Device[]): House {

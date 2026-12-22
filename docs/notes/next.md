@@ -21,7 +21,7 @@ Small ones to fill a session: **a page lost in its renewal** (bench, 22.12.2026:
 
 - **The actuators (step 4, B3; §6.2, §10.1, §10.3, §10.6).** The zones' state drives the 74HC595 chain, NC and NO, switched on one channel every 30 s, on whichever board a zone's actuators are, with the minimum open pipe length on each board (`tree.md`, "What drives the channels" and after); on the bench LEDs stand in for them. Missing:
   - `L_min` itself (§10.6 `[TODO]`): from the bypass valve's setting and the boiler's minimum, generous to start; and whether the owner wants a fixed order of zones rather than the longest first;
-  - travel times (0x00C6–0x00CF reserved): the chosen actuator's;
+  - travel times (0x00C6–0x00CF reserved): the chosen actuator's; the page can then say "Valve opening, about 3 min" once a channel is powered, as it counts down to its power now (owner, 22.12.2026);
   - `heatbus channels COORDINATOR` shows a child's mapping only, not its channels' valve and feed (they are on the child's own page; since 21.12.2026 also in its own block, 0x0061–0x006A, which the root's mirror holds, and the admin page shows them: the tool could read them there);
   - on the bench: the actuator itself, once the manifold's thread is measured, then inrush and travel times, NO and NC, with the INA226, and the MOSFETs behind the 74HC595.
 - **The failsafe relay and the detection of an actuator's type (B5; §6.2, §6.3).** Nothing built: the kick from software, what the relay does when it stops, the 74HC165 readback.

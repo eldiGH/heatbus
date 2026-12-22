@@ -5620,6 +5620,27 @@ pub mod coordinator {
         doc: "As `rollouts_error_1_8`, for ports 9 to 15, port 9 in the least significant nibble.",
     };
 
+    /// `0x006f` `channels_next_on`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).
+    pub const CHANNELS_NEXT_ON: crate::Reg = crate::Reg {
+        name: "channels_next_on",
+        addr: 0x006f,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
+    };
+
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
     ///
     /// Hot block: alias of `config_version`.
@@ -8137,6 +8158,7 @@ pub mod coordinator {
         CHANNELS_WAITING,
         ROLLOUTS_ERROR_1_8,
         ROLLOUTS_ERROR_9_15,
+        CHANNELS_NEXT_ON,
         HOT_CONFIG_VERSION,
         HOT_INVENTORY_VERSION,
         HOT_ZONE_STATE_VERSION,
