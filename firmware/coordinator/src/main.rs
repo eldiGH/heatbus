@@ -32,7 +32,7 @@
 //! the chip for about 34 ms, which can cost the room-unit port a reply and
 //! a retry. A new image confirms itself once it has run for
 //! [`heatbus_rp::update::CONFIRM_AFTER`] with its room-unit port running
-//! and its parent answered; otherwise the watchdog returns the board to the
+//! and its parent answered, or the root's page served; otherwise the watchdog returns the board to the
 //! old image after [`heatbus_rp::update::TRIAL`].
 //!
 //! It carries the room unit's images of its release, one for each board
@@ -123,7 +123,7 @@ use heatbus_node::update::downstream::{self, Downstream, Held, Transfer};
 use heatbus_node::update::image::Image;
 use heatbus_node::update::sender::{Sender, Step};
 use heatbus_node::update::signature::{self, Checker, RELEASE_KEY, SIGNATURE_LEN};
-use heatbus_node::update::trial::PUT_OFF_MS;
+use heatbus_node::update::trial::{PUT_OFF_MS, in_reach};
 use heatbus_node::update::{Announced, Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
@@ -677,10 +677,11 @@ async fn main_task(spawner: Spawner) {
         let alive = safe || PORT_ALIVE_MS.iter().all(|alive_ms| came_round(alive_ms, ALIVE_WITHIN));
         // Core 1 runs once the network was started, root or not.
         let network_alive = !chip || network.is_some() || came_round(&NETWORK_ALIVE_MS, NETWORK_ALIVE_WITHIN);
-        // A new image works once its master port runs and its parent has
-        // been answered; it confirms itself while the upstream line is
+        // A new image works once its master port runs and it is in reach of
+        // the next one: its parent has been answered, or, on the root, its
+        // page is served. It confirms itself while the upstream line is
         // quiet, as the boot ROM stalls the chip as an erase does.
-        let answered = shared.lock(|s| s.borrow().answered);
+        let answered = shared.lock(|s| s.borrow().in_reach());
         let blocked = heatbus_rp::update::blocked(alive, answered, upstream::quiet(now, QUIET));
         let trial_ok = trial.tick(now, blocked, &mut watchdog, WATCHDOG);
         shared.lock(|s| s.borrow_mut().update.set_trial(trial.is_on()));
@@ -1003,6 +1004,12 @@ async fn upstream_port(mut upstream: Upstream, shared: &'static SharedCell) {
 }
 
 impl Shared {
+    /// Whether the next image could reach this coordinator, so that one on
+    /// trial may be confirmed.
+    fn in_reach(&self) -> bool {
+        in_reach(self.answered, self.coordinator.network_status())
+    }
+
     /// Once a second, whatever the ports do: regulate, take up what changed
     /// and show the faults. `wifi` is the state to show of a network the root
     /// is told to join, where no task reports it: the board has no chip, or

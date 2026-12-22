@@ -347,7 +347,8 @@ pub fn report_last_trial(update: &mut heatbus_node::update::Receiver, running: u
 
 /// Why a new image does not confirm itself yet, for [`Trial::tick`]: its
 /// master port's task stopped (a coordinator; a room unit passes `true`), it
-/// has not answered its parent, or its upstream line is not quiet; `None`
+/// is not in reach (a room unit has not answered its parent; a coordinator,
+/// `heatbus_node::update::trial::in_reach`), or its upstream line is not quiet; `None`
 /// once it works.
 pub const fn blocked(port_alive: bool, answered: bool, quiet: bool) -> Option<UpdateError> {
     if !port_alive {

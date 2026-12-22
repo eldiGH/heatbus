@@ -612,7 +612,7 @@ Why a transfer or a trial failed (`update_error`, §12.7; `rollout_error`, as it
 | 0 | `none` | No failure since the last `update_begin`. |
 | 1 | `flash` | The flash refused an erase or a program, or what was programmed did not read back. |
 | 2 | `hash` | The whole image arrived, but its SHA-256 is not the one `update_begin` announced. |
-| 3 | `trial_not_answered` | The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional). |
+| 3 | `trial_not_answered` | The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator), nor, the root, served its admin page on its Wi-Fi. Shown from the start of the old image until the next `begin` (16.12.2026, provisional). |
 | 4 | `trial_port` | As `trial_not_answered`, but its master port's task stopped (a coordinator). |
 | 5 | `trial_line_busy` | As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in. |
 | 6 | `trial_refused` | As `trial_not_answered`, but the boot ROM refused to confirm it. |

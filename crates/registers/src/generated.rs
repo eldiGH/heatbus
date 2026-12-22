@@ -1702,7 +1702,7 @@ pub mod enums {
         Flash = 1,
         /// The whole image arrived, but its SHA-256 is not the one `update_begin` announced.
         Hash = 2,
-        /// The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional).
+        /// The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator), nor, the root, served its admin page on its Wi-Fi. Shown from the start of the old image until the next `begin` (16.12.2026, provisional).
         TrialNotAnswered = 3,
         /// As `trial_not_answered`, but its master port's task stopped (a coordinator).
         TrialPort = 4,
@@ -1736,7 +1736,7 @@ pub mod enums {
                 crate::EnumValue { name: "none", value: 0, doc: "No failure since the last `update_begin`." },
                 crate::EnumValue { name: "flash", value: 1, doc: "The flash refused an erase or a program, or what was programmed did not read back." },
                 crate::EnumValue { name: "hash", value: 2, doc: "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
-                crate::EnumValue { name: "trial_not_answered", value: 3, doc: "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator). Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
+                crate::EnumValue { name: "trial_not_answered", value: 3, doc: "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator), nor, the root, served its admin page on its Wi-Fi. Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
                 crate::EnumValue { name: "trial_port", value: 4, doc: "As `trial_not_answered`, but its master port's task stopped (a coordinator)." },
                 crate::EnumValue { name: "trial_line_busy", value: 5, doc: "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
                 crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },

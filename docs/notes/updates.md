@@ -92,6 +92,8 @@ On the bench (21.12.2026), 0.129 uploaded to K1 on 0.128, 1.6 MB over Wi-Fi:
 - The TLS heap peaked at 87 KB, with 119 KB reserved for the two connections. Core 0's stack kept its 6.9 KB never used.
 - Not tried on the bench: a browser gone in the middle (the root gives it up after 10 s without a byte), or a transfer on the line beside an upload (tested on the host, in the model).
 
+**A root nobody asks anything went back from every upload (found and fixed 22.12.2026; how is a proposal):** the owner uploaded 0.172 from the page with nothing talking on K1's cable; K1 booted it and returned to 0.171, `trial_not_answered`. A coordinator confirmed a new image only once its parent had asked it something, and the root has none: the uploads tried before went through because a PC polled it meanwhile. A coordinator on trial is now also in reach where it is on its Wi-Fi and serves the admin page (`update::trial::in_reach`), looked at each second from 45 s on, so a release that breaks the network still goes back. Two things follow: a Wi-Fi away for the whole of that minute sends the root back too, to be uploaded again; and a root without Wi-Fi still needs its cable asked. The rule is the new image's own, so the first release with it can be uploaded to a root without it. Not yet seen on the bench.
+
 ## A release in one command
 
 **`heatbus-release build --fw-version X.Y` (built 20.12.2026, a proposal; `tools/release`, `make` and `archive`):** the build, objcopy, embedding and signing steps that `firmware/coordinator/README.md` listed by hand, in one command run from the repository's root.

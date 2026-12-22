@@ -7,6 +7,20 @@
 //! though nothing was wrong with the new one (bench, 17.12.2026). A check
 //! due on a busy line is therefore put off until the line is quiet.
 
+use heatbus_registers::enums::{HttpsState, WifiState};
+
+use crate::network;
+
+/// Whether a coordinator on trial has shown that the next image can reach
+/// it, which it confirms the new one for: its parent `asked` it something,
+/// or it serves the admin page on its Wi-Fi now, as `network` says. The root
+/// has no parent, and a PC on that line only now and then: a release
+/// uploaded from the page went back each time none asked (bench,
+/// 22.12.2026). Only the root's network is ever online.
+pub fn in_reach(asked: bool, network: &network::Status) -> bool {
+    asked || (network.wifi == WifiState::Online && network.https == HttpsState::Serving)
+}
+
 /// The longest a check is put off: short of a second, so that checks keep
 /// coming, and the watchdog is fed, on a line that is never quiet.
 pub const PUT_OFF_MS: u64 = 950;
@@ -26,6 +40,17 @@ pub const fn check_at(due_ms: u64, quiet_ms: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_root_nobody_asks_is_in_reach_through_its_page() {
+        let network = |wifi, https| network::Status { wifi, https, ..network::Status::OFF };
+        assert!(in_reach(false, &network(WifiState::Online, HttpsState::Serving)));
+        assert!(!in_reach(false, &network(WifiState::Online, HttpsState::Failed)), "no page");
+        assert!(!in_reach(false, &network(WifiState::Joining, HttpsState::Serving)), "no Wi-Fi");
+        // One below, or a root on a cable alone.
+        assert!(!in_reach(false, &network::Status::OFF));
+        assert!(in_reach(true, &network::Status::OFF));
+    }
 
     /// Whether one of `checks` checks, a second apart from `first_ms`, finds
     /// a line quiet for 200 ms that its parent keeps busy for the first
