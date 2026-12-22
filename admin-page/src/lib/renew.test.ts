@@ -1,33 +1,53 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Renewal, pageId } from './renew.ts';
+import { READY_TRIES, Renewal, pageId } from './renew.ts';
 
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 const OLD = '/assets/index-a.css /assets/index-a.js';
 const NEW = '/assets/index-b.css /assets/index-b.js';
 
 /** A page loaded from `own`, whose reloads the test sees. */
 function bench(own = OLD) {
-  const world = { busy: false, tried: null as string | null, reloads: 0, outdated: false };
+  const world = {
+    busy: false,
+    tried: null as string | null,
+    reloads: 0,
+    outdated: false,
+    did: [] as string[],
+    busyFor: 0,
+  };
   const renewal = new Renewal({
     own,
     busy: () => world.busy,
     tried: () => world.tried,
-    reload: (page) => {
-      world.tried = page;
+    remember: (page) => (world.tried = page),
+    leave: () => {
+      world.did.push('leave');
+      return Promise.resolve();
+    },
+    ready: () => {
+      world.did.push('ask');
+      return Promise.resolve(world.busyFor-- <= 0);
+    },
+    wait: () => Promise.resolve(),
+    reload: () => {
+      world.did.push('reload');
       world.reloads += 1;
     },
+    back: () => world.did.push('back'),
   });
   renewal.subscribe((outdated) => (world.outdated = outdated));
   return { renewal, world };
 }
 
-test('a page left open over an update loads the new one', () => {
+test('a page left open over an update loads the new one, its connection given back first', async () => {
   const { renewal, world } = bench();
   renewal.opened(OLD);
   assert.deepEqual([world.reloads, world.outdated], [0, false]);
   renewal.opened(NEW);
-  assert.deepEqual([world.reloads, world.outdated], [1, false]);
+  await settle();
+  assert.deepEqual([world.did, world.outdated], [['leave', 'ask', 'reload'], false]);
 });
 
 test('one with something unsaved says so instead, until the root has its page again', () => {
@@ -38,6 +58,22 @@ test('one with something unsaved says so instead, until the root has its page ag
   // The new release went back.
   renewal.opened(OLD);
   assert.equal(world.outdated, false);
+});
+
+// Bench, 22.12.2026: a page renewed while another was open was replaced by the root's "heatbus is busy".
+test('a busy root is asked again, and one that stays busy leaves the page as it is, saying so', async () => {
+  const soon = bench();
+  soon.world.busyFor = 2;
+  soon.renewal.opened(NEW);
+  await settle();
+  assert.deepEqual(soon.world.did, ['leave', 'ask', 'ask', 'ask', 'reload']);
+  const { renewal, world } = bench();
+  world.busyFor = 1000;
+  renewal.opened(NEW);
+  await settle();
+  assert.deepEqual(world.did, ['leave', ...Array<string>(READY_TRIES).fill('ask'), 'back']);
+  renewal.opened(NEW);
+  assert.deepEqual([world.reloads, world.outdated], [0, true]);
 });
 
 test('a reload that did not bring the new page is not made again', () => {

@@ -65,6 +65,11 @@ export type LogoutResult =
  */
 export const REQUEST_TIMEOUT_MS = 10_000;
 
+/** Whether the root hands out its page now, rather than that it is busy. */
+export async function pageServed(): Promise<boolean> {
+  return (await send('/', { cache: 'no-store' }))?.ok ?? false;
+}
+
 /** The request's answer, or `null` where none came in time. */
 async function send(path: string, init?: RequestInit): Promise<Response | null> {
   try {

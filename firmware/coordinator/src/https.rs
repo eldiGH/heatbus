@@ -196,11 +196,13 @@ const SLOT_WAIT: Duration = Duration::from_secs(2);
 /// before it is closed.
 const LINGER: Duration = Duration::from_millis(500);
 /// What a connection past [`CONNECTIONS`] is sent, as a 503 (a proposal;
-/// the admin page may replace it) right after its handshake, then closed.
-const BUSY_PAGE: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+/// the admin page may replace it) right after its handshake, then closed. It
+/// asks again by itself: nobody may be there to reload a page that landed
+/// on it, as one renewed after an update did (bench, 22.12.2026).
+const BUSY_PAGE: &str = "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=5><meta name=viewport content=\"width=device-width\">\
 <title>heatbus is busy</title><body style=\"font-family:sans-serif;max-width:32em;margin:3em auto;padding:0 1em\">\
-<h1>heatbus is busy</h1><p>The admin page is open somewhere else, and the coordinator serves one at a time. \
-Close it there, or try again in a moment.</p>\n";
+<h1>heatbus is busy</h1><p>The admin page is open somewhere else, and the coordinator serves only a few at a \
+time. This one tries again by itself; it helps to close it elsewhere.</p>\n";
 
 /// The heap's area, on the allocator's granularity (16 bytes), so that it
 /// uses every byte of it.

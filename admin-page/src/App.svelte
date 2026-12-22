@@ -7,6 +7,7 @@
     changePassword,
     checkRelease,
     logout,
+    pageServed,
     sendRelease,
     session,
     setCertificate as sendCertificate,
@@ -133,19 +134,28 @@
     if (busy()) event.preventDefault();
   }
 
+  const sleep = (ms: number) => new Promise<void>((resolve) => after(ms, resolve));
   const RENEWED = 'heatbus-renewed-for';
   const loaded = [...document.querySelectorAll('script[src], link[rel="stylesheet"]')];
   const renewal = new Renewal({
     own: pageId(loaded.map((part) => part.getAttribute('src') ?? part.getAttribute('href'))),
     busy,
     tried: () => sessionStorage.getItem(RENEWED),
-    reload: (page) => {
+    remember: (page) => {
       sessionStorage.setItem(RENEWED, page);
+    },
+    leave: () => {
       link.stop();
-      // The root's connection given back first, or, where it does not answer, soon after.
-      void Promise.race([closed, new Promise<void>((resolve) => after(1000, resolve))]).then(() => {
-        location.reload();
-      });
+      // Where the root does not answer the close, not for long.
+      return Promise.race([closed, sleep(1000)]);
+    },
+    ready: pageServed,
+    wait: () => sleep(2000),
+    reload: () => {
+      location.reload();
+    },
+    back: () => {
+      link.start();
     },
   });
   let hello: View['hello'] = null;
