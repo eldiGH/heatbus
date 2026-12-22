@@ -419,6 +419,7 @@ The owner asked whether Updates is needed at all, and why a click on one of its 
 - **The Devices tab's dot** (`alarms`, `src/lib/attention.ts`) is of a failed update, as Updates' was, and of any trouble with a device: a silent one, a room's unit too, which the list on Rooms says as the room's; one with errors; the root's clock not set.
 - **`#/updates` leads to Devices,** for a bookmark.
 - **Tried 22.12.2026** in headless Chrome against node-sim's house, at 1280 × 900, at 390 × 844 in the dark and 340 wide: a rollout with a unit that fails, "Try again", to the end and back to the line, the dots with it; a file that is no release; 0.178's own file chosen, sent, Rooms opened and Devices again meanwhile, "Stop"; a row to its device, whose "‹ Devices" leads back; no console message.
+- **On the bench (22.12.2026, release 0.179):** on every device 2 min 42 s after the PC began, the configuration unchanged (backup compared). K1's page in the owner's Chrome, open at `#/updates` on 0.178, renewed itself after the restart and stood on Devices: the root's trial, the coordinator's and both units' transfers and trials each on its row, then the line; a row and back; no console message. An upload from this card is tried on the simulated house only.
 
 ## node-sim's house (20.12.2026)
 
