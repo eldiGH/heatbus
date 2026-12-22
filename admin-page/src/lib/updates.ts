@@ -361,6 +361,11 @@ export function rootFailure(o: Overview): string | null {
   return `The root did not take ${root.version ?? 'a release'}: ${errorWords(root.error)}.`;
 }
 
+/** Whether there is nothing to do or to know about the release: every device runs it, and nothing is held. */
+export function atRest(o: Overview): boolean {
+  return o.phase === 'done' && !o.paused && rootFailure(o) === null;
+}
+
 /** Whether a halt is left of a device that was given up on and runs the release after all. */
 function lateOnly(o: Overview): boolean {
   return o.current === o.rows.length;

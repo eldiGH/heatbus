@@ -16,8 +16,6 @@
     <circle cx="12" cy="5" r="2" />
     <circle cx="6" cy="19" r="2" />
     <circle cx="18" cy="19" r="2" />
-  {:else if name === 'updates'}
-    <path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15" />
   {:else}
     <path d="M4 7h9m5 0h2M4 17h2m5 0h9" />
     <circle cx="15.5" cy="7" r="2.5" />

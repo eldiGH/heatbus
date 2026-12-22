@@ -11,8 +11,8 @@
 //! The links are in memory, a transaction a port every step: each request
 //! goes through the poller's master codec, `serve` and back, as on a wire.
 //!
-//! [`House::play_rollout`] plays a release's rollout on it, for the page's
-//! Updates: the coordinators run the release already, the root still on
+//! [`House::play_rollout`] plays a release's rollout on it, for the release's
+//! card on Devices: the coordinators run the release already, the root still on
 //! its trial, and the room units, a version behind, are sent it, hold it
 //! until the root's go, try it and restart on it, the child's ten seconds
 //! after the root's. It is a script, not the firmware's rollout: it tells

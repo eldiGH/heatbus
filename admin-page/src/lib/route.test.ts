@@ -11,7 +11,6 @@ test('every view has a fragment that names it again', () => {
     { view: 'devices' },
     { view: 'device', path: 'root' },
     { view: 'device', path: '5-3' },
-    { view: 'updates' },
     { view: 'settings' },
   ];
   for (const route of routes) assert.deepEqual(parse(href(route)), route);
@@ -19,23 +18,27 @@ test('every view has a fragment that names it again', () => {
 });
 
 test('no fragment, and one that names nothing, are the rooms', () => {
-  for (const hash of ['', '#', '#/', '#/nowhere', '#/rooms/0', '#/rooms/x', '#/rooms/1/2', '#/updates/1']) {
+  for (const hash of ['', '#', '#/', '#/nowhere', '#/rooms/0', '#/rooms/x', '#/rooms/1/2', '#/settings/1']) {
     assert.deepEqual(parse(hash), { view: 'rooms' }, hash);
   }
   assert.deepEqual(parse('#/devices/0-1'), { view: 'devices' }, 'not a path');
   assert.deepEqual(parse('#/devices/16'), { view: 'devices' }, 'no such port');
 });
 
+test('a bookmark of the updates, once a section, leads to the devices', () => {
+  assert.deepEqual(parse('#/updates'), { view: 'devices' });
+});
+
 test('a room belongs to the rooms and a device to the devices', () => {
   assert.equal(sectionOf({ view: 'room', zone: 3 }), 'rooms');
   assert.equal(sectionOf({ view: 'device', path: '1' }), 'devices');
-  assert.equal(sectionOf({ view: 'updates' }), 'updates');
+  assert.equal(sectionOf({ view: 'settings' }), 'settings');
 });
 
 test('into a room or on to the next section is to the right, and the way back always the other way', () => {
   // The one order of the views.
   const order = ['rooms', 'rooms/1', 'rooms/2', 'devices', 'devices/root', 'devices/1', 'devices/5', 'devices/5-3'];
-  const routes = [...order, 'updates', 'settings'].map((hash) => parse(`#/${hash}`));
+  const routes = [...order, 'settings'].map((hash) => parse(`#/${hash}`));
   routes.forEach((from, i) => {
     routes.forEach((to, j) => {
       assert.equal(direction(from, to), Math.sign(j - i), `${href(from)} to ${href(to)}`);

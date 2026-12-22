@@ -1,10 +1,10 @@
 <!-- The page with a session: the header with the navigation and the link's state, and the view the address names
-     (`lib/route.ts`): the rooms, the devices, updates, the settings, or one room's or device's own page. On a
+     (`lib/route.ts`): the rooms, the devices, the settings, or one room's or device's own page. On a
      narrow screen the navigation is a bar along the bottom, under the thumb. -->
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  import { attention, worst } from '../lib/attention.ts';
+  import { alarms as alarmsOf } from '../lib/attention.ts';
   import type { CertificateResult, LogoutResult, PasswordResult } from '../lib/api.ts';
   import type { Command, Outcome } from '../lib/control.ts';
   import { type Drafts, pageName } from '../lib/drafts.ts';
@@ -12,7 +12,7 @@
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Backups } from '../lib/restore.ts';
-  import { restarts, updateTroubles } from '../lib/updates.ts';
+  import { restarts } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import { direction, href, opened, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
@@ -23,7 +23,6 @@
   import Settings from './Settings.svelte';
   import Status from './Status.svelte';
   import Tabs from './Tabs.svelte';
-  import Updates from './Updates.svelte';
   import type { Renewed } from '../lib/renew.ts';
   import { appear, fold } from './moves.ts';
   import { go } from './travel.ts';
@@ -77,19 +76,11 @@
   /** The room whose page is shown, and its unit. */
   let room = $derived(route.view === 'room' ? view.house.zones.get(route.zone) : undefined);
   let roomUnit = $derived(room && room.unit !== null ? view.house.devices.get(room.unit) : undefined);
-  /** The worst of what wants a look, shown on the rooms' tab from every view. */
-  let alarm = $derived(worst(attention(view.house, view.clock).filter((item) => item.severity !== 'note')));
-
-  /** The same for the updates alone, on their own tab. */
-  let updateAlarm = $derived.by(() => {
-    const severity = worst(updateTroubles(view.house));
-    return severity === 'note' ? null : severity;
-  });
+  /** What is wrong, on the tabs from every view. */
+  let alarms = $derived(alarmsOf(view.house, view.clock));
 
   /** The other pages with something unsaved on them. */
   let unsaved = $derived($drafts.filter((page) => href(page) !== href(route)));
-
-  let alarms = $derived({ rooms: alarm, updates: updateAlarm });
 
   const places = new Places();
 
@@ -191,11 +182,9 @@
             {drafts}
           />
         {:else if route.view === 'devices'}
-          <Devices house={view.house} {now} />
+          <Devices house={view.house} {now} {live} {ask} {upload} />
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} {live} {ask} {drafts} />
-        {:else if route.view === 'updates'}
-          <Updates house={view.house} {now} {live} {ask} {upload} />
         {:else}
           <Settings
             hello={view.hello}

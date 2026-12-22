@@ -7,7 +7,7 @@ import { certificateTrouble } from './certificate.ts';
 import { errorWords, deviceName, failsafeWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
 import { mqttTrouble } from './mqtt.ts';
-import type { Route } from './route.ts';
+import { type Route, type Section, sectionOf } from './route.ts';
 import { drift } from './time.ts';
 import { type House, ordered, zoneOf, zonesInOrder } from './tree.ts';
 import { overview, updateTroubles } from './updates.ts';
@@ -85,7 +85,7 @@ export function attention(house: House, clock: { utc: number | null; at: number 
     if (trouble) items.push({ ...trouble, about: zoneName(zone), route: { view: 'room', zone: zone.zone } });
   }
   for (const trouble of updateTroubles(house)) {
-    items.push({ ...trouble, about: 'Update', route: { view: 'updates' } });
+    items.push({ ...trouble, about: 'Update', route: { view: 'devices' } });
   }
   const halted = overview(house).phase === 'halted';
   for (const { device } of ordered(house.devices)) {
@@ -123,4 +123,21 @@ export function worst(items: readonly Trouble[]): Severity | null {
     (w, item) => (w === null || ORDER[item.severity] < ORDER[w] ? item.severity : w),
     null,
   );
+}
+
+/**
+ * What the tabs show from every view: on the rooms' the worst of all that wants a look, as its list has it; on the
+ * devices' the worst of what is wrong with a device or an update, a room's silent unit too, which the list says as the
+ * room's. Notes show nowhere.
+ */
+export function alarms(
+  house: House,
+  clock: { utc: number | null; at: number } | null,
+): Partial<Record<Section, Severity | null>> {
+  const items = attention(house, clock).filter((item) => item.severity !== 'note');
+  const silent = [...house.devices.values()].some((device) => device.stale);
+  return {
+    rooms: worst(items),
+    devices: silent ? 'bad' : worst(items.filter((i) => sectionOf(i.route) === 'devices')),
+  };
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
+import { alarms, attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
 import type { Device, Zone } from './messages.ts';
 import { BROKER, OWN_CERTIFICATE, device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
@@ -106,4 +106,29 @@ test('a certificate of the owner’s that ends soon wants a look', () => {
     attention(h(CLOCK.utc + 3 * 86_400_000), CLOCK).map((i) => [i.severity, i.about, i.route]),
     [['wait', 'Certificate', { view: 'settings' }]],
   );
+});
+
+test('the devices’ tab tells of a silent device or a failed update, not of a room’s own trouble', () => {
+  const root = device('root', { kind: 'coordinator' });
+  const of = (h: House) => alarms(h, CLOCK);
+  assert.deepEqual(of(house([zone()], [root, device('1')])), { rooms: null, devices: null });
+  // The list says a room's silent unit as the room's trouble; the device is silent all the same.
+  const silent = zone({ unit: '1', stale: true, regulation: 'holding' });
+  assert.deepEqual(of(house([silent], [root, device('1', { stale: true })])), { rooms: 'bad', devices: 'bad' });
+  const holding = zone({ unit: '1', regulation: 'holding' });
+  assert.deepEqual(of(house([holding], [root, device('1')])), { rooms: 'wait', devices: null });
+  const faulty = device('1', { errors: ['sensor_fault'] });
+  assert.deepEqual(of(house([zone({ unit: '1' })], [root, faulty])), { rooms: 'wait', devices: 'wait' });
+  const unused = [root, device('2')];
+  assert.deepEqual(of(house([], unused)), { rooms: null, devices: null }, 'a note shows on no tab');
+  const refused = {
+    type: 'update',
+    state: 'failed',
+    error: 'signature',
+    version: '0.3',
+    received: 0,
+    size: 0,
+    trial: null,
+  } as const;
+  assert.deepEqual(of({ ...house([], [root]), update: refused }), { rooms: 'wait', devices: 'wait' });
 });

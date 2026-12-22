@@ -6,7 +6,7 @@
 import { hops, parent } from './tree.ts';
 
 /** The page's sections, as its navigation lists them. */
-export const SECTIONS = ['rooms', 'devices', 'updates', 'settings'] as const;
+export const SECTIONS = ['rooms', 'devices', 'settings'] as const;
 
 /** One of the page's sections. */
 export type Section = (typeof SECTIONS)[number];
@@ -17,7 +17,6 @@ export type Route =
   | { view: 'room'; zone: number }
   | { view: 'devices' }
   | { view: 'device'; path: string }
-  | { view: 'updates' }
   | { view: 'settings' };
 
 /** The view a fragment names; the rooms for none, and for one that names nothing. */
@@ -35,6 +34,8 @@ export function parse(hash: string): Route {
       if (item === undefined) return { view: 'devices' };
       return hops(item) ? { view: 'device', path: item } : { view: 'devices' };
     case 'updates':
+      // A section of its own until 22.12.2026, in bookmarks since.
+      return { view: 'devices' };
     case 'settings':
       return item === undefined ? { view: section } : { view: 'rooms' };
     case undefined:
@@ -52,7 +53,6 @@ export function href(route: Route): string {
       return `#/devices/${route.path}`;
     case 'rooms':
     case 'devices':
-    case 'updates':
     case 'settings':
       return `#/${route.view}`;
   }
@@ -67,7 +67,6 @@ export function sectionOf(route: Route): Section {
       return 'devices';
     case 'rooms':
     case 'devices':
-    case 'updates':
     case 'settings':
       return route.view;
   }
@@ -84,7 +83,6 @@ function place(route: Route): readonly number[] {
       return [section, 0, ...(hops(route.path) ?? [])];
     case 'rooms':
     case 'devices':
-    case 'updates':
     case 'settings':
       return [section];
   }

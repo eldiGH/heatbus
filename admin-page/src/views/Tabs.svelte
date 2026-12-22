@@ -10,7 +10,6 @@
   const NAMES: Record<Section, string> = {
     rooms: 'Rooms',
     devices: 'Devices',
-    updates: 'Updates',
     settings: 'Settings',
   };
 
@@ -87,7 +86,7 @@
   @media (width < 720px) {
     .tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(3, 1fr);
     }
     .mark {
       background: color-mix(in srgb, var(--warm) 11%, transparent);

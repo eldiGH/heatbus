@@ -1,6 +1,9 @@
-<!-- A release chosen from this computer and sent to the root (`lib/upload.ts`): the file, what installing it means,
-     and once it is sent only a way to stop it, as the release's card above it says how far it is. -->
+<!-- A release chosen from this computer and sent to the root (`lib/upload.ts`), as a part of the release's card
+     (`Release.svelte`): what installing it means, and once it is sent only a way to stop it, as the card says how far
+     the root is. -->
 <script lang="ts">
+  import type { Snippet } from 'svelte';
+
   import { type Upload, installWords } from '../lib/upload.ts';
   import { fold } from './moves.ts';
 
@@ -8,37 +11,24 @@
     upload,
     running,
     live,
+    choose,
   }: {
     upload: Upload;
     /** The root's firmware. */
     running: string | null;
     /** Whether the feed is open. */
     live: boolean;
+    /** The button that chooses a file, saying `words`; `null` while none may be. */
+    choose: Snippet<[words: string]> | null;
   } = $props();
-
-  let input = $state<HTMLInputElement>();
-
-  function picked(): void {
-    const file = input?.files?.[0];
-    // The same file may be chosen again: only a change is told.
-    if (input) input.value = '';
-    if (file) void upload.choose(file);
-  }
 </script>
 
-<section class="card upload" transition:fold>
-  <span class="label">Install a release</span>
-  <input bind:this={input} type="file" accept=".release" aria-label="Release file" hidden onchange={picked} />
-
-  {#if $upload.kind === 'idle' || $upload.kind === 'reading'}
-    <p transition:fold>
-      A signed release file, named like <code>heatbus-0.128.release</code>. The root takes it, then every device.
-    </p>
-  {:else if $upload.kind === 'failed'}
+<div class="upload" transition:fold>
+  {#if $upload.kind === 'failed'}
     <p class="failed" role="alert" transition:fold>{$upload.reason}</p>
   {:else if $upload.kind === 'sending' || $upload.kind === 'stopping'}
     <p transition:fold>Sending {$upload.release.version}. Keep this page open until the root has it.</p>
-  {:else}
+  {:else if $upload.kind === 'chosen' || $upload.kind === 'checking'}
     <div class="part" transition:fold>
       <p class="chosen">Release {$upload.release.version}</p>
       <p>{installWords($upload.release.version, running)} The heating goes on meanwhile.</p>
@@ -68,25 +58,33 @@
       >
         Cancel
       </button>
-    {:else}
-      {#if $upload.kind === 'failed' && $upload.release !== null}
+    {:else if $upload.kind === 'failed'}
+      {#if $upload.release !== null}
         <button type="button" disabled={!live} onclick={() => upload.install()}>
           Try {$upload.release.version} again
         </button>
       {/if}
-      <button type="button" disabled={!live || $upload.kind === 'reading'} onclick={() => input?.click()}>
-        {#if $upload.kind === 'reading'}<span class="spinner" aria-hidden="true"></span> Reading…{:else}Choose a file{/if}
+      {@render choose?.('Choose another file')}
+      <button
+        type="button"
+        onclick={() => {
+          upload.cancel();
+        }}
+      >
+        Close
       </button>
     {/if}
   </div>
-</section>
+</div>
 
 <style>
   .upload {
-    margin-top: 16px;
-    max-width: 640px;
+    margin-top: 18px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
   }
   p {
+    max-width: 640px;
     margin: 10px 0 0;
     color: var(--muted);
   }

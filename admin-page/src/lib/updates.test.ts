@@ -286,7 +286,7 @@ test('a failed update is said once in what wants a look, whatever number of coor
       severity: 'wait',
       about: 'Update',
       text: 'The room unit on port 3 › 1 did not take 0.2: the rollout is halted',
-      route: { view: 'updates' },
+      route: { view: 'devices' },
     },
   ]);
   assert.deepEqual(updateTroubles(house({})), []);

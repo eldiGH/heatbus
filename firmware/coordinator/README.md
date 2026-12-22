@@ -398,7 +398,7 @@ It refuses a version not above the last release in the archive (`heatbus-release
 
 The key is `~/.config/heatbus/release-key.pem` (or `$HEATBUS_RELEASE_KEY`). A first one, for a fork or after a key was lost: `heatbus-release keygen`, which writes the private key there and the public one into the repository, for the next build; `heatbus-release public` writes the public half of the key there again, where `release-key.pub` was lost or `keygen` could not write it.
 
-**Send it** from the root's admin page, under Updates, with the `.release` file; or to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from the `.sig` beside it:
+**Send it** from the root's admin page, under Devices ("Install a release"), with the `.release` file; or to the coordinator from the PC, on the upstream port's adapter; the version and the signature come from the `.sig` beside it:
 
 ```sh
 cargo run --release -p heatbus-modbus-cli -- -d /dev/ttyUSB0 update ~/.local/share/heatbus/releases/0.106/heatbus-0.106.bin

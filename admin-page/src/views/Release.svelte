@@ -1,41 +1,24 @@
-<!-- A release's rollout as it goes (§12.7): what the house does about the release, as one line and its controls
-     (hold it, let it run, try again after a failure), then the devices that do not run it yet, each with where
-     its update stands. A device's version and state are also on its row under Devices and on its page; here is
-     only what is still to happen. Below the release, another one is chosen and sent (`Upload.svelte`). -->
+<!-- The house's release (§12.7), at the head of the devices: one quiet line while every device runs it, with the way
+     to install another; a card while one is under way or went wrong: what the house does about it in a sentence, and
+     its controls (hold it, let it run, try again after a failure). A release chosen from this computer opens the
+     card too (`Upload.svelte`). How far each device is, its row below says. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
   import { Act, type Command, type Outcome, type Seen, after } from '../lib/control.ts';
-  import { deviceName, pathWords } from '../lib/format.ts';
-  import { href } from '../lib/route.ts';
-  import { type House, zoneOf } from '../lib/tree.ts';
-  import {
-    type Phase,
-    type Standing,
-    isFailure,
-    overview,
-    phaseWords,
-    progress,
-    rootFailure,
-    standingWords,
-    whileLost,
-  } from '../lib/updates.ts';
+  import { type Overview, type Phase, atRest, phaseWords, rootFailure } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
-  import Progress from './Progress.svelte';
-  import Rows from './Rows.svelte';
-  import UploadCard from './Upload.svelte';
-  import { appear, fold } from './moves.ts';
+  import UploadPart from './Upload.svelte';
+  import { fold } from './moves.ts';
 
   let {
-    house,
-    now,
+    overview: o,
     live,
     ask,
     upload,
   }: {
-    house: House;
-    /** The page's clock, each second: a trial's bar goes by it. */
-    now: number;
+    /** Where the rollout stands. */
+    overview: Overview;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
     /** Ask the root for a command (`Link.ask`). */
@@ -44,18 +27,19 @@
     upload: Upload;
   } = $props();
 
-  let o = $derived(overview(live ? house : whileLost(house)));
-  type Row = (typeof o.rows)[number];
-  /** The devices with something still to happen; what the root did not take is said above them. */
-  let pending = $derived(
-    o.rows.filter(({ standing: { kind } }) => kind !== 'current' && kind !== 'refused' && kind !== 'back'),
-  );
   /** What failed on the root, where the rollout's own sentence is of something else. */
   let failure = $derived(rootFailure(o));
-  let root = $derived(o.rows.find((row) => row.device.path === 'root')?.standing);
+  let quiet = $derived(atRest(o));
+  let root = $derived(o.rows.find((row) => row.device.path === 'root')?.device);
   const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
   /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
-  let open = $derived(o.rows.length > 0 && !UNDER_WAY.includes(o.phase));
+  let open = $derived(!UNDER_WAY.includes(o.phase));
+  /** Whether nothing is chosen yet, so that the card has no part for it. */
+  let unchosen = $derived($upload.kind === 'idle' || $upload.kind === 'reading');
+  let sending = $derived($upload.kind === 'sending' || $upload.kind === 'stopping');
+  /** Not while this page sends the release: "Stop" is what holds it then. */
+  let pausable = $derived(!o.paused && o.phase !== 'halted' && o.phase !== 'refused' && !sending);
+  let input = $state<HTMLInputElement>();
   /** What was pressed, until the feed shows it done. */
   const act = new Act<Command['type']>(after);
   $effect(() => {
@@ -79,9 +63,11 @@
     done: 'ok',
   };
 
-  /** How far `standing`, the device's at `path`, is. */
-  function bar(standing: Standing, path: string): number | null {
-    return progress(standing, house.trials.get(path), now);
+  function picked(): void {
+    const file = input?.files?.[0];
+    // The same file may be chosen again: only a change is told.
+    if (input) input.value = '';
+    if (file) void upload.choose(file);
   }
 
   function pause(pause: boolean) {
@@ -93,6 +79,8 @@
   }
   /** Whether something waits for "Try again". */
   let stuck = $derived(o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off'));
+  let choosable = $derived(open && unchosen);
+  let buttons = $derived(!quiet && (stuck || o.paused || pausable || failure !== null || choosable));
   /** Try again: what failed before may fail again before the page saw it going. */
   function retry() {
     const look = (): Seen => (stuck ? 'maybe' : 'yes');
@@ -111,25 +99,32 @@
   {#if $act.busy === of}<span class="spinner" aria-hidden="true"></span>{/if}
 {/snippet}
 
-<div class="page-heading">
-  <h1 class="page-title">Updates</h1>
-  {#if o.release !== null && o.rows.length > 0}
-    <span class="summary figures" in:appear>{o.current} of {o.rows.length} run {o.release}</span>
-  {/if}
-</div>
+{#snippet choose(words: string)}
+  <button type="button" disabled={!live || $upload.kind === 'reading'} onclick={() => input?.click()}>
+    {#if $upload.kind === 'reading'}<span class="spinner" aria-hidden="true"></span> Reading…{:else}{words}{/if}
+  </button>
+{/snippet}
 
-<section class="card release">
-  <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
-  {#if failure !== null && o.phase !== 'refused'}
-    <p class="phase bad" transition:fold>{failure}</p>
-  {/if}
-  <p class="phase {TONE[o.phase]}">{phaseWords(o, live)}</p>
-  {#if root && (root.kind === 'receiving' || root.kind === 'trying') && bar(root, 'root') !== null}
+<section class={{ card: true, release: true, rest: quiet && unchosen }} aria-label="Release" transition:fold>
+  <input bind:this={input} type="file" accept=".release" aria-label="Release file" hidden onchange={picked} />
+  {#if !quiet}
     <div class="part" transition:fold>
-      <Progress value={bar(root, 'root') ?? 0} />
+      <div class="card-top">
+        <span class="label">{o.release === null ? 'Release' : `Release ${o.release}`}</span>
+        {#if o.current < o.rows.length}
+          <span class="count figures">{o.current} of {o.rows.length} run it</span>
+        {/if}
+      </div>
+      {#if failure !== null && o.phase !== 'refused'}
+        <p class="phase bad" transition:fold>{failure}</p>
+      {/if}
     </div>
   {/if}
-  {#if o.phase !== 'done' || o.paused}
+  <div class="say">
+    <p class={['phase', TONE[o.phase], { quiet }]}>{phaseWords(o, live)}</p>
+    {#if quiet && unchosen}{@render choose('Install a release')}{/if}
+  </div>
+  {#if buttons}
     <div class="buttons" transition:fold>
       {#if stuck}
         <button type="button" disabled={!live || asking} onclick={retry}>
@@ -148,7 +143,7 @@
           {@render spinner('rollout_pause')}
           Resume
         </button>
-      {:else if o.phase !== 'halted' && o.phase !== 'refused'}
+      {:else if pausable}
         <button
           type="button"
           disabled={!live || asking}
@@ -166,51 +161,55 @@
           Dismiss
         </button>
       {/if}
+      {#if choosable}{@render choose('Install another release')}{/if}
     </div>
   {/if}
   {#if $act.error !== null}
     <p class="failed" role="alert" transition:fold>{$act.error}</p>
   {/if}
+  {#if !unchosen}
+    <UploadPart {upload} {live} running={root?.firmware ?? null} choose={open ? choose : null} />
+  {/if}
 </section>
-
-{#if open || $upload.kind !== 'idle'}
-  <UploadCard {upload} {live} running={house.devices.get('root')?.firmware ?? null} />
-{/if}
-
-{#if pending.length > 0}
-  <section class="card list" transition:fold>
-    <span class="label">Still to happen</span>
-    <Rows items={pending} key={({ device }: Row) => device.path}>
-      {#snippet row({ device, standing }: Row)}
-        <a class="row-link" href={href({ view: 'device', path: device.path })}>
-          <span class="what">
-            <span class="name">{deviceName(device, zoneOf(house.zones, device.path))}</span>
-            <span class="sub">
-              {pathWords(device.path)}{device.firmware ? ` · ${device.firmware}` : ''}
-            </span>
-            <span class={{ standing: true, bad: isFailure(standing) }}>
-              {standingWords(standing, o.release)}
-            </span>
-            {#if bar(standing, device.path) !== null}
-              <span class="part" transition:fold><Progress value={bar(standing, device.path) ?? 0} /></span>
-            {/if}
-          </span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </a>
-      {/snippet}
-    </Rows>
-  </section>
-{/if}
 
 <style>
   .release {
-    max-width: 640px;
+    transition:
+      padding var(--move) var(--ease),
+      background-color var(--move) var(--ease),
+      border-color var(--move) var(--ease),
+      box-shadow var(--move) var(--ease);
+  }
+  /* A line of the page's own, as long as there is nothing to do. */
+  .rest {
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .say {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  .count {
+    font-size: 13.5px;
+    color: var(--muted);
   }
   .phase {
     margin: 10px 0 0;
+    max-width: 640px;
     font-size: 17px;
     font-weight: 550;
     line-height: 1.4;
+  }
+  .phase.quiet {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    color: var(--muted);
   }
   .phase.bad {
     color: var(--bad);
@@ -242,18 +241,6 @@
   }
   .failed {
     margin: 12px 0 0;
-    color: var(--bad);
-  }
-  .list {
-    margin-top: 16px;
-    padding: 16px 20px 8px;
-  }
-  .standing {
-    display: block;
-    margin-top: 2px;
-    font-size: 13.5px;
-  }
-  .standing.bad {
     color: var(--bad);
   }
 </style>

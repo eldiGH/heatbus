@@ -56,7 +56,7 @@ struct Args {
     #[arg(long, value_name = "SECONDS", default_value_t = 0, requires = "silent")]
     silent_after: u64,
     /// With --root: play a release's rollout from the start, the room
-    /// units a version behind, for the page's Updates.
+    /// units a version behind, for the release's card on the page's Devices.
     #[arg(long, requires = "root")]
     rollout: bool,
     /// With --root: the page the root says it serves, by the files its
