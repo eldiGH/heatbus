@@ -24,12 +24,13 @@
   import Status from './Status.svelte';
   import Tabs from './Tabs.svelte';
   import Updates from './Updates.svelte';
+  import type { Renewed } from '../lib/renew.ts';
   import { appear, fold } from './moves.ts';
   import { go } from './travel.ts';
 
   let {
     view,
-    outdated,
+    renewed,
     now,
     ask,
     drafts,
@@ -44,8 +45,8 @@
     onloggedout,
   }: {
     view: View;
-    /** Whether the root serves another page than this one, which was not renewed (`lib/renew.ts`). */
-    outdated: boolean;
+    /** Whether this page is the one the root serves (`lib/renew.ts`). */
+    renewed: Renewed;
     now: number;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
@@ -70,7 +71,8 @@
 
   let route = $state(parse(location.hash));
   let section = $derived(sectionOf(route));
-  let live = $derived(view.status.kind === 'live');
+  /** Whether the root takes what is asked: not either while the page loads itself again, its feed closed. */
+  let live = $derived(view.status.kind === 'live' && renewed !== 'renewing');
   let restarting = $derived(restarts(view.status, view.house, now));
   /** The room whose page is shown, and its unit. */
   let room = $derived(route.view === 'room' ? view.house.zones.get(route.zone) : undefined);
@@ -144,7 +146,12 @@
     <span class="spinner" aria-hidden="true"></span>
     <span><b>The root is restarting.</b> This page finds it again by itself, usually within a minute.</span>
   </p>
-{:else if outdated}
+{:else if renewed === 'renewing'}
+  <p class="bar" role="status" transition:fold>
+    <span class="spinner" aria-hidden="true"></span>
+    <span><b>Loading the root's new page.</b></span>
+  </p>
+{:else if renewed === 'outdated'}
   <p class="bar" role="status" transition:fold>
     <span><b>The root has a newer page than this one.</b> Save what you are editing, then reload.</span>
     <button

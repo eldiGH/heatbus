@@ -228,7 +228,7 @@
     {:else}
       <Shell
         view={$link}
-        outdated={$renewal}
+        renewed={$renewal}
         {now}
         {ask}
         {drafts}

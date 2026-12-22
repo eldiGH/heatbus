@@ -99,6 +99,9 @@ fn admin_page(out: &Path) {
         .collect();
     loads.sort();
     assert!(!loads.is_empty(), "the page's entry loads no script");
+    // The page names itself by its script and its stylesheet alone (`pageId`):
+    // were more named here, every page would take itself for another.
+    assert!(!entry.contains("modulepreload"), "the page is one script; else teach `pageId` in `App.svelte` the rest");
     fs::write(out.join("admin_page_id.txt"), loads.join(" ")).expect("writing admin_page_id.txt");
 
     table.push(']');

@@ -28,28 +28,32 @@ export interface RenewalEffects {
   back: () => void;
 }
 
-/** The files a page's entry loads, `paths` in any order, as the root names them; those of a development server left out. */
+/** The files a page's entry loads, `paths` or whole addresses in any order, as the root names them; those of a development server left out. */
 export function pageId(paths: readonly (string | null)[]): string {
   return paths
-    .filter((path) => path?.startsWith('/assets/'))
+    .map((path) => (path === null ? '' : new URL(path, 'https://root').pathname))
+    .filter((path) => path.startsWith('/assets/'))
     .sort()
     .join(' ');
 }
 
-/** Whether the page is another than the root's, and was not renewed: a Svelte store of that. */
+/** Whether this page is the root's: it is, or it is about to load itself again, its feed closed, or it is another. */
+export type Renewed = 'current' | 'renewing' | 'outdated';
+
+/** Whether this page is the root's: a Svelte store of that. */
 export class Renewal {
   readonly #effects: RenewalEffects;
-  #outdated = false;
-  readonly #listeners = new Set<(outdated: boolean) => void>();
+  #state: Renewed = 'current';
+  readonly #listeners = new Set<(state: Renewed) => void>();
 
   constructor(effects: RenewalEffects) {
     this.#effects = effects;
   }
 
   /** Svelte's store contract: `run` now and at every change. */
-  subscribe(run: (outdated: boolean) => void): () => void {
+  subscribe(run: (state: Renewed) => void): () => void {
     this.#listeners.add(run);
-    run(this.#outdated);
+    run(this.#state);
     return () => this.#listeners.delete(run);
   }
 
@@ -61,14 +65,19 @@ export class Renewal {
       void this.#renew(served);
       return;
     }
-    this.#outdated = other;
-    for (const run of this.#listeners) run(other);
+    this.#set(other ? 'outdated' : 'current');
+  }
+
+  #set(state: Renewed): void {
+    this.#state = state;
+    for (const run of this.#listeners) run(state);
   }
 
   /** Load the page `served`, once the root is sure to hand it out: a reload it turns away would lose this page. */
   async #renew(served: string): Promise<void> {
     const { remember, leave, ready, wait, reload, back } = this.#effects;
     remember(served);
+    this.#set('renewing');
     await leave();
     for (let tries = 1; ; tries += 1) {
       if (await ready()) {
