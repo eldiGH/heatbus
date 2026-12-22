@@ -2691,11 +2691,20 @@ pub(crate) mod tests {
         run_chain(&mut chain, 30_000, 60_000);
         assert_eq!(held(&chain[2].0), at(&[]), "restored");
 
+        // Channel 0 made as the house's are, and normally open again:
+        // nothing but `no` changes, and each goes all the way down.
+        for (no, from) in [(0, 60_000), (0b001, 90_000)] {
+            let (root, _) = &mut chain[0];
+            write(&mut root.bank(&[], from), co::ZONE_CHANNELS_NO.addr, &[0, no]).unwrap();
+            run_chain(&mut chain, from, from + 30_000);
+            assert_eq!(held(&chain[2].0), Actuators { no: no.into(), ..at(&[]) });
+        }
+
         // Moved to K2's own channel 5: K3 lets go of it.
         let [hi, lo] = Path::from_hops(&[1]).unwrap().to_words();
         let (root, _) = &mut chain[0];
-        write(&mut root.bank(&[], 60_000), co::ZONE_BOARD.addr, &[hi, lo, 0, 1 << 5, 0, 0]).unwrap();
-        run_chain(&mut chain, 60_000, 90_000);
+        write(&mut root.bank(&[], 120_000), co::ZONE_BOARD.addr, &[hi, lo, 0, 1 << 5, 0, 0]).unwrap();
+        run_chain(&mut chain, 120_000, 150_000);
         assert_eq!(chain[1].0.config().channel_zone(5), Some(7));
         assert_eq!(chain[2].0.config().zones[7].actuators, Actuators::NONE);
         assert_eq!(chain[2].0.config().channel_zone(0), None);
@@ -2704,17 +2713,17 @@ pub(crate) mod tests {
         // Channel 5's length, then the channel given to zone 9: its length
         // goes with it, on K2 as on the root.
         let (root, _) = &mut chain[0];
-        let mut bank = root.bank(&[], 90_000);
+        let mut bank = root.bank(&[], 150_000);
         write(&mut bank, co::ZONE_LENGTH_0.addr + 5, &[610]).unwrap();
         write(&mut bank, co::ZONE.addr, &[9]).unwrap();
         write(&mut bank, co::ZONE_BOARD.addr, &[hi, lo, 0, 1 << 5, 0, 0]).unwrap();
-        run_chain(&mut chain, 90_000, 120_000);
+        run_chain(&mut chain, 150_000, 180_000);
         for (k, _) in &chain[..2] {
             let [had, has] = [7, 9].map(|z| k.config().zones[z].actuators);
             assert_eq!((had.channels, had.lengths_dm), (0, [0; CHANNELS]));
             assert_eq!((has.channels, has.lengths_dm[5], has.length_dm()), (1 << 5, 610, 610));
         }
-        assert_eq!(chain[0].0.down_pending(&chain[0].1, 120_000), 0, "nothing left on its way");
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 180_000), 0, "nothing left on its way");
     }
 
     #[test]

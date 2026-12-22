@@ -129,7 +129,7 @@ pub const HOUSE: [Setting; 12] = [
         key: "actuators",
         reg: &co::ACTUATOR_TYPE,
         shape: Shape::Choice,
-        about: "which way the actuators work; a zone's `other` channels work the other way",
+        about: "which way the actuators work, but for a zone's `nc` and `no` channels",
     },
 ];
 

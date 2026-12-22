@@ -328,9 +328,9 @@ fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
 }
 
 /// A checksum of what the parent wants of a zone: settings, what is set,
-/// its unit, actuators, their loops' lengths, name and grid.
+/// its unit, actuators with their types and lengths, name and grid.
 fn digest(zone: &Zone) -> u32 {
-    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + CHANNELS;
+    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + CHANNELS + 2;
     let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
     let words = zone.words();
     let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();
@@ -341,7 +341,7 @@ fn digest(zone: &Zone) -> u32 {
         .chain([set_hi, set_lo])
         .chain(zone.unit.to_words())
         .chain(zone.actuators.words())
-        .chain(zone.actuators.lengths_dm);
+        .chain(zone.actuators.rest());
     let name = (0..NAME_REGISTERS).map(|n| zone.name.word(n));
     for (chunk, word) in bytes.chunks_exact_mut(2).zip(head.chain(name)) {
         chunk.copy_from_slice(&word.to_be_bytes());
