@@ -335,7 +335,7 @@ fn modes(units: usize, rest: &[PortMode]) -> Vec<PortMode> {
 
 /// A port's poller for each of `modes`, the line to the parent none.
 fn pollers(modes: &[PortMode]) -> Vec<Port> {
-    modes.iter().map(|&mode| if mode == PortMode::UplinkSlave { Port::Off } else { Port::of(mode, 1) }).collect()
+    modes.iter().map(|&mode| if mode == PortMode::UplinkSlave { Port::Off } else { Port::of::<1>(mode) }).collect()
 }
 
 impl House {

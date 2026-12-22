@@ -875,25 +875,19 @@ pub enum Port {
 }
 
 impl Port {
-    /// What a port in `mode` polls, at `unit`, a device not seen yet.
-    #[expect(
-        clippy::inline_always,
-        reason = "a 23 KB poller built in its caller's place, not in a frame of its own and copied: by their \
-                  frames, both would take nearly all of a coordinator's stack (17.12.2026)"
-    )]
-    #[inline(always)]
-    pub const fn of(mode: PortMode, unit: u8) -> Port {
-        match mode {
-            PortMode::RoomUnit => Port::RoomUnit(RoomUnitPoller::new(unit)),
-            PortMode::UplinkMaster => Port::Coordinator(child::ChildPoller::new(unit)),
-            PortMode::Unconfigured => Port::Listening(probe::Prober::new(unit)),
-            PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
-        }
+    /// What a port in `mode` polls, at unit id `UNIT`, a device not seen
+    /// yet. The id is known at compile time so that each poller, 23 KB for a
+    /// coordinator's, is a constant copied from flash to its place, never
+    /// built on a coordinator's stack.
+    pub const fn of<const UNIT: u8>(mode: PortMode) -> Port {
+        let mut port = Port::Off;
+        port.become_of::<UNIT>(mode);
+        port
     }
 
     /// Follow `mode`: a new poller where it polls another kind of device,
     /// or none; the same where the kind is the same. Whether it changed.
-    pub const fn follow(&mut self, mode: PortMode, unit: u8) -> bool {
+    pub const fn follow<const UNIT: u8>(&mut self, mode: PortMode) -> bool {
         let same = matches!(
             (&*self, mode),
             (Port::RoomUnit(_), PortMode::RoomUnit)
@@ -902,9 +896,19 @@ impl Port {
                 | (Port::Off, PortMode::UplinkSlave | PortMode::ActuatorOut)
         );
         if !same {
-            *self = Port::of(mode, unit);
+            self.become_of::<UNIT>(mode);
         }
         !same
+    }
+
+    /// A new poller for `mode`, in place ([`Port::of`]).
+    const fn become_of<const UNIT: u8>(&mut self, mode: PortMode) {
+        *self = match mode {
+            PortMode::RoomUnit => Port::RoomUnit(const { RoomUnitPoller::new(UNIT) }),
+            PortMode::UplinkMaster => Port::Coordinator(const { child::ChildPoller::new(UNIT) }),
+            PortMode::Unconfigured => Port::Listening(const { probe::Prober::new(UNIT) }),
+            PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
+        }
     }
 
     /// The room unit's poller, if this port has one.

@@ -1875,7 +1875,7 @@ pub(crate) mod tests {
     #[test]
     fn a_zone_whose_units_port_reads_no_room_unit_runs_the_safe_duty() {
         use heatbus_registers::bits::zone_flags;
-        for ports in [vec![Port::Off], vec![], vec![Port::of(PortMode::UplinkMaster, 1)]] {
+        for ports in [vec![Port::Off], vec![], vec![Port::of::<1>(PortMode::UplinkMaster)]] {
             let mut ports = ports;
             let mut c = Coordinator::new(&BOARD, mapped());
             let mut open = 0;
@@ -2111,7 +2111,7 @@ pub(crate) mod tests {
         let outcome = reply.as_deref().map(adu).ok_or(crate::poll::Failure::Timeout);
         let mode = prober.reply(now_ms, outcome)?;
         if k.found(port, mode) {
-            ports[port - 1].follow(mode, 1);
+            ports[port - 1].follow::<1>(mode);
         }
         Some(mode)
     }
@@ -2120,9 +2120,9 @@ pub(crate) mod tests {
     fn ports_are_discovered_from_the_root_down_and_set_at_once() {
         let mut unit = bench().device;
         let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
-        let mut k2_ports = vec![Port::of(PortMode::Unconfigured, 1), Port::of(PortMode::Unconfigured, 1)];
+        let mut k2_ports = vec![Port::of::<1>(PortMode::Unconfigured), Port::of::<1>(PortMode::Unconfigured)];
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
-        let mut k1_ports = vec![Port::of(PortMode::Unconfigured, 1), Port::of(PortMode::Unconfigured, 1)];
+        let mut k1_ports = vec![Port::of::<1>(PortMode::Unconfigured), Port::of::<1>(PortMode::Unconfigured)];
 
         // With no parent, no coordinator probes: two of them on one link
         // never both take it.
@@ -2385,7 +2385,7 @@ pub(crate) mod tests {
             config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
             config.zones[0].set_mode(ZoneMode::Manual);
             let unit = bench().device;
-            let mut ports = [vec![Port::Coordinator(ChildPoller::new(1))], vec![Port::of(PortMode::RoomUnit, 1)]];
+            let mut ports = [vec![Port::Coordinator(ChildPoller::new(1))], vec![Port::of::<1>(PortMode::RoomUnit)]];
             ports.iter_mut().flatten().for_each(|port| port.look(true));
             Tree {
                 k: vec![Coordinator::new(&BOARD, config), Coordinator::new(&BOARD, mapped())],
@@ -2551,7 +2551,7 @@ pub(crate) mod tests {
         // K2's zone 0 is its port 1's unit; K1, which has K2 on its port 1,
         // knows nothing yet.
         let mut k2 = Coordinator::new(&BOARD, mapped());
-        let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+        let mut k2_ports = vec![Port::of::<1>(PortMode::RoomUnit), Port::of::<1>(PortMode::RoomUnit)];
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 10_000, 0));
@@ -2619,7 +2619,7 @@ pub(crate) mod tests {
                 (Coordinator::new(&BOARD, Config::DEFAULT), vec![Port::Coordinator(ChildPoller::new(1))]),
                 (
                     Coordinator::new(&BOARD, mapped()),
-                    vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)],
+                    vec![Port::of::<1>(PortMode::RoomUnit), Port::of::<1>(PortMode::RoomUnit)],
                 ),
             ];
             chain[2].1[1 - joins] = unit();
@@ -2637,7 +2637,7 @@ pub(crate) mod tests {
         let mut chain = vec![
             (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
             (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
-            (coordinator(), vec![Port::of(PortMode::RoomUnit, 1)]),
+            (coordinator(), vec![Port::of::<1>(PortMode::RoomUnit)]),
         ];
         let unit = Path::from_hops(&[1, 1, 1]).unwrap();
         let (root, _) = &mut chain[0];
@@ -2713,6 +2713,35 @@ pub(crate) mod tests {
             assert_eq!((has.channels, has.lengths_dm[5], has.length_dm()), (1 << 5, 610, 610));
         }
         assert_eq!(chain[0].0.down_pending(&chain[0].1, 120_000), 0, "nothing left on its way");
+    }
+
+    #[test]
+    fn a_child_that_knows_no_lengths_still_gets_the_rest_of_a_zone() {
+        // One of a build before them: a gap, which refuses a write.
+        let mut k2 = Stubborn {
+            k: Coordinator::new(&BOARD, Config::DEFAULT).into(),
+            at: co::ZONE_LENGTH_0.addr,
+            refuse: Some(Exception::IllegalDataAddress),
+            writes: 0,
+        };
+        let mut config = Config::DEFAULT;
+        let zone = &mut config.zones[7];
+        zone.name = Name::of("Bath").unwrap();
+        zone.grid.0[5] = 100;
+        let mut actuators = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 1, ..Actuators::NONE };
+        actuators.lengths_dm[0] = 380;
+        zone.set_actuators(actuators);
+        let grid = zone.grid;
+        let mut k1 = Coordinator::new(&BOARD, config);
+        let mut ports = vec![Port::Coordinator(ChildPoller::new(1))];
+        for second in 0..20 {
+            k1.advance(second * 1_000, &mut ports);
+            let Port::Coordinator(child) = &mut ports[0] else { unreachable!() };
+            run_stubborn(child, &mut k2, (second * 1_000, second * 1_000 + 900));
+        }
+        let held = &k2.k.get_mut().config().zones[7];
+        assert_eq!((held.actuators.channels, held.name.as_str(), held.grid), (1, "Bath", grid));
+        assert_eq!(k2.writes, 1, "not asked again");
     }
 
     /// A command for `reg` of the board at `hops`, as its registers.
@@ -2887,7 +2916,7 @@ pub(crate) mod tests {
         let mut chain = vec![
             (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
             (coordinator(), vec![Port::Coordinator(ChildPoller::new(1))]),
-            (coordinator(), vec![Port::of(PortMode::RoomUnit, 1)]),
+            (coordinator(), vec![Port::of::<1>(PortMode::RoomUnit)]),
         ];
         let unit = Path::from_hops(&[1, 1, 1]).unwrap();
         write(&mut chain[0].0.bank(&[], 0), co::ZONE.addr, &[4]).unwrap();
@@ -2989,7 +3018,7 @@ pub(crate) mod tests {
     fn the_second_of_two_quick_changes_to_a_zone_below_a_child_stands() {
         for gap_ms in (0..7_000).step_by(250) {
             let mut k2 = Coordinator::new(&BOARD, mapped());
-            let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+            let mut k2_ports = vec![Port::of::<1>(PortMode::RoomUnit), Port::of::<1>(PortMode::RoomUnit)];
             let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
             let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
             let mut run = |k1: &mut Coordinator, k2: &mut Coordinator, from, to| {
@@ -3021,7 +3050,7 @@ pub(crate) mod tests {
             ours.zones[root].set_actuators(Actuators { board: Path::from_hops(&[1]).unwrap(), ..actuators });
             let (mut k1, mut k2) = (Coordinator::new(&BOARD, ours), Coordinator::new(&BOARD, theirs));
             let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
-            let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1)];
+            let mut k2_ports = vec![Port::of::<1>(PortMode::RoomUnit)];
             run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 60_000, 0));
             assert_eq!((k2.config().zone_on(1), k2.config().channel_zone(0)), (Some(root), Some(root)));
             assert!(k1.config().zones[below].unit.is_here(), "the root holds the unit once");
@@ -3060,7 +3089,7 @@ pub(crate) mod tests {
     #[test]
     fn a_setpoint_command_for_a_zone_below_a_child_goes_down_to_the_coordinator_with_its_unit() {
         let mut k2 = Coordinator::new(&BOARD, mapped());
-        let mut k2_ports = vec![Port::of(PortMode::RoomUnit, 1), Port::of(PortMode::RoomUnit, 1)];
+        let mut k2_ports = vec![Port::of::<1>(PortMode::RoomUnit), Port::of::<1>(PortMode::RoomUnit)];
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
         // Zone 5's unit is nowhere K1 knows: refused at once.
@@ -4076,7 +4105,7 @@ pub(crate) mod tests {
             zone.set_unit(Path::from_hops(&[2]).unwrap());
             zone.set_manual(DeciCelsius(210));
         }));
-        k2_ports.push(Port::of(PortMode::RoomUnit, 1));
+        k2_ports.push(Port::of::<1>(PortMode::RoomUnit));
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (71_000, 110_000, 40_000));
         let manual = |c: &Coordinator| c.config().zones[9].manual_setpoint.0;
         assert_eq!((manual(&k1), manual(&back)), (210, 210));

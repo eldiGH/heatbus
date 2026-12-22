@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn the_first_pass_sends_everything_and_the_next_only_what_changed() {
         let c = named("Living room");
-        let ports = vec![Port::of(PortMode::RoomUnit, 1), Port::Off];
+        let ports = vec![Port::of::<1>(PortMode::RoomUnit), Port::Off];
         let mut w = Watcher::NEW;
         let first = pass(&mut w, &c, &ports, 1_000);
         let types: Vec<_> = first.iter().map(|m| (m["type"].as_str().unwrap(), m["zone"].as_i64())).collect();

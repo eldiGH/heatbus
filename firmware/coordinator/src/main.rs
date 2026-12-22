@@ -727,14 +727,18 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static S
 }
 
 /// The master ports' pollers, as `config` says: their own static, each
-/// built out of line in turn (see [`shared_state`]), so start-up never
-/// holds more than one (23 KB) on core 0's stack.
+/// put there from flash ([`poll::Port::of`]), as an array of them built by
+/// value would take 47 KB of core 0's stack.
 #[inline(never)]
 fn ports(config: &Config) -> &'static mut [poll::Port; MASTERS] {
-    static POLLERS: ConstStaticCell<[poll::Port; MASTERS]> = ConstStaticCell::new([const { poll::Port::Off }; MASTERS]);
-    let ports = POLLERS.take();
+    static POLLERS: StaticCell<heapless::Vec<poll::Port, MASTERS>> = StaticCell::new();
+    let ports = POLLERS.init_with(heapless::Vec::new);
+    for _ in 0..MASTERS {
+        assert!(ports.push(const { poll::Port::Off }).is_ok(), "the vector has room for every master port");
+    }
+    let ports: &mut [poll::Port; MASTERS] = ports.as_mut_slice().try_into().expect("a poller for every master port");
     for (port, polled) in MASTER_PORTS.into_iter().zip(ports.iter_mut()) {
-        *polled = poll::Port::of(config.ports.mode(port), UNIT);
+        polled.follow::<UNIT>(config.ports.mode(port));
         if let Some(unit) = polled.room_unit_mut() {
             unit.want(config.wanted(port)).expect("a zone's policy is checked when it is read");
         }
@@ -783,12 +787,11 @@ fn update(trial: bool) -> &'static mut Receiver {
 }
 
 /// The coordinator, with the default configuration until [`load`] fills
-/// in the stored one: its own static, built out of line (see
-/// [`shared_state`]).
-#[inline(never)]
+/// in the stored one: its own static, built as the image is, so its 30 KB
+/// never pass through core 0's stack.
 fn coordinator() -> &'static mut Coordinator {
-    static COORDINATOR: StaticCell<Coordinator> = StaticCell::new();
-    COORDINATOR.init(Coordinator::new(&BOARD, Config::DEFAULT))
+    static COORDINATOR: ConstStaticCell<Coordinator> = ConstStaticCell::new(Coordinator::new(&BOARD, Config::DEFAULT));
+    COORDINATOR.take()
 }
 
 /// Fill in `coordinator`'s configuration as `nvm` holds it, in place; the
@@ -1088,7 +1091,7 @@ impl Shared {
             info!("ports: {}", config.ports);
         }
         for port in MASTER_PORTS {
-            if changes.own() && self.ports[port - 1].follow(config.ports.mode(port), UNIT) {
+            if changes.own() && self.ports[port - 1].follow::<UNIT>(config.ports.mode(port)) {
                 info!("port {=usize}: now {}", port, config.ports.mode(port));
                 wake(port);
             }
