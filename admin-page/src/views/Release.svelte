@@ -6,7 +6,7 @@
   import { onDestroy } from 'svelte';
 
   import { Act, type Command, type Outcome, type Seen, after } from '../lib/control.ts';
-  import { type Overview, type Phase, atRest, phaseWords, rootFailure } from '../lib/updates.ts';
+  import { type Overview, type Phase, atRest, controls, phaseWords, rootFailure } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import UploadPart from './Upload.svelte';
   import { fold } from './moves.ts';
@@ -31,14 +31,9 @@
   let failure = $derived(rootFailure(o));
   let quiet = $derived(atRest(o));
   let root = $derived(o.rows.find((row) => row.device.path === 'root')?.device);
-  const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
-  /** Whether a release may be chosen now: not while the root takes or tries one, or the devices do. */
-  let open = $derived(!UNDER_WAY.includes(o.phase));
+  let can = $derived(controls(o, $upload.kind));
   /** Whether nothing is chosen yet, so that the card has no part for it. */
   let unchosen = $derived($upload.kind === 'idle' || $upload.kind === 'reading');
-  let sending = $derived($upload.kind === 'sending' || $upload.kind === 'stopping');
-  /** Not while this page sends the release: "Stop" is what holds it then. */
-  let pausable = $derived(!o.paused && o.phase !== 'halted' && o.phase !== 'refused' && !sending);
   let input = $state<HTMLInputElement>();
   /** What was pressed, until the feed shows it done. */
   const act = new Act<Command['type']>(after);
@@ -77,13 +72,11 @@
       () => (o.paused === pause ? 'yes' : 'no'),
     );
   }
-  /** Whether something waits for "Try again". */
-  let stuck = $derived(o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off'));
-  let choosable = $derived(open && unchosen);
-  let buttons = $derived(!quiet && (stuck || o.paused || pausable || failure !== null || choosable));
+  let choosable = $derived(can.choose && unchosen);
+  let buttons = $derived(!quiet && (can.retry || can.hold !== null || can.dismiss || choosable));
   /** Try again: what failed before may fail again before the page saw it going. */
   function retry() {
-    const look = (): Seen => (stuck ? 'maybe' : 'yes');
+    const look = (): Seen => (can.retry ? 'maybe' : 'yes');
     void act.do('rollout_retry', () => ask({ type: 'rollout_retry' }), look);
   }
   function dismiss() {
@@ -126,13 +119,13 @@
   </div>
   {#if buttons}
     <div class="buttons" transition:fold>
-      {#if stuck}
+      {#if can.retry}
         <button type="button" disabled={!live || asking} onclick={retry}>
           {@render spinner('rollout_retry')}
           Try again
         </button>
       {/if}
-      {#if o.paused}
+      {#if can.hold === 'resume'}
         <button
           type="button"
           disabled={!live || asking}
@@ -143,7 +136,7 @@
           {@render spinner('rollout_pause')}
           Resume
         </button>
-      {:else if pausable}
+      {:else if can.hold === 'pause'}
         <button
           type="button"
           disabled={!live || asking}
@@ -155,7 +148,7 @@
           Pause
         </button>
       {/if}
-      {#if failure !== null}
+      {#if can.dismiss}
         <button type="button" disabled={!live || asking} onclick={dismiss}>
           {@render spinner('release_seen')}
           Dismiss
@@ -168,7 +161,7 @@
     <p class="failed" role="alert" transition:fold>{$act.error}</p>
   {/if}
   {#if !unchosen}
-    <UploadPart {upload} {live} running={root?.firmware ?? null} choose={open ? choose : null} />
+    <UploadPart {upload} {live} running={root?.firmware ?? null} choose={can.choose ? choose : null} />
   {/if}
 </section>
 

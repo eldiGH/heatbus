@@ -108,7 +108,7 @@ test('a certificate of the owner’s that ends soon wants a look', () => {
   );
 });
 
-test('the devices’ tab tells of a silent device or a failed update, not of a room’s own trouble', () => {
+test('the devices’ tab tells of a silent device, a root without its time or a failed update, not of a room’s own trouble', () => {
   const root = device('root', { kind: 'coordinator' });
   const of = (h: House) => alarms(h, CLOCK);
   assert.deepEqual(of(house([zone()], [root, device('1')])), { rooms: null, devices: null });
@@ -119,6 +119,8 @@ test('the devices’ tab tells of a silent device or a failed update, not of a r
   assert.deepEqual(of(house([holding], [root, device('1')])), { rooms: 'wait', devices: null });
   const faulty = device('1', { errors: ['sensor_fault'] });
   assert.deepEqual(of(house([zone({ unit: '1' })], [root, faulty])), { rooms: 'wait', devices: 'wait' });
+  const unset = { rooms: 'wait', devices: 'wait' };
+  assert.deepEqual(alarms(house([], [root]), { utc: null, at: 0 }), unset, 'the root’s clock');
   const unused = [root, device('2')];
   assert.deepEqual(of(house([], unused)), { rooms: null, devices: null }, 'a note shows on no tab');
   const refused = {

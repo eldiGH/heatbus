@@ -10,6 +10,7 @@ import type { Trouble } from './attention.ts';
 import { deviceName, pathWords } from './format.ts';
 import type { Device, PortRollout, Update } from './messages.ts';
 import { type House, hops, ordered, parent, zoneOf } from './tree.ts';
+import type { State as UploadState } from './upload.ts';
 
 /** Where one device's update stands. */
 export type Standing =
@@ -364,6 +365,34 @@ export function rootFailure(o: Overview): string | null {
 /** Whether there is nothing to do or to know about the release: every device runs it, and nothing is held. */
 export function atRest(o: Overview): boolean {
   return o.phase === 'done' && !o.paused && rootFailure(o) === null;
+}
+
+/** What the release's card offers. */
+export interface Controls {
+  /** "Try again": something failed, or its transfer broke off. */
+  retry: boolean;
+  /** "Resume" where the rollout is held, else "Pause" where there is something to hold; `null` for neither. */
+  hold: 'pause' | 'resume' | null;
+  /** "Dismiss": an image failed on the root. */
+  dismiss: boolean;
+  /** Another release may be chosen. */
+  choose: boolean;
+}
+
+const UNDER_WAY: readonly Phase[] = ['receiving', 'ready', 'trial', 'rolling'];
+
+/** What the release's card offers, with this page's own upload at `upload`. */
+export function controls(o: Overview, upload: UploadState['kind']): Controls {
+  // While this page sends the release, "Stop" is what holds it.
+  const sending = upload === 'sending' || upload === 'stopping';
+  const holdable = !atRest(o) && o.phase !== 'halted' && o.phase !== 'refused' && !sending;
+  return {
+    retry: o.phase === 'halted' || o.rows.some((row) => row.standing.kind === 'cut_off'),
+    hold: o.paused ? 'resume' : holdable ? 'pause' : null,
+    dismiss: rootFailure(o) !== null,
+    // Not while the root takes or tries one, or the devices do.
+    choose: !UNDER_WAY.includes(o.phase),
+  };
 }
 
 /** Whether a halt is left of a device that was given up on and runs the release after all. */

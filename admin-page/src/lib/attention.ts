@@ -127,7 +127,7 @@ export function worst(items: readonly Trouble[]): Severity | null {
 
 /**
  * What the tabs show from every view: on the rooms' the worst of all that wants a look, as its list has it; on the
- * devices' the worst of what is wrong with a device or an update, a room's silent unit too, which the list says as the
+ * devices' the worst of what is wrong with a device, the root's clock not set or an update, a room's silent unit too, which the list says as the
  * room's. Notes show nowhere.
  */
 export function alarms(

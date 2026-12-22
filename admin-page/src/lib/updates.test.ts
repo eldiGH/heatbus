@@ -7,6 +7,8 @@ import { device, zone } from './testing.ts';
 import { EMPTY, type House, apply } from './tree.ts';
 import {
   TRIAL_MS,
+  atRest,
+  controls,
   isFailure,
   overview,
   phaseWords,
@@ -453,4 +455,43 @@ test('a root that went back unasked is not said to have a coordinator', () => {
     rootFailure(o) ?? '',
     /^The root tried 0.3 and went back: on the new image it did not get onto its Wi-Fi/,
   );
+});
+
+test('the release’s card is a line only while every device runs it and nothing is held', () => {
+  assert.equal(atRest(overview(house({}))), true);
+  const held = rollout('root', [port('done'), null, port('done')], { paused: true });
+  assert.equal(atRest(overview(house({}, held))), false, 'done, and held for the next one');
+  assert.equal(atRest(overview(house({ '1': '0.1' }))), false);
+  const refused = update({ state: 'failed', error: 'signature', version: '0.3' });
+  assert.equal(atRest(overview(house({}, refused))), false);
+});
+
+// Review, 22.12.2026: the card's rules were worked out in its component, with no test.
+test('the release’s card offers what fits the phase', () => {
+  const none = { retry: false, hold: null, dismiss: false, choose: false };
+  const of = (h: House) => controls(overview(h), 'idle');
+  const old = { '1': '0.1' };
+  assert.deepEqual(of(house({})), { ...none, choose: true }, 'at rest');
+  assert.deepEqual(of(house(old)), { ...none, hold: 'pause', choose: true }, 'behind');
+  const sending = house(old, rollout('root', [port('sending', 40)]));
+  assert.deepEqual(of(sending), { ...none, hold: 'pause' }, 'rolling');
+  const trial = house(old, update({ state: 'trial', trial: 5 }));
+  assert.deepEqual(of(trial), { ...none, hold: 'pause' }, 'the root’s trial');
+  const paused = house(old, rollout('root', [port('paused')], { paused: true }));
+  assert.deepEqual(of(paused), { ...none, hold: 'resume', choose: true }, 'paused');
+  const halted = house(old, rollout('root', [failed('trial_reset')]));
+  assert.deepEqual(of(halted), { ...none, retry: true, choose: true }, 'halted');
+  const cut: PortRollout = { ...port('settling'), error: 'cut_off' };
+  assert.deepEqual(of(house(old, rollout('root', [cut]))), { ...none, retry: true, hold: 'pause', choose: true });
+  const refused = house({}, update({ state: 'failed', error: 'signature', version: '0.3' }));
+  assert.deepEqual(of(refused), { ...none, dismiss: true, choose: true }, 'refused');
+});
+
+test('while this page sends a release the card does not offer to pause it, beside "Stop"', () => {
+  const taking = update({ state: 'receiving', version: '0.3', received: 10, size: 100 });
+  const o = overview(house({}, taking));
+  for (const kind of ['sending', 'stopping'] as const) assert.equal(controls(o, kind).hold, null, kind);
+  assert.equal(controls(o, 'idle').hold, 'pause', 'sent from elsewhere');
+  const held = rollout('root', [null], { paused: true });
+  assert.equal(controls(overview(house({}, held, taking)), 'sending').hold, 'resume', 'a pause can still be ended');
 });
