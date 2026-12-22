@@ -12,7 +12,7 @@ Claude's suggestion, best first; the owner chooses. Updated 2026-12-22, after Up
 2. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 3. **Protocol 1.1 released** ("Before anything is installed"): the provisional registers and open proposals once more, then the `update` block never moves.
 
-Small ones to fill a session: the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
+Small ones to fill a session: **a page lost in its renewal** (bench, 22.12.2026: after an update a page loaded itself again and ended on the browser's error page. Suspected, not shown: two pages renewed at once, and the root turned one away between `ready` and its reload; `admin-page.md`, "The page renewed after an update"), the tool's broken pipe, `find_zone`, the actions' versions, the dead code.
 
 ## Needed before it can run a house
 

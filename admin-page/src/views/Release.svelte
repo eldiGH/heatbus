@@ -1,8 +1,7 @@
 <!-- The house's release (§12.7), at the head of the devices: one quiet line while every device runs it, with the way
      to install another; a card while one is under way or went wrong: what the house does about it in a sentence, and
-     how many devices are where, and
-     its controls (hold it, let it run, try again after a failure). A release chosen from this computer opens the
-     card too (`Upload.svelte`). How far each device is, its row below says. -->
+     how many devices are where, and its controls (hold it, let it run, try again after a failure). A release chosen
+     from this computer opens the card too (`Upload.svelte`). How far each device is, its row below says. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
