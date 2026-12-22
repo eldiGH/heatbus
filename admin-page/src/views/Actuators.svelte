@@ -37,15 +37,15 @@
       <div>
         <div class="label">Actuators</div>
         <p class="hint">
-          What the valves do without power. A channel can have a type of its own, on its coordinator’s page: this does
-          not change it.
+          What the valves do without power. Used by every channel set to “Default” on its coordinator’s page; one with a
+          type of its own keeps it.
         </p>
       </div>
       <Said sign={$draft.said} />
     </div>
 
     <label class="setting">
-      <span>Type</span>
+      <span>Default type</span>
       <select
         class="input"
         disabled={locked}
@@ -63,8 +63,8 @@
       <div class="turned" role="status" transition:fold>
         <strong>This changes {count === 1 ? '1 channel' : `${count} channels`}</strong>
         <p>
-          They are set to “As the house”. Where the actuator fitted is not of the new type, its valve will open when it
-          should close. To keep a channel as it is, give it a type of its own first.
+          {count === 1 ? 'It is' : 'They are'} set to “Default”. Where the actuator fitted is not of the new type, its valve
+          will open when it should close. To keep a channel as it is, give it a type of its own first.
         </p>
         <ul>
           {#each turned as { board, name, rooms } (board)}
@@ -77,10 +77,12 @@
           {/each}
         </ul>
       </div>
+    {:else if $draft.changed}
+      <p class="hint" role="status" transition:fold>No channel is set to “Default”, so this changes none now.</p>
     {/if}
     {#if $draft.changed}
       <DraftBar
-        what="The type was"
+        what="The default type was"
         overtaken={$draft.overtaken}
         error={$draft.error}
         saving={$draft.saving}

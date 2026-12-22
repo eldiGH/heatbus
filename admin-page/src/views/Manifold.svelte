@@ -148,6 +148,9 @@
 
   {#if form && editing}
     <div class="part" in:appear>
+      <p class="hint">
+        “Default” actuators are of the type set in <a href={href({ view: 'settings' })}>Settings → Actuators</a>.
+      </p>
       <div class="wiring heads sub" aria-hidden="true">
         <span></span><span>Room</span><span>Actuators</span><span>Loop’s length</span>
       </div>

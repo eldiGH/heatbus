@@ -56,10 +56,11 @@ export const TYPES: readonly (readonly [ActuatorType, string])[] = [
   ['normally_closed', 'Normally closed'],
 ];
 
-/** What a channel's actuators can be, in words, where the house's are `type`. */
+/** What a channel's actuators can be, in words, where the house's are `type`: "Default" is the settings' "Default
+ * type" (`views/Actuators.svelte`). */
 export function typeChoices(type: ActuatorType | null): readonly (readonly [ChannelType, string])[] {
   const house = TYPES.find(([value]) => value === type)?.[1].toLowerCase();
-  return [['house', house === undefined ? 'As the house' : `As the house (${house})`], ...TYPES];
+  return [['house', house === undefined ? 'Default' : `Default (${house})`], ...TYPES];
 }
 
 /** Which way channel `channel` of `zone` works: its own way where it has one. */

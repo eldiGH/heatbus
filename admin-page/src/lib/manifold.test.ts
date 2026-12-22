@@ -136,8 +136,9 @@ test('a channel’s own type stays as it is when the house’s changes, and one 
   ]);
   assert.deepEqual(
     typeChoices('normally_closed').map(([, words]) => words),
-    ['As the house (normally closed)', 'Normally open', 'Normally closed'],
+    ['Default (normally closed)', 'Normally open', 'Normally closed'],
   );
+  assert.equal(typeChoices(null)[0]?.[1], 'Default', 'the house’s not told yet');
 });
 
 test('the channels as the house are told by coordinator, before its type is changed', () => {
