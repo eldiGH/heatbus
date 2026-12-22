@@ -5,6 +5,7 @@
 //
 // A child coordinator's rollout is as the root last read it, up to ten seconds old a level.
 
+import { RESTART_MS, type Status } from './link.ts';
 import type { Trouble } from './attention.ts';
 import { deviceName, pathWords } from './format.ts';
 import type { Device, PortRollout, Update } from './messages.ts';
@@ -257,6 +258,13 @@ function errorWords(error: string): string {
   return ERRORS[error] ?? error.replaceAll('_', ' ');
 }
 
+/** The same for the root, which has no coordinator to answer. */
+function rootErrorWords(error: string): string {
+  return error === 'trial_not_answered'
+    ? 'on the new image it did not get onto its Wi-Fi with this page in time, and nothing on its cable asked it anything'
+    : errorWords(error);
+}
+
 /** What became of a device that failed the release `name`, and why, in words. */
 function failureWords(error: string | null, name: string): string {
   const why = error === null || error === 'none' ? '' : `: ${errorWords(error)}`;
@@ -332,13 +340,22 @@ export function whileLost(house: House): House {
 }
 
 /**
+ * Whether the root, lost to this page since `status` says, restarts as far as the page knows: it said so, or it was
+ * lost with its image whole or all but whole. One gone for longer than a restart takes is lost.
+ */
+export function restarts(status: Status, house: House, now: number): boolean {
+  if (status.kind !== 'lost') return false;
+  return status.restarting || (now - status.since < RESTART_MS && whileLost(house).update?.state === 'ready');
+}
+
+/**
  * What became of an image that failed on the root, in a sentence; `null` for none. It is told whatever the rollout
  * does: one halted or paused says nothing of the image the root was given since.
  */
 export function rootFailure(o: Overview): string | null {
   const root = o.rows.find((row) => row.device.path === 'root')?.standing;
   if (root?.kind === 'back') {
-    return `The root tried ${root.version ?? 'a new release'} and went back: ${errorWords(root.error)}.`;
+    return `The root tried ${root.version ?? 'a new release'} and went back: ${rootErrorWords(root.error)}.`;
   }
   if (root?.kind !== 'refused') return null;
   return `The root did not take ${root.version ?? 'a release'}: ${errorWords(root.error)}.`;

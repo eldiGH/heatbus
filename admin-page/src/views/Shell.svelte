@@ -12,7 +12,7 @@
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Backups } from '../lib/restore.ts';
-  import { updateTroubles } from '../lib/updates.ts';
+  import { restarts, updateTroubles } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import { direction, href, opened, parse, sectionOf } from '../lib/route.ts';
   import Device from './Device.svelte';
@@ -68,7 +68,7 @@
   let route = $state(parse(location.hash));
   let section = $derived(sectionOf(route));
   let live = $derived(view.status.kind === 'live');
-  let restarting = $derived(view.status.kind === 'lost' && view.status.restarting);
+  let restarting = $derived(restarts(view.status, view.house, now));
   /** The room whose page is shown, and its unit. */
   let room = $derived(route.view === 'room' ? view.house.zones.get(route.zone) : undefined);
   let roomUnit = $derived(room && room.unit !== null ? view.house.devices.get(room.unit) : undefined);
@@ -132,17 +132,19 @@
     <span>heatbus</span>
   </a>
   <nav class="top" aria-label="Sections"><Tabs {section} {alarms} /></nav>
-  <Status status={view.status} {now} {onretry} />
+  <Status status={view.status} {restarting} {now} {onretry} />
 </header>
+
+<!-- Outside `main`, which is dimmed meanwhile. -->
+{#if restarting}
+  <p class="restarting" role="status" transition:fold>
+    <span class="spinner" aria-hidden="true"></span>
+    <span><b>The root is restarting.</b> This page finds it again by itself, usually within a minute.</span>
+  </p>
+{/if}
 
 <main class={{ stale: !live }}>
   {#if view.hello}
-    {#if restarting}
-      <p class="restarting" role="status" transition:fold>
-        <span class="spinner" aria-hidden="true"></span>
-        The root is restarting. This page finds it again by itself, usually within a minute.
-      </p>
-    {/if}
     {#if unsaved.length > 0}
       <p class="unsaved" role="status" transition:fold>
         Not saved yet:
@@ -252,18 +254,25 @@
     gap: 20px;
   }
   .restarting {
-    margin: 0 0 16px;
-    padding: 12px 16px;
+    /* Under the header, which is 55 px high, also where the page is scrolled. */
+    position: sticky;
+    top: 55px;
+    z-index: 1;
+    margin: 0;
+    padding: 14px clamp(16px, 4vw, 40px);
     display: flex;
     align-items: center;
-    gap: 12px;
-    font-weight: 550;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-small);
+    justify-content: center;
+    gap: 14px;
+    font-size: 16px;
+    background: color-mix(in srgb, var(--warm) 22%, var(--bg));
+    border-bottom: 2px solid var(--warm);
   }
   .restarting .spinner {
     flex: none;
+    width: 20px;
+    height: 20px;
+    color: var(--warm);
   }
   .unsaved {
     margin: 0 0 16px;

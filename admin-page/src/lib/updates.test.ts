@@ -11,6 +11,7 @@ import {
   overview,
   phaseWords,
   progress,
+  restarts,
   rootFailure,
   release,
   standing,
@@ -433,4 +434,23 @@ test('a trial is counted by its time: the root’s from what it says, another de
   h = apply(h, rollout('root', [port('settling')]), 160_000);
   h = apply(h, update({}), 160_000);
   assert.deepEqual([...h.trials.keys()], ['3-1']);
+});
+
+test('a root lost with its image whole restarts, said or not, for as long as a restart takes', () => {
+  const at = (received: number) => house({}, update({ state: 'receiving', version: '0.3', received, size: 1000 }));
+  const lost = (restarting: boolean) => ({ kind: 'lost', since: 0, retryAt: 0, restarting }) as const;
+  assert.equal(restarts(lost(true), at(0), 1000), true, 'it said so');
+  assert.equal(restarts(lost(false), at(990), 1000), true);
+  assert.equal(restarts(lost(false), at(400), 1000), false);
+  assert.equal(restarts(lost(false), at(990), 120_000), false, 'gone for too long');
+  assert.equal(restarts({ kind: 'live' }, at(990), 1000), false);
+});
+
+// Bench, 22.12.2026: 0.172 uploaded with nothing on the root's cable.
+test('a root that went back unasked is not said to have a coordinator', () => {
+  const o = overview(house({}, update({ state: 'idle', error: 'trial_not_answered', version: '0.3' })));
+  assert.match(
+    rootFailure(o) ?? '',
+    /^The root tried 0.3 and went back: on the new image it did not get onto its Wi-Fi/,
+  );
 });

@@ -4,7 +4,18 @@
   import type { Status } from '../lib/link.ts';
   import { span } from '../lib/time.ts';
 
-  let { status, now, onretry }: { status: Status; now: number; onretry: () => void } = $props();
+  let {
+    status,
+    restarting,
+    now,
+    onretry,
+  }: {
+    status: Status;
+    /** Whether the root, lost, restarts (`restarts`). */
+    restarting: boolean;
+    now: number;
+    onretry: () => void;
+  } = $props();
 
   let label = $derived.by(() => {
     switch (status.kind) {
@@ -15,17 +26,14 @@
       case 'login':
         return 'Connecting';
       case 'lost':
-        if (status.restarting) return 'Restarting';
+        if (restarting) return 'Restarting';
         return `Lost for ${span(now - status.since)}`;
       case 'unavailable':
         return 'Waiting';
     }
   });
-  let restarting = $derived(status.kind === 'lost' && status.restarting);
   let retryIn = $derived(
-    (status.kind === 'lost' && !status.restarting) || status.kind === 'unavailable'
-      ? Math.max(0, status.retryAt - now)
-      : null,
+    (status.kind === 'lost' && !restarting) || status.kind === 'unavailable' ? Math.max(0, status.retryAt - now) : null,
   );
 </script>
 
