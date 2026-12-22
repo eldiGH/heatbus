@@ -13,8 +13,9 @@
   } from './lib/api.ts';
   import { type Command, after } from './lib/control.ts';
   import { Drafts } from './lib/drafts.ts';
-  import { Link, MAX_WAIT_MS } from './lib/link.ts';
+  import { Link, MAX_WAIT_MS, type View } from './lib/link.ts';
   import { TRIAL_WAIT_MS, WifiTrial } from './lib/network.ts';
+  import { Renewal, pageId } from './lib/renew.ts';
   import { Backups } from './lib/restore.ts';
   import { Upload } from './lib/upload.ts';
   import Shell from './views/Shell.svelte';
@@ -119,10 +120,33 @@
     if (document.visibilityState === 'visible') link.retryNow();
   }
 
-  // The browser asks before it leaves a page that is sending a release, restoring a backup, or holds something unsaved.
+  /** Whether leaving the page now would lose something: a release being sent, a backup restored, something unsaved. */
+  const busy = () => $upload.kind === 'sending' || $backups.kind === 'restoring' || $drafts.length > 0;
+
+  // The browser asks before it leaves such a page.
   function leaving(event: BeforeUnloadEvent) {
-    if ($upload.kind === 'sending' || $backups.kind === 'restoring' || $drafts.length > 0) event.preventDefault();
+    if (busy()) event.preventDefault();
   }
+
+  const RENEWED = 'heatbus-renewed-for';
+  const loaded = [...document.querySelectorAll('script[src], link[rel="stylesheet"]')];
+  const renewal = new Renewal({
+    own: pageId(loaded.map((part) => part.getAttribute('src') ?? part.getAttribute('href'))),
+    busy,
+    tried: () => sessionStorage.getItem(RENEWED),
+    reload: (page) => {
+      sessionStorage.setItem(RENEWED, page);
+      location.reload();
+    },
+  });
+  let hello: View['hello'] = null;
+  onDestroy(
+    link.subscribe((view) => {
+      if (view.hello === hello) return;
+      hello = view.hello;
+      if (hello) renewal.opened(hello.page);
+    }),
+  );
 
   let kind = $derived($link.status.kind);
   let screen = $derived.by(() => {
@@ -176,6 +200,7 @@
     {:else}
       <Shell
         view={$link}
+        outdated={$renewal}
         {now}
         {ask}
         {drafts}

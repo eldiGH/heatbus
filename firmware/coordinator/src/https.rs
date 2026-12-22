@@ -654,6 +654,8 @@ fn reached(shared: &'static SharedCell, accepted_ms: u64) {
 
 /// The page's files, built from `admin-page/` by `build.rs`.
 static PAGE: &[page::File] = include!(concat!(env!("OUT_DIR"), "/admin_page.rs"));
+/// Which page that is, as the feed's `hello` tells it.
+const PAGE_ID: &str = include_str!(concat!(env!("OUT_DIR"), "/admin_page_id.txt"));
 
 /// Serve the page's `file`, or 404 where the request named none: its head
 /// written in `scratch`, its body only where `page` (not for `HEAD`).
@@ -1146,7 +1148,9 @@ async fn feed<T: Read + Write + ReadReady>(
     if filled > incoming.len() {
         return close_feed(tls, out, Close::TooBig).await;
     }
-    let n = messages::hello(&mut out[4..], crate::FW_VERSION, PROTOCOL_VERSION, &session).ok_or(Ended::Request)?.len();
+    let n = messages::hello(&mut out[4..], crate::FW_VERSION, PROTOCOL_VERSION, &session, Some(PAGE_ID))
+        .ok_or(Ended::Request)?
+        .len();
     send(tls, out, Opcode::Text, n).await?;
     info!("admin: the feed is open");
     // What the page has been sent of the tree: its first pass, at once, is

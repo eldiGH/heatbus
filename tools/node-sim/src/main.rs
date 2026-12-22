@@ -59,6 +59,11 @@ struct Args {
     /// units a version behind, for the page's Updates.
     #[arg(long, requires = "root")]
     rollout: bool,
+    /// With --root: the page the root says it serves, by the files its
+    /// entry loads, sorted, a space between two: a page built of others
+    /// loads itself again.
+    #[arg(long, value_name = "FILES", requires = "root")]
+    page: Option<String>,
     /// With --rollout: this room unit fails its trial once, and the
     /// rollout halts until it is tried again from the page.
     #[arg(long, value_name = "UNIT", requires = "rollout")]
@@ -129,6 +134,7 @@ fn root(address: &str, args: &Args) -> Result<()> {
         bail!("--silent {unit}: the house has no such room unit");
     }
     let mut simulated = simulated;
+    simulated.page.clone_from(&args.page);
     if args.rollout && !simulated.house.play_rollout(args.rollout_fails) {
         bail!("--rollout-fails: the house has no such room unit");
     }

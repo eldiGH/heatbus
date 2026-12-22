@@ -15,6 +15,8 @@ export interface Hello {
   protocol: [number, number];
   /** When this session logged in, in ms since the Unix epoch. */
   login: number;
+  /** The page the root serves now, by the files its entry loads (`lib/renew.ts`); `null` where it does not say. */
+  page: string | null;
 }
 
 /** The root's clock, once a second. */
@@ -712,7 +714,8 @@ export function parse(text: string): Message | null {
       const firmware = version(m.firmware);
       const protocol = version(m.protocol);
       const login = time(m.login);
-      return firmware && protocol && login !== null ? { type: 'hello', firmware, protocol, login } : null;
+      const page = typeof m.page === 'string' ? m.page : null;
+      return firmware && protocol && login !== null ? { type: 'hello', firmware, protocol, login, page } : null;
     }
     case 'clock': {
       const down = m.down;

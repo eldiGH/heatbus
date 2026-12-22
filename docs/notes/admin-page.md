@@ -390,7 +390,16 @@ The first of the settings that the page's backups wait for (`next.md`; owner, 21
 - **Not said:** a crash, a power cut, the watchdog, and an image on trial that goes back by itself: those still read as lost. A child's or a unit's restart is on Updates and Devices as before.
 - **node-sim** is out of reach for 8 s after an upload, with the same close.
 - **Tried 22.12.2026** in headless Chrome against node-sim's house with a signed release uploaded: "Restarting" within the second the image was whole, until the page was live again.
-- **On the bench (22.12.2026, release 0.171):** on every device 2 min 32 s after the PC began, no problems. K1's page in the owner's Chrome, `cmd = reboot` written over the bus: "Restarting" at the next look, live again by itself after 8.4 s. Whether the goodbye comes before an upload's own restart is not known: the owner uploaded 0.172 to 0.171 and saw "Restarting" beside the root's bar, which the page also guesses. The signs with it, on the Bedroom: a setpoint "Set" after 1.1 and 2.0 s, a limit "Saved" after 3.5 and 4.1 s, a draft kept over a look at Devices; no console message; put back (backup compared).
+- **On the bench (22.12.2026, release 0.171):** on every device 2 min 32 s after the PC began, no problems. K1's page in the owner's Chrome, `cmd = reboot` written over the bus: "Restarting" at the next look, live again by itself after 8.4 s. Before an upload's own restart too (0.173 uploaded by the owner to 0.171, K1's log): the feeds closed with 1001 0.26 s before the boot. The owner's page did not show it: K1's log has no page loaded between 09:15 and the upload, so it most likely still ran the script of a release before, which knows no goodbye (next section). The signs with it, on the Bedroom: a setpoint "Set" after 1.1 and 2.0 s, a limit "Saved" after 3.5 and 4.1 s, a draft kept over a look at Devices; no console message; put back (backup compared).
+
+## The page renewed after an update, as built (22.12.2026; the owner asked for it, how is a proposal)
+
+- **The problem:** a page left open over an update went on with its old script for as long as it was open, however many releases the root had since.
+- **The feed's `hello` names the page the root serves** (`page`: the script and the style its entry loads, sorted; the coordinator's `build.rs` writes them to `PAGE_ID`), and a page loaded from others loads itself again (`src/lib/renew.ts`), at the feed's next opening, so right after the root's restart. A release whose page is the same changes nothing, and a release that goes back brings its old page back.
+- **Not under something that would be lost** (a draft, an upload, a restore): then a bar under the header says that the root has a newer page, with "Reload". The same where a reload did not bring the page named: one reload a page (`sessionStorage`), never a loop.
+- **Not hot reload (HMR):** that swaps modules a development server sends; the bundle is one built file, and a reload keeps the address and the session, so the same view comes back.
+- **The first release with it does not renew the pages open then,** as their script does not know of it: reload them once by hand.
+- **Tried** in headless Chrome against node-sim (`--page FILES` says which page the root names) with two builds: renewed by one load; with the page never changing, one load and then the bar. Not yet from one release to the next on the bench.
 
 ## node-sim's house (20.12.2026)
 

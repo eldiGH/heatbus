@@ -10,7 +10,7 @@ function run(house: House, at: number, ...messages: Message[]): House {
   return messages.reduce((h, m) => apply(h, m, at), house);
 }
 
-const hello: Message = { type: 'hello', firmware: [0, 1], protocol: [1, 1], login: 0 };
+const hello: Message = { type: 'hello', firmware: [0, 1], protocol: [1, 1], login: 0, page: null };
 const clock: Message = { type: 'clock', utc: 0, down: false };
 
 test('zones and devices are kept by number and path, and gone removes them', () => {

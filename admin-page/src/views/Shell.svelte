@@ -29,6 +29,7 @@
 
   let {
     view,
+    outdated,
     now,
     ask,
     drafts,
@@ -43,6 +44,8 @@
     onloggedout,
   }: {
     view: View;
+    /** Whether the root serves another page than this one, which was not renewed (`lib/renew.ts`). */
+    outdated: boolean;
     now: number;
     /** Ask the root for a command (`Link.ask`). */
     ask: (command: Command) => Promise<Outcome>;
@@ -137,9 +140,21 @@
 
 <!-- Outside `main`, which is dimmed meanwhile. -->
 {#if restarting}
-  <p class="restarting" role="status" transition:fold>
+  <p class="bar" role="status" transition:fold>
     <span class="spinner" aria-hidden="true"></span>
     <span><b>The root is restarting.</b> This page finds it again by itself, usually within a minute.</span>
+  </p>
+{:else if outdated}
+  <p class="bar" role="status" transition:fold>
+    <span><b>The root has a newer page than this one.</b> Save what you are editing, then reload.</span>
+    <button
+      type="button"
+      onclick={() => {
+        location.reload();
+      }}
+    >
+      Reload
+    </button>
   </p>
 {/if}
 
@@ -253,7 +268,7 @@
     flex-direction: column;
     gap: 20px;
   }
-  .restarting {
+  .bar {
     /* Under the header, which is 55 px high, also where the page is scrolled. */
     position: sticky;
     top: 55px;
@@ -268,7 +283,7 @@
     background: color-mix(in srgb, var(--warm) 22%, var(--bg));
     border-bottom: 2px solid var(--warm);
   }
-  .restarting .spinner {
+  .bar .spinner {
     flex: none;
     width: 20px;
     height: 20px;

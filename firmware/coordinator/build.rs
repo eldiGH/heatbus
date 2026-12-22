@@ -89,6 +89,18 @@ fn admin_page(out: &Path) {
         )
         .expect("writing to a string");
     }
+    // Which page this is, for the feed's `hello`: what its entry loads.
+    let entry = fs::read_to_string(dist.join("index.html")).expect("the page's entry");
+    let mut loads: Vec<String> = paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "js" || e == "css"))
+        .map(|p| format!("/{}", p.strip_prefix(&dist).expect("under dist").to_str().expect("a UTF-8 path")))
+        .filter(|p| entry.contains(p.as_str()))
+        .collect();
+    loads.sort();
+    assert!(!loads.is_empty(), "the page's entry loads no script");
+    fs::write(out.join("admin_page_id.txt"), loads.join(" ")).expect("writing admin_page_id.txt");
+
     table.push(']');
     fs::write(out.join("admin_page.rs"), table).expect("writing admin_page.rs");
 }

@@ -381,8 +381,17 @@ pub fn certificate<'a>(out: &'a mut [u8], status: &Status) -> Option<&'a [u8]> {
 }
 
 /// The first message: the firmware (`fw_version`, `major.minor`), the
-/// protocol it speaks, and when the session's login was.
-pub fn hello<'a>(out: &'a mut [u8], fw_version: u16, protocol_version: u16, session: &Session) -> Option<&'a [u8]> {
+/// protocol it speaks, when the session's login was, and which `page` the
+/// server serves now: the paths of the scripts and styles its entry names,
+/// sorted, a space between two; `None` where it serves none. A page left
+/// open over an update sees by it that it is not that one any more.
+pub fn hello<'a>(
+    out: &'a mut [u8],
+    fw_version: u16,
+    protocol_version: u16,
+    session: &Session,
+    page: Option<&str>,
+) -> Option<&'a [u8]> {
     let mut json = Json::new(out);
     let [fw_major, fw_minor] = fw_version.to_be_bytes();
     let [p_major, p_minor] = protocol_version.to_be_bytes();
@@ -390,6 +399,11 @@ pub fn hello<'a>(out: &'a mut [u8], fw_version: u16, protocol_version: u16, sess
     json.key("firmware").open_array().int(fw_major.into()).int(fw_minor.into()).close_array();
     json.key("protocol").open_array().int(p_major.into()).int(p_minor.into()).close_array();
     json.key("login").time(session.login_s.saturating_sub(UNIX_2000_S.cast_unsigned()).saturating_mul(1000));
+    json.key("page");
+    match page {
+        Some(page) => json.string(page),
+        None => json.null(),
+    };
     json.close();
     json.finish()
 }
@@ -1039,12 +1053,16 @@ mod tests {
     fn hello_says_what_answers_and_since_when() {
         let mut out = [0; MAX_MESSAGE];
         let session = Session { login_s: 1_800_000_000, issued_s: 1_800_000_000 };
-        let text = hello(&mut out, 0x006B, 0x0101, &session).unwrap();
+        let text = hello(&mut out, 0x006B, 0x0101, &session, Some("/assets/a.css /assets/b.js")).unwrap();
         let value: serde_json::Value = serde_json::from_slice(text).unwrap();
         assert_eq!(value["type"], "hello");
         assert_eq!(value["firmware"], serde_json::json!([0, 107]));
         assert_eq!(value["protocol"], serde_json::json!([1, 1]));
         assert_eq!(value["login"], "2027-01-15T08:00:00Z");
+        assert_eq!(value["page"], "/assets/a.css /assets/b.js");
+        let text = hello(&mut out, 0x006B, 0x0101, &session, None).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(text).unwrap();
+        assert!(value["page"].is_null());
     }
 
     #[test]

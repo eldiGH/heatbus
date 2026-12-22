@@ -106,6 +106,8 @@ impl Partition for Memory {
 pub struct Root {
     /// The house the root is the top of.
     pub house: House,
+    /// Which page the feed says is served (`feed::hello`), where any.
+    pub page: Option<String>,
     server: Server,
     key: [u8; KEY_BYTES],
     hash: PasswordHash,
@@ -146,6 +148,7 @@ impl Root {
         }
         Ok(Root {
             house: House::new(seed),
+            page: None,
             server: Server::NEW,
             key: session_key(),
             hash: PasswordHash::new(password.as_bytes(), salt(), password::ITERATIONS),
@@ -507,7 +510,9 @@ fn serve_feed(
 ) -> Result<()> {
     stream.set_read_timeout(Some(FEED_POLL)).context("setting the read timeout")?;
     let mut out = [0; MAX_MESSAGE];
-    let hello = feed::hello(&mut out, BOARD.fw_version, PROTOCOL_VERSION, &session).context("hello")?;
+    let page = lock(root).page.clone();
+    let hello =
+        feed::hello(&mut out, BOARD.fw_version, PROTOCOL_VERSION, &session, page.as_deref()).context("hello")?;
     send(stream, Opcode::Text, hello)?;
     let (mut incoming, mut filled) = ([0; REQUEST_BYTES - MAX_MESSAGE], 0);
     let mut watcher = Watcher::NEW;
