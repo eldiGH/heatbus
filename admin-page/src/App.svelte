@@ -25,6 +25,8 @@
   import { span } from './lib/time.ts';
 
   const feed = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/feed`;
+  /** Settles once the last feed's socket is closed, the root having answered the close. */
+  let closed = Promise.resolve();
   const link = new Link({
     session,
     open: (on) => {
@@ -32,9 +34,12 @@
       socket.onmessage = (event) => {
         on.message(event.data);
       };
-      socket.onclose = (event) => {
-        on.close(event.code);
-      };
+      closed = new Promise((resolve) => {
+        socket.onclose = (event) => {
+          resolve();
+          on.close(event.code);
+        };
+      });
       return socket;
     },
     now: () => Date.now(),
@@ -136,7 +141,11 @@
     tried: () => sessionStorage.getItem(RENEWED),
     reload: (page) => {
       sessionStorage.setItem(RENEWED, page);
-      location.reload();
+      link.stop();
+      // The root's connection given back first, or, where it does not answer, soon after.
+      void Promise.race([closed, new Promise<void>((resolve) => after(1000, resolve))]).then(() => {
+        location.reload();
+      });
     },
   });
   let hello: View['hello'] = null;
@@ -163,7 +172,16 @@
   );
 </script>
 
-<svelte:window onbeforeunload={leaving} />
+<!-- Left or loaded again, the page gives its connection back; kept by the browser and shown again, it begins anew. -->
+<svelte:window
+  onbeforeunload={leaving}
+  onpagehide={() => {
+    link.stop();
+  }}
+  onpageshow={(event: PageTransitionEvent) => {
+    if (event.persisted) link.start();
+  }}
+/>
 <svelte:document onvisibilitychange={shown} />
 
 {#key screen}

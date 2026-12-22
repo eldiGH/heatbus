@@ -283,6 +283,17 @@
     background: color-mix(in srgb, var(--warm) 22%, var(--bg));
     border-bottom: 2px solid var(--warm);
   }
+  .bar button {
+    flex: none;
+    padding: 8px 16px;
+    font: inherit;
+    font-weight: 550;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-small);
+    cursor: pointer;
+  }
   .bar .spinner {
     flex: none;
     width: 20px;

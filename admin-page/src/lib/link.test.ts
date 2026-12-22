@@ -510,3 +510,21 @@ test('a root that says it restarts is not lost: tried often, and lost only where
   await w.pass(RESTART_MS + RESTART_WAIT_MS);
   assert.equal(restarting(), false, 'it did not come back');
 });
+
+test('a page being left closes its feed and tries nothing more, until it is shown again', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  const left = w.socket;
+  w.link.stop();
+  assert.equal(left.closed, true);
+  await w.pass(60_000);
+  assert.equal(w.socket, left, 'no other was opened');
+  assert.equal(w.status().kind, 'live', 'nothing said of it on the way out');
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  assert.notEqual(w.socket, left);
+});

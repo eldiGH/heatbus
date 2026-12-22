@@ -149,9 +149,19 @@ export class Link {
     return () => this.#listeners.delete(run);
   }
 
-  /** Begin: check the session, then open the feed or show the login. */
+  /** Begin, also after `stop`: check the session, then open the feed or show the login. */
   start(): void {
     void this.#check();
+  }
+
+  /**
+   * The page is being left, or loaded again: close the feed and try nothing more, showing what was shown. The root
+   * serves two connections, and one left open would be missing to the page that comes next.
+   */
+  stop(): void {
+    this.#generation += 1;
+    this.#checking = false;
+    this.#drop();
   }
 
   /**
