@@ -1,6 +1,8 @@
 <!-- Under the rooms, a button that opens into its form (`Unfold.svelte`): a new room made by its name (`lib/place.ts`, `freeZone`), which then opens, as it has no room
      unit and no loops yet and its page says where each is set. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+
   import type { Command, Outcome } from '../lib/control.ts';
   import { outcomeWords } from '../lib/control.ts';
   import { nameFault } from '../lib/name.ts';
@@ -29,6 +31,8 @@
   /** The room asked for and done, until the feed tells of it. */
   let made = $state<number | null>(null);
   let late: ReturnType<typeof setTimeout> | undefined;
+  /** Whether this view is no longer shown. */
+  let gone = false;
   /** How long a room made may take to be told of, ms, before its page opens without it. */
   const ARRIVES_MS = 3000;
 
@@ -43,6 +47,8 @@
     saving = true;
     error = null;
     const outcome = await ask(zoneSettings(zone, { name }));
+    // Another view was opened meanwhile: the room is made, and nobody is taken to it.
+    if (gone) return;
     if (outcome.kind !== 'done') {
       saving = false;
       error = outcomeWords(outcome);
@@ -66,6 +72,12 @@
 
   $effect(() => {
     if (made !== null && house.zones.has(made)) open();
+  });
+
+  // Review, 23.12.2026: the wait outlived the view, and took whoever had gone on to Devices to the new room.
+  onDestroy(() => {
+    gone = true;
+    clearTimeout(late);
   });
 </script>
 

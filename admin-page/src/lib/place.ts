@@ -122,8 +122,8 @@ function outOfUse(zone: Zone): ZoneSettings {
 
 /**
  * What removes a room, in the order to ask it: its week emptied and its place in the rooms' groups given up, as both
- * are kept by the zone's number and the next room of that number would have them; then the room itself, last, so that
- * it is still whole where one of the others fails.
+ * are kept by the zone's number and the next room of that number would have them; then the room itself, last: where
+ * one of the others fails the room is still there, without its week or its group, to be removed again.
  */
 export function removal(house: House, zone: Zone): Command[] {
   const commands: Command[] = [{ type: 'week', zone: zone.zone, cells: encodeWeek(BLANK) }];
