@@ -19,6 +19,7 @@ cargo run -p heatbus-node-sim -- --help      # simulated room unit on a pty (pri
 cargo run -p heatbus-node-sim -- --root 127.0.0.1:8099   # a simulated house for the admin page (password `simulated`);
                                              # then in admin-page/: HEATBUS_ROOT=http://127.0.0.1:8099 npm run dev
                                              # --spare-ports: three ports more on each coordinator, nothing on them;
+                                             # --no-room 3: that room unit is in no room, as a new one is;
                                              # --silent 0,6: those zones' room units never answer (the failsafe);
                                              # with --silent-after 30 they answer for 30 s first (silent since when);
                                              # --rollout plays a release's rollout, --rollout-fails 1 with that unit

@@ -60,6 +60,10 @@ struct Args {
     /// connected to them.
     #[arg(long, requires = "root")]
     spare_ports: bool,
+    /// With --root: these room units are in no room, as new ones are (0
+    /// the first zone's, as `1,5`): their zones are out of use.
+    #[arg(long, value_name = "UNITS", value_delimiter = ',', requires = "root")]
+    no_room: Vec<usize>,
     /// With --root: play a release's rollout from the start, the room
     /// units a version behind, for the release's card on the page's Devices.
     #[arg(long, requires = "root")]
@@ -139,8 +143,11 @@ fn root(address: &str, args: &Args) -> Result<()> {
         bail!("--silent {unit}: the house has no such room unit");
     }
     let mut simulated = simulated;
-    if args.spare_ports {
-        simulated.house = House::with_spare_ports(args.seed);
+    if let Some(unit) = args.no_room.iter().find(|&&unit| unit >= simulated.house.units.len()) {
+        bail!("--no-room {unit}: the house has no such room unit");
+    }
+    if args.spare_ports || !args.no_room.is_empty() {
+        simulated.house = House::arranged(args.spare_ports, &args.no_room, args.seed);
     }
     simulated.page.clone_from(&args.page);
     if args.rollout && !simulated.house.play_rollout(args.rollout_fails) {

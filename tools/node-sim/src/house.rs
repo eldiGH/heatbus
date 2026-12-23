@@ -369,22 +369,33 @@ impl House {
     /// (`heatbus_node::poll::child::CLOCK_LEAD_MS` before a second of the
     /// root's): until then its zones know no week.
     pub fn at(seed: u64, utc_ms: u64) -> House {
-        House::on(&BOARD, seed, utc_ms)
+        House::on(&BOARD, &[], seed, utc_ms)
     }
 
     /// The house just started at this PC's time, its coordinators on
     /// [`SPARE_BOARD`].
     pub fn with_spare_ports(seed: u64) -> House {
-        House::on(&SPARE_BOARD, seed, utc_ms())
+        House::on(&SPARE_BOARD, &[], seed, utc_ms())
     }
 
-    /// [`House::at`], with both coordinators on `board`.
-    fn on(board: &'static Board, seed: u64, utc_ms: u64) -> House {
+    /// The house just started at this PC's time, with spare ports where
+    /// `spare`, and the room units `no_room` (0 the first zone's) in no
+    /// room: their zones are out of use, as before a new unit is given one.
+    pub fn arranged(spare: bool, no_room: &[usize], seed: u64) -> House {
+        House::on(if spare { &SPARE_BOARD } else { &BOARD }, no_room, seed, utc_ms())
+    }
+
+    /// [`House::at`], with both coordinators on `board`, and the units
+    /// `no_room` in no room.
+    fn on(board: &'static Board, no_room: &[usize], seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
         root.network = broker::set(root.network.with_root(1).with_wifi(wifi::network(wifi::HOME)));
         root.manifold.min_open_dm = MIN_OPEN_DM;
         let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
-        for (zone, room) in root.zones.iter_mut().zip(&ROOMS) {
+        for (k, (zone, room)) in root.zones.iter_mut().zip(&ROOMS).enumerate() {
+            if no_room.contains(&k) {
+                continue;
+            }
             let mut lengths = room.lengths_dm.iter().copied();
             let of = |ch: usize| if room.channels & 1 << ch == 0 { 0 } else { lengths.next().unwrap_or(0) };
             zone.set_actuators(Actuators {
@@ -961,10 +972,23 @@ mod tests {
 
     #[test]
     fn a_house_with_spare_ports_holds_the_same_devices() {
-        let house = run(House::on(&SPARE_BOARD, 1, wednesday(11)), 30_000);
+        let house = run(House::on(&SPARE_BOARD, &[], 1, wednesday(11)), 30_000);
         assert_eq!(tree::held(&house.root_ports, 30_000).filter(|held| !held.stale).count(), 10);
         assert_eq!((house.root_ports.len(), house.child_ports.len()), (9, 9), "each board's ports, used or not");
         assert_eq!((room_units(&house.root_ports), room_units(&house.child_ports)), (4, 5));
+    }
+
+    #[test]
+    fn a_unit_in_no_room_is_held_while_its_zone_is_out_of_use() {
+        let house = run(House::on(&BOARD, &[3], 1, wednesday(11)), 30_000);
+        assert_eq!(tree::held(&house.root_ports, 30_000).filter(|held| !held.stale).count(), 10, "it still answers");
+        let zones = &house.root.config().zones;
+        assert_eq!(
+            (zones[3].unit, zones[3].name),
+            (Path::HERE, Config::DEFAULT.zones[3].name),
+            "zone 3 was never set up"
+        );
+        assert_ne!(zones[2].unit, Path::HERE, "the others have their units");
     }
 
     #[test]
