@@ -13,11 +13,12 @@ import {
   unitChoices,
   unitError,
   unitLoss,
-  unitsWithoutRoom,
   vacancyWords,
 } from './place.ts';
+import { encodeLayout } from './layout.ts';
 import { device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
+import { BLANK, encodeWeek } from './week.ts';
 
 /** Channels, each in the zone given. */
 function channels(...zones: (number | null)[]): Channel[] {
@@ -93,10 +94,6 @@ test('a unit in no room goes to a room without one, or to a new one', () => {
 });
 
 test('the units in no room, the rooms they can go to, and a room taken out of use', () => {
-  assert.deepEqual(
-    unitsWithoutRoom(HOUSE).map((unit) => unit.path),
-    ['5-1'],
-  );
   const moved = house([HALL, STUDY, ATTIC], [device('root', { kind: 'coordinator' }), device('1'), device('2')]);
   const [first, second] = roomsWithoutUnit(moved);
   assert.deepEqual(
@@ -108,10 +105,27 @@ test('the units in no room, the rooms they can go to, and a room taken out of us
   );
   assert.equal(first && vacancyWords(first), 'Study, whose unit is not found');
   assert.equal(second && vacancyWords(second), 'Attic');
-  const gone = removal(STUDY);
+});
+
+test('a room removed leaves nothing for the next room of its number', () => {
+  // Review, 23.12.2026: its week and its group stayed with the number, and the next room added had both.
+  const grouped: House = { ...HOUSE, layout: [{ name: 'Upstairs', zones: [STUDY.zone, ATTIC.zone] }] };
+  const [week, layout, gone, ...rest] = removal(grouped, STUDY);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(week, { type: 'week', zone: STUDY.zone, cells: encodeWeek(BLANK) });
+  assert.deepEqual(layout, {
+    type: 'layout',
+    layout: encodeLayout([{ name: 'Upstairs', zones: [ATTIC.zone] }]),
+  });
+  assert.ok(gone?.type === 'zone_settings');
   assert.deepEqual(
     [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.mode],
     [1, null, '5', 0, '', 'default', 'default'],
   );
   assert.equal(atob(gone.name ?? 'x'), '\0'.repeat(24), 'no name');
+  assert.deepEqual(
+    removal(HOUSE, STUDY).map((command) => command.type),
+    ['week', 'zone_settings'],
+    'in no group: the groups are left alone',
+  );
 });

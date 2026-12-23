@@ -26,6 +26,11 @@
   let name = $state('');
   let saving = $state(false);
   let error = $state<string | null>(null);
+  /** The room asked for and done, until the feed tells of it. */
+  let made = $state<number | null>(null);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  /** How long a room made may take to be told of, ms, before its page opens without it. */
+  const ARRIVES_MS = 3000;
 
   let free = $derived(freeZone(house));
   let wrong = $derived(nameFault(name));
@@ -38,13 +43,30 @@
     saving = true;
     error = null;
     const outcome = await ask(zoneSettings(zone, { name }));
-    saving = false;
     if (outcome.kind !== 'done') {
+      saving = false;
       error = outcomeWords(outcome);
       return;
     }
+    // The root says "done" at once and tells of the room with its next look at the house, up to a second later: its
+    // page opens once the room is there, or after a while anyway, where it then says what it has.
+    made = zone;
+    late = setTimeout(open, ARRIVES_MS);
+  }
+
+  /** Opens the room just made. */
+  function open() {
+    if (made === null) return;
+    const zone = made;
+    made = null;
+    clearTimeout(late);
+    saving = false;
     location.hash = href({ view: 'room', zone });
   }
+
+  $effect(() => {
+    if (made !== null && house.zones.has(made)) open();
+  });
 </script>
 
 <Unfold

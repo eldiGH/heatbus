@@ -372,12 +372,6 @@ impl House {
         House::on(&BOARD, &[], seed, utc_ms)
     }
 
-    /// The house just started at this PC's time, its coordinators on
-    /// [`SPARE_BOARD`].
-    pub fn with_spare_ports(seed: u64) -> House {
-        House::on(&SPARE_BOARD, &[], seed, utc_ms())
-    }
-
     /// The house just started at this PC's time, with spare ports where
     /// `spare`, and the room units `no_room` (0 the first zone's) in no
     /// room: their zones are out of use, as before a new unit is given one.

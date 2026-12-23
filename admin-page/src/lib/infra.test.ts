@@ -65,7 +65,7 @@ test('each port is what is on it, and leads to its room or its device', () => {
   const root = wiring();
   assert.equal(root.name, 'Root coordinator');
   assert.deepEqual(
-    root.ports.map(({ port, kind, name, of, note, to }) => [port, kind, name, of ?? note, to]),
+    root.ports.map(({ port, kind, name, of, to }) => [port, kind, name, of, to]),
     [
       [1, 'device', 'Room unit', 'Hall', { view: 'device', path: '1' }],
       [2, 'device', 'Coordinator', null, { view: 'device', path: '2' }],
@@ -77,7 +77,7 @@ test('each port is what is on it, and leads to its room or its device', () => {
     ],
   );
   assert.deepEqual(
-    child(root).ports.map(({ port, kind, name, of, note, to }) => [port, kind, name, of ?? note, to]),
+    child(root).ports.map(({ port, kind, name, of, to }) => [port, kind, name, of, to]),
     [
       [1, 'device', 'Room unit', 'In no room yet', { view: 'device', path: '2-1' }],
       [2, 'free', 'Free', null, null],
@@ -107,6 +107,9 @@ test('what hangs under a coordinator is counted, with what is not well', () => {
   // and a room without its unit.
   assert.deepEqual(below(wiring()), { devices: 3, unwell: 4 });
   assert.deepEqual(below(child()), { devices: 1, unwell: 2 });
+  // Review, 23.12.2026: a unit in no room that answers was not counted, so a folded coordinator looked well.
+  const answers = new Map([...HOUSE.devices, ['2-1', device('2-1')]]);
+  assert.deepEqual(below(child(wiring({ ...HOUSE, devices: answers }))), { devices: 1, unwell: 2 });
 });
 
 test('free ports fold into runs, each run by itself', () => {

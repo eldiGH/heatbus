@@ -3,10 +3,13 @@
 // A unit is in one room at most: the root moves one chosen here from the room that had it, so the form says which room
 // loses it before it is saved. The room's loops are set on their coordinator's page (`lib/manifold.ts`).
 
+import type { Command } from './control.ts';
 import { pathWords, zoneName } from './format.ts';
-import type { Device, Zone } from './messages.ts';
+import { encodeLayout, only } from './layout.ts';
+import type { Zone } from './messages.ts';
 import { type ZoneSettings, zoneSettings } from './settings.ts';
 import { type House, ordered, zonesInOrder } from './tree.ts';
+import { BLANK, encodeWeek } from './week.ts';
 
 /** How many zones a house can have (`heatbus_node::config::ZONES`). */
 export const ZONES = 48;
@@ -96,17 +99,9 @@ export function vacancyWords({ zone, lost }: Vacancy): string {
   return lost ? `${zoneName(zone)}, whose unit is not found` : zoneName(zone);
 }
 
-/** The room units in no room, in the tree's order. */
-export function unitsWithoutRoom(house: House): Device[] {
-  const taken = new Set([...house.zones.values()].map((zone) => zone.unit));
-  return ordered(house.devices).flatMap(({ device }) =>
-    device.kind === 'room_unit' && !taken.has(device.path) ? [device] : [],
-  );
-}
-
 /** What takes a room out of use: its name and unit gone, its channels free, and the rest of its settings as a new
- * room's. Its week stays with its number. */
-export function removal(zone: Zone): ZoneSettings {
+ * room's. */
+function outOfUse(zone: Zone): ZoneSettings {
   return {
     ...zoneSettings(zone.zone, { name: '' }),
     unit: null,
@@ -123,6 +118,20 @@ export function removal(zone: Zone): ZoneSettings {
     mode: 'default',
     normal: 'default',
   };
+}
+
+/**
+ * What removes a room, in the order to ask it: its week emptied and its place in the rooms' groups given up, as both
+ * are kept by the zone's number and the next room of that number would have them; then the room itself, last, so that
+ * it is still whole where one of the others fails.
+ */
+export function removal(house: House, zone: Zone): Command[] {
+  const commands: Command[] = [{ type: 'week', zone: zone.zone, cells: encodeWeek(BLANK) }];
+  if (house.layout?.some((group) => group.zones.includes(zone.zone))) {
+    const known = new Set([...house.zones.keys()].filter((number) => number !== zone.zone));
+    commands.push({ type: 'layout', layout: encodeLayout(only(house.layout, known)) });
+  }
+  return [...commands, outOfUse(zone)];
 }
 
 /** The number a new room gets: the lowest that no room has, nor any channel serves; `null` where there is none, or

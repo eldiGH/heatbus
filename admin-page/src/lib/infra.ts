@@ -33,8 +33,6 @@ export interface PortNode {
   name: string;
   /** Whose it is, said beside its name: a unit's room, or that it is in none; what a port with nothing on it waits for. */
   of: string | null;
-  /** What more its line says of it. */
-  note: string | null;
   /** A room unit in no room: nothing heats by it. */
   loose: boolean;
   /** Where its line leads; `null` where to nowhere. */
@@ -59,7 +57,7 @@ function board(house: House, path: string): BoardNode | null {
   const above = parent(path);
   const ports = portsOf(house, path).map(({ port, device: on, name, sub, mode }): PortNode => {
     const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
-    const quiet = { port, device: undefined, of: null, note: null, loose: false, to: null, board: null };
+    const quiet = { port, device: undefined, of: null, loose: false, to: null, board: null };
     if (on) {
       if (on.path === above) return { ...quiet, kind: 'up', name: `To ${name.toLowerCase()}` };
       return {
@@ -68,7 +66,6 @@ function board(house: House, path: string): BoardNode | null {
         device: on,
         name: deviceName(on, undefined),
         of: on.kind === 'room_unit' ? (zone ? zoneName(zone) : NO_ROOM) : null,
-        note: null,
         loose: on.kind === 'room_unit' && !zone,
         to: { view: 'device', path: on.path },
         board: on.kind === 'coordinator' ? board(house, on.path) : null,
@@ -101,7 +98,7 @@ export function below(board: BoardNode): { devices: number; unwell: number } {
   let [devices, unwell] = [0, 0];
   for (const port of board.ports) {
     if (port.device) devices += 1;
-    if (port.kind === 'missing' || (port.device && health(port.device) !== 'ok')) unwell += 1;
+    if (port.kind === 'missing' || port.loose || (port.device && health(port.device) !== 'ok')) unwell += 1;
     if (port.board) {
       const under = below(port.board);
       devices += under.devices;

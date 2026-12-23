@@ -240,7 +240,6 @@
                 </span>
                 <span class="note">
                   {said([
-                    entry.note,
                     entry.device ? odd(entry.device) : null,
                     entry.board ? folded(entry.board) : null,
                     entry.board?.manifold,

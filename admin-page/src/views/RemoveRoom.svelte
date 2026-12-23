@@ -7,15 +7,18 @@
   import type { Zone } from '../lib/messages.ts';
   import { removal } from '../lib/place.ts';
   import { href } from '../lib/route.ts';
+  import type { House } from '../lib/tree.ts';
   import Unfold from './Unfold.svelte';
   import { fold } from './moves.ts';
 
   let {
     zone,
+    house,
     live,
     ask,
   }: {
     zone: Zone;
+    house: House;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
     /** Ask the root for a command. */
@@ -35,12 +38,15 @@
   async function remove() {
     removing = true;
     error = null;
-    const outcome = await ask(removal(zone));
-    removing = false;
-    if (outcome.kind !== 'done') {
-      error = outcomeWords(outcome);
-      return;
+    for (const command of removal(house, zone)) {
+      const outcome = await ask(command);
+      if (outcome.kind !== 'done') {
+        removing = false;
+        error = outcomeWords(outcome);
+        return;
+      }
     }
+    removing = false;
     location.hash = href({ view: 'rooms' });
   }
 </script>
@@ -54,7 +60,8 @@
   {#snippet children(close)}
     <div class="label">Remove {zoneName(zone)}?</div>
     <p class="said">
-      Nothing heats it any more{freed === '' ? '' : `: ${freed}`}. Its name, limits and other settings are forgotten.
+      Nothing heats it any more{freed === '' ? '' : `: ${freed}`}. Its name, its week, its limits and its other settings
+      are forgotten.
     </p>
     {#if error}
       <p class="failed" transition:fold role="alert">{error}</p>

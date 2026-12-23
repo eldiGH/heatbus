@@ -258,4 +258,7 @@ test('a room’s page says whether its loops are open', () => {
   assert.deepEqual(loopsState(HOUSE, { ...HALL, channels: 0b1 }), { words: 'Open', open: true });
   assert.equal(loopsState(HOUSE, { ...HALL, channels: 0 }), null, 'no loops');
   assert.equal(loopsState({ ...HOUSE, devices: new Map() }, HALL), null, 'a board that tells no channels');
+  // Review, 23.12.2026: a coordinator that does not answer had its last copy said as now.
+  const silent = device('root', { kind: 'coordinator', stale: true, channels: channels(0, 0) });
+  assert.equal(loopsState({ ...HOUSE, devices: new Map([['root', silent]]) }, HALL), null);
 });

@@ -368,7 +368,7 @@
     <RoomSettings {zone} {live} {drafts} />
     <Place {zone} {unit} {house} {live} {drafts} />
   </div>
-  <RemoveRoom {zone} {live} {ask} />
+  <RemoveRoom {zone} {house} {live} {ask} />
 {:else}
   <h1 class="page-title">No such room</h1>
   <p class="empty">This zone is not in use.</p>

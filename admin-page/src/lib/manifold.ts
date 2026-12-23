@@ -278,9 +278,10 @@ export function loopsOf(zone: Zone): { board: string; name: string; sub: string 
 }
 
 /** Whether `zone`'s loops are open now, in words, and whether any is; `null` with no loops, or where their board tells
- * no channels. */
+ * no channels or does not answer: what it last told is not what they do now. */
 export function loopsState(house: House, zone: Zone): { words: string; open: boolean } | null {
-  const board = house.devices.get(zone.board)?.channels;
+  const on = house.devices.get(zone.board);
+  const board = on?.stale ? null : on?.channels;
   const valves = channelsIn(zone.channels).flatMap((channel) => board?.[channel]?.valve ?? []);
   if (valves.length === 0) return null;
   const open = valves.filter((valve) => valve !== 'closed');
