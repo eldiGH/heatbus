@@ -54,6 +54,15 @@ pub static BOARD: Board = Board {
     channels: 8,
 };
 
+/// The same with three master ports more, which nothing is connected to
+/// (`--spare-ports`): a board as a house has them, not every port used.
+pub static SPARE_BOARD: Board = Board {
+    fw_version: BOARD.fw_version,
+    commands: BOARD.commands,
+    ports: &[MASTER, MASTER, MASTER, MASTER, MASTER, MASTER, MASTER, MASTER, &[PortMode::UplinkSlave]],
+    channels: BOARD.channels,
+};
+
 /// The modes a master port of the board takes.
 const MASTER: &[PortMode] = &[PortMode::RoomUnit, PortMode::UplinkMaster];
 
@@ -304,7 +313,7 @@ fn phase(s: u64, go: u64) -> (RolloutState, Option<u16>, bool) {
 
 /// A coordinator's configuration with `modes` for its ports.
 fn with_ports(mut config: Config, modes: &[PortMode]) -> Config {
-    for (i, &mode) in modes.iter().enumerate() {
+    for (i, &mode) in modes.iter().enumerate().filter(|&(_, &mode)| mode != PortMode::Unconfigured) {
         config.ports.modes[i] = mode;
         config.ports.set = config.ports.set.union(Set::NONE.with(i));
     }
@@ -326,11 +335,19 @@ fn week(setback: DeciCelsius, day: bool) -> Grid {
     grid
 }
 
-/// The modes of a coordinator's ports: `units` room units, then `rest`.
-fn modes(units: usize, rest: &[PortMode]) -> Vec<PortMode> {
+/// The modes of the ports of a coordinator on `board`: `units` room units,
+/// then `rest`, the ports after them not set, and the last its parent's.
+fn modes(board: &Board, units: usize, rest: &[PortMode]) -> Vec<PortMode> {
     let mut modes = vec![PortMode::RoomUnit; units];
     modes.extend_from_slice(rest);
+    modes.resize(board.ports.len() - 1, PortMode::Unconfigured);
+    modes.push(PortMode::UplinkSlave);
     modes
+}
+
+/// How many of `ports` are a room unit's.
+fn room_units(ports: &[Port]) -> usize {
+    ports.iter().filter(|port| matches!(port, Port::RoomUnit(_))).count()
 }
 
 /// A port's poller for each of `modes`, the line to the parent none.
@@ -352,6 +369,17 @@ impl House {
     /// (`heatbus_node::poll::child::CLOCK_LEAD_MS` before a second of the
     /// root's): until then its zones know no week.
     pub fn at(seed: u64, utc_ms: u64) -> House {
+        House::on(&BOARD, seed, utc_ms)
+    }
+
+    /// The house just started at this PC's time, its coordinators on
+    /// [`SPARE_BOARD`].
+    pub fn with_spare_ports(seed: u64) -> House {
+        House::on(&SPARE_BOARD, seed, utc_ms())
+    }
+
+    /// [`House::at`], with both coordinators on `board`.
+    fn on(board: &'static Board, seed: u64, utc_ms: u64) -> House {
         let mut root = Config::DEFAULT;
         root.network = broker::set(root.network.with_root(1).with_wifi(wifi::network(wifi::HOME)));
         root.manifold.min_open_dm = MIN_OPEN_DM;
@@ -377,15 +405,15 @@ impl House {
         }
         let below = ROOMS.iter().filter(|room| room.unit.len() == 2).count();
         let own = ROOMS.iter().filter(|room| room.unit.len() == 1).count();
-        let root_modes = modes(own, &[PortMode::UplinkMaster, PortMode::UplinkSlave]);
-        let child_modes = modes(below, &[PortMode::UplinkSlave]);
+        let root_modes = modes(board, own, &[PortMode::UplinkMaster]);
+        let child_modes = modes(board, below, &[]);
         let mut own_child = Config::DEFAULT;
         own_child.manifold.min_open_dm = CHILD_MIN_OPEN_DM;
         let units = own + below;
         let mut house = House {
-            root: Coordinator::new(&BOARD, with_ports(root, &root_modes)),
+            root: Coordinator::new(board, with_ports(root, &root_modes)),
             root_ports: pollers(&root_modes),
-            child: Coordinator::new(&BOARD, with_ports(own_child, &child_modes)),
+            child: Coordinator::new(board, with_ports(own_child, &child_modes)),
             child_ports: pollers(&child_modes),
             units: (0..units).map(|k| Sim::new(1, seed + k as u64)).collect(),
             rooms: ROOMS.iter().take(units).map(|room| room.start).collect(),
@@ -440,7 +468,7 @@ impl House {
     /// its coordinator.
     fn rollout_second(&mut self) {
         let Some(played) = &mut self.rollout else { return };
-        let own = self.units.len() - self.child_ports.len().saturating_sub(1);
+        let own = room_units(&self.root_ports);
         let paused = self.root.rollout_paused();
         if played.failed.is_some() && self.root.rollout_retry() != played.retry {
             played.again = played.failed.take().map(|unit| (unit, played.s));
@@ -524,7 +552,7 @@ impl House {
         }
         // The root's own units come first, then the child's, a port each: the
         // child's last port is its line to the root.
-        let own = self.units.len() - self.child_ports.len().saturating_sub(1);
+        let own = room_units(&self.root_ports);
         let (first, rest) = self.units.split_at_mut(own);
         let (silent_first, silent_rest) = self.silent.split_at(own);
         for (i, ((port, unit), &silent)) in self.child_ports.iter_mut().zip(rest).zip(silent_rest).enumerate() {
@@ -929,6 +957,14 @@ mod tests {
     #[test]
     fn the_root_holds_every_device_and_its_zones_are_regulated_by_night() {
         the_house_is_regulated(wednesday(23), true);
+    }
+
+    #[test]
+    fn a_house_with_spare_ports_holds_the_same_devices() {
+        let house = run(House::on(&SPARE_BOARD, 1, wednesday(11)), 30_000);
+        assert_eq!(tree::held(&house.root_ports, 30_000).filter(|held| !held.stale).count(), 10);
+        assert_eq!((house.root_ports.len(), house.child_ports.len()), (9, 9), "each board's ports, used or not");
+        assert_eq!((room_units(&house.root_ports), room_units(&house.child_ports)), (4, 5));
     }
 
     #[test]

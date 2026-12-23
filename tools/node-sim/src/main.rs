@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use heatbus_node_sim::admin::{self, Root};
+use heatbus_node_sim::house::House;
 use heatbus_node_sim::sim::Sim;
 use heatbus_serial::Port;
 
@@ -55,6 +56,10 @@ struct Args {
     /// holds them and the page shows since when they are silent.
     #[arg(long, value_name = "SECONDS", default_value_t = 0, requires = "silent")]
     silent_after: u64,
+    /// With --root: three ports more on each coordinator, with nothing
+    /// connected to them.
+    #[arg(long, requires = "root")]
+    spare_ports: bool,
     /// With --root: play a release's rollout from the start, the room
     /// units a version behind, for the release's card on the page's Devices.
     #[arg(long, requires = "root")]
@@ -134,6 +139,9 @@ fn root(address: &str, args: &Args) -> Result<()> {
         bail!("--silent {unit}: the house has no such room unit");
     }
     let mut simulated = simulated;
+    if args.spare_ports {
+        simulated.house = House::with_spare_ports(args.seed);
+    }
     simulated.page.clone_from(&args.page);
     if args.rollout && !simulated.house.play_rollout(args.rollout_fails) {
         bail!("--rollout-fails: the house has no such room unit");
