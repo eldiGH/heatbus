@@ -156,15 +156,19 @@ test('a zone, a device and what went', () => {
     stale: false,
     firmware: '0.1',
     errors: ['sensor'],
-    readings: { temperature: 20.5, humidity: 45.02, co2: 647, pressure: 98300, lux: 150 },
+    readings: { temperature: 20.5, humidity: 45.02, co2: 647, voc: 100, nox: 1, pressure: 98300, lux: 150 },
     since: null,
     channels: null,
+    errorCount: 0,
+    unit: { supply: 23.9, chip: 26, sensorsOk: false },
   });
   const root = parse(
     '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +
       '"wifi_rssi":null,"clock":"memory"}',
   );
   assert.equal(root?.type === 'device' && root.readings, null);
+  assert.equal(root?.type === 'device' && root.unit, null);
+  assert.equal(root?.type === 'device' && root.errorCount, null, 'a root that tells none');
   assert.deepEqual(parse('{"type":"zone","zone":3,"gone":true}'), { type: 'gone', what: { zone: 3 } });
   assert.deepEqual(parse('{"type":"device","path":"1","gone":true}'), { type: 'gone', what: { path: '1' } });
 });

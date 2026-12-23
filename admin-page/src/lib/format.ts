@@ -107,7 +107,7 @@ export function failsafeWords(zone: Zone): string | null {
   }
 }
 
-/** A device's path as the tools write it: `root`, `port 2 › 1`. */
+/** A device's path as the tools write it: `root`, `port 2.1`. */
 export function pathWords(path: string): string {
-  return path === 'root' ? 'root' : `port ${path.replaceAll('-', ' › ')}`;
+  return path === 'root' ? 'root' : `port ${path.replaceAll('-', '.')}`;
 }

@@ -4,7 +4,7 @@
 // that shows more.
 
 import { certificateTrouble } from './certificate.ts';
-import { errorWords, deviceName, failsafeWords, zoneName } from './format.ts';
+import { errorWords, deviceName, failsafeWords, pathWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
 import { mqttTrouble } from './mqtt.ts';
 import { type Route, type Section, sectionOf } from './route.ts';
@@ -37,7 +37,7 @@ function level(zone: Zone): Trouble | null {
 
 /** What is wrong with a zone's regulation, if anything; the worst first, a silent unit with its level. */
 export function zoneTrouble(zone: Zone): Trouble | null {
-  if (zone.unit === null) return { severity: 'note', text: 'No room unit yet' };
+  if (zone.unit === null) return { severity: 'wait', text: 'No room unit yet: choose one' };
   const failsafe = level(zone);
   if (zone.stale) {
     const text = failsafe ? `Its room unit does not answer. ${failsafe.text}` : 'Its room unit does not answer';
@@ -55,7 +55,7 @@ export function zoneTrouble(zone: Zone): Trouble | null {
 export function deviceTrouble(device: Device, zone: Zone | undefined): Trouble | null {
   if (device.stale) return zone ? null : { severity: 'bad', text: 'Does not answer' };
   if (device.errors.length > 0) return { severity: 'wait', text: errorWords(device.errors) };
-  if (device.kind === 'room_unit' && !zone) return { severity: 'note', text: 'A room unit in no room yet' };
+  if (device.kind === 'room_unit' && !zone) return { severity: 'wait', text: 'In no room yet: choose its room' };
   return null;
 }
 
@@ -94,7 +94,10 @@ export function attention(house: House, clock: { utc: number | null; at: number 
     const errors = halted ? device.errors.filter((error) => error !== 'update_failed') : device.errors;
     const trouble = deviceTrouble({ ...device, errors }, zone);
     if (trouble) {
-      items.push({ ...trouble, about: deviceName(device, zone), route: { view: 'device', path: device.path } });
+      // A unit in no room has no name of its own: its port tells it from another such one.
+      const loose = device.kind === 'room_unit' && !zone;
+      const about = loose ? `${deviceName(device, zone)} on ${pathWords(device.path)}` : deviceName(device, zone);
+      items.push({ ...trouble, about, route: { view: 'device', path: device.path } });
     }
   }
   const root: Route = { view: 'device', path: 'root' };

@@ -1,0 +1,109 @@
+<!-- A room unit as a device, on its own page: how it is, and what it tells of itself (`lib/unit.ts`): its firmware and
+     update, errors, sensors, supply, and the coordinator it hangs on. -->
+<script lang="ts">
+  import { health } from '../lib/attention.ts';
+  import { NONE, errorWords, whole } from '../lib/format.ts';
+  import type { Device } from '../lib/messages.ts';
+  import { href } from '../lib/route.ts';
+  import type { House } from '../lib/tree.ts';
+  import { countWords, sensorsWords, unitWords, volts, whereOf } from '../lib/unit.ts';
+  import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
+
+  import Progress from './Progress.svelte';
+  import { fold } from './moves.ts';
+
+  let {
+    unit,
+    house,
+    now,
+  }: {
+    unit: Device;
+    house: House;
+    now: number;
+  } = $props();
+
+  const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+
+  let update = $derived(standing(house, unit));
+  let pending = $derived(update.kind !== 'current' && update.kind !== 'unknown');
+  let updateWords = $derived(pending ? standingWords(update, release(house)) : null);
+  let bar = $derived(progress(update, house.trials.get(unit.path), now));
+  let silent = $derived(unit.stale && unit.since !== null ? `Silent since ${clock.format(unit.since)}` : null);
+  let where = $derived(whereOf(house, unit.path));
+  let count = $derived(countWords(unit.errorCount));
+</script>
+
+<section class="card">
+  <div class="label">State</div>
+  <div class="how">
+    <span class="dot {health(unit)}" aria-hidden="true"></span>
+    <span class="name">{unitWords(unit, silent)}</span>
+  </div>
+  <dl class="facts">
+    <div>
+      <dt>Firmware</dt>
+      <dd class="figures">{unit.firmware ?? NONE}</dd>
+    </div>
+    <div>
+      <dt>Sensors</dt>
+      <dd class={{ errors: unit.unit?.sensorsOk === false }}>{sensorsWords(unit.unit)}</dd>
+    </div>
+    <div>
+      <dt>Supply</dt>
+      <dd class="figures">{volts(unit.unit?.supply ?? null)}</dd>
+    </div>
+    <div>
+      <dt>Its chip</dt>
+      <dd class="figures">{whole(unit.unit?.chip ?? null, '°C')}</dd>
+    </div>
+    {#if updateWords}
+      <div class="wide" transition:fold>
+        <dt>Update</dt>
+        <dd class={{ errors: isFailure(update) }}>
+          {updateWords}
+          {#if bar !== null}
+            <span class="part" transition:fold><Progress value={bar} /></span>
+          {/if}
+        </dd>
+      </div>
+    {/if}
+    <div class="wide">
+      <dt>Errors</dt>
+      <dd class={{ errors: unit.errors.length > 0 }}>
+        {unit.errors.length > 0 ? errorWords(unit.errors) : 'None now'}
+      </dd>
+      {#if count}<dd class="age">{count}</dd>{/if}
+    </div>
+  </dl>
+  {#if where}
+    <a class="row-link where" href={href(where.to)}>
+      <span class="what">
+        <span class="name">{where.words}</span>
+        <span class="sub">The line it is reached by</span>
+      </span>
+      <span class="chevron" aria-hidden="true">›</span>
+    </a>
+  {/if}
+</section>
+
+<style>
+  .how {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .wide {
+    grid-column: 1 / -1;
+  }
+
+  .errors {
+    color: var(--wait);
+  }
+
+  .where {
+    margin-top: 10px;
+    margin-bottom: -10px;
+  }
+</style>

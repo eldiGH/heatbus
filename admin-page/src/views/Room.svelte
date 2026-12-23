@@ -1,11 +1,11 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
-     its unit reads it, each with when it last changed (`lib/fresh.ts`), and the unit itself; and its control (`lib/control.ts`): what it heats to now, a hold, its
+     its unit reads it, each with when it last changed (`lib/fresh.ts`), and its control (`lib/control.ts`): what it heats to now, a hold, its
      normal temperature, its mode; under them its week (`Week.svelte`) and its
-     settings (`RoomSettings.svelte`), then its room unit and its loops (`Place.svelte`). -->
+     settings (`RoomSettings.svelte`), its room unit and its loops (`Place.svelte`), and its removal (`RemoveRoom.svelte`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
-  import { HEALTH_WORDS, health, zoneTrouble } from '../lib/attention.ts';
+  import { zoneTrouble } from '../lib/attention.ts';
   import { Act, type Command, HOLDS, type Outcome, Wish, after, wishSign } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
@@ -14,7 +14,6 @@
     hectopascals,
     heating as heats,
     minimumWords,
-    pathWords,
     sourceWords,
     whole,
     zoneName,
@@ -26,6 +25,7 @@
   import { span } from '../lib/time.ts';
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
   import Place from './Place.svelte';
+  import RemoveRoom from './RemoveRoom.svelte';
   import RoomSettings from './RoomSettings.svelte';
   import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
@@ -352,39 +352,23 @@
         <dl class="facts">
           {@render reading('Humidity', whole(zone.humidity, '%'), marks?.humidity)}
           {@render reading('CO₂', whole(unit?.readings?.co2 ?? null, 'ppm'), unitMarks?.co2)}
+          {@render reading('VOC index', whole(unit?.readings?.voc ?? null, ''), unitMarks?.voc)}
+          {@render reading('NOx index', whole(unit?.readings?.nox ?? null, ''), unitMarks?.nox)}
           {@render reading('Pressure', hectopascals(unit?.readings?.pressure ?? null), unitMarks?.pressure)}
           {@render reading('Light', whole(unit?.readings?.lux ?? null, 'lx'), unitMarks?.lux)}
         </dl>
         {#if unit && zone.humidity !== null}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
       </section>
-
-      <section class="card unit">
-        <div class="label">Room unit</div>
-        {#if unit}
-          <a class="row-link" href={href({ view: 'device', path: unit.path })}>
-            <span class="dot {health(unit)}" aria-hidden="true"></span>
-            <span class="what">
-              <span class="name">
-                {unit.stale && unit.since !== null
-                  ? `Silent since ${clock.format(unit.since)}`
-                  : HEALTH_WORDS[health(unit)]}
-              </span>
-              <span class="sub">{pathWords(unit.path)}{unit.firmware ? ` · ${unit.firmware}` : ''}</span>
-            </span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a>
-        {:else if zone.unit !== null}
-          <p class="empty" transition:fold>On {pathWords(zone.unit)}: not found there.</p>
-        {:else}
-          <p class="empty" transition:fold>None yet.</p>
-        {/if}
-      </section>
     </div>
   </div>
 
   <Week {zone} {live} {drafts} />
-  <RoomSettings {zone} {live} {drafts} />
-  <Place {zone} {house} {live} {drafts} />
+  <!-- What is set once: the room's own settings, and beside them which room unit it has and where its loops are. -->
+  <div class="columns">
+    <RoomSettings {zone} {live} {drafts} />
+    <Place {zone} {unit} {house} {live} {drafts} />
+  </div>
+  <RemoveRoom {zone} {live} {ask} />
 {:else}
   <h1 class="page-title">No such room</h1>
   <p class="empty">This zone is not in use.</p>
@@ -507,7 +491,6 @@
     display: grid;
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     gap: 18px;
-    align-items: start;
   }
   @media (width < 820px) {
     .columns {
@@ -519,8 +502,11 @@
     flex-direction: column;
     gap: 18px;
   }
+  /* As high as what is beside it: its graph takes what room that leaves. */
   .now {
     position: relative;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
     transition: border-color var(--slow) var(--ease);
   }
@@ -602,7 +588,7 @@
   }
   .graph {
     position: relative;
-    height: 150px;
+    flex: 1 0 150px;
     margin-top: 34px;
     padding-left: 44px;
   }
@@ -686,9 +672,5 @@
   }
   .wide {
     grid-column: 1 / -1;
-  }
-  .unit .row-link {
-    margin-top: 6px;
-    margin-bottom: -8px;
   }
 </style>

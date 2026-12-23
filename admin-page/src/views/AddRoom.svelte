@@ -1,0 +1,91 @@
+<!-- Under the rooms, a button that opens into its form (`Unfold.svelte`): a new room made by its name (`lib/place.ts`, `freeZone`), which then opens, as it has no room
+     unit and no loops yet and its page says where each is set. -->
+<script lang="ts">
+  import type { Command, Outcome } from '../lib/control.ts';
+  import { outcomeWords } from '../lib/control.ts';
+  import { nameFault } from '../lib/name.ts';
+  import { freeZone } from '../lib/place.ts';
+  import { href } from '../lib/route.ts';
+  import { zoneSettings } from '../lib/settings.ts';
+  import type { House } from '../lib/tree.ts';
+  import Unfold from './Unfold.svelte';
+  import { fold } from './moves.ts';
+
+  let {
+    house,
+    live,
+    ask,
+  }: {
+    house: House;
+    /** Whether the feed is open: nothing can be asked while it is not. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
+  } = $props();
+
+  let name = $state('');
+  let saving = $state(false);
+  let error = $state<string | null>(null);
+
+  let free = $derived(freeZone(house));
+  let wrong = $derived(nameFault(name));
+  let locked = $derived(!live || saving);
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (free === null || locked || wrong !== null || name.trim() === '') return;
+    const zone = free;
+    saving = true;
+    error = null;
+    const outcome = await ask(zoneSettings(zone, { name }));
+    saving = false;
+    if (outcome.kind !== 'done') {
+      error = outcomeWords(outcome);
+      return;
+    }
+    location.hash = href({ view: 'room', zone });
+  }
+</script>
+
+<Unfold
+  label="+ Add a room"
+  disabled={free === null}
+  onopen={() => {
+    name = '';
+    error = null;
+  }}
+>
+  {#snippet children(close)}
+    <form onsubmit={save}>
+      <div class="label">A new room</div>
+      <label class="setting">
+        <span>Its name</span>
+        <input class="input" type="text" autocomplete="off" disabled={locked} bind:value={name} />
+      </label>
+      <p class="hint">Its room unit and its loops are chosen on its page, which opens next.</p>
+      {#if wrong ?? error}
+        <p class="failed" transition:fold role="alert">{wrong ?? error}</p>
+      {/if}
+      <div class="buttons">
+        <button type="button" class="button" disabled={saving} onclick={close}>Cancel</button>
+        <button type="submit" class="button primary" disabled={locked || wrong !== null || name.trim() === ''}>
+          {#if saving}<span class="spinner" aria-hidden="true"></span> Adding…{:else}Add the room{/if}
+        </button>
+      </div>
+    </form>
+  {/snippet}
+</Unfold>
+
+<style>
+  .failed {
+    margin: 8px 0 0;
+    font-size: 13px;
+    color: var(--bad);
+  }
+  .buttons {
+    margin-top: 14px;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+</style>

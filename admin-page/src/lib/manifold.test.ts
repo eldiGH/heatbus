@@ -9,6 +9,7 @@ import {
   lengthsWrong,
   followers,
   loopsOf,
+  loopsState,
   manifoldCommands,
   manifoldForm,
   manifoldLosses,
@@ -160,14 +161,14 @@ test('a room’s loops are counted together, and one not known is said', () => {
   const lengths = (change: Partial<ManifoldForm>) =>
     roomLoops(Object.assign(formOf(), change)).map(({ channels, length }) => [channels, length]);
   assert.deepEqual(lengths({}), [
-    ['Channels 1 and 2', '82.5 m without channel 2'],
+    ['Channels 1 and 2', '82.5\u00a0m without channel 2'],
     ['Channel 3', 'Length not known'],
   ]);
-  assert.deepEqual(lengths({ length_1: '0,2', length_2: 'far' })[0], ['Channels 1 and 2', '82.7 m']);
-  assert.deepEqual(lengths({ length_0: '0.1', length_1: '0.2' })[0]?.[1], '0.3 m');
-  assert.deepEqual(lengths({ length_1: '0' })[0]?.[1], '82.5 m without channel 2');
+  assert.deepEqual(lengths({ length_1: '0,2', length_2: 'far' })[0], ['Channels 1 and 2', '82.7\u00a0m']);
+  assert.deepEqual(lengths({ length_0: '0.1', length_1: '0.2' })[0]?.[1], '0.3\u00a0m');
+  assert.deepEqual(lengths({ length_1: '0' })[0]?.[1], '82.5\u00a0m without channel 2');
   const three = { room_2: 0, length_0: '', length_1: '20' };
-  assert.deepEqual(lengths(three), [['Channels 1, 2 and 3', '20 m without channels 1 and 3']]);
+  assert.deepEqual(lengths(three), [['Channels 1, 2 and 3', '20\u00a0m without channels 1 and 3']]);
 });
 
 test('a save is a message a room it changes, and the board’s own last', () => {
@@ -229,11 +230,32 @@ test('the rooms to choose from say which are on another coordinator', () => {
 test('a room’s page says where its loops are, and leads to where they are set', () => {
   assert.deepEqual(loopsOf(HALL), {
     board: 'root',
-    name: 'Channels 1 and 2',
-    sub: 'On the root coordinator, 82.5 m without channel 2',
+    name: 'Floor loops',
+    sub: 'Channels 1 and 2 on the manifold of the root coordinator, 82.5\u00a0m without channel 2',
   });
   assert.deepEqual(loopsOf({ ...STUDY, channels: 0 }).board, '5', 'its unit’s coordinator');
   assert.equal(loopsOf(ATTIC).board, 'root');
-  assert.equal(loopsOf(STUDY).sub, 'On the coordinator on port 5, length not known');
+  assert.equal(loopsOf(STUDY).sub, 'Channel 2 on the manifold of the coordinator on port 5, length not known');
   assert.equal(maskWords(0x8000_0003), 'channels 1, 2 and 32');
+});
+
+test('a room’s page says whether its loops are open', () => {
+  const with_ = (...valves: Channel['valve'][]) => {
+    const root = device('root', {
+      kind: 'coordinator',
+      channels: valves.map((valve) => ({ zone: 0, nc: false, valve, feed: 'off', turn: null })),
+    });
+    return loopsState({ ...HOUSE, devices: new Map([['root', root]]) }, HALL);
+  };
+  assert.deepEqual(with_('open', 'open'), { words: 'All open', open: true });
+  assert.deepEqual(with_('closed', 'closed'), { words: 'All closed', open: false });
+  assert.deepEqual(with_('open', 'closed'), { words: '1 of 2 open', open: true });
+  assert.deepEqual(with_('kept_open', 'closed'), { words: '1 of 2 open', open: true });
+  assert.deepEqual(with_('kept_open', 'kept_open'), {
+    words: 'Kept open, though the room asks for no heat',
+    open: true,
+  });
+  assert.deepEqual(loopsState(HOUSE, { ...HALL, channels: 0b1 }), { words: 'Open', open: true });
+  assert.equal(loopsState(HOUSE, { ...HALL, channels: 0 }), null, 'no loops');
+  assert.equal(loopsState({ ...HOUSE, devices: new Map() }, HALL), null, 'a board that tells no channels');
 });

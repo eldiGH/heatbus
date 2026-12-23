@@ -180,11 +180,8 @@ test('two devices of one coordinator that failed each keep their own reason', ()
     standingWords(of(h, '3-2'), '0.2'),
     'Lost while it started 0.2: it has not answered since it restarted into it. Check its power and its cable',
   );
-  assert.deepEqual(overview(h).failed, ['The room unit on port 3 › 1', 'The room unit on port 3 › 2']);
-  assert.match(
-    phaseWords(overview(h)),
-    /^The room unit on port 3 › 1 and the room unit on port 3 › 2 did not take 0.2/,
-  );
+  assert.deepEqual(overview(h).failed, ['The room unit on port 3.1', 'The room unit on port 3.2']);
+  assert.match(phaseWords(overview(h)), /^The room unit on port 3.1 and the room unit on port 3.2 did not take 0.2/);
   // Nothing said why, or a reason this page does not know.
   assert.equal(standingWords({ kind: 'failed', error: null, version: null }, '0.2'), 'Did not take 0.2');
   assert.equal(
@@ -311,12 +308,13 @@ test('a failed update is said once in what wants a look, whatever number of coor
     (now, m) => apply(now, m, 0),
     house({ '3-1': '0.1' }, rollout('root', [port('halted')]), rollout('3', [failed('trial_reset')])),
   );
-  const said = attention(h, null).filter((item) => item.severity === 'wait');
+  // Its units are in no room, which is said of each beside it.
+  const said = attention(h, null).filter((item) => item.severity === 'wait' && !item.about.startsWith('Room unit'));
   assert.deepEqual(said, [
     {
       severity: 'wait',
       about: 'Update',
-      text: 'The room unit on port 3 › 1 did not take 0.2: the rollout is halted',
+      text: 'The room unit on port 3.1 did not take 0.2: the rollout is halted',
       route: { view: 'devices' },
     },
   ]);
@@ -337,7 +335,7 @@ test('an image that failed on the root is told beside a halt or a pause of the r
     const o = overview(h);
     assert.equal(o.phase, 'halted');
     assert.match(rootFailure(o) ?? '', words);
-    assert.match(phaseWords(o), /^The room unit on port 3 › 1 did not take 0.2/);
+    assert.match(phaseWords(o), /^The room unit on port 3.1 did not take 0.2/);
     const [first, second] = updateTroubles(h);
     assert.match(first?.text ?? '', words);
     assert.match(second?.text ?? '', /the rollout is halted$/);

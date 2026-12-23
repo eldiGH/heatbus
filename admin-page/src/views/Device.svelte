@@ -1,21 +1,22 @@
-<!-- One device's page: whether it answers, or for how long it has not, its firmware and errors; a room unit's room
-     and readings, each with when it last changed; a coordinator's manifold and its
-     ports; the root's clock. -->
+<!-- One device's page. A coordinator's: whether it answers, or for how long it has not, its firmware and errors, its
+     manifold and its ports; the root's clock. A room unit's: how it is (`Unit.svelte`), and its room, or the way into
+     one where it has none. -->
 <script lang="ts">
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
-  import { NONE, degrees, hectopascals, deviceName, errorWords, pathWords, whole, zoneName } from '../lib/format.ts';
-  import { ageWords, measuredWords, silentWords } from '../lib/fresh.ts';
+  import { NONE, degrees, deviceName, errorWords, pathWords, zoneName } from '../lib/format.ts';
+  import { silentWords } from '../lib/fresh.ts';
   import type { View } from '../lib/link.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
-  import { hops, parent, zoneOf } from '../lib/tree.ts';
+  import { zoneOf } from '../lib/tree.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Manifold from './Manifold.svelte';
   import NewRoom from './NewRoom.svelte';
   import Ports from './Ports.svelte';
   import Progress from './Progress.svelte';
+  import Unit from './Unit.svelte';
   import { fold } from './moves.ts';
 
   let {
@@ -44,14 +45,9 @@
   let zone = $derived(zoneOf(view.house.zones, path));
   let rootTime = $derived(rootNow(view.clock, now));
   let off = $derived(drift(view.clock));
-  /** The coordinator whose port it is on, for a room unit. */
-  let above = $derived(device?.kind === 'room_unit' ? view.house.devices.get(parent(path) ?? '') : undefined);
-  let marks = $derived(view.house.marks.get(path));
   /** Where its update stands. */
   let update = $derived(device && standing(view.house, device));
   let bar = $derived(update ? progress(update, view.house.trials.get(path), now) : null);
-  /** Whether it has any reading: a unit with no sensor measures nothing. */
-  let measures = $derived(Object.values(device?.readings ?? {}).some((value) => value !== null));
 
   const DAY_MS = 24 * 3_600_000;
   const day = new Intl.DateTimeFormat(undefined, {
@@ -66,59 +62,62 @@
   }
 </script>
 
-{#snippet reading(label: string, value: string, name: string)}
-  <div>
-    <dt>{label}</dt>
-    <dd class="figures">{value}</dd>
-    {#if ageWords(marks?.[name], now)}<dd class="age">{ageWords(marks?.[name], now)}</dd>{/if}
-  </div>
-{/snippet}
-
 <a class="back" href={href({ view: 'devices' })}><span aria-hidden="true">‹</span> Devices</a>
 
 {#if device}
   <div>
-    <h1 class="page-title" data-shared="{itemOf({ view: 'device', path })}/name">{deviceName(device, zone)}</h1>
-    <p class="sub">{zone ? 'Room unit · ' : ''}{pathWords(device.path)}</p>
+    <h1 class="page-title" data-shared="{itemOf({ view: 'device', path })}/name">
+      {deviceName(device, zone)}{zone ? '’s room unit' : ''}
+    </h1>
+    <p class="sub">{pathWords(device.path)}</p>
   </div>
 
+  {#if device.kind === 'room_unit' && !zone}
+    <p class="trouble" role="status" transition:fold>In no room yet: nothing heats by it. Choose its room below.</p>
+  {/if}
+
   <div class="cards">
-    <section class="card" data-shared="{itemOf({ view: 'device', path })}/card">
-      <div class="label">State</div>
-      <dl class="facts">
-        <div>
-          <dt>Link</dt>
-          <dd class="health">
-            <span class="dot {device.stale ? 'stale' : 'ok'}" aria-hidden="true"></span>
-            {device.stale ? silentWords(device.since, rootTime) : 'Answers'}
-          </dd>
-          {#if device.stale && device.since !== null}
-            <dd class="age">Last read at {answered(device.since)}</dd>
+    {#if device.kind === 'coordinator'}
+      <section
+        class={{ card: true, alone: device.path !== 'root' }}
+        data-shared="{itemOf({ view: 'device', path })}/card"
+      >
+        <div class="label">State</div>
+        <dl class="facts">
+          <div>
+            <dt>Link</dt>
+            <dd class="health">
+              <span class="dot {device.stale ? 'stale' : 'ok'}" aria-hidden="true"></span>
+              {device.stale ? silentWords(device.since, rootTime) : 'Answers'}
+            </dd>
+            {#if device.stale && device.since !== null}
+              <dd class="age">Last read at {answered(device.since)}</dd>
+            {/if}
+          </div>
+          <div>
+            <dt>Firmware</dt>
+            <dd class="figures">{device.firmware ?? NONE}</dd>
+          </div>
+          {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
+            <div class="wide" transition:fold>
+              <dt>Update</dt>
+              <dd class={{ errors: isFailure(update) }}>
+                {standingWords(update, release(view.house))}
+                {#if bar !== null}
+                  <span class="part" transition:fold><Progress value={bar} /></span>
+                {/if}
+              </dd>
+            </div>
           {/if}
-        </div>
-        <div>
-          <dt>Firmware</dt>
-          <dd class="figures">{device.firmware ?? NONE}</dd>
-        </div>
-        {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
-          <div class="wide" transition:fold>
-            <dt>Update</dt>
-            <dd class={{ errors: isFailure(update) }}>
-              {standingWords(update, release(view.house))}
-              {#if bar !== null}
-                <span class="part" transition:fold><Progress value={bar} /></span>
-              {/if}
+          <div class="wide">
+            <dt>Errors</dt>
+            <dd class={{ errors: device.errors.length > 0 }}>
+              {device.errors.length > 0 ? errorWords(device.errors) : 'None'}
             </dd>
           </div>
-        {/if}
-        <div class="wide">
-          <dt>Errors</dt>
-          <dd class={{ errors: device.errors.length > 0 }}>
-            {device.errors.length > 0 ? errorWords(device.errors) : 'None'}
-          </dd>
-        </div>
-      </dl>
-    </section>
+        </dl>
+      </section>
+    {/if}
 
     {#if device.path === 'root'}
       <section class="card">
@@ -137,44 +136,19 @@
     {/if}
 
     {#if device.kind === 'room_unit'}
+      <Unit unit={device} house={view.house} {now} />
       <section class="card">
         <div class="label">Its room</div>
         {#if zone}
-          <a class="row-link" href={href({ view: 'room', zone: zone.zone })}>
+          <a class="row-link" href={href({ view: 'room', zone: zone.zone })} transition:fold>
             <span class="what">
               <span class="name">{zoneName(zone)}</span>
               <span class="sub">{zone.mode === 'auto' ? 'Auto' : 'Manual'}, to {degrees(zone.target)}</span>
             </span>
             <span class="chevron" aria-hidden="true">›</span>
           </a>
-        {:else}
-          <NewRoom unit={device.path} house={view.house} {live} {ask} />
         {/if}
-      </section>
-
-      {#if above}
-        <section class="card">
-          <div class="label">Its coordinator</div>
-          <a class="row-link" href={href({ view: 'device', path: above.path })}>
-            <span class="what">
-              <span class="name">{deviceName(above, undefined)}</span>
-              <span class="sub">On its port {hops(path)?.at(-1)}</span>
-            </span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </a>
-        </section>
-      {/if}
-
-      <section class="card">
-        <div class="label">Readings</div>
-        <dl class="facts">
-          {@render reading('Temperature', degrees(device.readings?.temperature ?? null), 'temperature')}
-          {@render reading('Humidity', whole(device.readings?.humidity ?? null, '%'), 'humidity')}
-          {@render reading('CO₂', whole(device.readings?.co2 ?? null, 'ppm'), 'co2')}
-          {@render reading('Pressure', hectopascals(device.readings?.pressure ?? null), 'pressure')}
-          {@render reading('Light', whole(device.readings?.lux ?? null, 'lx'), 'lux')}
-        </dl>
-        {#if measures}<p class="sub measured">{measuredWords(device.path)}</p>{/if}
+        <NewRoom unit={device.path} current={zone} house={view.house} {live} {ask} />
       </section>
     {:else}
       {#key path}
@@ -201,9 +175,17 @@
 <style>
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px;
-    align-items: start;
+  }
+  /* A coordinator's state beside the root's clock; alone, it takes the row. */
+  .alone {
+    grid-column: 1 / -1;
+  }
+  @media (max-width: 700px) {
+    .cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .wide {
     grid-column: 1 / -1;
@@ -234,11 +216,12 @@
     background: color-mix(in srgb, var(--wait) 10%, transparent);
     border-radius: 8px;
   }
-  .measured {
-    margin-top: 14px;
-  }
-  .card > .row-link:last-child {
-    margin-bottom: -10px;
+  .trouble {
+    margin: 0;
+    padding: 10px 14px;
+    color: var(--wait);
+    background: color-mix(in srgb, var(--wait) 10%, transparent);
+    border-radius: var(--radius-small);
   }
   .card > .row-link {
     margin-top: 6px;

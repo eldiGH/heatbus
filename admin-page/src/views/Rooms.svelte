@@ -1,16 +1,29 @@
-<!-- The rooms' overview: what wants a look, then every room as a tile, in groups. A tile says only what a glance
-     needs; a room's own page says the rest. -->
+<!-- The rooms' overview: what wants a look, a room unit in no room among it (`lib/attention.ts`), then every room
+     as a tile, in groups, and the way to a new one (`AddRoom.svelte`). A tile says only what a glance needs; a room's
+     own page says the rest. -->
 <script lang="ts">
   import { attention } from '../lib/attention.ts';
+  import type { Command, Outcome } from '../lib/control.ts';
   import { heatingWords } from '../lib/format.ts';
   import { grouped } from '../lib/groups.ts';
   import type { View } from '../lib/link.ts';
   import { zonesInOrder } from '../lib/tree.ts';
+  import AddRoom from './AddRoom.svelte';
   import Attention from './Attention.svelte';
   import RoomTile from './RoomTile.svelte';
   import { appear, fold, glide } from './moves.ts';
 
-  let { view }: { view: View } = $props();
+  let {
+    view,
+    live,
+    ask,
+  }: {
+    view: View;
+    /** Whether the feed is open: nothing can be asked while it is not. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
+  } = $props();
 
   let groups = $derived(grouped(view.house.zones, view.house.layout));
   let summary = $derived(heatingWords(zonesInOrder(view.house.zones)));
@@ -40,8 +53,10 @@
     </div>
   </section>
 {:else}
-  <p class="empty" transition:fold>No zone is in use yet.</p>
+  <p class="empty" transition:fold>No room yet.</p>
 {/each}
+
+<AddRoom house={view.house} {live} {ask} />
 
 <style>
   h2 {

@@ -24,7 +24,7 @@ test('zones and devices are kept by number and path, and gone removes them', () 
 });
 
 test('each reading is marked when it last changed, a zone’s and a device’s', () => {
-  const readings = { temperature: 20, humidity: 45, co2: 600, pressure: null, lux: 10 };
+  const readings = { temperature: 20, humidity: 45, co2: 600, voc: 100, nox: 1, pressure: null, lux: 10 };
   let h = run(EMPTY, 0, zone({ current: 20, humidity: 45 }), device('1', { readings }));
   h = run(h, 3000, zone({ current: 20.1, humidity: 45 }), device('1', { readings: { ...readings, co2: 610 } }));
   assert.deepEqual(h.marks.get(0), { current: { at: 3000, seen: true }, humidity: { at: 0, seen: false } });

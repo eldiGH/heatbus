@@ -37,19 +37,25 @@ export function roomNameError(name: string, zone: Zone): string | null {
   return nameFault(name);
 }
 
+/** What takes a setting back to the root's default. */
+export type Default = 'default';
+
 /** A `zone_settings` message: the fields changed, under the root's names. */
 export interface ZoneSettings {
   type: 'zone_settings';
   zone: number;
   /** Its name's bytes in base64 (`lib/name.ts`). */
   name?: string;
-  min?: number;
-  max?: number;
-  guard?: boolean;
-  guard_margin?: number;
-  guard_max?: number;
-  wall_hold?: number;
-  wall_forever?: boolean;
+  min?: number | Default;
+  max?: number | Default;
+  guard?: boolean | Default;
+  guard_margin?: number | Default;
+  guard_max?: number | Default;
+  wall_hold?: number | Default;
+  wall_forever?: boolean | Default;
+  /** Its mode and normal temperature, which a room's everyday control sets (`lib/control.ts`): here only taken back. */
+  mode?: Default;
+  normal?: Default;
   /** Its unit's path (`lib/place.ts`); its loops' coordinator and channels (`lib/manifold.ts`). */
   unit?: string | null;
   board?: string;

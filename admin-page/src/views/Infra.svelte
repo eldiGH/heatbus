@@ -11,7 +11,7 @@
 <script lang="ts">
   import { HEALTH_WORDS, health } from '../lib/attention.ts';
   import { degrees, errorWords } from '../lib/format.ts';
-  import { type BoardNode, below, freeWords, keyOf, placesOf, runs } from '../lib/infra.ts';
+  import { type BoardNode, NO_ROOM, below, freeWords, keyOf, placesOf, runs } from '../lib/infra.ts';
   import type { Device } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { type Standing, isFailure, standingWords } from '../lib/updates.ts';
@@ -142,10 +142,14 @@
   {/each}
 {/snippet}
 
-<!-- What kind of device a line is of: a coordinator's board with its ports, a room unit's ring around its glass; a gap for none. -->
-{#snippet kind(of: Device['kind'] | undefined)}
-  <svg class="kind" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-    {#if of === 'coordinator'}
+<!-- What kind of device a line is of: a coordinator's board with its ports, a room unit's ring around its glass; a warning's triangle where one is expected and none answers; a gap for none. -->
+{#snippet kind(of: Device['kind'] | 'missing' | undefined)}
+  <svg class={['kind', of === 'missing' && 'warns']} width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+    {#if of === 'missing'}
+      <path d="M12 4.5 20.5 19h-17Z" />
+      <path d="M12 10.5v4" />
+      <circle class="filled" cx="12" cy="16.6" r="0.6" />
+    {:else if of === 'coordinator'}
       <rect x="3" y="5" width="18" height="11" rx="2.5" />
       <path d="M7.5 16v3.5M12 16v3.5M16.5 16v3.5" />
     {:else if of === 'room_unit'}
@@ -220,17 +224,19 @@
               data-shared={entry.board ? `${shared(entry.board)}/card` : undefined}
             >
               <span class="figures n">{entry.port}</span>
-              {#if entry.device}
+              {#if entry.loose && entry.device && health(entry.device) === 'ok'}
+                <span class="dot wait" title={NO_ROOM}></span>
+              {:else if entry.device}
                 <span class="dot {health(entry.device)}" title={HEALTH_WORDS[health(entry.device)]}></span>
               {:else if entry.kind === 'missing'}
                 <span class="dot wait" title="Nothing answers"></span>
               {:else}
                 <span class="dot none"></span>
               {/if}
-              {@render kind(entry.device?.kind)}
+              {@render kind(entry.kind === 'missing' ? 'missing' : entry.device?.kind)}
               <span class="who">
                 <span class="name" data-shared={entry.board ? `${shared(entry.board)}/name` : undefined}>
-                  {entry.name}
+                  {entry.name}{#if entry.of}<span class={{ of: true, loose: entry.loose }}>{entry.of}</span>{/if}
                 </span>
                 <span class="note">
                   {said([
@@ -573,6 +579,21 @@
   .thin.quiet .name {
     font-weight: 400;
     color: var(--faint);
+  }
+
+  .of {
+    margin-left: 10px;
+    font-size: 15px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .kind.warns {
+    stroke: var(--wait);
+  }
+
+  .of.loose {
+    color: var(--wait);
   }
 
   .dot.none {

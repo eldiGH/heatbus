@@ -199,7 +199,7 @@ function together(channels: readonly number[], length: (channel: number) => numb
   if (unknown.length === channels.length) return 'length not known';
   // In tenths, as the sum of fractions is not exact.
   const tenths = channels.reduce((sum, channel) => sum + Math.round((length(channel) ?? 0) * 10), 0);
-  return `${tenths / 10} m${unknown.length === 0 ? '' : ` without ${channelWords(unknown)}`}`;
+  return `${tenths / 10}\u00a0m${unknown.length === 0 ? '' : ` without ${channelWords(unknown)}`}`;
 }
 
 /** A room's loops on a manifold, for its summary. */
@@ -267,14 +267,30 @@ function capital(words: string): string {
 export function loopsOf(zone: Zone): { board: string; name: string; sub: string } {
   if (zone.channels === 0) {
     const board = (zone.unit && parent(zone.unit)) ?? 'root';
-    return { board, name: 'No loops yet', sub: `Its channels are chosen on the page of ${boardWords(board)}` };
+    return { board, name: 'Floor loops', sub: `None yet: its channels are chosen on the page of ${boardWords(board)}` };
   }
   const length = together(channelsIn(zone.channels), (channel) => zone.lengths.get(channel) ?? null);
   return {
     board: zone.board,
-    name: capital(maskWords(zone.channels)),
-    sub: `On ${boardWords(zone.board)}, ${length}`,
+    name: 'Floor loops',
+    sub: `${capital(maskWords(zone.channels))} on the manifold of ${boardWords(zone.board)}, ${length}`,
   };
+}
+
+/** Whether `zone`'s loops are open now, in words, and whether any is; `null` with no loops, or where their board tells
+ * no channels. */
+export function loopsState(house: House, zone: Zone): { words: string; open: boolean } | null {
+  const board = house.devices.get(zone.board)?.channels;
+  const valves = channelsIn(zone.channels).flatMap((channel) => board?.[channel]?.valve ?? []);
+  if (valves.length === 0) return null;
+  const open = valves.filter((valve) => valve !== 'closed');
+  if (open.length === 0) return { words: valves.length > 1 ? 'All closed' : 'Closed', open: false };
+  // Open only for the minimum open pipe length (§10.6): the room itself asks for no heat.
+  if (open.every((valve) => valve === 'kept_open') && open.length === valves.length) {
+    return { words: 'Kept open, though the room asks for no heat', open: true };
+  }
+  if (open.length < valves.length) return { words: `${open.length} of ${valves.length} open`, open: true };
+  return { words: valves.length > 1 ? 'All open' : 'Open', open: true };
 }
 
 /** The channels of a coordinator whose actuators are as the house's setting says. */

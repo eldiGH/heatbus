@@ -6,9 +6,9 @@ Take an item off in the branch that finishes it, add what the work leaves open, 
 
 ## Next
 
-Claude's suggestion, best first; the owner chooses. Updated 2026-12-23, after Devices became the house's wiring (`admin-page.md`, "Devices as the house's wiring, as built").
+Claude's suggestion, best first; the owner chooses. Updated 2026-12-23, after Devices became the house's wiring and a room unit got its page (`admin-page.md`, "Devices as the house's wiring, as built", "Rooms and room units as two views").
 
-0. **The "Room unit" card on a room's page** (owner, 22.12.2026; [`admin-page.md`](admin-page.md), "Rooms and devices: what each page is for"): the unit's firmware and update, link and failed polls, which sensors are fitted and healthy with their calibration offsets, supply and chip temperature, its last start and last error, "Restart"; a restart for a coordinator on its page too; a unit in no room with the same card alone; a room unit's line on Devices landing on that card. Some of it needs new members on the feed (`sensor_flags`, the start's time, the last error, the failed polls). Devices itself is done (23.12.2026, "Devices as the house's wiring"), not yet on the bench. Then **the coordinators' names** ("The network", below).
+0. **The rest of a room unit's page** (owner, 22. and 23.12.2026; [`admin-page.md`](admin-page.md), "Rooms and room units as two views"): the page itself, a room added and removed, and a unit in no room are built (23.12.2026), not yet on the bench. Still to come on it: which sensors are fitted and healthy with their calibration offsets, shown and set, its last start and last error, the failed polls, "Restart"; a restart for a coordinator on its page too. They need new members on the feed (`sensor_flags`, the start's time, the last error, the failed polls) and commands. With it: a removed room's week, which stays with the zone's number, and a room meant to have no unit, which now warns for good. Then **the coordinators' names** ("The network", below), and the talks noted under "The admin page", below (a room's control and chart, Settings' layout, where "back" leads, the root's clock, logs).
 1. **The admin page, in the structure's order** ([`admin-page.md`](admin-page.md), "The structure"): its sections are built (rooms, a room, devices, a device, the session), a room is controlled from its page (setpoint, hold, normal temperature, mode; 21.12.2026), its week edited there (21.12.2026), a coordinator's page shows its actuator channels, a reading how fresh it is (21.12.2026), and Devices a release's rollout as it goes, with its pause and retry, and the upload of one (21.12.2026). Settings holds the rooms' groups and what the room units' glass shows, a room's page its name, limits and guard (21.12.2026); the password is changed there (21.12.2026), and the Wi-Fi and the time server are set there, a new Wi-Fi kept only once a page reached the root over it (21.12.2026). The time zone is set in Settings, and what a change at the wall does on a room's page (21.12.2026). Which unit is which room is set on a room's page, the actuators' type in Settings (21.12.2026). The MQTT broker is set in Settings, with how the link to it stands (21.12.2026). Backups are taken and restored in Settings, as the tool's TOML file (21.12.2026), and the page is served under a certificate of the owner's own from there (21.12.2026). How it moves is gone through on every page (21.12.2026). What was set is said, and drafts are kept (22.12.2026). A page left open over an update renews itself, and Updates is a card at the head of Devices (22.12.2026). The wiring, channels, loop lengths and ports, is set in one place, the coordinator's page (22.12.2026, on trial). Next what is left of it under "The admin page itself".
 2. **The failsafe relay and the 74HC165 readback** ("Heating", B5), once the relay is on the bench: the last firmware-side part of the actuators before real heads.
 3. **Protocol 1.1 released** ("Before anything is installed"): the provisional registers and open proposals once more, then the `update` block never moves.
@@ -121,6 +121,28 @@ Small ones to fill a session: **a page lost in its renewal** (bench, 22.12.2026:
 - **MQTT discovery (owner, 16.12.2026):** announce only the sensors a unit has (its `sensor_flags`), so HA shows no humidity or CO₂ entity for a unit without that sensor, rather than one reading unknown; withdraw and announce again when a unit's sensors change.
 - **The Home Assistant card, second version** (owner, 17.12.2026: fine for now, to revisit): the card works on the owner's dashboard, but it cannot start a hold. And in Manual with no hold running, "Now" and "Normal" set the same value: two inputs for one thing, to design away, on the card and for the standard entities.
 - **MQTT without TLS sends its password in the clear:** the tool should say so when it is set up that way.
+
+### The admin page
+
+- **A choice's list opening as a drawer** (owner, 23.12.2026): the page's dropdowns are the browser's own `select`, whose list appears at once and looks as the system draws it. One of the page's own would open and close as the Devices tree's drawer does. It needs a select written for the page: the keyboard, a screen reader and a phone's own picker are what the browser's gives for nothing.
+
+- **"Install a release" under another name** (owner, 23.12.2026: to discuss): the button on Devices could say what such a button usually says, "Update firmware".
+
+- **The Devices tree drawn as it grows** (owner, 23.12.2026: an idea): in place of the rows coming in one after another and the lines growing behind them, the tree's lines could grow first, and each row come out of its line as the line reaches it, growing or as a drawer.
+
+- **Settings, laid out again** (owner, 23.12.2026: to talk through): the view is cluttered and sits at the left of a wide window, the rest of it empty. Either split it by category, or use the width.
+
+- **Where "back" leads** (owner, 23.12.2026: to discuss): the link above a room's, a room unit's or a coordinator's page always leads to Rooms or Devices, also where the page was opened from another one (a room from its unit, a unit from its room, a coordinator from a unit). To find out what is usual and what reads best: a fixed place in the page's structure, as now, or the way back along the path taken, as the browser's button goes.
+
+- **A room's page, what is still wrong with it** (owner, 23.12.2026: to discuss):
+  - *The setpoint's control*: only steps of 0.5 °C, so a larger change takes many clicks with a mouse. Something that works with a mouse and with a finger.
+  - *The hold's length*: only 1, 2, 4 and 8 hours; no finer choice and nothing longer.
+  - *The Heating card* says the setpoint again in manual mode with no hold. The normal temperature could show only where it differs from what holds now. On a phone its heating time fills only the left half of the card's width.
+  - *The chart*: temperature only, with nothing for the other readings (tabs, or smaller charts); it holds only what came since the page was opened and loses it on a reload, its span is short, and its time axis has no labels. History kept on the root is what it needs, which is a question of the root's memory and flash.
+
+- **The root's clock set from the page** (owner, 23.12.2026: to discuss): the root's time can be set by hand, probably in Settings; and the clock card may then leave the root coordinator's page.
+
+- **Logs for diagnostics** (owner, 23.12.2026): the devices keep a log, in RAM or perhaps in flash, and the page shows it. To decide: what is logged, how much is kept and where, whether it survives a restart, and how a room unit's log reaches the root.
 
 ### The room unit's glass
 

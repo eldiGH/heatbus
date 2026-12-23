@@ -8,6 +8,9 @@ import type { Device } from './messages.ts';
 import { type Route } from './route.ts';
 import { type House, parent, zoneOf } from './tree.ts';
 
+/** What the line of a room unit in no room says. */
+export const NO_ROOM = 'In no room yet';
+
 /** What a port is, for how it is drawn. */
 export type PortKind =
   /** A device the root holds. */
@@ -28,8 +31,12 @@ export interface PortNode {
   /** The device on it; none for the line to a parent. */
   device: Device | undefined;
   name: string;
-  /** What more its line says of it: that a unit is in no room, what is missing. */
+  /** Whose it is, said beside its name: a unit's room, or that it is in none; what a port with nothing on it waits for. */
+  of: string | null;
+  /** What more its line says of it. */
   note: string | null;
+  /** A room unit in no room: nothing heats by it. */
+  loose: boolean;
   /** Where its line leads; `null` where to nowhere. */
   to: Route | null;
   /** The coordinator on it, with its own ports. */
@@ -52,21 +59,25 @@ function board(house: House, path: string): BoardNode | null {
   const above = parent(path);
   const ports = portsOf(house, path).map(({ port, device: on, name, sub, mode }): PortNode => {
     const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
-    const quiet = { port, device: undefined, note: null, to: null, board: null };
+    const quiet = { port, device: undefined, of: null, note: null, loose: false, to: null, board: null };
     if (on) {
       if (on.path === above) return { ...quiet, kind: 'up', name: `To ${name.toLowerCase()}` };
       return {
         port,
         kind: 'device',
         device: on,
-        name: zone ? zoneName(zone) : deviceName(on, undefined),
-        note: on.kind === 'room_unit' && !zone ? 'In no room yet' : null,
-        to: zone ? { view: 'room', zone: zone.zone } : { view: 'device', path: on.path },
+        name: deviceName(on, undefined),
+        of: on.kind === 'room_unit' ? (zone ? zoneName(zone) : NO_ROOM) : null,
+        note: null,
+        loose: on.kind === 'room_unit' && !zone,
+        to: { view: 'device', path: on.path },
         board: on.kind === 'coordinator' ? board(house, on.path) : null,
       };
     }
     if (zone || mode === 'room_unit' || mode === 'uplink_master') {
-      return { ...quiet, kind: 'missing', name, note: sub, to: zone ? { view: 'room', zone: zone.zone } : null };
+      if (!zone) return { ...quiet, kind: 'missing', name, of: sub };
+      const of = `${zoneName(zone)}’s room unit is expected here`;
+      return { ...quiet, kind: 'missing', name: 'Nothing answers', of, to: { view: 'room', zone: zone.zone } };
     }
     if (mode === 'actuator_out') return { ...quiet, kind: 'out', name };
     // A line to a parent with none on it: the root's.

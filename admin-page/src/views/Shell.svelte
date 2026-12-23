@@ -167,7 +167,7 @@
     {#key href(route)}
       <div class="view" data-pieces>
         {#if route.view === 'rooms'}
-          <Rooms {view} />
+          <Rooms {view} {live} {ask} />
         {:else if route.view === 'room'}
           <Room
             zone={room}
@@ -213,7 +213,7 @@
   {/if}
 </main>
 
-<nav class="bottom" aria-label="Sections"><Tabs {section} {alarms} /></nav>
+<nav class="bottom" aria-label="Sections" data-covers><Tabs {section} {alarms} /></nav>
 
 <style>
   /* This and the bottom's navigation stay where they are as the page, `main`, changes under them (`app.css`). */

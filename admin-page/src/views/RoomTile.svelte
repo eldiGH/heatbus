@@ -25,7 +25,11 @@
       <span class="dot {trouble.severity}" title={trouble.text}></span>
     {/if}
   </span>
-  <span class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></span>
+  {#if zone.unit === null}
+    <span class="lacks">No room unit</span>
+  {:else}
+    <span class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></span>
+  {/if}
   <span class="bottom">
     <span class="target">
       {#if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
@@ -92,6 +96,15 @@
     font-weight: 300;
     letter-spacing: -0.03em;
     line-height: 1.15;
+  }
+  /* In the temperature's place, as high as it. */
+  .lacks {
+    margin-top: 4px;
+    height: 41.4px;
+    display: flex;
+    align-items: center;
+    font-size: 14px;
+    color: var(--muted);
   }
   .bottom {
     margin-top: 2px;

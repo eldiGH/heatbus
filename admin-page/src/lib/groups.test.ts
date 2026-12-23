@@ -28,7 +28,7 @@ test('rooms are grouped by the coordinator their unit hangs on, the root’s fir
   );
   assert.deepEqual(shown(groups), [
     ['Root coordinator', [2, 5]],
-    ['Coordinator on port 2 › 3', [4]],
+    ['Coordinator on port 2.3', [4]],
     ['Coordinator on port 5', [1, 3]],
     ['No room unit yet', [0]],
   ]);

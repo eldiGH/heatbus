@@ -30,6 +30,8 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     readings: null,
     since: null,
     channels: null,
+    errorCount: 0,
+    unit: null,
     ...change,
   };
 }

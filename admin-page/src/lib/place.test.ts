@@ -8,10 +8,13 @@ import {
   freeZone,
   placeForm,
   placeSettings,
+  removal,
   roomsWithoutUnit,
   unitChoices,
   unitError,
   unitLoss,
+  unitsWithoutRoom,
+  vacancyWords,
 } from './place.ts';
 import { device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
@@ -53,8 +56,8 @@ test('the units to choose from say whose they are', () => {
   assert.deepEqual(unitChoices(HOUSE, HALL, '1'), [
     ['', 'None'],
     ['1', 'Port 1'],
-    ['5-1', 'Port 5 › 1, in no room'],
-    ['5-2', 'Port 5 › 2, Study’s'],
+    ['5-1', 'Port 5.1, in no room'],
+    ['5-2', 'Port 5.2, Study’s'],
   ]);
   assert.deepEqual(unitChoices(HOUSE, HALL, '3').at(-1), ['3', 'Port 3, not found there']);
 });
@@ -79,7 +82,7 @@ test('no room is left with neither a unit nor a name', () => {
 });
 
 test('a unit in no room goes to a room without one, or to a new one', () => {
-  assert.deepEqual(roomsWithoutUnit(HOUSE), [ATTIC]);
+  assert.deepEqual(roomsWithoutUnit(HOUSE), [{ zone: ATTIC, lost: false }]);
   assert.equal(freeZone(HOUSE), 3);
   const served = house([HALL], [device('root', { kind: 'coordinator', channels: channels(1, 0) })]);
   assert.equal(freeZone(served), 2, 'a zone some channel serves is none to give');
@@ -87,4 +90,28 @@ test('a unit in no room goes to a room without one, or to a new one', () => {
   assert.equal(freeZone(house(full, [])), null);
   const early = { ...HOUSE, confirming: { zones: new Set<number>(), devices: new Set<string>(), clocks: 0 } };
   assert.equal(freeZone(early), null, 'not all rooms were told yet');
+});
+
+test('the units in no room, the rooms they can go to, and a room taken out of use', () => {
+  assert.deepEqual(
+    unitsWithoutRoom(HOUSE).map((unit) => unit.path),
+    ['5-1'],
+  );
+  const moved = house([HALL, STUDY, ATTIC], [device('root', { kind: 'coordinator' }), device('1'), device('2')]);
+  const [first, second] = roomsWithoutUnit(moved);
+  assert.deepEqual(
+    [first, second],
+    [
+      { zone: STUDY, lost: true },
+      { zone: ATTIC, lost: false },
+    ],
+  );
+  assert.equal(first && vacancyWords(first), 'Study, whose unit is not found');
+  assert.equal(second && vacancyWords(second), 'Attic');
+  const gone = removal(STUDY);
+  assert.deepEqual(
+    [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.mode],
+    [1, null, '5', 0, '', 'default', 'default'],
+  );
+  assert.equal(atob(gone.name ?? 'x'), '\0'.repeat(24), 'no name');
 });

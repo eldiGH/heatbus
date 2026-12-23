@@ -65,9 +65,9 @@ test('each port is what is on it, and leads to its room or its device', () => {
   const root = wiring();
   assert.equal(root.name, 'Root coordinator');
   assert.deepEqual(
-    root.ports.map(({ port, kind, name, note, to }) => [port, kind, name, note, to]),
+    root.ports.map(({ port, kind, name, of, note, to }) => [port, kind, name, of ?? note, to]),
     [
-      [1, 'device', 'Hall', null, { view: 'room', zone: 0 }],
+      [1, 'device', 'Room unit', 'Hall', { view: 'device', path: '1' }],
       [2, 'device', 'Coordinator', null, { view: 'device', path: '2' }],
       [3, 'missing', 'Nothing answers', 'Set up for a room unit', null],
       [4, 'free', 'Free', null, null],
@@ -77,11 +77,11 @@ test('each port is what is on it, and leads to its room or its device', () => {
     ],
   );
   assert.deepEqual(
-    child(root).ports.map(({ port, kind, name, note, to }) => [port, kind, name, note, to]),
+    child(root).ports.map(({ port, kind, name, of, note, to }) => [port, kind, name, of ?? note, to]),
     [
       [1, 'device', 'Room unit', 'In no room yet', { view: 'device', path: '2-1' }],
       [2, 'free', 'Free', null, null],
-      [3, 'missing', 'Study', 'Its room unit is not found here', { view: 'room', zone: 1 }],
+      [3, 'missing', 'Nothing answers', 'Study’s room unit is expected here', { view: 'room', zone: 1 }],
       [4, 'free', 'Free', null, null],
       [5, 'free', 'Free', null, null],
       [6, 'up', 'To root coordinator', null, null],

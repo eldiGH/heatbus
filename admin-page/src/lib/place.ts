@@ -4,8 +4,8 @@
 // loses it before it is saved. The room's loops are set on their coordinator's page (`lib/manifold.ts`).
 
 import { pathWords, zoneName } from './format.ts';
-import type { Zone } from './messages.ts';
-import type { ZoneSettings } from './settings.ts';
+import type { Device, Zone } from './messages.ts';
+import { type ZoneSettings, zoneSettings } from './settings.ts';
 import { type House, ordered, zonesInOrder } from './tree.ts';
 
 /** How many zones a house can have (`heatbus_node::config::ZONES`). */
@@ -75,9 +75,54 @@ export function unitLoss(house: House, zone: Zone, form: PlaceForm): string | nu
   return had ? `${zoneName(had)} is left without a room unit.` : null;
 }
 
-/** The rooms a unit found in none can be given to without taking another's away: those without one. */
-export function roomsWithoutUnit(house: House): Zone[] {
-  return zonesInOrder(house.zones).filter((zone) => zone.unit === null);
+/** A room a unit found in none can be given to, in words: with `lost`, one whose own unit is not found where it was. */
+export interface Vacancy {
+  zone: Zone;
+  lost: boolean;
+}
+
+/** The rooms a unit found in none can be given to without taking another's away: those whose unit is not found
+ * where it was, as a unit moved to another port leaves its room (the root knows a unit by its port), then those that
+ * have none. */
+export function roomsWithoutUnit(house: House): Vacancy[] {
+  const zones = zonesInOrder(house.zones);
+  const lost = zones.filter((zone) => zone.unit !== null && !house.devices.has(zone.unit));
+  const none = zones.filter((zone) => zone.unit === null);
+  return [...lost.map((zone) => ({ zone, lost: true })), ...none.map((zone) => ({ zone, lost: false }))];
+}
+
+/** A room to give a unit to, as a choice says it. */
+export function vacancyWords({ zone, lost }: Vacancy): string {
+  return lost ? `${zoneName(zone)}, whose unit is not found` : zoneName(zone);
+}
+
+/** The room units in no room, in the tree's order. */
+export function unitsWithoutRoom(house: House): Device[] {
+  const taken = new Set([...house.zones.values()].map((zone) => zone.unit));
+  return ordered(house.devices).flatMap(({ device }) =>
+    device.kind === 'room_unit' && !taken.has(device.path) ? [device] : [],
+  );
+}
+
+/** What takes a room out of use: its name and unit gone, its channels free, and the rest of its settings as a new
+ * room's. Its week stays with its number. */
+export function removal(zone: Zone): ZoneSettings {
+  return {
+    ...zoneSettings(zone.zone, { name: '' }),
+    unit: null,
+    board: zone.board,
+    channels: 0,
+    lengths: '',
+    min: 'default',
+    max: 'default',
+    guard: 'default',
+    guard_margin: 'default',
+    guard_max: 'default',
+    wall_hold: 'default',
+    wall_forever: 'default',
+    mode: 'default',
+    normal: 'default',
+  };
 }
 
 /** The number a new room gets: the lowest that no room has, nor any channel serves; `null` where there is none, or

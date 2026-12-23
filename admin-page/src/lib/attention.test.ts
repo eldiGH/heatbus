@@ -29,7 +29,7 @@ test('a zone’s trouble names a silent unit with the failsafe’s level', () =>
   );
   assert.equal(zoneTrouble({ ...silent, regulation: 'ok' })?.text, 'Its room unit does not answer');
   assert.equal(zoneTrouble(zone({ regulation: 'boot' }))?.severity, 'wait');
-  assert.equal(zoneTrouble(zone({ unit: null }))?.severity, 'note');
+  assert.equal(zoneTrouble(zone({ unit: null }))?.severity, 'wait');
   assert.equal(zoneTrouble(zone({ clamped: true }))?.severity, 'note');
   assert.equal(zoneTrouble(zone()), null);
 });
@@ -61,14 +61,14 @@ test('what wants a look comes worst first, each leading to its page, a silent un
     [
       ['bad', 'Study', { view: 'room', zone: 1 }],
       ['bad', 'Coordinator', { view: 'device', path: '5' }],
+      ['wait', 'Hall', { view: 'room', zone: 0 }],
       ['wait', 'Zone 3', { view: 'room', zone: 2 }],
       ['wait', 'Zone 3', { view: 'device', path: '1' }],
+      ['wait', 'Room unit on port 2', { view: 'device', path: '2' }],
       ['wait', 'Root coordinator', { view: 'device', path: 'root' }],
-      ['note', 'Hall', { view: 'room', zone: 0 }],
-      ['note', 'Room unit', { view: 'device', path: '2' }],
     ],
   );
-  assert.equal(items[3]?.text, 'A sensor of its own is faulty');
+  assert.equal(items[4]?.text, 'A sensor of its own is faulty');
   assert.equal(worst(items), 'bad');
   assert.equal(worst(items.slice(2)), 'wait');
 });
@@ -111,7 +111,7 @@ test('a certificate of the owner’s that ends soon wants a look', () => {
 test('the devices’ tab tells of a silent device, a root without its time or a failed update, not of a room’s own trouble', () => {
   const root = device('root', { kind: 'coordinator' });
   const of = (h: House) => alarms(h, CLOCK);
-  assert.deepEqual(of(house([zone()], [root, device('1')])), { rooms: null, devices: null });
+  assert.deepEqual(of(house([zone({ unit: '1' })], [root, device('1')])), { rooms: null, devices: null });
   // The list says a room's silent unit as the room's trouble; the device is silent all the same.
   const silent = zone({ unit: '1', stale: true, regulation: 'holding' });
   assert.deepEqual(of(house([silent], [root, device('1', { stale: true })])), { rooms: 'bad', devices: 'bad' });
@@ -122,7 +122,12 @@ test('the devices’ tab tells of a silent device, a root without its time or a 
   const unset = { rooms: 'wait', devices: 'wait' };
   assert.deepEqual(alarms(house([], [root]), { utc: null, at: 0 }), unset, 'the root’s clock');
   const unused = [root, device('2')];
-  assert.deepEqual(of(house([], unused)), { rooms: null, devices: null }, 'a note shows on no tab');
+  assert.deepEqual(of(house([], unused)), { rooms: 'wait', devices: 'wait' }, 'a unit in no room wants one');
+  assert.deepEqual(
+    of(house([zone({ unit: null })], [root])),
+    { rooms: 'wait', devices: null },
+    'a room without a unit',
+  );
   const refused = {
     type: 'update',
     state: 'failed',

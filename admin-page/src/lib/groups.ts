@@ -74,5 +74,5 @@ function byCoordinator(zones: ReadonlyMap<number, Zone>): Group[] {
 function coordinatorTitle(coordinator: string | null): string {
   if (coordinator === null) return 'No room unit yet';
   if (coordinator === 'root') return 'Root coordinator';
-  return `Coordinator on port ${coordinator.replaceAll('-', ' › ')}`;
+  return `Coordinator on port ${coordinator.replaceAll('-', '.')}`;
 }

@@ -109,6 +109,20 @@ export interface Device {
   since: number | null;
   /** Its board's actuator channels in their order, a coordinator's; `null` for a room unit, or a root that tells none. */
   channels: Channel[] | null;
+  /** How many errors it counted since its start; `null` where that is not known. */
+  errorCount: number | null;
+  /** A room unit's own state; `null` for a coordinator. */
+  unit: UnitState | null;
+}
+
+/** What a room unit tells of itself beside its readings; each `null` where it is not known. */
+export interface UnitState {
+  /** Its supply, V. */
+  supply: number | null;
+  /** Its chip's temperature, °C. */
+  chip: number | null;
+  /** Whether every sensor it has is healthy. */
+  sensorsOk: boolean | null;
 }
 
 /** What one actuator channel of a coordinator's board does (§6.2). */
@@ -134,6 +148,9 @@ export interface Readings {
   humidity: number | null;
   /** ppm. */
   co2: number | null;
+  /** The VOC and NOx indices (Sensirion's: 100 and 1 are the usual air). */
+  voc: number | null;
+  nox: number | null;
   /** Pa. */
   pressure: number | null;
   /** lx. */
@@ -557,6 +574,8 @@ function device(m: Record<string, unknown>, path: string): Device | null {
   const { kind, stale, errors } = m;
   const f = new Fields(m);
   const firmware = f.string('fw_version');
+  // What a root of an earlier build, or the root of itself, does not tell is not known.
+  const told = (key: string) => (m[key] === undefined ? null : f.number(key));
   if (kind !== 'room_unit' && kind !== 'coordinator') return null;
   if (typeof stale !== 'boolean') return null;
   if (!Array.isArray(errors) || !errors.every((e) => typeof e === 'string')) return null;
@@ -566,19 +585,27 @@ function device(m: Record<string, unknown>, path: string): Device | null {
           temperature: f.number('temperature'),
           humidity: f.number('humidity'),
           co2: f.number('co2'),
+          voc: told('voc'),
+          nox: told('nox'),
           pressure: f.number('pressure'),
           lux: f.number('lux'),
         }
       : null;
-  if (!f.ok) return null;
   // The root's own has no `since`; a root of an earlier build tells neither.
   const silent = m.since ?? null;
   const since = silent === null ? null : time(silent);
   if (silent !== null && since === null) return null;
-  const told = kind === 'coordinator' ? m.channels : undefined;
-  const board = told === undefined ? null : channels(told);
-  if (told !== undefined && board === null) return null;
-  return { type: 'device', path, kind, stale, firmware, errors, readings, since, channels: board };
+  const boardTold = kind === 'coordinator' ? m.channels : undefined;
+  const board = boardTold === undefined ? null : channels(boardTold);
+  if (boardTold !== undefined && board === null) return null;
+  const errorCount = told('error_count');
+  const millivolts = kind === 'room_unit' ? told('v_supply') : null;
+  const chip = kind === 'room_unit' ? told('temp_mcu') : null;
+  const sensors = m.sensors_ok ?? null;
+  if (!f.ok || (sensors !== null && typeof sensors !== 'boolean')) return null;
+  const unit =
+    kind === 'room_unit' ? { supply: millivolts === null ? null : millivolts / 1000, chip, sensorsOk: sensors } : null;
+  return { type: 'device', path, kind, stale, firmware, errors, readings, since, channels: board, errorCount, unit };
 }
 
 const ROLLOUT_STATES: readonly string[] = [
