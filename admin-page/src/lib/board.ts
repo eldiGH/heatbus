@@ -92,6 +92,8 @@ export interface PortRow {
   /** What is on it, and what more there is to say of that. */
   name: string;
   sub: string | null;
+  /** What the port is set to, the line to its parent as such; `null` where the coordinator does not tell its ports. */
+  mode: PortMode | null;
 }
 
 /** What is on port `port`, `device` and the room whose unit is there, else what the port is set to. */
@@ -125,11 +127,13 @@ export function portsOf(house: House, path: string): PortRow[] {
   const above = parent(path);
   const row = (port: number, mode: PortMode | null): PortRow => {
     const up = mode === 'uplink_slave' && above !== null ? house.devices.get(above) : undefined;
-    if (up) return { port, device: up, name: deviceName(up, undefined), sub: 'Its parent: the line it is reached by' };
+    if (up) {
+      return { port, device: up, name: deviceName(up, undefined), sub: 'Its parent: the line it is reached by', mode };
+    }
     const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
     const device = onPort(house, path, port);
     const [name, sub] = portWords(device, zone, mode);
-    return { port, device, name, sub };
+    return { port, device, name, sub, mode };
   };
   if (!board || board.ports.length === 0) {
     return below(house.devices, path).map((device) => row(hops(device.path)?.at(-1) ?? 0, null));
