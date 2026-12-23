@@ -976,7 +976,8 @@ pub(crate) fn measurement_fields(j: &mut Json<'_>, node: Option<Node<'_>>) {
     let sensors = node.and_then(|n| n.word(ru::SENSOR_FLAGS.addr));
     j.key("sensors_ok");
     match sensors {
-        Some(flags) => j.bool(flags >> 8 == 0),
+        // Low byte: fitted; high byte: healthy. A sensor not fitted is no fault.
+        Some(flags) => j.bool(flags >> 8 == flags & 0x00FF),
         None => j.null(),
     };
 }
@@ -1218,6 +1219,27 @@ mod tests {
         );
         p.rediscover();
         assert_eq!(drain(&mut p, &c, &ports, 32_000).len(), 8, "Home Assistant back: discovery and state");
+    }
+
+    // 23.12.2026: `sensors_ok` was true only where no sensor was healthy.
+    #[test]
+    fn a_units_sensors_are_ok_where_every_one_it_has_is_healthy() {
+        let measured = |flags: u16| {
+            let mut b = bench();
+            b.device.set_sensor_flags(flags);
+            let mut c = root();
+            b.run_until(1_500);
+            let mut ports = vec![Port::RoomUnit(b.poller)];
+            c.advance(1_500, &mut ports);
+            let mut p = Publisher::new();
+            p.connected();
+            let msgs = drain(&mut p, &c, &ports, 1_500);
+            find(&msgs, "heatbus/node/1/measurements").1["sensors_ok"].as_bool()
+        };
+        assert_eq!(measured(0x0303), Some(true), "two fitted, both healthy");
+        assert_eq!(measured(0x0103), Some(false), "the second fitted and not healthy");
+        assert_eq!(measured(0x0003), Some(false), "none healthy");
+        assert_eq!(measured(0x0000), Some(true), "none fitted: a reduced unit, no fault");
     }
 
     #[test]
