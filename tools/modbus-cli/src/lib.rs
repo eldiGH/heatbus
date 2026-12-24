@@ -382,6 +382,7 @@ pub fn zones(master: &mut Master) -> Result<(u16, Vec<(usize, ZoneEntry)>)> {
         let n = u16::try_from((wanted - raw.len()).min(usize::from(MAX_READ)))?;
         raw.extend(read(master, at, n)?);
     }
+    let now_ms = pc_utc_ms()?;
     let entries = raw
         .chunks_exact(usize::from(regulate::ENTRY_LEN))
         .enumerate()
@@ -389,7 +390,12 @@ pub fn zones(master: &mut Master) -> Result<(u16, Vec<(usize, ZoneEntry)>)> {
         .map(|(k, e)| {
             let na = |w: u16| (w != heatbus_registers::na::I16.cast_unsigned()).then_some(w.cast_signed());
             let source = SetpointSource::from_raw(e[4]);
-            (k, ZoneEntry { flags: e[0], target: na(e[1]), temperature: na(e[2]), duty_pct: e[3], source })
+            let words = [e[0], e[1], e[2], e[3], e[4]];
+            let switch_in_s = u64::try_from(now_ms)
+                .ok()
+                .and_then(|now| Some(regulate::switch_ms(&words, now)?.saturating_sub(now).div_ceil(1000)));
+            let target = regulate::target(&words).map(|t| t.0);
+            (k, ZoneEntry { flags: e[0], target, temperature: na(e[2]), duty_pct: e[3], source, switch_in_s })
         })
         .collect();
     Ok((version, entries))
@@ -408,6 +414,9 @@ pub struct ZoneEntry {
     pub duty_pct: u16,
     /// What sets its setpoint, if a value this build knows.
     pub source: Option<SetpointSource>,
+    /// On a duty cycle, in how many seconds its loop opens or closes next by
+    /// the PC's clock, 0 once that is due; `None` where that is not told.
+    pub switch_in_s: Option<u64>,
 }
 
 /// Ask the coordinator at the port to read the device at `path` in full at

@@ -116,7 +116,7 @@ use crate::update::rollout;
 use super::feed;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ActuatorType, ErrorCode, PortMode, SetpointSource, UpdateError, UpdateState};
+use heatbus_registers::enums::{ActuatorType, ErrorCode, PortMode, UpdateError, UpdateState};
 use heatbus_registers::{na, room_unit as ru};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
@@ -350,9 +350,8 @@ impl Watcher {
         j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
         j.key("week").int(v.c.schedule_version(k).into());
-        let [flags, .., source] = v.c.zone_entry(v.ports, k).unwrap_or_default();
-        let switches = regulate::switch_minutes(flags, SetpointSource::from_raw(source));
-        j.key("switch_minutes").int(switches.into());
+        let entry = v.c.zone_entry(v.ports, k).unwrap_or_default();
+        j.key("switch_at").time_or_null(v.utc_ms().and_then(|now| regulate::switch_ms(&entry, now)));
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)
@@ -1043,8 +1042,8 @@ mod tests {
     /// longest, `65534` for `0`, four more; the paths of its unit and its
     /// loops' board at theirs for `1` and `root`, the board's channels, three
     /// masks of ten digits for `0`, and the length of the loop on each, `999.9`;
-    /// `duty_cycle` for `room_unit`, its share and the minutes to its switch
-    /// a digit and two more; and a
+    /// `duty_cycle` for `room_unit`, its share a digit more, and a time for
+    /// its switch's `null`, 18; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -1067,7 +1066,7 @@ mod tests {
         let path = "15-15-15-15-15-15-15-15".len();
         let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
         assert!(
-            longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + 4 + loops <= MAX_MESSAGE,
+            longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + 2 + 18 + loops <= MAX_MESSAGE,
             "a zone of {} bytes",
             longest.0
         );

@@ -48,6 +48,7 @@
     marks,
     unitMarks,
     now,
+    rootTime,
     live,
     ask,
     drafts,
@@ -60,6 +61,8 @@
     marks: Marks | undefined;
     unitMarks: Marks | undefined;
     now: number;
+    /** The time by the root's clock; `null` while it is not known. */
+    rootTime: number | null;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
     /** Ask the root for a command. */
@@ -142,8 +145,7 @@
   }
 
   let duty = $derived(zone !== undefined && onDuty(zone));
-  /** When its loops open or close next on that. */
-  let turn = $derived((zone && house.turns.get(zone.zone)) ?? null);
+  let turn = $derived(zone?.switchAt ?? null);
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
   /** What its tile among the rooms shares with this page. */
   let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
@@ -202,7 +204,7 @@
     <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
       <div class="cycle">
         <div class="dial" data-shared="{item}/dial">
-          <Dial {...dial(zone, turn, now)} {heating} />
+          <Dial {...dial(zone, rootTime)} {heating} />
           <div class="share figures"><span data-shared="{item}/temperature">{percent(zone.share)}</span></div>
         </div>
         <div>
@@ -210,11 +212,11 @@
             <span class="pulse" aria-hidden="true"></span>
             {heating ? 'Heating' : 'Idle'}
           </div>
-          {#if turn === null}
+          {#if turn === null || rootTime === null}
             <div class="turn">{dutyWords(zone)}</div>
           {:else}
             <div class="turn figures">{heating ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
-            <div class="target figures">{leftWords(turn, now)}</div>
+            <div class="target figures">{leftWords(turn, rootTime)}</div>
             <div class="measured">{openWords(zone.share)}</div>
           {/if}
         </div>

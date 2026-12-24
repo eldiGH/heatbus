@@ -16,24 +16,6 @@ export function openMinutesOf(share: number): number {
   return CYCLE_MIN - on < LEAST_MIN ? CYCLE_MIN : on;
 }
 
-/**
- * When the loops of `zone`, told at `at`, open or close next, on the same clock; `null` where they stay as they are.
- * The root tells whole minutes begun, so the first telling is up to a minute late, and each next one, `before` being
- * what `told` came to, puts it right.
- */
-export function nextTurn(
-  zone: Zone,
-  at: number,
-  told: Zone | undefined,
-  before: number | null | undefined,
-): number | null {
-  if (zone.switchMinutes === 0) return null;
-  const latest = at + zone.switchMinutes * MINUTE;
-  if (told?.open !== zone.open || told.share !== zone.share || typeof before !== 'number') return latest;
-  // One too early for the minutes told is of a cycle the page did not see end.
-  return before <= latest - MINUTE ? latest : Math.min(latest, before);
-}
-
 /** A cycle's dial, each a part of the whole round, 0 to 1, from its top. */
 export interface Dial {
   /** Up to where the loops are open. */
@@ -42,17 +24,17 @@ export interface Dial {
   at: number | null;
 }
 
-/** The dial of `zone`, whose loops switch at `turn` (`nextTurn`), at `now`. */
-export function dial(zone: Zone, turn: number | null, now: number): Dial {
+/** The dial of `zone` at `now` by the root's clock, `null` while that is not known. */
+export function dial(zone: Zone, now: number | null): Dial {
   const on = openMinutesOf(zone.share);
   const open = on / CYCLE_MIN;
-  if (turn === null) return { open, at: null };
-  const left = Math.max(0, turn - now) / MINUTE;
+  if (zone.switchAt === null || now === null) return { open, at: null };
+  const left = Math.max(0, zone.switchAt - now) / MINUTE;
   const [from, to] = zone.open ? [0, on] : [on, CYCLE_MIN];
   return { open, at: Math.max(from, to - left) / CYCLE_MIN };
 }
 
-/** How long until `turn`, in words: minutes, and seconds in the last one. */
+/** How long from `now` until `turn`, in words: minutes, and seconds in the last one. */
 export function leftWords(turn: number, now: number): string {
   const s = Math.ceil((turn - now) / 1000);
   if (s <= 0) return 'any moment now';

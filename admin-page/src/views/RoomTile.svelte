@@ -12,13 +12,11 @@
 
   let {
     zone,
-    turn,
-    now,
+    rootTime,
   }: {
     zone: Zone;
-    /** When its loops open or close next on a duty cycle; `null` where they do not. */
-    turn: number | null;
-    now: number;
+    /** The time by the root's clock; `null` while it is not known. */
+    rootTime: number | null;
   } = $props();
 
   let item = $derived(itemOf({ view: 'room', zone: zone.zone }));
@@ -41,7 +39,7 @@
   {#if duty}
     <span class="cycle" title={dutyWords(zone)}>
       <span class="temp figures" data-shared="{item}/temperature">{percent(zone.share)}</span>
-      <span class="ring" data-shared="{item}/dial"><Dial small {...dial(zone, turn, now)} {heating} /></span>
+      <span class="ring" data-shared="{item}/dial"><Dial small {...dial(zone, rootTime)} {heating} /></span>
     </span>
   {:else if zone.unit === null}
     <span class="lacks">Not controlled yet</span>
@@ -51,7 +49,7 @@
   <span class="bottom">
     <span class="target">
       {#if duty}
-        {#if turn === null}duty cycle{:else}to <strong class="figures">{clock(turn)}</strong>{/if}
+        {#if zone.switchAt === null}duty cycle{:else}to <strong class="figures">{clock(zone.switchAt)}</strong>{/if}
       {:else if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
     </span>
     <span class={{ state: true, on: heating }}>

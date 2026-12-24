@@ -7,6 +7,7 @@
   import { heatingWords } from '../lib/format.ts';
   import { grouped } from '../lib/groups.ts';
   import type { View } from '../lib/link.ts';
+  import { rootNow } from '../lib/time.ts';
   import { zonesInOrder } from '../lib/tree.ts';
   import AddRoom from './AddRoom.svelte';
   import Attention from './Attention.svelte';
@@ -27,6 +28,7 @@
     ask: (command: Command) => Promise<Outcome>;
   } = $props();
 
+  let rootTime = $derived(rootNow(view.clock, now));
   let groups = $derived(grouped(view.house.zones, view.house.layout));
   let summary = $derived(heatingWords(zonesInOrder(view.house.zones)));
   let items = $derived(attention(view.house, view.clock));
@@ -49,7 +51,7 @@
     <div class="grid" data-pieces>
       {#each group.zones as zone (zone.zone)}
         <div animate:glide transition:appear>
-          <RoomTile {zone} turn={view.house.turns.get(zone.zone) ?? null} {now} />
+          <RoomTile {zone} {rootTime} />
         </div>
       {/each}
     </div>

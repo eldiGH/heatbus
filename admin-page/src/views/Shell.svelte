@@ -12,6 +12,7 @@
   import type { WifiTrial } from '../lib/network.ts';
   import { Places } from '../lib/places.ts';
   import type { Backups } from '../lib/restore.ts';
+  import { rootNow } from '../lib/time.ts';
   import { restarts } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import { direction, href, opened, parse, sectionOf } from '../lib/route.ts';
@@ -177,6 +178,7 @@
             marks={view.house.marks.get(route.zone)}
             unitMarks={roomUnit && view.house.marks.get(roomUnit.path)}
             {now}
+            rootTime={rootNow(view.clock, now)}
             {live}
             {ask}
             {drafts}

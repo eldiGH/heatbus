@@ -1,7 +1,9 @@
 // How the page writes the house's figures: one decimal for temperatures, as the
 // room unit's glass shows them, whole numbers for the rest; a dash for none.
 
+import { CYCLE_MIN, openMinutesOf } from './cycle.ts';
 import type { Device, Zone } from './messages.ts';
+import { clock } from './time.ts';
 
 /** No value. */
 export const NONE = '–';
@@ -62,8 +64,13 @@ export function dutyWords(zone: Zone): string | null {
   if (!onDuty(zone)) return null;
   if (zone.channels === 0) return 'No loop is set to it yet';
   if (zone.regulation === null) return 'The coordinator with its loops has not told yet';
-  if (zone.switchMinutes === 0) return zone.open ? 'Open all the time' : 'Closed all the time';
-  return zone.open ? `Open now, closes in ${zone.switchMinutes} min` : `Closed now, opens in ${zone.switchMinutes} min`;
+  const on = openMinutesOf(zone.share);
+  if (on === 0) return 'Closed all the time';
+  if (on === CYCLE_MIN) return 'Open all the time';
+  const [state, next] = zone.open ? ['Open now', 'closes'] : ['Closed now', 'opens'];
+  return zone.switchAt === null
+    ? `${state}; the hour is not known while the clock is not set`
+    : `${state}, ${next} at ${clock(zone.switchAt)}`;
 }
 
 /** How many of the zones with a room unit or on a duty cycle heat, in words; `null` with none to count. A zone with

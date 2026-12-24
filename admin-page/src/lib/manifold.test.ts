@@ -44,7 +44,6 @@ const STUDY = zone({ zone: 1, name: 'Study', unit: '5-2', board: '5', channels: 
 const ATTIC = zone({ zone: 2, name: 'Attic', unit: null });
 const HOUSE: House = {
   ...EMPTY,
-  turns: new Map(),
   confirming: null,
   actuators: 'normally_open',
   zones: new Map([HALL, STUDY, ATTIC].map((z) => [z.zone, z])),

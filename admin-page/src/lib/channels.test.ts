@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { channelWords as wordsAt, openWords, waitingWords } from './channels.ts';
 import type { Channel, Zone } from './messages.ts';
 import { zone } from './testing.ts';
+import { clock } from './time.ts';
 
 const channel = (change: Partial<Channel> = {}): Channel => ({
   zone: 0,
@@ -34,10 +35,11 @@ test('an open channel says what its room heats to, a closed one that it is warm 
 });
 
 test('a duty cycle’s channel says its share and its next switch', () => {
-  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, switchMinutes: 12 });
+  const at = Date.parse('2026-12-24T22:34:00Z');
+  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, switchAt: at });
   assert.equal(
     channelWords(channel(), hallway).why,
-    'Its room has no unit: open 30 % of the time. Open now, closes in 12 min',
+    `Its room has no unit: open 30 % of the time. Open now, closes at ${clock(at)}`,
   );
 });
 

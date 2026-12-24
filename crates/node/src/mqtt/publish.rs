@@ -760,7 +760,7 @@ fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Op
 /// topic carries them, and the admin page's feed (`crate::admin::watch`).
 pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Shown) -> Option<()> {
     let zone = v.zone(k)?;
-    let [flags, target, temperature, duty, source] = shown.entry;
+    let [flags, _, temperature, duty, source] = shown.entry;
     let regulated = flags & zone_flags::REGULATED != 0;
     j.key("name");
     if zone.name.is_empty() {
@@ -771,7 +771,7 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("mode").string(zone.mode.name());
     j.key("normal").fixed(i64::from(shown.normal.0), 1);
     j.key("setpoint").fixed_or_null(shown.setpoint, ru::SETPOINT_EFFECTIVE.decimals);
-    let target = (regulated && target != na::I16.cast_unsigned()).then(|| i64::from(target.cast_signed()));
+    let target = regulate::target(&shown.entry).filter(|_| regulated).map(|t| i64::from(t.0));
     j.key("target").fixed_or_null(target, 1);
     let source = SetpointSource::from_raw(source).filter(|_| regulated);
     j.key("source");
@@ -810,7 +810,7 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("duty").fixed(i64::from(duty), 2);
     j.key("open").bool(flags & zone_flags::OPEN != 0);
     j.key("action").string(if flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
-    j.key("open_minutes").int(regulate::open_minutes(flags, source).into());
+    j.key("open_minutes").int(regulate::open_minutes(flags).into());
     j.key("regulation");
     if !regulated {
         j.null();

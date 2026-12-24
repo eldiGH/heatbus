@@ -9,7 +9,6 @@
 // at the second clock (one comes before the pass and one after), and then drops
 // whatever the pass did not send.
 
-import { nextTurn } from './cycle.ts';
 import { type Marks, type Values, marked, unseen } from './fresh.ts';
 import type { Layout } from './layout.ts';
 import type {
@@ -65,8 +64,6 @@ export interface House {
   history: ReadonlyMap<number, readonly Sample[]>;
   /** When each reading last changed (`lib/fresh.ts`): a zone's under its number, a device's under its path. */
   marks: ReadonlyMap<number | string, Marks>;
-  /** When the loops of each zone on a duty cycle open or close next, on the page's clock; `null` where they never do. */
-  turns: ReadonlyMap<number, number | null>;
   /** Since a feed's `hello`, until its first pass is over: what it sent, and the clocks it sent. */
   confirming: { zones: ReadonlySet<number>; devices: ReadonlySet<string>; clocks: number } | null;
 }
@@ -88,7 +85,6 @@ export const EMPTY: House = {
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
-  turns: new Map(),
   confirming: null,
 };
 
@@ -155,7 +151,6 @@ export function apply(house: House, message: Message, at: number): House {
         zones: set(house.zones, message.zone, message),
         history: record(house.history, message, at),
         marks: set(house.marks, message.zone, marks),
-        turns: set(house.turns, message.zone, nextTurn(message, at, before, house.turns.get(message.zone))),
         confirming: c && { ...c, zones: new Set(c.zones).add(message.zone) },
       };
     }
@@ -176,7 +171,6 @@ export function apply(house: House, message: Message, at: number): House {
           zones: without(house.zones, message.what.zone),
           history: without(house.history, message.what.zone),
           marks: without(house.marks, message.what.zone),
-          turns: without(house.turns, message.what.zone),
         };
       }
       return {

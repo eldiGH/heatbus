@@ -1529,7 +1529,7 @@ pub mod enums {
     pub enum ZoneControl {
         /// Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's.
         RoomUnit = 0,
-        /// The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, nothing measured. Counts while the zone has no unit; one with a unit goes by it.
+        /// The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, by the UTC clock where it is set, nothing measured. Counts while the zone has no unit; one with a unit goes by it.
         DutyCycle = 1,
     }
 
@@ -1542,7 +1542,7 @@ pub mod enums {
             provisional: true,
             values: &[
                 crate::EnumValue { name: "room_unit", value: 0, #[cfg(feature = "docs")] doc: "Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's." },
-                crate::EnumValue { name: "duty_cycle", value: 1, #[cfg(feature = "docs")] doc: "The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, nothing measured. Counts while the zone has no unit; one with a unit goes by it." },
+                crate::EnumValue { name: "duty_cycle", value: 1, #[cfg(feature = "docs")] doc: "The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, by the UTC clock where it is set, nothing measured. Counts while the zone has no unit; one with a unit goes by it." },
             ],
         };
 
@@ -1645,7 +1645,7 @@ pub mod enums {
         Hold = 2,
         /// Auto without valid time (§8.1, §10.4 level 4): the manual setpoint.
         NoClock = 3,
-        /// None: the zone has no room unit and runs a duty cycle (`zone_control`), with no target and no temperature.
+        /// None: the zone has no room unit and runs a duty cycle (`zone_control`), with no temperature and, in the target's place, when its loop switches next.
         DutyCycle = 4,
     }
 
@@ -1661,7 +1661,7 @@ pub mod enums {
                 crate::EnumValue { name: "schedule", value: 1, #[cfg(feature = "docs")] doc: "The grid's current cell." },
                 crate::EnumValue { name: "hold", value: 2, #[cfg(feature = "docs")] doc: "A hold on the room unit, of a length or ∞." },
                 crate::EnumValue { name: "no_clock", value: 3, #[cfg(feature = "docs")] doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
-                crate::EnumValue { name: "duty_cycle", value: 4, #[cfg(feature = "docs")] doc: "None: the zone has no room unit and runs a duty cycle (`zone_control`), with no target and no temperature." },
+                crate::EnumValue { name: "duty_cycle", value: 4, #[cfg(feature = "docs")] doc: "None: the zone has no room unit and runs a duty cycle (`zone_control`), with no temperature and, in the target's place, when its loop switches next." },
             ],
         };
 
@@ -2191,12 +2191,6 @@ pub mod bits {
         pub const NO_CLOCK: u16 = 0x0080; // bit 7
         /// The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
         pub const CONDENSATION_CAPPED: u16 = 0x0100; // bit 8
-        /// In a zone on a duty cycle (its `SetpointSource` is `duty_cycle`): 16 min of the whole minutes until its loop opens or closes next, whose lower ones are the four `open_minutes` bits, 1 to 127 together; all 0 where it stays as it is. 0 in any other zone (24.12.2026).
-        pub const SWITCH_MINUTES_16: u16 = 0x0200; // bit 9
-        /// 32 min of them.
-        pub const SWITCH_MINUTES_32: u16 = 0x0400; // bit 10
-        /// 64 min of them.
-        pub const SWITCH_MINUTES_64: u16 = 0x0800; // bit 11
         /// Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026).
         pub const OPEN_MINUTES_1: u16 = 0x1000; // bit 12
         /// 2 min of them.
@@ -2222,9 +2216,6 @@ pub mod bits {
                 crate::Bit { name: "clamped", bit: 6, #[cfg(feature = "docs")] doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
                 crate::Bit { name: "no_clock", bit: 7, #[cfg(feature = "docs")] doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
                 crate::Bit { name: "condensation_capped", bit: 8, #[cfg(feature = "docs")] doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
-                crate::Bit { name: "switch_minutes_16", bit: 9, #[cfg(feature = "docs")] doc: "In a zone on a duty cycle (its `SetpointSource` is `duty_cycle`): 16 min of the whole minutes until its loop opens or closes next, whose lower ones are the four `open_minutes` bits, 1 to 127 together; all 0 where it stays as it is. 0 in any other zone (24.12.2026)." },
-                crate::Bit { name: "switch_minutes_32", bit: 10, #[cfg(feature = "docs")] doc: "32 min of them." },
-                crate::Bit { name: "switch_minutes_64", bit: 11, #[cfg(feature = "docs")] doc: "64 min of them." },
                 crate::Bit { name: "open_minutes_1", bit: 12, #[cfg(feature = "docs")] doc: "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
                 crate::Bit { name: "open_minutes_2", bit: 13, #[cfg(feature = "docs")] doc: "2 min of them." },
                 crate::Bit { name: "open_minutes_4", bit: 14, #[cfg(feature = "docs")] doc: "4 min of them." },
@@ -9002,13 +8993,13 @@ pub mod coordinator {
         doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
-    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.
+    /// `0x0400–0x04ff`: Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none; for a zone on a duty cycle, whose `SetpointSource` is `duty_cycle` and which has no target, when its loop opens or closes next: seconds since 2000-01-01 00:00 UTC, modulo 32768, 0x8000 where it never does or this coordinator's clock is not set, 24.12.2026), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.
     pub const RANGE_ZONE_STATE: crate::RangeDef = crate::RangeDef {
         name: "zone_state",
         first: 0x0400,
         last: 0x04ff,
         #[cfg(feature = "docs")]
-        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
+        doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none; for a zone on a duty cycle, whose `SetpointSource` is `duty_cycle` and which has no target, when its loop opens or closes next: seconds since 2000-01-01 00:00 UTC, modulo 32768, 0x8000 where it never does or this coordinator's clock is not set, 24.12.2026), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
     /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.

@@ -14,7 +14,7 @@ use heatbus_registers::enums::{
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
 use heatbus_node::config::Actuators;
-use heatbus_node::regulate::{open_minutes, switch_minutes};
+use heatbus_node::regulate::open_minutes;
 
 /// `major << 8 | minor` as `major.minor`.
 pub fn version(v: u16) -> String {
@@ -44,12 +44,9 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
     let room = entry.temperature.map_or_else(|| "–".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 100.0));
     if entry.source == Some(SetpointSource::DutyCycle) {
         let _ = write!(out, ", open {} % of the time, not measured", entry.duty_pct);
-        match switch_minutes(entry.flags, entry.source) {
-            0 => {}
-            left => {
-                let next = if entry.flags & zone_flags::OPEN != 0 { "closes" } else { "opens" };
-                let _ = write!(out, "; {next} in {left} min");
-            }
+        if let Some(left_s) = entry.switch_in_s {
+            let next = if entry.flags & zone_flags::OPEN != 0 { "closes" } else { "opens" };
+            let _ = write!(out, "; {next} in {}", age(left_s));
         }
         return out;
     }
@@ -76,7 +73,7 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
             let _ = write!(out, "; {note}");
         }
     }
-    match open_minutes(entry.flags, entry.source) {
+    match open_minutes(entry.flags) {
         0 => {}
         left => {
             let _ = write!(out, "; warm enough: open {left} min more, as a loop opens for at least 15");

@@ -20,8 +20,9 @@
 //! - **A duty cycle** (owner, 24.12.2026) in place of all that, for a zone
 //!   meant to have no room unit: open for its share of every
 //!   [`DUTY_CYCLE`], nothing measured, its phase staggered as the safe
-//!   duty's. It waits for no first poll, and the zone's flags tell the
-//!   minutes until its loop switches next ([`switch_minutes`]).
+//!   duty's. It waits for no first poll. It goes by the UTC clock where that
+//!   is set, and then the zone's entry tells when its loop switches next, in
+//!   the target's place ([`switch_ms`]).
 //! - **Boot** (§10.4 level 5): every regulated zone is open until the
 //!   first poll cycle completes, which the caller says.
 //!
@@ -81,30 +82,38 @@ const SAFE: TpiConfig = TpiConfig { cycle_s: 30 * 60, min_on_s: 5 * 60, phase_s:
 /// and short beside the hours a floor takes to answer.
 pub const DUTY_CYCLE: TpiConfig = TpiConfig { cycle_s: 2 * 60 * 60, min_on_s: 6 * 60, phase_s: 0, kp: 0.0 };
 
-/// The bits of the zone's flags above [`OPEN_MINUTES`]' in the minutes until
-/// a duty cycle switches, 16 and up.
-const SWITCH_MINUTES: u16 =
-    zone_flags::SWITCH_MINUTES_16 | zone_flags::SWITCH_MINUTES_32 | zone_flags::SWITCH_MINUTES_64;
+/// What a duty cycle's next switch is told modulo, s: half of a register's
+/// values, so that it is never the "not available" one, and several cycles.
+const SWITCH_SPAN_S: u64 = 0x8000;
+/// How far past its time, or past a whole cycle ahead, a switch is still
+/// believed: two coordinators' clocks, and a state on its way up.
+const SWITCH_SLACK_S: u64 = 300;
 const _: () = assert!(
-    SWITCH_MINUTES >> SWITCH_MINUTES.trailing_zeros() == 7 && (DUTY_CYCLE.cycle_s - DUTY_CYCLE.min_on_s) / 60 < 128,
-    "the minutes until the switch fit their bits"
+    na::I16.cast_unsigned() as u64 == SWITCH_SPAN_S && DUTY_CYCLE.cycle_s as u64 + 2 * SWITCH_SLACK_S < SWITCH_SPAN_S,
+    "a switch ahead is told from one just past, and from none"
 );
 
-/// How many minutes until the loop of a zone on a duty cycle, with these
-/// `zone_flags` and `source`, opens or closes next; 0 where it stays as it
-/// is, and for any other zone.
-pub const fn switch_minutes(flags: u16, source: Option<SetpointSource>) -> u16 {
-    if matches!(source, Some(SetpointSource::DutyCycle)) {
-        ((flags & SWITCH_MINUTES) >> SWITCH_MINUTES.trailing_zeros()) << 4 | low_minutes(flags)
-    } else {
-        0
+/// When the loop of the zone with this `entry` opens or closes next on its
+/// duty cycle, in ms since 2000-01-01 00:00 UTC, for a reader whose clock
+/// says `utc_ms`; `None` where it never does, where the coordinator that
+/// runs it has no clock or one far from the reader's, and for any other zone.
+pub fn switch_ms(entry: &[u16; ENTRY_LEN as usize], utc_ms: u64) -> Option<u64> {
+    let [_, at, .., source] = *entry;
+    if SetpointSource::from_raw(source) != Some(SetpointSource::DutyCycle) || u64::from(at) >= SWITCH_SPAN_S {
+        return None;
     }
+    // From the slack before now on, the first moment that reads so.
+    let from = (utc_ms / 1000).checked_sub(SWITCH_SLACK_S)?;
+    let ahead = (u64::from(at) + SWITCH_SPAN_S - from % SWITCH_SPAN_S) % SWITCH_SPAN_S;
+    (ahead <= u64::from(DUTY_CYCLE.cycle_s) + 2 * SWITCH_SLACK_S).then(|| (from + ahead) * 1000)
 }
 
-/// `minutes` as [`switch_minutes`] reads them.
-const fn switch_flags(minutes: u16) -> u16 {
-    ((minutes >> 4) << SWITCH_MINUTES.trailing_zeros()) & SWITCH_MINUTES
-        | (minutes << OPEN_MINUTES.trailing_zeros()) & OPEN_MINUTES
+/// What the zone with this `entry` heats to, 0.1 °C; `None` with none, as
+/// on a duty cycle, whose register tells its next switch ([`switch_ms`]).
+pub fn target(entry: &[u16; ENTRY_LEN as usize]) -> Option<DeciCelsius> {
+    let [_, target, .., source] = *entry;
+    let none = target == na::I16.cast_unsigned() || source == SetpointSource::DutyCycle.raw();
+    (!none).then(|| DeciCelsius(target.cast_signed()))
 }
 
 /// The bits of the zone's flags that hold how many minutes the minimum
@@ -117,15 +126,9 @@ const _: () = assert!(
 );
 
 /// How many minutes the minimum on-time (§10.3) still keeps open the loop
-/// of a zone with these `zone_flags` and `source`, though its room is warm
-/// enough; 0 where it is not what keeps it open, and for a zone on a duty
-/// cycle, whose bits are [`switch_minutes`]'.
-pub const fn open_minutes(flags: u16, source: Option<SetpointSource>) -> u16 {
-    if matches!(source, Some(SetpointSource::DutyCycle)) { 0 } else { low_minutes(flags) }
-}
-
-/// The minutes in the four `open_minutes` bits of `flags`.
-const fn low_minutes(flags: u16) -> u16 {
+/// of a zone with these `zone_flags`, though its room is warm
+/// enough; 0 where it is not what keeps it open.
+pub const fn open_minutes(flags: u16) -> u16 {
     (flags & OPEN_MINUTES) >> OPEN_MINUTES.trailing_zeros()
 }
 
@@ -209,12 +212,22 @@ pub struct ZoneState {
     pub duty_pct: u16,
     /// What sets its setpoint.
     pub source: SetpointSource,
+    /// On a duty cycle, when its loop opens or closes next, as its entry
+    /// tells it ([`switch_ms`]); `None` where it never does, or with no
+    /// clock.
+    pub switch: Option<u16>,
 }
 
 impl ZoneState {
     /// A zone not regulated.
-    pub const NONE: ZoneState =
-        ZoneState { flags: 0, target: None, temperature: None, duty_pct: 0, source: SetpointSource::Manual };
+    pub const NONE: ZoneState = ZoneState {
+        flags: 0,
+        target: None,
+        temperature: None,
+        duty_pct: 0,
+        source: SetpointSource::Manual,
+        switch: None,
+    };
 
     /// Whether the zone's loop is to be open.
     pub const fn is_open(&self) -> bool {
@@ -226,9 +239,10 @@ impl ZoneState {
         if self.flags == 0 {
             return [0; ENTRY_LEN as usize];
         }
-        let target = match self.target {
-            Some(DeciCelsius(t)) => t.cast_unsigned(),
-            None => na::I16.cast_unsigned(),
+        let target = match (self.target, self.switch) {
+            (Some(DeciCelsius(t)), _) => t.cast_unsigned(),
+            (None, Some(at)) => at,
+            (None, None) => na::I16.cast_unsigned(),
         };
         let temperature = match self.temperature {
             Some(CentiCelsius(t)) => t.cast_unsigned(),
@@ -287,8 +301,10 @@ impl Regulator {
     /// One second's step at `now_s`, the seconds since boot, with each
     /// zone's drive (`None` where nothing here regulates it). `cycle_done`:
     /// every port has completed its first poll cycle (§10.4 level 5); once
-    /// true, it is not asked again.
-    pub fn step(&mut self, now_s: u32, cycle_done: bool, drives: &[Option<Drive>; ZONES]) {
+    /// true, it is not asked again. `utc_s`: the coordinator's clock, s since
+    /// 2000-01-01 00:00 UTC, where it is set, which duty cycles go by, so
+    /// that a restart does not shift them; without it they go by `now_s`.
+    pub fn step(&mut self, now_s: u32, utc_s: Option<u32>, cycle_done: bool, drives: &[Option<Drive>; ZONES]) {
         if cycle_done {
             self.boot.release();
         }
@@ -296,11 +312,11 @@ impl Regulator {
         for (k, (zone, drive)) in self.zones.iter_mut().zip(drives).enumerate() {
             let state = match drive {
                 Some(Drive::Unit(reading)) => zone.step(k, now_s, self.boot, reading),
-                Some(Drive::DutyCycle(pct)) => zone.duty_cycle(k, now_s, *pct),
+                Some(Drive::DutyCycle(pct)) => zone.duty_cycle(k, now_s, utc_s, *pct),
                 None => ZoneState::NONE,
             };
-            moved |= (state.flags, state.target, state.duty_pct, state.source)
-                != (zone.state.flags, zone.state.target, zone.state.duty_pct, zone.state.source)
+            moved |= (state.flags, state.target, state.duty_pct, state.source, state.switch)
+                != (zone.state.flags, zone.state.target, zone.state.duty_pct, zone.state.source, zone.state.switch)
                 || drifted(state.temperature, zone.announced);
             zone.state = state;
         }
@@ -351,13 +367,23 @@ fn staggered(cfg: TpiConfig, k: usize) -> TpiConfig {
 impl Zone {
     /// Open for `pct` % of every [`DUTY_CYCLE`]. What a unit showed before
     /// is forgotten, so one that comes back starts anew.
-    fn duty_cycle(&mut self, k: usize, now_s: u32, pct: u16) -> ZoneState {
+    fn duty_cycle(&mut self, k: usize, now_s: u32, utc_s: Option<u32>, pct: u16) -> ZoneState {
         (self.hysteresis, self.last, self.setpoint, self.warm) = (Hysteresis::new(), None, None, false);
         let (cfg, duty) = (staggered(DUTY_CYCLE, k), f32::from(pct) / 100.0);
-        let minutes = tpi::left_s(&cfg, duty, now_s).map_or(0, |s| u16::try_from(s.div_ceil(60)).unwrap_or(u16::MAX));
-        let open = if tpi::output(&cfg, duty, now_s) { zone_flags::OPEN } else { 0 };
-        let flags = zone_flags::REGULATED | open | switch_flags(minutes);
-        ZoneState { flags, target: None, temperature: None, duty_pct: pct, source: SetpointSource::DutyCycle }
+        let at_s = utc_s.unwrap_or(now_s);
+        let switch = utc_s.and_then(|utc| {
+            let at = u64::from(utc) + u64::from(tpi::left_s(&cfg, duty, utc)?);
+            u16::try_from(at % SWITCH_SPAN_S).ok()
+        });
+        let open = if tpi::output(&cfg, duty, at_s) { zone_flags::OPEN } else { 0 };
+        ZoneState {
+            flags: zone_flags::REGULATED | open,
+            target: None,
+            temperature: None,
+            duty_pct: pct,
+            source: SetpointSource::DutyCycle,
+            switch,
+        }
     }
 
     fn step(&mut self, k: usize, now_s: u32, boot: BootGate, reading: &Reading) -> ZoneState {
@@ -413,7 +439,7 @@ impl Zone {
         if open {
             flags |= zone_flags::OPEN;
         }
-        ZoneState { flags, target, temperature, duty_pct, source: reading.source }
+        ZoneState { flags, target, temperature, duty_pct, source: reading.source, switch: None }
     }
 }
 
@@ -432,7 +458,7 @@ mod tests {
     /// How long the minimum alone keeps zone 0 open.
     fn minutes(r: &Regulator) -> u16 {
         let zone = r.zone(0).unwrap();
-        open_minutes(zone.flags, Some(zone.source))
+        open_minutes(zone.flags)
     }
 
     fn only_zone_0(r: Option<Reading>) -> [Option<Drive>; ZONES] {
@@ -446,77 +472,77 @@ mod tests {
     #[test]
     fn a_temperature_moved_past_its_deadband_moves_the_version() {
         let mut r = Regulator::new();
-        r.step(0, true, &only_zone_0(Some(reading(2137, 200))));
+        r.step(0, None, true, &only_zone_0(Some(reading(2137, 200))));
         let v = r.version();
-        r.step(1, true, &only_zone_0(Some(reading(2141, 200))));
-        r.step(2, true, &only_zone_0(Some(reading(2133, 200))));
+        r.step(1, None, true, &only_zone_0(Some(reading(2141, 200))));
+        r.step(2, None, true, &only_zone_0(Some(reading(2133, 200))));
         assert_eq!(r.version(), v, "within 0.05 °C of 21.37 either way");
-        r.step(3, true, &only_zone_0(Some(reading(2142, 200))));
+        r.step(3, None, true, &only_zone_0(Some(reading(2142, 200))));
         assert_ne!(r.version(), v, "0.05 °C up");
         let v = r.version();
-        r.step(4, true, &only_zone_0(Some(reading(2138, 200))));
+        r.step(4, None, true, &only_zone_0(Some(reading(2138, 200))));
         assert_eq!(r.version(), v, "measured from 21.42, the temperature it last moved with");
-        r.step(5, true, &only_zone_0(Some(reading(2137, 200))));
+        r.step(5, None, true, &only_zone_0(Some(reading(2137, 200))));
         assert_ne!(r.version(), v, "0.05 °C down");
     }
 
     #[test]
     fn every_regulated_zone_is_open_until_the_first_cycle_then_hysteresis_rules() {
         let mut r = Regulator::new();
-        r.step(0, false, &only_zone_0(Some(reading(2137, 200))));
+        r.step(0, None, false, &only_zone_0(Some(reading(2137, 200))));
         let z = *r.zone(0).unwrap();
         assert_eq!(z.flags, zone_flags::REGULATED | zone_flags::BOOT | zone_flags::OPEN, "warm, but booting");
         assert_eq!(r.zone(1).unwrap().flags, 0, "no room unit: not regulated");
-        r.step(1, true, &only_zone_0(Some(reading(2137, 200))));
+        r.step(1, None, true, &only_zone_0(Some(reading(2137, 200))));
         assert_eq!(r.zone(0).unwrap().flags, zone_flags::REGULATED, "21.37 °C, above 20.0 + 0.3: closed");
         assert_eq!(r.zone(0).unwrap().words(), [zone_flags::REGULATED, 200, 2137, 0, 0]);
         let v = r.version();
-        r.step(2, true, &only_zone_0(Some(reading(2136, 200))));
+        r.step(2, None, true, &only_zone_0(Some(reading(2136, 200))));
         assert_eq!(r.version(), v, "0.01 °C, within its deadband, does not move the version");
-        r.step(3, true, &only_zone_0(Some(reading(1970, 200))));
+        r.step(3, None, true, &only_zone_0(Some(reading(1970, 200))));
         assert!(r.zone(0).unwrap().is_open(), "19.70 °C, at 20.0 − 0.3: open");
         assert_eq!(r.zone(0).unwrap().duty_pct, 100);
         assert_ne!(r.version(), v);
-        r.step(60, true, &only_zone_0(Some(reading(2040, 200))));
+        r.step(60, None, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(r.zone(0).unwrap().is_open(), "warm again, but open for 15 minutes at least");
         assert_eq!(minutes(&r), 15, "14 min 3 s left");
         let v = r.version();
-        r.step(63, true, &only_zone_0(Some(reading(2040, 200))));
+        r.step(63, None, true, &only_zone_0(Some(reading(2040, 200))));
         assert_eq!(minutes(&r), 14);
         assert_ne!(r.version(), v, "the parent reads it again each minute");
-        r.step(64, true, &only_zone_0(Some(reading(2010, 200))));
+        r.step(64, None, true, &only_zone_0(Some(reading(2010, 200))));
         assert_eq!(minutes(&r), 0, "open for the room again");
-        r.step(3 + 15 * 60, true, &only_zone_0(Some(reading(2040, 200))));
+        r.step(3 + 15 * 60, None, true, &only_zone_0(Some(reading(2040, 200))));
         assert!(!r.zone(0).unwrap().is_open());
     }
 
     #[test]
     fn a_reading_on_the_edge_of_warm_enough_does_not_move_the_version_each_second() {
         let mut r = Regulator::new();
-        r.step(0, true, &only_zone_0(Some(reading(1970, 200))));
-        r.step(61, true, &only_zone_0(Some(reading(2030, 200))));
+        r.step(0, None, true, &only_zone_0(Some(reading(1970, 200))));
+        r.step(61, None, true, &only_zone_0(Some(reading(2030, 200))));
         assert_eq!(minutes(&r), 14);
         let v = r.version();
         for s in 62..120 {
             let edge = if s % 2 == 0 { 2029 } else { 2030 };
-            r.step(s, true, &only_zone_0(Some(reading(edge, 200))));
+            r.step(s, None, true, &only_zone_0(Some(reading(edge, 200))));
         }
         assert_eq!(r.version(), v);
-        r.step(120, true, &only_zone_0(Some(reading(2025, 200))));
+        r.step(120, None, true, &only_zone_0(Some(reading(2025, 200))));
         assert_eq!(minutes(&r), 0, "0.05 °C below: open for the room again");
     }
 
     #[test]
     fn a_setpoint_lowered_below_the_room_closes_its_loop_at_once_and_a_lowered_floor_does_not() {
         let mut r = Regulator::new();
-        r.step(0, true, &only_zone_0(Some(reading(2160, 250))));
+        r.step(0, None, true, &only_zone_0(Some(reading(2160, 250))));
         assert!(r.zone(0).unwrap().is_open());
-        r.step(60, true, &only_zone_0(Some(reading(2160, 160))));
+        r.step(60, None, true, &only_zone_0(Some(reading(2160, 160))));
         assert_eq!(r.zone(0).unwrap().flags, zone_flags::REGULATED, "owner's bench, 22.12.2026: 25.0 to 16.0 °C");
         // The guard's floor falls by itself: the minimum stands.
         let floor = |floor| Some(Reading { floor: Some(DeciCelsius(floor)), ..reading(2160, 160) });
-        r.step(100, true, &only_zone_0(floor(220)));
-        r.step(160, true, &only_zone_0(floor(200)));
+        r.step(100, None, true, &only_zone_0(floor(220)));
+        r.step(160, None, true, &only_zone_0(floor(200)));
         assert!(r.zone(0).unwrap().is_open());
         assert_eq!(minutes(&r), 14);
     }
@@ -542,7 +568,7 @@ mod tests {
     fn the_condensation_floor_above_the_setpoint_is_the_target() {
         let mut r = Regulator::new();
         let floor = Some(Reading { floor: Some(DeciCelsius(195)), ..reading(1900, 170) });
-        r.step(0, true, &only_zone_0(floor));
+        r.step(0, None, true, &only_zone_0(floor));
         let z = *r.zone(0).unwrap();
         assert_eq!(z.target, Some(DeciCelsius(195)));
         assert_eq!(
@@ -551,19 +577,19 @@ mod tests {
             "19.0 °C < 19.5 − 0.3"
         );
         let below = Some(Reading { floor: Some(DeciCelsius(150)), ..reading(1900, 170) });
-        r.step(1, true, &only_zone_0(below));
+        r.step(1, None, true, &only_zone_0(below));
         assert_eq!(r.zone(0).unwrap().target, Some(DeciCelsius(170)), "a floor below the setpoint does nothing");
     }
 
     #[test]
     fn without_readings_a_zone_holds_for_30_minutes_then_runs_the_safe_duty() {
         let mut r = Regulator::new();
-        r.step(0, true, &only_zone_0(Some(reading(1900, 200))));
+        r.step(0, None, true, &only_zone_0(Some(reading(1900, 200))));
         assert!(r.zone(0).unwrap().is_open());
         let silent = only_zone_0(Some(NONE));
-        r.step(5 * 60 - 1, true, &silent);
+        r.step(5 * 60 - 1, None, true, &silent);
         assert_eq!(r.zone(0).unwrap().flags & zone_flags::HOLDING, 0);
-        r.step(5 * 60, true, &silent);
+        r.step(5 * 60, None, true, &silent);
         let z = *r.zone(0).unwrap();
         assert_eq!(
             z.flags,
@@ -571,18 +597,21 @@ mod tests {
             "level 1: the last reading"
         );
         assert_eq!(z.temperature, Some(CentiCelsius(1900)));
-        r.step(30 * 60, true, &silent);
+        r.step(30 * 60, None, true, &silent);
         assert_eq!(r.zone(0).unwrap().flags & zone_flags::LOST, zone_flags::LOST, "level 2");
         assert_eq!(r.zone(0).unwrap().duty_pct, 30);
         // Over a whole cycle the zone is open for 30 % of it: 9 of 30 minutes.
         let open = (0..SAFE.cycle_s)
             .filter(|&s| {
-                r.step(36_000 + s, true, &silent);
+                r.step(36_000 + s, None, true, &silent);
                 r.zone(0).unwrap().is_open()
             })
             .count();
         assert_eq!(open, 9 * 60);
     }
+
+    /// A midnight, UTC, a whole number of cycles since 2000.
+    const DAY_S: u32 = 9_854 * 86_400;
 
     #[test]
     fn a_duty_cycle_opens_its_share_of_the_time_and_tells_when_it_switches() {
@@ -591,7 +620,7 @@ mod tests {
             let mut open = 0;
             for s in 0..DUTY_CYCLE.cycle_s {
                 // Port polling has nothing to do with it: not held open.
-                r.step(s, false, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(pct))));
+                r.step(s, None, false, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(pct))));
                 let z = r.zone(0).unwrap();
                 open += u32::from(z.is_open());
                 assert_eq!((z.duty_pct, z.target, z.temperature), (pct, None, None));
@@ -603,22 +632,55 @@ mod tests {
 
         let mut r = Regulator::new();
         let mut at = |s, pct| {
-            r.step(s, true, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(pct))));
-            (r.zone(0).unwrap().is_open(), switch_minutes(r.zone(0).unwrap().flags, Some(SetpointSource::DutyCycle)))
+            r.step(7, Some(DAY_S + s), true, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(pct))));
+            let z = r.zone(0).unwrap();
+            let utc_ms = |s| u64::from(DAY_S + s) * 1000;
+            (z.is_open(), switch_ms(&z.words(), utc_ms(s)).map(|at| (at - utc_ms(0)) / 60_000), r.version())
         };
-        assert_eq!(at(0, 30), (true, 36));
-        assert_eq!(at(36 * 60 - 1, 30), (true, 1));
-        assert_eq!(at(36 * 60, 30), (false, 84), "past 63: every bit is used");
-        assert_eq!(at(6 * 60, 5), (false, 114), "the longest");
-        assert_eq!([at(0, 0), at(0, 100)], [(false, 0), (true, 0)], "it never switches");
+        let (open, minute, version) = at(0, 30);
+        assert_eq!((open, minute), (true, Some(36)));
+        assert_eq!(at(36 * 60 - 1, 30), (true, Some(36), version), "told once, not counted down");
+        assert_eq!(at(36 * 60, 30), (false, Some(120), version + 1));
+        assert_eq!(at(120 * 60 - 1, 30), (false, Some(120), version + 1));
+        assert_eq!(at(120 * 60, 30).1, Some(156));
+        assert_eq!([at(0, 0).1, at(0, 100).1], [None, None], "it never switches");
+    }
+
+    #[test]
+    fn a_duty_cycle_without_a_clock_runs_and_tells_no_hour() {
+        let mut r = Regulator::new();
+        let drives = core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(30)));
+        r.step(36 * 60, None, true, &drives);
+        let z = *r.zone(0).unwrap();
+        assert!(!z.is_open(), "by the time since the start");
+        assert_eq!((z.words()[1], switch_ms(&z.words(), 1_000_000_000)), (na::I16.cast_unsigned(), None));
+        r.step(36 * 60 + 1, Some(7200 * 1000), true, &drives);
+        assert!(r.zone(0).unwrap().is_open(), "by the clock once it is set");
+    }
+
+    #[test]
+    fn a_switch_is_read_back_by_a_clock_a_little_off_and_by_none_far_off() {
+        let source = SetpointSource::DutyCycle.raw();
+        // Across the register's span, 9 h.
+        for at_s in [900_000_000_u64, 32_768 * 27_000, 32_768 * 27_000 - 1] {
+            let entry = [1, u16::try_from(at_s % 32_768).unwrap(), na::I16.cast_unsigned(), 30, source];
+            for now_s in [at_s - 7200, at_s - 60, at_s, at_s + 60] {
+                assert_eq!(switch_ms(&entry, now_s * 1000), Some(at_s * 1000), "{now_s} for {at_s}");
+            }
+            assert_eq!(switch_ms(&entry, (at_s + 3600) * 1000), None, "an hour past");
+            assert_eq!(switch_ms(&entry, (at_s - 4 * 3600) * 1000), None, "more than a cycle ahead");
+            assert_eq!(target(&entry), None);
+        }
+        assert_eq!(switch_ms(&[1, 200, 2137, 0, 0], 900_000_000_000), None);
+        assert_eq!(target(&[1, 200, 2137, 0, 0]), Some(DeciCelsius(200)));
     }
 
     #[test]
     fn a_unit_after_a_duty_cycle_starts_anew() {
         let mut r = Regulator::new();
-        r.step(0, true, &only_zone_0(Some(reading(1900, 200))));
-        r.step(1, true, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(30))));
-        r.step(2, true, &only_zone_0(Some(NONE)));
+        r.step(0, None, true, &only_zone_0(Some(reading(1900, 200))));
+        r.step(1, None, true, &core::array::from_fn(|k| (k == 0).then_some(Drive::DutyCycle(30))));
+        r.step(2, None, true, &only_zone_0(Some(NONE)));
         let z = r.zone(0).unwrap();
         assert_eq!((z.flags & zone_flags::LOST, z.temperature), (zone_flags::LOST, None), "not the old reading");
     }
@@ -627,7 +689,7 @@ mod tests {
     fn a_zone_never_read_runs_the_safe_duty_staggered_by_zone() {
         let mut r = Regulator::new();
         let none = [Some(Drive::Unit(NONE)); ZONES];
-        r.step(0, true, &none);
+        r.step(0, None, true, &none);
         assert_eq!(
             r.zone(0).unwrap().words(),
             [
@@ -647,7 +709,7 @@ mod tests {
         let mut r = Regulator::new();
         let mut readings = [None; ZONES];
         readings[2] = Some(Drive::Unit(reading(2137, 200)));
-        r.step(0, true, &readings);
+        r.step(0, None, true, &readings);
         let at = |n: u16| r.word(ENTRIES + 2 * ENTRY_LEN + n);
         assert_eq!([at(0), at(1), at(2), at(3), at(4)], [zone_flags::REGULATED, 200, 2137, 0, 0]);
         assert_eq!(r.word(co::ZONE_STATE_VERSION.addr), r.version());

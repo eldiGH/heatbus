@@ -17,6 +17,7 @@ import {
 } from './format.ts';
 import type { Device } from './messages.ts';
 import { zone } from './testing.ts';
+import { clock } from './time.ts';
 
 test('figures as the glass shows them', () => {
   assert.equal(degrees(21.53), '21.5°');
@@ -78,11 +79,13 @@ test('the rooms heating are counted among those with a unit', () => {
 });
 
 test('a duty cycle says what its loops do and until when', () => {
-  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, open: true, switchMinutes: 12 });
-  assert.equal(dutyWords(hallway), 'Open now, closes in 12 min');
-  assert.equal(dutyWords({ ...hallway, open: false }), 'Closed now, opens in 12 min');
-  assert.equal(dutyWords({ ...hallway, share: 100, switchMinutes: 0 }), 'Open all the time');
-  assert.equal(dutyWords({ ...hallway, open: false, share: 0, switchMinutes: 0 }), 'Closed all the time');
+  const at = Date.parse('2026-12-24T22:34:00Z');
+  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, open: true, switchAt: at });
+  assert.equal(dutyWords(hallway), `Open now, closes at ${clock(at)}`);
+  assert.equal(dutyWords({ ...hallway, open: false }), `Closed now, opens at ${clock(at)}`);
+  assert.equal(dutyWords({ ...hallway, share: 100, switchAt: null }), 'Open all the time');
+  assert.equal(dutyWords({ ...hallway, open: false, share: 0, switchAt: null }), 'Closed all the time');
+  assert.match(dutyWords({ ...hallway, switchAt: null }) ?? '', /^Open now; the hour is not known/);
   assert.equal(dutyWords({ ...hallway, regulation: null }), 'The coordinator with its loops has not told yet');
   assert.equal(dutyWords({ ...hallway, channels: 0 }), 'No loop is set to it yet');
   assert.equal(dutyWords({ ...hallway, unit: '1' }), null, 'a unit wins');

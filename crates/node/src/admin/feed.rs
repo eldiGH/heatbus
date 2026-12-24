@@ -192,7 +192,7 @@ use super::websocket::{Close, Frame, Opcode};
 /// a next change and a loop on each of a board's channels is the longest (`watch`'s
 /// `the_longest_zone_and_device_fit`), then a coordinator with every
 /// channel a board can have, every error flag and the longest path.
-pub const MAX_MESSAGE: usize = 1024;
+pub const MAX_MESSAGE: usize = 1040;
 
 /// The longest message the page sends: the owner's root certificate for the
 /// MQTT broker, its base64 and what is around it. The platform's buffer

@@ -1168,7 +1168,8 @@ impl Coordinator {
         let cycle_done = ports
             .iter()
             .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
-        self.regulator.step(uptime_s, cycle_done, &drives);
+        let utc_s = Some(self.clock.utc_time(now_ms)).filter(|&s| s != na::U32);
+        self.regulator.step(uptime_s, utc_s, cycle_done, &drives);
         self.drive(uptime_s, now_ms, ports);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
             let now = match port {
@@ -3935,6 +3936,17 @@ pub(crate) mod tests {
         t.until(|t| t.k[1].outputs().valve(2) == Valve::Closed);
         assert_eq!(t.k[1].config().zones[5].duty_cycle(), Some(0));
         assert_eq!(t.k[0].regulator().zone(5).unwrap().flags, 0, "K1 has none of its loops");
+        // K1's clock goes down to K2, and the hour of its next switch comes up,
+        // the zone's phase being 5/48 of the cycle.
+        let midnight: u32 = 9_854 * 86_400;
+        t.k[0].clock_mut().set(t.now, midnight);
+        write_root(&mut t, &[ZoneControl::DutyCycle.raw(), 50]).unwrap();
+        let switch = |t: &Tree| {
+            let utc_ms = t.k[0].clock().utc_ms(t.now)?;
+            regulate::switch_ms(&t.k[0].zone_entry(&t.ports[0], 5)?, utc_ms)
+        };
+        t.until(|t| switch(t).is_some());
+        assert_eq!(switch(&t), Some((u64::from(midnight) + 3600 - 5 * 150) * 1000));
         // K1 shows what K2 does.
         write_root(&mut t, &[ZoneControl::DutyCycle.raw(), 100]).unwrap();
         t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
