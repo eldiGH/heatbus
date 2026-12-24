@@ -1,6 +1,6 @@
 <!-- One device's page. A coordinator's: whether it answers, or for how long it has not, its firmware and errors, its
-     manifold and its ports; the root's clock. A room unit's: how it is (`Unit.svelte`), and its room, or the way into
-     one where it has none. -->
+     past and its restart, its manifold and its ports; the root's clock. A room unit's: how it is (`Unit.svelte`), its
+     sensors (`Sensors.svelte`), and its room, or the way into one where it has none. -->
 <script lang="ts">
   import type { Command, Outcome } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
@@ -14,8 +14,11 @@
 
   import Manifold from './Manifold.svelte';
   import NewRoom from './NewRoom.svelte';
+  import Past from './Past.svelte';
   import Ports from './Ports.svelte';
   import Progress from './Progress.svelte';
+  import Restart from './Restart.svelte';
+  import Sensors from './Sensors.svelte';
   import Unit from './Unit.svelte';
   import { fold } from './moves.ts';
 
@@ -115,7 +118,11 @@
               {device.errors.length > 0 ? errorWords(device.errors) : 'None'}
             </dd>
           </div>
+          <Past {device} {rootTime} />
         </dl>
+        {#key path}
+          <Restart {device} {live} {ask} />
+        {/key}
       </section>
     {/if}
 
@@ -136,7 +143,10 @@
     {/if}
 
     {#if device.kind === 'room_unit'}
-      <Unit unit={device} house={view.house} {now} />
+      {#key path}
+        <Unit unit={device} house={view.house} {now} {rootTime} {live} {ask} />
+        <Sensors unit={device} {live} {drafts} />
+      {/key}
       <section class="card">
         <div class="label">Its room</div>
         {#if zone}

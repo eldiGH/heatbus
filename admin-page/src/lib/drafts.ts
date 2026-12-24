@@ -9,7 +9,7 @@ import { Draft, type DraftEffects } from './draft.ts';
 import { deviceName, zoneName } from './format.ts';
 import { type Layout, LayoutEditor } from './layout.ts';
 import { type ManifoldForm, manifoldCommands, manifoldForm, manifoldTaken } from './manifold.ts';
-import type { ActuatorType, Board, Glass, TimeZone } from './messages.ts';
+import type { ActuatorType, Board, Glass, Offsets, TimeZone } from './messages.ts';
 import { type MqttForm, mqttForm, mqttSettings, takenMqtt } from './mqtt.ts';
 import { ntpCommand } from './network.ts';
 import { type PlaceForm, placeForm, placeSettings } from './place.ts';
@@ -17,6 +17,7 @@ import { type Route, href } from './route.ts';
 import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
 import { type House, hops, zoneOf } from './tree.ts';
+import { unitSettings } from './unit.ts';
 import { WeekEditor } from './week.ts';
 
 /** What the drafts do in the world. */
@@ -184,6 +185,20 @@ export class Drafts {
     return this.#form(`board-${path}`, { view: 'device', path }, ({ boards }) => boards.get(path), form, {
       taken: (form) => form,
       write: async (change) => holds.seen(change, await this.#effects.ask(boardSettings(path, change))),
+    });
+  }
+
+  /** The calibration offsets of the room unit at `path`; saved once it shows them itself. */
+  calibration(path: string): Draft<Offsets> {
+    const holds = new Holds<Offsets>({ after: this.#effects.after });
+    const form = (offsets: Offsets) => {
+      holds.feed(offsets);
+      return offsets;
+    };
+    const told = ({ devices }: House) => devices.get(path)?.unit?.offsets;
+    return this.#form(`calibration-${path}`, { view: 'device', path }, told, form, {
+      taken: (form) => form,
+      write: async (change) => holds.seen(change, await this.#effects.ask(unitSettings(path, change))),
     });
   }
 

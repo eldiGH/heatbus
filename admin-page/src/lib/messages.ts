@@ -111,8 +111,28 @@ export interface Device {
   channels: Channel[] | null;
   /** How many errors it counted since its start; `null` where that is not known. */
   errorCount: number | null;
+  /** When it last started, in ms since the Unix epoch by the root's clock; `null` where that is not known. */
+  started: number | null;
+  /** Its last error since its start, by its code's name (`ErrorCode`), and when, where that is known: its age counts
+   * no further than 18 h. `null` for none. */
+  lastError: { code: string; at: number | null } | null;
+  /** How many polls of it failed on the coordinator whose port it is on, since that one started; 255 is that or more.
+   * `null` where that is not known, as for the root. */
+  failedPolls: number | null;
   /** A room unit's own state; `null` for a coordinator. */
   unit: UnitState | null;
+}
+
+/** A room unit's calibration offsets, each added to what its sensor reads, by its name in the feed. */
+export interface Offsets {
+  /** K. */
+  cal_temp: number;
+  /** % of relative humidity. */
+  cal_rh: number;
+  /** ppm. */
+  cal_co2: number;
+  /** Pa. */
+  cal_pressure: number;
 }
 
 /** What a room unit tells of itself beside its readings; each `null` where it is not known. */
@@ -123,6 +143,11 @@ export interface UnitState {
   chip: number | null;
   /** Whether every sensor it has is healthy. */
   sensorsOk: boolean | null;
+  /** Which sensors it has, and which of those work: masks, a bit a sensor (`SensorFlags`, `lib/unit.ts`). */
+  fitted: number | null;
+  healthy: number | null;
+  /** Its calibration offsets. */
+  offsets: Offsets | null;
 }
 
 /** What one actuator channel of a coordinator's board does (§6.2). */
@@ -602,10 +627,46 @@ function device(m: Record<string, unknown>, path: string): Device | null {
   const millivolts = kind === 'room_unit' ? told('v_supply') : null;
   const chip = kind === 'room_unit' ? told('temp_mcu') : null;
   const sensors = m.sensors_ok ?? null;
+  const [fitted, healthy] = [told('fitted'), told('healthy')];
+  const [cal_temp, cal_rh, cal_co2, cal_pressure] = [
+    told('cal_temp'),
+    told('cal_rh'),
+    told('cal_co2'),
+    told('cal_pressure'),
+  ] as const;
+  const failedPolls = told('failed_polls');
+  // A time, or `null`; what is neither is malformed.
+  const when = (key: string): number | null | undefined => {
+    const value = m[key] ?? null;
+    return value === null ? null : (time(value) ?? undefined);
+  };
+  const [started, errorAt] = [when('started'), when('last_error_at')];
+  const code = m.last_error ?? null;
+  if (started === undefined || errorAt === undefined || (code !== null && typeof code !== 'string')) return null;
   if (!f.ok || (sensors !== null && typeof sensors !== 'boolean')) return null;
-  const unit =
-    kind === 'room_unit' ? { supply: millivolts === null ? null : millivolts / 1000, chip, sensorsOk: sensors } : null;
-  return { type: 'device', path, kind, stale, firmware, errors, readings, since, channels: board, errorCount, unit };
+  const offsets =
+    cal_temp === null || cal_rh === null || cal_co2 === null || cal_pressure === null
+      ? null
+      : { cal_temp, cal_rh, cal_co2, cal_pressure };
+  const supply = millivolts === null ? null : millivolts / 1000;
+  const unit = kind === 'room_unit' ? { supply, chip, sensorsOk: sensors, fitted, healthy, offsets } : null;
+  const lastError = code === null ? null : { code, at: errorAt };
+  return {
+    type: 'device',
+    path,
+    kind,
+    stale,
+    firmware,
+    errors,
+    readings,
+    since,
+    channels: board,
+    errorCount,
+    started,
+    lastError,
+    failedPolls,
+    unit,
+  };
 }
 
 const ROLLOUT_STATES: readonly string[] = [

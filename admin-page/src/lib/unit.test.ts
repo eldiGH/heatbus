@@ -3,9 +3,20 @@ import { test } from 'node:test';
 
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
-import { countWords, sensorsWords, unitWords, volts, whereOf } from './unit.ts';
+import {
+  countWords,
+  offsetOf,
+  offsetShown,
+  offsetWords,
+  sensorRows,
+  sensorsWords,
+  unitSettings,
+  unitWords,
+  volts,
+  whereOf,
+} from './unit.ts';
 
-const WELL = { supply: 23.9, chip: 26, sensorsOk: true };
+const WELL = { supply: 23.9, chip: 26, sensorsOk: true, fitted: null, healthy: null, offsets: null };
 
 test('what a room unit tells of itself, in words', () => {
   assert.equal(volts(23.94), '23.9 V');
@@ -37,4 +48,49 @@ test('how the unit is, in a word', () => {
   assert.equal(unitWords({ ...unit, errors: ['sensor_fault'] }, null), 'Reports errors');
   assert.equal(unitWords({ ...unit, stale: true }, 'Silent since 12:03'), 'Silent since 12:03');
   assert.equal(unitWords({ ...unit, stale: true }, null), 'Does not answer');
+});
+
+test('each sensor works, has failed, or is not fitted', () => {
+  assert.equal(sensorRows(WELL), null, 'a root that does not tell which it has');
+  assert.equal(sensorRows(null), null);
+  const rows = sensorRows({ ...WELL, fitted: 0b01011, healthy: 0b01001 });
+  assert.deepEqual(
+    rows?.map(({ name, state, words }) => [name, state, words]),
+    [
+      ['Temperature and humidity', 'well', 'Works'],
+      ['CO₂', 'failed', 'Does not answer'],
+      ['VOC and NOx', 'absent', 'Not fitted'],
+      ['Pressure', 'well', 'Works'],
+      ['Light', 'absent', 'Not fitted'],
+    ],
+  );
+  assert.deepEqual(
+    rows.map(({ offsets }) => offsets),
+    [['cal_temp', 'cal_rh'], ['cal_co2'], [], ['cal_pressure'], []],
+  );
+});
+
+test('an offset is shown and typed in its own unit', () => {
+  assert.equal(offsetShown('cal_temp', -0.35), '-0.35');
+  assert.equal(offsetShown('cal_pressure', 150), '1.5');
+  assert.equal(offsetShown('cal_co2', 0), '0');
+  assert.equal(offsetWords('cal_temp', -0.35), '−0.35 °C');
+  assert.equal(offsetWords('cal_pressure', 150), '+1.5 hPa');
+  assert.equal(offsetWords('cal_rh', 0), 'None');
+  assert.equal(offsetOf('cal_temp', ' -0,35 '), -0.35);
+  assert.equal(offsetOf('cal_temp', '−0.354'), -0.35, 'to what the unit keeps');
+  assert.equal(offsetOf('cal_pressure', '1.5'), 150, 'typed in hPa, kept in Pa');
+  assert.equal(offsetOf('cal_co2', '12.4'), 12);
+  assert.equal(offsetOf('cal_rh', ''), 0, 'nothing typed is none');
+  assert.ok(Object.is(offsetOf('cal_temp', '-0.001'), 0), 'never -0');
+  assert.equal(offsetOf('cal_temp', 'warm'), null);
+  assert.equal(offsetOf('cal_temp', '10.5'), null, 'further than the page offers');
+  assert.equal(offsetOf('cal_pressure', '-51'), null);
+});
+
+test('only the offsets changed are sent, to the unit by its path', () => {
+  assert.equal(
+    JSON.stringify(unitSettings('1-2', { cal_temp: -0.35, cal_pressure: 150 })),
+    '{"type":"board_settings","path":"1-2","cal_temp":-0.35,"cal_pressure":150}',
+  );
 });

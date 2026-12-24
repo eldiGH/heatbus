@@ -31,6 +31,9 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     since: null,
     channels: null,
     errorCount: 0,
+    started: null,
+    lastError: null,
+    failedPolls: null,
     unit: null,
     ...change,
   };

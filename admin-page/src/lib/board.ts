@@ -5,7 +5,7 @@
 import { HEALTH_WORDS, health } from './attention.ts';
 import type { Outcome } from './control.ts';
 import { degrees, deviceName, heating, zoneName } from './format.ts';
-import type { Board, Device, PortMode, Zone } from './messages.ts';
+import type { Board, Device, Offsets, PortMode, Zone } from './messages.ts';
 import { type Choice, has } from './place.ts';
 import { type House, below, hops, parent, zoneOf } from './tree.ts';
 
@@ -15,8 +15,8 @@ type PortField = `port_${number}`;
 /** Every port's mode, by its field. */
 export type BoardForm = Record<PortField, PortMode | null>;
 
-/** The message that sets some of them. */
-export interface BoardSettings {
+/** The message that sets some of them; with a room unit's `path`, some of its calibration offsets (`lib/unit.ts`). */
+export interface BoardSettings extends Partial<Offsets> {
   type: 'board_settings';
   path: string;
   /** `default` takes it back to none set, as a restore does (`lib/restore.ts`). */

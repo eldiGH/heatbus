@@ -40,6 +40,9 @@ test('words for sources, devices and paths', () => {
     since: null,
     channels: null,
     errorCount: null,
+    started: null,
+    lastError: null,
+    failedPolls: null,
     unit: null,
   };
   assert.equal(deviceName(unit, undefined), 'Room unit');

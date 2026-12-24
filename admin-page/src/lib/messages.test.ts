@@ -160,8 +160,40 @@ test('a zone, a device and what went', () => {
     since: null,
     channels: null,
     errorCount: 0,
-    unit: { supply: 23.9, chip: 26, sensorsOk: false },
+    started: null,
+    lastError: null,
+    failedPolls: null,
+    unit: { supply: 23.9, chip: 26, sensorsOk: false, fitted: null, healthy: null, offsets: null },
   });
+  // As a root tells it since 24.12.2026: its start, its last error, its line, its sensors and their offsets.
+  const told = parse(
+    '{"type":"device","path":"1-2","stale":false,"kind":"room_unit","since":null,"fw_version":"0.193","errors":[],' +
+      '"error_count":2,"temp_mcu":26,"v_supply":23900,"started":"2026-12-24T08:00:05Z","last_error":"sensor_fault",' +
+      '"last_error_at":"2026-12-24T09:30:00Z","failed_polls":3,"temperature":20.5,"humidity":45.02,"co2":647,' +
+      '"voc":100,"nox":1,"pressure":98300,"lux":150,"sensors_ok":true,"fitted":31,"healthy":31,"cal_temp":-0.35,' +
+      '"cal_rh":1.50,"cal_co2":0,"cal_pressure":150}',
+  );
+  assert.equal(told?.type, 'device');
+  assert.equal(told.started, Date.parse('2026-12-24T08:00:05Z'));
+  assert.deepEqual(told.lastError, { code: 'sensor_fault', at: Date.parse('2026-12-24T09:30:00Z') });
+  assert.equal(told.failedPolls, 3);
+  assert.deepEqual(told.unit, {
+    supply: 23.9,
+    chip: 26,
+    sensorsOk: true,
+    fitted: 31,
+    healthy: 31,
+    offsets: { cal_temp: -0.35, cal_rh: 1.5, cal_co2: 0, cal_pressure: 150 },
+  });
+  // An error whose time is no longer known, and members that are no times.
+  const old = parse(
+    '{"type":"device","path":"1","stale":false,"kind":"coordinator","fw_version":"0.193","errors":[],' +
+      '"started":null,"last_error":"port_link","last_error_at":null,"failed_polls":255}',
+  );
+  assert.deepEqual(old?.type === 'device' && old.lastError, { code: 'port_link', at: null });
+  const odd = '{"type":"device","path":"1","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],';
+  assert.equal(parse(`${odd}"started":"soon"}`), null);
+  assert.equal(parse(`${odd}"last_error":7}`), null);
   const root = parse(
     '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +
       '"wifi_rssi":null,"clock":"memory"}',

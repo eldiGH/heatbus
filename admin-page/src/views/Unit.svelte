@@ -1,7 +1,8 @@
 <!-- A room unit as a device, on its own page: how it is, and what it tells of itself (`lib/unit.ts`): its firmware and
-     update, errors, sensors, supply, and the coordinator it hangs on. -->
+     update, errors, sensors, supply, its past (`Past.svelte`), the coordinator it hangs on, and its restart. -->
 <script lang="ts">
   import { health } from '../lib/attention.ts';
+  import type { Command, Outcome } from '../lib/control.ts';
   import { NONE, errorWords, whole } from '../lib/format.ts';
   import type { Device } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
@@ -9,17 +10,28 @@
   import { countWords, sensorsWords, unitWords, volts, whereOf } from '../lib/unit.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
+  import Past from './Past.svelte';
   import Progress from './Progress.svelte';
+  import Restart from './Restart.svelte';
   import { fold } from './moves.ts';
 
   let {
     unit,
     house,
     now,
+    rootTime,
+    live,
+    ask,
   }: {
     unit: Device;
     house: House;
     now: number;
+    /** The root's clock now; `null` while it is not known. */
+    rootTime: number | null;
+    /** Whether the feed is open: nothing can be asked while it is not. */
+    live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
   } = $props();
 
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -74,6 +86,7 @@
       </dd>
       {#if count}<dd class="age">{count}</dd>{/if}
     </div>
+    <Past device={unit} {rootTime} />
   </dl>
   {#if where}
     <a class="row-link where" href={href(where.to)}>
@@ -84,6 +97,7 @@
       <span class="chevron" aria-hidden="true">›</span>
     </a>
   {/if}
+  <Restart device={unit} {live} {ask} />
 </section>
 
 <style>
@@ -104,6 +118,5 @@
 
   .where {
     margin-top: 10px;
-    margin-bottom: -10px;
   }
 </style>
