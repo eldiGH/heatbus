@@ -16,6 +16,7 @@
 - **30 % by default,** the failsafe's share for a zone gone blind (§10.4). No wait for the first readings after a start, as it has none.
 - The minutes to its next switch travel in the zone's flags where a zone with a unit has the minutes its loop still stays open (`zone_flags`, bits 9–15; `regulate::switch_minutes`).
 - With no unit it is not on MQTT, as any zone without one. Open: whether Home Assistant should have its share as a number.
+- **On the bench** (24.12.2026, release 0.207): a zone set on the root, its loop on the child's channel 0, was closed at 0 %, open at 100 %, and at 15 % closed by itself when the root had said it would, its next opening 102 min later. Core 0's stack: 3,280 and 3,328 B of 36,428 never used, about 460 less than 0.206.
 
 What the zone's state drives, the actuator channels, is in [`tree.md`](tree.md) ("What drives the channels").
 
