@@ -14,6 +14,10 @@
 //!   constant per register, `REGISTERS`, `RANGES`, `BLOCK`, and for device
 //!   blocks an `Image` struct holding the raw values of the whole block.
 //!
+//! The spec's texts (the `doc` of a register, an enum, a bit) are there only
+//! with the feature `docs`, which the host tools take: no device shows them,
+//! and in a coordinator's image they took 62 KB.
+//!
 //! Wire conventions: holding registers; a 32-bit value occupies two
 //! registers, **high word first**; signed values are two's complement.
 //!
@@ -185,6 +189,7 @@ pub struct EnumDef {
     /// Its Rust name: `Mode`.
     pub name: &'static str,
     /// What it stands for.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
     /// A choice made in code where the design is silent.
     pub provisional: bool,
@@ -212,6 +217,7 @@ pub struct EnumValue {
     /// The raw register value.
     pub value: u16,
     /// What it means.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
 }
 
@@ -221,6 +227,7 @@ pub struct BitfieldDef {
     /// Its name in the spec: `ErrorFlags`.
     pub name: &'static str,
     /// What it stands for.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
     /// A choice made in code where the design is silent.
     pub provisional: bool,
@@ -236,6 +243,7 @@ pub struct Bit {
     /// Its position, 0 for the least significant.
     pub bit: u8,
     /// What it means while set.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
 }
 
@@ -278,6 +286,7 @@ pub struct Reg {
     /// A choice made in code where the design is silent.
     pub provisional: bool,
     /// What it holds, from the spec.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
 }
 
@@ -484,6 +493,7 @@ pub struct RangeDef {
     /// Its last address, inclusive.
     pub last: u16,
     /// What it is kept for.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
 }
 
@@ -512,6 +522,7 @@ pub struct Block {
     /// Its heading in the reference: `Room unit`.
     pub title: &'static str,
     /// What it is, from the spec.
+    #[cfg(feature = "docs")]
     pub doc: &'static str,
     /// Its first address.
     pub base: u16,

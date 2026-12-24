@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-heatbus-registers.workspace = true
+heatbus-registers = { workspace = true, features = ["docs"] }
 heatbus-protocol.workspace = true
 heatbus-node.workspace = true
 heatbus-control.workspace = true

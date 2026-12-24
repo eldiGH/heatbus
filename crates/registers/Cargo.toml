@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# The spec's texts in the metadata (`Reg::doc`): for host tools, never a firmware.
+docs = []
 defmt = ["dep:defmt"]
 
 [dependencies]

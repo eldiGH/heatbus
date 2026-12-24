@@ -75,13 +75,13 @@ fn emit_enums(o: &mut String, spec: &Spec) {
         o.push_str("        /// The enum as the spec describes it.\n");
         o.push_str("        pub const DEF: crate::EnumDef = crate::EnumDef {\n");
         let _ = writeln!(o, "            name: {},", lit(&e.name));
-        let _ = writeln!(o, "            doc: {},", lit(&e.doc));
+        let _ = writeln!(o, "            #[cfg(feature = \"docs\")]\n            doc: {},", lit(&e.doc));
         let _ = writeln!(o, "            provisional: {},", e.provisional);
         o.push_str("            values: &[\n");
         for v in &e.values {
             let _ = writeln!(
                 o,
-                "                crate::EnumValue {{ name: {}, value: {}, doc: {} }},",
+                "                crate::EnumValue {{ name: {}, value: {}, #[cfg(feature = \"docs\")] doc: {} }},",
                 lit(&v.name),
                 v.value,
                 lit(&v.doc)
@@ -133,13 +133,13 @@ fn emit_bitfields(o: &mut String, spec: &Spec) {
         o.push_str("\n        /// The bitfield as the spec describes it.\n");
         o.push_str("        pub const DEF: crate::BitfieldDef = crate::BitfieldDef {\n");
         let _ = writeln!(o, "            name: {},", lit(&b.name));
-        let _ = writeln!(o, "            doc: {},", lit(&b.doc));
+        let _ = writeln!(o, "            #[cfg(feature = \"docs\")]\n            doc: {},", lit(&b.doc));
         let _ = writeln!(o, "            provisional: {},", b.provisional);
         o.push_str("            bits: &[\n");
         for bit in &b.bits {
             let _ = writeln!(
                 o,
-                "                crate::Bit {{ name: {}, bit: {}, doc: {} }},",
+                "                crate::Bit {{ name: {}, bit: {}, #[cfg(feature = \"docs\")] doc: {} }},",
                 lit(&bit.name),
                 bit.bit,
                 lit(&bit.doc)
@@ -203,7 +203,7 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
             writeln!(o, "        alias_of: {},", opt(r.alias_of.as_ref().map(|n| format!("&{}", n.to_uppercase()))));
         let _ = writeln!(o, "        since_minor: {},", r.since_minor);
         let _ = writeln!(o, "        provisional: {},", r.provisional);
-        let _ = writeln!(o, "        doc: {},", lit(&r.doc));
+        let _ = writeln!(o, "        #[cfg(feature = \"docs\")]\n        doc: {},", lit(&r.doc));
         o.push_str("    };\n");
     }
 
@@ -221,7 +221,7 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
         let _ = writeln!(o, "        name: {},", lit(&rg.name));
         let _ = writeln!(o, "        first: {:#06x},", rg.first);
         let _ = writeln!(o, "        last: {:#06x},", rg.last);
-        let _ = writeln!(o, "        doc: {},", lit(&rg.doc));
+        let _ = writeln!(o, "        #[cfg(feature = \"docs\")]\n        doc: {},", lit(&rg.doc));
         o.push_str("    };\n");
     }
     o.push_str("\n    /// Every named range of the block, by address.\n");
@@ -235,7 +235,7 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
     o.push_str("    pub const BLOCK: crate::Block = crate::Block {\n");
     let _ = writeln!(o, "        name: {},", lit(&block.name));
     let _ = writeln!(o, "        title: {},", lit(&block.title));
-    let _ = writeln!(o, "        doc: {},", lit(&block.doc));
+    let _ = writeln!(o, "        #[cfg(feature = \"docs\")]\n        doc: {},", lit(&block.doc));
     o.push_str(
         "        base: BASE,\n        len: LEN,\n        registers: REGISTERS,\n        ranges: RANGES,\n    };\n",
     );

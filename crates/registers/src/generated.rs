@@ -27,11 +27,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "DeviceType",
+            #[cfg(feature = "docs")]
             doc: "What answers at this address (§5.6 0x0001).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "coordinator", value: 1, doc: "Coordinator at a manifold." },
-                crate::EnumValue { name: "room_unit", value: 2, doc: "Room unit in a wall box." },
+                crate::EnumValue { name: "coordinator", value: 1, #[cfg(feature = "docs")] doc: "Coordinator at a manifold." },
+                crate::EnumValue { name: "room_unit", value: 2, #[cfg(feature = "docs")] doc: "Room unit in a wall box." },
             ],
         };
 
@@ -81,11 +82,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "NamesSync",
+            #[cfg(feature = "docs")]
             doc: "Values for the write-only `board_names_sync` register (0x051E; a proposal, 24.12.2026): how a parent says that the names it wrote are all the names of the places below a child.",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "begin", value: 1, doc: "The names below this coordinator are written anew from here on." },
-                crate::EnumValue { name: "end", value: 2, doc: "They were all written: forget the name of every coordinator below that was not written since `begin`." },
+                crate::EnumValue { name: "begin", value: 1, #[cfg(feature = "docs")] doc: "The names below this coordinator are written anew from here on." },
+                crate::EnumValue { name: "end", value: 2, #[cfg(feature = "docs")] doc: "They were all written: forget the name of every coordinator below that was not written since `begin`." },
             ],
         };
 
@@ -135,11 +137,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Mode",
+            #[cfg(feature = "docs")]
             doc: "Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "off", value: 0, doc: "Zone off." },
-                crate::EnumValue { name: "heat", value: 1, doc: "Normal heating (default)." },
+                crate::EnumValue { name: "off", value: 0, #[cfg(feature = "docs")] doc: "Zone off." },
+                crate::EnumValue { name: "heat", value: 1, #[cfg(feature = "docs")] doc: "Normal heating (default)." },
             ],
         };
 
@@ -197,15 +200,16 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Command",
+            #[cfg(feature = "docs")]
             doc: "Values for the write-only `cmd` register (§5.6 0x0060, §12.7). A command acts after the reply is sent. `reboot`, `bootloader` and the baud values never change: every device is updated through them.",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "reboot", value: 1, doc: "Reboot." },
-                crate::EnumValue { name: "bootloader", value: 2, doc: "Enter the bootloader." },
-                crate::EnumValue { name: "co2_recalibrate", value: 3, doc: "Force CO₂ recalibration." },
-                crate::EnumValue { name: "baud_115200", value: 4, doc: "Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5)." },
-                crate::EnumValue { name: "baud_9600", value: 5, doc: "Restore 9600 baud." },
-                crate::EnumValue { name: "baud_1000000", value: 6, doc: "Switch to 1 Mbaud once the reply is out, on a line that can run it; back to 9600 after 10 s without a request (§5.5)." },
+                crate::EnumValue { name: "reboot", value: 1, #[cfg(feature = "docs")] doc: "Reboot." },
+                crate::EnumValue { name: "bootloader", value: 2, #[cfg(feature = "docs")] doc: "Enter the bootloader." },
+                crate::EnumValue { name: "co2_recalibrate", value: 3, #[cfg(feature = "docs")] doc: "Force CO₂ recalibration." },
+                crate::EnumValue { name: "baud_115200", value: 4, #[cfg(feature = "docs")] doc: "Switch to 115200 baud once the reply is out; back to 9600 after 10 s without a request (§5.5)." },
+                crate::EnumValue { name: "baud_9600", value: 5, #[cfg(feature = "docs")] doc: "Restore 9600 baud." },
+                crate::EnumValue { name: "baud_1000000", value: 6, #[cfg(feature = "docs")] doc: "Switch to 1 Mbaud once the reply is out, on a line that can run it; back to 9600 after 10 s without a request (§5.5)." },
             ],
         };
 
@@ -277,18 +281,19 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ErrorCode",
+            #[cfg(feature = "docs")]
             doc: "Values of `last_error_code` (§5.6 0x0052).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "none", value: 0, doc: "No error since boot." },
-                crate::EnumValue { name: "sensor_fault", value: 1, doc: "A fitted sensor stopped answering or returned invalid data." },
-                crate::EnumValue { name: "nvm_fault", value: 2, doc: "NVM could not be read or written; running on defaults." },
-                crate::EnumValue { name: "supply_low", value: 3, doc: "Supply voltage at the node below its threshold." },
-                crate::EnumValue { name: "bus_frame", value: 4, doc: "A malformed frame arrived (bad CRC, overflow)." },
-                crate::EnumValue { name: "port_link", value: 5, doc: "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
-                crate::EnumValue { name: "port_incompatible", value: 6, doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
-                crate::EnumValue { name: "update_failed", value: 7, doc: "A coordinator: a device at or below it failed a firmware update (§12.7)." },
-                crate::EnumValue { name: "safe_mode", value: 8, doc: "The device kept crashing, and started in safe mode (§13.7)." },
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "No error since boot." },
+                crate::EnumValue { name: "sensor_fault", value: 1, #[cfg(feature = "docs")] doc: "A fitted sensor stopped answering or returned invalid data." },
+                crate::EnumValue { name: "nvm_fault", value: 2, #[cfg(feature = "docs")] doc: "NVM could not be read or written; running on defaults." },
+                crate::EnumValue { name: "supply_low", value: 3, #[cfg(feature = "docs")] doc: "Supply voltage at the node below its threshold." },
+                crate::EnumValue { name: "bus_frame", value: 4, #[cfg(feature = "docs")] doc: "A malformed frame arrived (bad CRC, overflow)." },
+                crate::EnumValue { name: "port_link", value: 5, #[cfg(feature = "docs")] doc: "A coordinator: a port's device stopped answering, or none answers on a port in a master mode (§4.6)." },
+                crate::EnumValue { name: "port_incompatible", value: 6, #[cfg(feature = "docs")] doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
+                crate::EnumValue { name: "update_failed", value: 7, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update (§12.7)." },
+                crate::EnumValue { name: "safe_mode", value: 8, #[cfg(feature = "docs")] doc: "The device kept crashing, and started in safe mode (§13.7)." },
             ],
         };
 
@@ -354,12 +359,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ClockStatus",
+            #[cfg(feature = "docs")]
             doc: "How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "unset", value: 0, doc: "No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot." },
-                crate::EnumValue { name: "rtc", value: 1, doc: "Kept by the RTC, set and running." },
-                crate::EnumValue { name: "memory", value: 2, doc: "Set since boot, but no RTC answers: kept only until the next reboot." },
+                crate::EnumValue { name: "unset", value: 0, #[cfg(feature = "docs")] doc: "No valid time: the RTC lost it (its oscillator stopped) or was never set, and nobody has set it since boot." },
+                crate::EnumValue { name: "rtc", value: 1, #[cfg(feature = "docs")] doc: "Kept by the RTC, set and running." },
+                crate::EnumValue { name: "memory", value: 2, #[cfg(feature = "docs")] doc: "Set since boot, but no RTC answers: kept only until the next reboot." },
             ],
         };
 
@@ -417,14 +423,15 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "PortMode",
+            #[cfg(feature = "docs")]
             doc: "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "unconfigured", value: 0, doc: "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
-                crate::EnumValue { name: "room_unit", value: 1, doc: "Master: poll a room unit." },
-                crate::EnumValue { name: "uplink_slave", value: 2, doc: "The parent coordinator is master here: answer only. At most one port." },
-                crate::EnumValue { name: "uplink_master", value: 3, doc: "Master: a child coordinator is below; mirror its subtree (§4.5)." },
-                crate::EnumValue { name: "actuator_out", value: 4, doc: "The port's pins drive actuators (small installations)." },
+                crate::EnumValue { name: "unconfigured", value: 0, #[cfg(feature = "docs")] doc: "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
+                crate::EnumValue { name: "room_unit", value: 1, #[cfg(feature = "docs")] doc: "Master: poll a room unit." },
+                crate::EnumValue { name: "uplink_slave", value: 2, #[cfg(feature = "docs")] doc: "The parent coordinator is master here: answer only. At most one port." },
+                crate::EnumValue { name: "uplink_master", value: 3, #[cfg(feature = "docs")] doc: "Master: a child coordinator is below; mirror its subtree (§4.5)." },
+                crate::EnumValue { name: "actuator_out", value: 4, #[cfg(feature = "docs")] doc: "The port's pins drive actuators (small installations)." },
             ],
         };
 
@@ -480,11 +487,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ActuatorType",
+            #[cfg(feature = "docs")]
             doc: "Which way a thermoelectric actuator works (§6.2, §10.1): what feeding it does. Its channel's terminal sets its failsafe, and detection checks the terminal against this.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "normally_open", value: 0, doc: "NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open)." },
-                crate::EnumValue { name: "normally_closed", value: 1, doc: "NC: closed unfed, open while fed." },
+                crate::EnumValue { name: "normally_open", value: 0, #[cfg(feature = "docs")] doc: "NO: open unfed, closed while fed. The default (§10.1: every failure leaves the zone open)." },
+                crate::EnumValue { name: "normally_closed", value: 1, #[cfg(feature = "docs")] doc: "NC: closed unfed, open while fed." },
             ],
         };
 
@@ -536,12 +544,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Valve",
+            #[cfg(feature = "docs")]
             doc: "Whether a channel's loop is to be open or closed (§6.2): what regulation, the failsafe ladder and the minimum open length (§10.6) ask of it, before the actuator's type makes it a coil state.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "closed", value: 0, doc: "Closed." },
-                crate::EnumValue { name: "open", value: 1, doc: "Open." },
-                crate::EnumValue { name: "kept_open", value: 2, doc: "Open, though its zone would close it: held open for the minimum open pipe length (§10.6)." },
+                crate::EnumValue { name: "closed", value: 0, #[cfg(feature = "docs")] doc: "Closed." },
+                crate::EnumValue { name: "open", value: 1, #[cfg(feature = "docs")] doc: "Open." },
+                crate::EnumValue { name: "kept_open", value: 2, #[cfg(feature = "docs")] doc: "Open, though its zone would close it: held open for the minimum open pipe length (§10.6)." },
             ],
         };
 
@@ -595,12 +604,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Feed",
+            #[cfg(feature = "docs")]
             doc: "Whether a channel's actuators are fed now (§6.2): 24 V on, or off. Switching on is staggered (§10.4 level 5), switching off never is.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "off", value: 0, doc: "Unfed." },
-                crate::EnumValue { name: "on", value: 1, doc: "Fed." },
-                crate::EnumValue { name: "waiting", value: 2, doc: "To be fed, waiting for its turn: at most one channel is switched on every 30 s." },
+                crate::EnumValue { name: "off", value: 0, #[cfg(feature = "docs")] doc: "Unfed." },
+                crate::EnumValue { name: "on", value: 1, #[cfg(feature = "docs")] doc: "Fed." },
+                crate::EnumValue { name: "waiting", value: 2, #[cfg(feature = "docs")] doc: "To be fed, waiting for its turn: at most one channel is switched on every 30 s." },
             ],
         };
 
@@ -652,11 +662,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Language",
+            #[cfg(feature = "docs")]
             doc: "The language of the words on the room unit's glass (§9.5). Chosen centrally and written by the coordinator.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "polish", value: 0, doc: "Polish, the default." },
-                crate::EnumValue { name: "english", value: 1, doc: "English." },
+                crate::EnumValue { name: "polish", value: 0, #[cfg(feature = "docs")] doc: "Polish, the default." },
+                crate::EnumValue { name: "english", value: 1, #[cfg(feature = "docs")] doc: "English." },
             ],
         };
 
@@ -708,12 +719,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ClockShow",
+            #[cfg(feature = "docs")]
             doc: "What the top of the room unit's screens shows once the coordinator has set the time (§9.5).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "date_and_time", value: 0, doc: "The time on every lit screen, and the date on home below it; the default." },
-                crate::EnumValue { name: "time", value: 1, doc: "The time only." },
-                crate::EnumValue { name: "hidden", value: 2, doc: "Neither. A hold's end time still shows." },
+                crate::EnumValue { name: "date_and_time", value: 0, #[cfg(feature = "docs")] doc: "The time on every lit screen, and the date on home below it; the default." },
+                crate::EnumValue { name: "time", value: 1, #[cfg(feature = "docs")] doc: "The time only." },
+                crate::EnumValue { name: "hidden", value: 2, #[cfg(feature = "docs")] doc: "Neither. A hold's end time still shows." },
             ],
         };
 
@@ -767,12 +779,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "TimeFormat",
+            #[cfg(feature = "docs")]
             doc: "How the room unit writes a time of day: the clock and a hold's end.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "by_language", value: 0, doc: "The language's custom: 24 hours in Polish and in English." },
-                crate::EnumValue { name: "h24", value: 1, doc: "21:47." },
-                crate::EnumValue { name: "h12", value: 2, doc: "9:47 PM." },
+                crate::EnumValue { name: "by_language", value: 0, #[cfg(feature = "docs")] doc: "The language's custom: 24 hours in Polish and in English." },
+                crate::EnumValue { name: "h24", value: 1, #[cfg(feature = "docs")] doc: "21:47." },
+                crate::EnumValue { name: "h12", value: 2, #[cfg(feature = "docs")] doc: "9:47 PM." },
             ],
         };
 
@@ -834,16 +847,17 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "DateFormat",
+            #[cfg(feature = "docs")]
             doc: "How the room unit writes the date on home. The examples are Thursday 10 December 2026, in Polish and English.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "by_language", value: 0, doc: "The language's default, `weekday_day_month_name` in both: CZ 10 GRU, THU 10 DEC." },
-                crate::EnumValue { name: "weekday_day_month_name", value: 1, doc: "CZ 10 GRU, THU 10 DEC." },
-                crate::EnumValue { name: "weekday_day_month", value: 2, doc: "CZ 10.12, THU 10.12." },
-                crate::EnumValue { name: "day_month", value: 3, doc: "10.12." },
-                crate::EnumValue { name: "day_month_year", value: 4, doc: "10.12.2026." },
-                crate::EnumValue { name: "iso", value: 5, doc: "2026-12-10." },
-                crate::EnumValue { name: "weekday_month_name_day", value: 6, doc: "CZ GRU 10, THU DEC 10." },
+                crate::EnumValue { name: "by_language", value: 0, #[cfg(feature = "docs")] doc: "The language's default, `weekday_day_month_name` in both: CZ 10 GRU, THU 10 DEC." },
+                crate::EnumValue { name: "weekday_day_month_name", value: 1, #[cfg(feature = "docs")] doc: "CZ 10 GRU, THU 10 DEC." },
+                crate::EnumValue { name: "weekday_day_month", value: 2, #[cfg(feature = "docs")] doc: "CZ 10.12, THU 10.12." },
+                crate::EnumValue { name: "day_month", value: 3, #[cfg(feature = "docs")] doc: "10.12." },
+                crate::EnumValue { name: "day_month_year", value: 4, #[cfg(feature = "docs")] doc: "10.12.2026." },
+                crate::EnumValue { name: "iso", value: 5, #[cfg(feature = "docs")] doc: "2026-12-10." },
+                crate::EnumValue { name: "weekday_month_name_day", value: 6, #[cfg(feature = "docs")] doc: "CZ GRU 10, THU DEC 10." },
             ],
         };
 
@@ -903,11 +917,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Board",
+            #[cfg(feature = "docs")]
             doc: "The board a room unit's firmware was built for (`board`): a coordinator sends a unit only an image built for its board (§12.7).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "pico2", value: 0, doc: "A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0." },
-                crate::EnumValue { name: "amoled_175", value: 1, doc: "Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75\" AMOLED, touch and the ring (§7.1)." },
+                crate::EnumValue { name: "pico2", value: 0, #[cfg(feature = "docs")] doc: "A Raspberry Pi Pico 2 with an RS-485 transceiver, the bench room unit; every unit that lacks the register reads 0." },
+                crate::EnumValue { name: "amoled_175", value: 1, #[cfg(feature = "docs")] doc: "Waveshare's RP2350-Touch-AMOLED-1.75: the round 1.75\" AMOLED, touch and the ring (§7.1)." },
             ],
         };
 
@@ -963,14 +978,15 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "Accent",
+            #[cfg(feature = "docs")]
             doc: "The room unit's primary colour: what can be set, or is not confirmed yet (§7.1). What is measured stays white.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "amber", value: 0, doc: "Amber, the default." },
-                crate::EnumValue { name: "blue", value: 1, doc: "Blue." },
-                crate::EnumValue { name: "green", value: 2, doc: "Green." },
-                crate::EnumValue { name: "rose", value: 3, doc: "Rose." },
-                crate::EnumValue { name: "violet", value: 4, doc: "Violet." },
+                crate::EnumValue { name: "amber", value: 0, #[cfg(feature = "docs")] doc: "Amber, the default." },
+                crate::EnumValue { name: "blue", value: 1, #[cfg(feature = "docs")] doc: "Blue." },
+                crate::EnumValue { name: "green", value: 2, #[cfg(feature = "docs")] doc: "Green." },
+                crate::EnumValue { name: "rose", value: 3, #[cfg(feature = "docs")] doc: "Rose." },
+                crate::EnumValue { name: "violet", value: 4, #[cfg(feature = "docs")] doc: "Violet." },
             ],
         };
 
@@ -1026,11 +1042,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "SelectorStatus",
+            #[cfg(feature = "docs")]
             doc: "Whether the coordinator's selector names a device it holds (§4.4, §5.7 0x0502).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "unknown_path", value: 0, doc: "No device at that path: the window reads as exception 0A." },
-                crate::EnumValue { name: "ready", value: 1, doc: "The window shows the device's block, as old as `data_age` says." },
+                crate::EnumValue { name: "unknown_path", value: 0, #[cfg(feature = "docs")] doc: "No device at that path: the window reads as exception 0A." },
+                crate::EnumValue { name: "ready", value: 1, #[cfg(feature = "docs")] doc: "The window shows the device's block, as old as `data_age` says." },
             ],
         };
 
@@ -1090,16 +1107,17 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "RolloutState",
+            #[cfg(feature = "docs")]
             doc: "Where a coordinator's rollout of the release it carries stands (§12.7; §5.7 0x0800): what it does now, or what it waits for.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "none", value: 0, doc: "It carries no image for the devices on its ports, or has not found them yet." },
-                crate::EnumValue { name: "done", value: 1, doc: "Every device it could update runs the image's version, or was offered it and failed it." },
-                crate::EnumValue { name: "holding", value: 3, doc: "`rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026)." },
-                crate::EnumValue { name: "settling", value: 4, doc: "It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down), up to two minutes, after which a device still unknown counts as done." },
-                crate::EnumValue { name: "sending", value: 5, doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
-                crate::EnumValue { name: "paused", value: 6, doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
-                crate::EnumValue { name: "halted", value: 7, doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "It carries no image for the devices on its ports, or has not found them yet." },
+                crate::EnumValue { name: "done", value: 1, #[cfg(feature = "docs")] doc: "Every device it could update runs the image's version, or was offered it and failed it." },
+                crate::EnumValue { name: "holding", value: 3, #[cfg(feature = "docs")] doc: "`rollout_device` holds the whole image and runs its old one, until the go for the image's version (`rollout_go`): the root's, once it has confirmed the release itself (§12.7; owner, 16.12.2026)." },
+                crate::EnumValue { name: "settling", value: 4, #[cfg(feature = "docs")] doc: "It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down), up to two minutes, after which a device still unknown counts as done." },
+                crate::EnumValue { name: "sending", value: 5, #[cfg(feature = "docs")] doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
+                crate::EnumValue { name: "paused", value: 6, #[cfg(feature = "docs")] doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
+                crate::EnumValue { name: "halted", value: 7, #[cfg(feature = "docs")] doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },
             ],
         };
 
@@ -1165,14 +1183,15 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "RolloutOutcome",
+            #[cfg(feature = "docs")]
             doc: "How a coordinator's last offer of its release ended (§12.7; §5.7 0x0803).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "none", value: 0, doc: "No offer has ended since it started." },
-                crate::EnumValue { name: "confirmed", value: 1, doc: "The device runs the new image and confirmed it." },
-                crate::EnumValue { name: "current", value: 2, doc: "The device already ran the image's version: nothing was sent." },
-                crate::EnumValue { name: "rolled_back", value: 3, doc: "The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts." },
-                crate::EnumValue { name: "failed", value: 4, doc: "The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts." },
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "No offer has ended since it started." },
+                crate::EnumValue { name: "confirmed", value: 1, #[cfg(feature = "docs")] doc: "The device runs the new image and confirmed it." },
+                crate::EnumValue { name: "current", value: 2, #[cfg(feature = "docs")] doc: "The device already ran the image's version: nothing was sent." },
+                crate::EnumValue { name: "rolled_back", value: 3, #[cfg(feature = "docs")] doc: "The device returned to its previous image: the new one failed its trial, or did not boot. Not offered again until the coordinator restarts." },
+                crate::EnumValue { name: "failed", value: 4, #[cfg(feature = "docs")] doc: "The transfer stopped before the device ran the image (refused, lost, or a checksum that did not match). Not offered again until the coordinator restarts." },
             ],
         };
 
@@ -1232,13 +1251,14 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "NtpSource",
+            #[cfg(feature = "docs")]
             doc: "Where the root's NTP server came from (§4.9, §8.1; owner, 16.12.2026: a local server the DHCP server advertises, rather than one written into the coordinator), `ntp_source`.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "none", value: 0, doc: "No NTP server asked yet." },
-                crate::EnumValue { name: "setting", value: 1, doc: "The `ntp` setting: it comes first." },
-                crate::EnumValue { name: "dhcp", value: 2, doc: "The network's DHCP server advertises it (option 42); asked again before each sync." },
-                crate::EnumValue { name: "default", value: 3, doc: "Neither: `pool.ntp.org`." },
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "No NTP server asked yet." },
+                crate::EnumValue { name: "setting", value: 1, #[cfg(feature = "docs")] doc: "The `ntp` setting: it comes first." },
+                crate::EnumValue { name: "dhcp", value: 2, #[cfg(feature = "docs")] doc: "The network's DHCP server advertises it (option 42); asked again before each sync." },
+                crate::EnumValue { name: "default", value: 3, #[cfg(feature = "docs")] doc: "Neither: `pool.ntp.org`." },
             ],
         };
 
@@ -1302,16 +1322,17 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "WifiState",
+            #[cfg(feature = "docs")]
             doc: "Where a coordinator's Wi-Fi stands (§4.9; §5.7 0x0902).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no network set: the chip, if any, stays off the air." },
-                crate::EnumValue { name: "no_chip", value: 1, doc: "The root, with a network set, on a board without a Wi-Fi chip." },
-                crate::EnumValue { name: "joining", value: 2, doc: "Joining the network, or waiting for an address from its DHCP server." },
-                crate::EnumValue { name: "online", value: 3, doc: "Joined, with an address (`ip_address`)." },
-                crate::EnumValue { name: "failed", value: 4, doc: "The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s." },
-                crate::EnumValue { name: "not_found", value: 5, doc: "The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s." },
-                crate::EnumValue { name: "wrong_password", value: 6, doc: "The network refused the password; tried again in 30 s." },
+                crate::EnumValue { name: "off", value: 0, #[cfg(feature = "docs")] doc: "Not the root, or no network set: the chip, if any, stays off the air." },
+                crate::EnumValue { name: "no_chip", value: 1, #[cfg(feature = "docs")] doc: "The root, with a network set, on a board without a Wi-Fi chip." },
+                crate::EnumValue { name: "joining", value: 2, #[cfg(feature = "docs")] doc: "Joining the network, or waiting for an address from its DHCP server." },
+                crate::EnumValue { name: "online", value: 3, #[cfg(feature = "docs")] doc: "Joined, with an address (`ip_address`)." },
+                crate::EnumValue { name: "failed", value: 4, #[cfg(feature = "docs")] doc: "The last attempt to join failed for another reason than the two below (the network did not answer, or refused); tried again in 30 s." },
+                crate::EnumValue { name: "not_found", value: 5, #[cfg(feature = "docs")] doc: "The last attempt found no network of that name on 2.4 GHz (the chip has no 5 GHz); tried again in 30 s." },
+                crate::EnumValue { name: "wrong_password", value: 6, #[cfg(feature = "docs")] doc: "The network refused the password; tried again in 30 s." },
             ],
         };
 
@@ -1375,13 +1396,14 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "HttpsState",
+            #[cfg(feature = "docs")]
             doc: "Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no network: nothing served." },
-                crate::EnumValue { name: "starting", value: 1, doc: "Making its key, or its certificate from the key." },
-                crate::EnumValue { name: "serving", value: 2, doc: "Serving HTTPS on port 443 under the certificate whose fingerprint is at 0x0C10, and redirecting plain HTTP on port 80 to it." },
-                crate::EnumValue { name: "failed", value: 3, doc: "The certificate could not be made; the log says why." },
+                crate::EnumValue { name: "off", value: 0, #[cfg(feature = "docs")] doc: "Not the root, or no network: nothing served." },
+                crate::EnumValue { name: "starting", value: 1, #[cfg(feature = "docs")] doc: "Making its key, or its certificate from the key." },
+                crate::EnumValue { name: "serving", value: 2, #[cfg(feature = "docs")] doc: "Serving HTTPS on port 443 under the certificate whose fingerprint is at 0x0C10, and redirecting plain HTTP on port 80 to it." },
+                crate::EnumValue { name: "failed", value: 3, #[cfg(feature = "docs")] doc: "The certificate could not be made; the log says why." },
             ],
         };
 
@@ -1445,16 +1467,17 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "MqttState",
+            #[cfg(feature = "docs")]
             doc: "Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "off", value: 0, doc: "Not the root, or no broker set." },
-                crate::EnumValue { name: "waiting", value: 1, doc: "A broker is set, and the network is not online yet." },
-                crate::EnumValue { name: "connecting", value: 2, doc: "Looking up the broker, opening the connection, or waiting for its answer." },
-                crate::EnumValue { name: "online", value: 3, doc: "Connected: publishing, and taking commands." },
-                crate::EnumValue { name: "unreachable", value: 4, doc: "The last attempt found no broker at that host and port, or the connection dropped; tried again in 10 s." },
-                crate::EnumValue { name: "refused", value: 5, doc: "The broker refused the connection: a wrong user or password, or one not allowed; tried again in 60 s." },
-                crate::EnumValue { name: "tls_failed", value: 6, doc: "The TLS handshake failed: the broker's certificate is not valid for its host name now or does not lead to a trusted root, or the broker offered nothing the root speaks; tried again in 60 s." },
+                crate::EnumValue { name: "off", value: 0, #[cfg(feature = "docs")] doc: "Not the root, or no broker set." },
+                crate::EnumValue { name: "waiting", value: 1, #[cfg(feature = "docs")] doc: "A broker is set, and the network is not online yet." },
+                crate::EnumValue { name: "connecting", value: 2, #[cfg(feature = "docs")] doc: "Looking up the broker, opening the connection, or waiting for its answer." },
+                crate::EnumValue { name: "online", value: 3, #[cfg(feature = "docs")] doc: "Connected: publishing, and taking commands." },
+                crate::EnumValue { name: "unreachable", value: 4, #[cfg(feature = "docs")] doc: "The last attempt found no broker at that host and port, or the connection dropped; tried again in 10 s." },
+                crate::EnumValue { name: "refused", value: 5, #[cfg(feature = "docs")] doc: "The broker refused the connection: a wrong user or password, or one not allowed; tried again in 60 s." },
+                crate::EnumValue { name: "tls_failed", value: 6, #[cfg(feature = "docs")] doc: "The TLS handshake failed: the broker's certificate is not valid for its host name now or does not lead to a trusted root, or the broker offered nothing the root speaks; tried again in 60 s." },
             ],
         };
 
@@ -1514,11 +1537,12 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "ZoneMode",
+            #[cfg(feature = "docs")]
             doc: "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "auto", value: 0, doc: "The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode." },
-                crate::EnumValue { name: "manual", value: 1, doc: "The manual setpoint; the grid is kept, but not followed." },
+                crate::EnumValue { name: "auto", value: 0, #[cfg(feature = "docs")] doc: "The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode." },
+                crate::EnumValue { name: "manual", value: 1, #[cfg(feature = "docs")] doc: "The manual setpoint; the grid is kept, but not followed." },
             ],
         };
 
@@ -1572,13 +1596,14 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "SetpointSource",
+            #[cfg(feature = "docs")]
             doc: "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "manual", value: 0, doc: "The zone's manual setpoint: in Manual, or in Auto in an empty cell." },
-                crate::EnumValue { name: "schedule", value: 1, doc: "The grid's current cell." },
-                crate::EnumValue { name: "hold", value: 2, doc: "A hold on the room unit, of a length or ∞." },
-                crate::EnumValue { name: "no_clock", value: 3, doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
+                crate::EnumValue { name: "manual", value: 0, #[cfg(feature = "docs")] doc: "The zone's manual setpoint: in Manual, or in Auto in an empty cell." },
+                crate::EnumValue { name: "schedule", value: 1, #[cfg(feature = "docs")] doc: "The grid's current cell." },
+                crate::EnumValue { name: "hold", value: 2, #[cfg(feature = "docs")] doc: "A hold on the room unit, of a length or ∞." },
+                crate::EnumValue { name: "no_clock", value: 3, #[cfg(feature = "docs")] doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
             ],
         };
 
@@ -1634,12 +1659,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "SetpointCommand",
+            #[cfg(feature = "docs")]
             doc: "A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "set", value: 1, doc: "Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change." },
-                crate::EnumValue { name: "hold", value: 2, doc: "Hold `command_value` for `command_length` seconds." },
-                crate::EnumValue { name: "end_hold", value: 3, doc: "End the hold running." },
+                crate::EnumValue { name: "set", value: 1, #[cfg(feature = "docs")] doc: "Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change." },
+                crate::EnumValue { name: "hold", value: 2, #[cfg(feature = "docs")] doc: "Hold `command_value` for `command_length` seconds." },
+                crate::EnumValue { name: "end_hold", value: 3, #[cfg(feature = "docs")] doc: "End the hold running." },
             ],
         };
 
@@ -1697,14 +1723,15 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "UpdateState",
+            #[cfg(feature = "docs")]
             doc: "Where a firmware update stands on this device (`update_state`, §12.7). A proposal (15.12.2026).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "idle", value: 0, doc: "No image is being received, and the running one is confirmed." },
-                crate::EnumValue { name: "receiving", value: 1, doc: "`update_begin` was written: chunks are taken from `update_received` on." },
-                crate::EnumValue { name: "ready", value: 2, doc: "The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it." },
-                crate::EnumValue { name: "failed", value: 3, doc: "The transfer failed; `update_error` says why. A new `update_begin` starts again." },
-                crate::EnumValue { name: "trial", value: 4, doc: "The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile." },
+                crate::EnumValue { name: "idle", value: 0, #[cfg(feature = "docs")] doc: "No image is being received, and the running one is confirmed." },
+                crate::EnumValue { name: "receiving", value: 1, #[cfg(feature = "docs")] doc: "`update_begin` was written: chunks are taken from `update_received` on." },
+                crate::EnumValue { name: "ready", value: 2, #[cfg(feature = "docs")] doc: "The whole image is in the other partition and its SHA-256 matches: `update_apply` boots it." },
+                crate::EnumValue { name: "failed", value: 3, #[cfg(feature = "docs")] doc: "The transfer failed; `update_error` says why. A new `update_begin` starts again." },
+                crate::EnumValue { name: "trial", value: 4, #[cfg(feature = "docs")] doc: "The running image was just installed and has not confirmed itself yet (the boot ROM's try before you buy): it confirms once it works, or the board returns to the previous image within a minute. No transfer is taken meanwhile." },
             ],
         };
 
@@ -1784,23 +1811,24 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "UpdateError",
+            #[cfg(feature = "docs")]
             doc: "Why a transfer or a trial failed (`update_error`, §12.7; `rollout_error`, as its parent tells it). At most 15, a nibble in `rollouts_error_1_8`. A proposal (15.12.2026).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "none", value: 0, doc: "No failure since the last `update_begin`." },
-                crate::EnumValue { name: "flash", value: 1, doc: "The flash refused an erase or a program, or what was programmed did not read back." },
-                crate::EnumValue { name: "hash", value: 2, doc: "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
-                crate::EnumValue { name: "trial_not_answered", value: 3, doc: "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator), nor, the root, served its admin page on its Wi-Fi. Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
-                crate::EnumValue { name: "trial_port", value: 4, doc: "As `trial_not_answered`, but its master port's task stopped (a coordinator)." },
-                crate::EnumValue { name: "trial_line_busy", value: 5, doc: "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
-                crate::EnumValue { name: "trial_refused", value: 6, doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
-                crate::EnumValue { name: "trial_reset", value: 7, doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
-                crate::EnumValue { name: "signature", value: 8, doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
-                crate::EnumValue { name: "cut_off", value: 9, doc: "Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts." },
-                crate::EnumValue { name: "silent", value: 10, doc: "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
-                crate::EnumValue { name: "refused", value: 11, doc: "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
-                crate::EnumValue { name: "trial_lost", value: 12, doc: "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
-                crate::EnumValue { name: "on_trial", value: 13, doc: "Told by the parent: the device still tries an image it got before, and takes no other meanwhile. No failure of the image: it is offered it again within a minute or so, and nothing halts." },
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "No failure since the last `update_begin`." },
+                crate::EnumValue { name: "flash", value: 1, #[cfg(feature = "docs")] doc: "The flash refused an erase or a program, or what was programmed did not read back." },
+                crate::EnumValue { name: "hash", value: 2, #[cfg(feature = "docs")] doc: "The whole image arrived, but its SHA-256 is not the one `update_begin` announced." },
+                crate::EnumValue { name: "trial_not_answered", value: 3, #[cfg(feature = "docs")] doc: "The last image booted on trial was not confirmed and the device returned to this one: it never answered its parent (a coordinator, its coordinator), nor, the root, served its admin page on its Wi-Fi. Shown from the start of the old image until the next `begin` (16.12.2026, provisional)." },
+                crate::EnumValue { name: "trial_port", value: 4, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but its master port's task stopped (a coordinator)." },
+                crate::EnumValue { name: "trial_line_busy", value: 5, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but its upstream line was never quiet long enough to confirm in." },
+                crate::EnumValue { name: "trial_refused", value: 6, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
+                crate::EnumValue { name: "trial_reset", value: 7, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
+                crate::EnumValue { name: "signature", value: 8, #[cfg(feature = "docs")] doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
+                crate::EnumValue { name: "cut_off", value: 9, #[cfg(feature = "docs")] doc: "Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts." },
+                crate::EnumValue { name: "silent", value: 10, #[cfg(feature = "docs")] doc: "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
+                crate::EnumValue { name: "refused", value: 11, #[cfg(feature = "docs")] doc: "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
+                crate::EnumValue { name: "trial_lost", value: 12, #[cfg(feature = "docs")] doc: "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
+                crate::EnumValue { name: "on_trial", value: 13, #[cfg(feature = "docs")] doc: "Told by the parent: the device still tries an image it got before, and takes no other meanwhile. No failure of the image: it is offered it again within a minute or so, and nothing halts." },
             ],
         };
 
@@ -1876,12 +1904,13 @@ pub mod enums {
         /// The enum as the spec describes it.
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "UpdateControl",
+            #[cfg(feature = "docs")]
             doc: "Values for the write-only `update_control` (§12.7). A proposal (15.12.2026).",
             provisional: false,
             values: &[
-                crate::EnumValue { name: "begin", value: 1, doc: "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, during a trial, and on the root where `update_signature` does not sign it (`update_error` then `signature`)." },
-                crate::EnumValue { name: "apply", value: 2, doc: "Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`." },
-                crate::EnumValue { name: "abort", value: 3, doc: "Drop the transfer under way: back to `idle`." },
+                crate::EnumValue { name: "begin", value: 1, #[cfg(feature = "docs")] doc: "Start receiving the image that `update_size`, `update_version` and `update_sha256` describe, from offset 0, dropping any transfer under way. Refused (03) while the image is larger than `update_capacity`, of size 0 or odd, during a trial, and on the root where `update_signature` does not sign it (`update_error` then `signature`)." },
+                crate::EnumValue { name: "apply", value: 2, #[cfg(feature = "docs")] doc: "Boot the received image on trial, after the reply is sent. Refused (03) unless `update_state` is `ready`." },
+                crate::EnumValue { name: "abort", value: 3, #[cfg(feature = "docs")] doc: "Drop the transfer under way: back to `idle`." },
             ],
         };
 
@@ -1948,19 +1977,20 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "SensorFlags",
+            #[cfg(feature = "docs")]
             doc: "Present / healthy per sensor (§5.6 0x0023). Low byte: present; high byte: healthy. A missing sensor is not an error: it selects the reduced variant (§12.3).",
             provisional: false,
             bits: &[
-                crate::Bit { name: "sht4x_present", bit: 0, doc: "Temperature / humidity sensor answered at boot." },
-                crate::Bit { name: "scd4x_present", bit: 1, doc: "CO₂ sensor answered at boot." },
-                crate::Bit { name: "sgp4x_present", bit: 2, doc: "VOC / NOx sensor answered at boot." },
-                crate::Bit { name: "bmp390_present", bit: 3, doc: "Pressure sensor answered at boot." },
-                crate::Bit { name: "apds9960_present", bit: 4, doc: "Ambient light sensor answered at boot." },
-                crate::Bit { name: "sht4x_healthy", bit: 8, doc: "Last temperature / humidity read succeeded." },
-                crate::Bit { name: "scd4x_healthy", bit: 9, doc: "Last CO₂ read succeeded." },
-                crate::Bit { name: "sgp4x_healthy", bit: 10, doc: "Last VOC / NOx read succeeded." },
-                crate::Bit { name: "bmp390_healthy", bit: 11, doc: "Last pressure read succeeded." },
-                crate::Bit { name: "apds9960_healthy", bit: 12, doc: "Last light read succeeded." },
+                crate::Bit { name: "sht4x_present", bit: 0, #[cfg(feature = "docs")] doc: "Temperature / humidity sensor answered at boot." },
+                crate::Bit { name: "scd4x_present", bit: 1, #[cfg(feature = "docs")] doc: "CO₂ sensor answered at boot." },
+                crate::Bit { name: "sgp4x_present", bit: 2, #[cfg(feature = "docs")] doc: "VOC / NOx sensor answered at boot." },
+                crate::Bit { name: "bmp390_present", bit: 3, #[cfg(feature = "docs")] doc: "Pressure sensor answered at boot." },
+                crate::Bit { name: "apds9960_present", bit: 4, #[cfg(feature = "docs")] doc: "Ambient light sensor answered at boot." },
+                crate::Bit { name: "sht4x_healthy", bit: 8, #[cfg(feature = "docs")] doc: "Last temperature / humidity read succeeded." },
+                crate::Bit { name: "scd4x_healthy", bit: 9, #[cfg(feature = "docs")] doc: "Last CO₂ read succeeded." },
+                crate::Bit { name: "sgp4x_healthy", bit: 10, #[cfg(feature = "docs")] doc: "Last VOC / NOx read succeeded." },
+                crate::Bit { name: "bmp390_healthy", bit: 11, #[cfg(feature = "docs")] doc: "Last pressure read succeeded." },
+                crate::Bit { name: "apds9960_healthy", bit: 12, #[cfg(feature = "docs")] doc: "Last light read succeeded." },
             ],
         };
     }
@@ -1987,17 +2017,18 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ErrorFlags",
+            #[cfg(feature = "docs")]
             doc: "Currently active conditions (§5.6 0x0050, §13.7). Each rising edge also counts in `error_count` and sets `last_error_code`.",
             provisional: false,
             bits: &[
-                crate::Bit { name: "sensor_fault", bit: 0, doc: "A present sensor is not healthy (detail in `sensor_flags`)." },
-                crate::Bit { name: "nvm_fault", bit: 1, doc: "NVM unusable; running on defaults." },
-                crate::Bit { name: "supply_low", bit: 2, doc: "Supply voltage below threshold." },
-                crate::Bit { name: "bus_errors", bit: 3, doc: "A malformed frame arrived in the last 60 s." },
-                crate::Bit { name: "port_link", bit: 4, doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
-                crate::Bit { name: "port_incompatible", bit: 5, doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
-                crate::Bit { name: "update_failed", bit: 6, doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
-                crate::Bit { name: "safe_mode", bit: 7, doc: "The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
+                crate::Bit { name: "sensor_fault", bit: 0, #[cfg(feature = "docs")] doc: "A present sensor is not healthy (detail in `sensor_flags`)." },
+                crate::Bit { name: "nvm_fault", bit: 1, #[cfg(feature = "docs")] doc: "NVM unusable; running on defaults." },
+                crate::Bit { name: "supply_low", bit: 2, #[cfg(feature = "docs")] doc: "Supply voltage below threshold." },
+                crate::Bit { name: "bus_errors", bit: 3, #[cfg(feature = "docs")] doc: "A malformed frame arrived in the last 60 s." },
+                crate::Bit { name: "port_link", bit: 4, #[cfg(feature = "docs")] doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
+                crate::Bit { name: "port_incompatible", bit: 5, #[cfg(feature = "docs")] doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
+                crate::Bit { name: "update_failed", bit: 6, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
+                crate::Bit { name: "safe_mode", bit: 7, #[cfg(feature = "docs")] doc: "The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
             ],
         };
     }
@@ -2020,15 +2051,16 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "PendingFlags",
+            #[cfg(feature = "docs")]
             doc: "What the coordinator has written to the selected device and not yet seen it hold (§4.6, §5.7 0x0506): one bit per group it keeps there, and one for a setpoint command on its way.",
             provisional: false,
             bits: &[
-                crate::Bit { name: "policy", bit: 0, doc: "The setpoint's limits and the hold rules." },
-                crate::Bit { name: "appearance", bit: 1, doc: "How the glass looks." },
-                crate::Bit { name: "condensation_floor", bit: 2, doc: "The condensation guard's floor." },
-                crate::Bit { name: "clock", bit: 3, doc: "The local date and time." },
-                crate::Bit { name: "setpoint", bit: 4, doc: "A setpoint command (§9.4), sent once rather than kept." },
-                crate::Bit { name: "schedule_ahead", bit: 5, doc: "The schedule ahead (§8.6)." },
+                crate::Bit { name: "policy", bit: 0, #[cfg(feature = "docs")] doc: "The setpoint's limits and the hold rules." },
+                crate::Bit { name: "appearance", bit: 1, #[cfg(feature = "docs")] doc: "How the glass looks." },
+                crate::Bit { name: "condensation_floor", bit: 2, #[cfg(feature = "docs")] doc: "The condensation guard's floor." },
+                crate::Bit { name: "clock", bit: 3, #[cfg(feature = "docs")] doc: "The local date and time." },
+                crate::Bit { name: "setpoint", bit: 4, #[cfg(feature = "docs")] doc: "A setpoint command (§9.4), sent once rather than kept." },
+                crate::Bit { name: "schedule_ahead", bit: 5, #[cfg(feature = "docs")] doc: "The schedule ahead (§8.6)." },
             ],
         };
     }
@@ -2047,13 +2079,14 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "DownPending",
+            #[cfg(feature = "docs")]
             doc: "What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "house", bit: 0, doc: "The house's settings, and the appearance they give the units' glass." },
-                crate::Bit { name: "zones", bit: 1, doc: "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
-                crate::Bit { name: "setpoint", bit: 2, doc: "A setpoint command (§9.4)." },
-                crate::Bit { name: "board", bit: 3, doc: "A setting of one board's own (`board_path`)." },
+                crate::Bit { name: "house", bit: 0, #[cfg(feature = "docs")] doc: "The house's settings, and the appearance they give the units' glass." },
+                crate::Bit { name: "zones", bit: 1, #[cfg(feature = "docs")] doc: "A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit." },
+                crate::Bit { name: "setpoint", bit: 2, #[cfg(feature = "docs")] doc: "A setpoint command (§9.4)." },
+                crate::Bit { name: "board", bit: 3, #[cfg(feature = "docs")] doc: "A setting of one board's own (`board_path`)." },
             ],
         };
     }
@@ -2068,11 +2101,12 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "InventoryStatus",
+            #[cfg(feature = "docs")]
             doc: "One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "stale", bit: 0, doc: "Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6)." },
-                crate::Bit { name: "coordinator", bit: 1, doc: "A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer." },
+                crate::Bit { name: "stale", bit: 0, #[cfg(feature = "docs")] doc: "Its last 3 polls failed: its data is ageing, and it is removed after 30 min of this (§4.6)." },
+                crate::Bit { name: "coordinator", bit: 1, #[cfg(feature = "docs")] doc: "A child coordinator, whose own inventory lists the devices below it (§4.5). Its entries follow, with paths one hop longer." },
             ],
         };
     }
@@ -2109,22 +2143,23 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ZoneFlags",
+            #[cfg(feature = "docs")]
             doc: "One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the first register of its entry. 0 is a zone the coordinator does not regulate.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "regulated", bit: 0, doc: "The zone has a room unit, and the coordinator regulates it." },
-                crate::Bit { name: "open", bit: 1, doc: "Its loop is to be open (§6.2 maps this to a coil per actuator type)." },
-                crate::Bit { name: "holding", bit: 2, doc: "Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one." },
-                crate::Bit { name: "lost", bit: 3, doc: "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
-                crate::Bit { name: "condensation", bit: 4, doc: "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
-                crate::Bit { name: "boot", bit: 5, doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
-                crate::Bit { name: "clamped", bit: 6, doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
-                crate::Bit { name: "no_clock", bit: 7, doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
-                crate::Bit { name: "condensation_capped", bit: 8, doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
-                crate::Bit { name: "open_minutes_1", bit: 12, doc: "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
-                crate::Bit { name: "open_minutes_2", bit: 13, doc: "2 min of them." },
-                crate::Bit { name: "open_minutes_4", bit: 14, doc: "4 min of them." },
-                crate::Bit { name: "open_minutes_8", bit: 15, doc: "8 min of them." },
+                crate::Bit { name: "regulated", bit: 0, #[cfg(feature = "docs")] doc: "The zone has a room unit, and the coordinator regulates it." },
+                crate::Bit { name: "open", bit: 1, #[cfg(feature = "docs")] doc: "Its loop is to be open (§6.2 maps this to a coil per actuator type)." },
+                crate::Bit { name: "holding", bit: 2, #[cfg(feature = "docs")] doc: "Failsafe level 1 (§10.4): no valid reading for 5 min; regulating on the last one." },
+                crate::Bit { name: "lost", bit: 3, #[cfg(feature = "docs")] doc: "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
+                crate::Bit { name: "condensation", bit: 4, #[cfg(feature = "docs")] doc: "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
+                crate::Bit { name: "boot", bit: 5, #[cfg(feature = "docs")] doc: "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
+                crate::Bit { name: "clamped", bit: 6, #[cfg(feature = "docs")] doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
+                crate::Bit { name: "no_clock", bit: 7, #[cfg(feature = "docs")] doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
+                crate::Bit { name: "condensation_capped", bit: 8, #[cfg(feature = "docs")] doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+                crate::Bit { name: "open_minutes_1", bit: 12, #[cfg(feature = "docs")] doc: "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
+                crate::Bit { name: "open_minutes_2", bit: 13, #[cfg(feature = "docs")] doc: "2 min of them." },
+                crate::Bit { name: "open_minutes_4", bit: 14, #[cfg(feature = "docs")] doc: "4 min of them." },
+                crate::Bit { name: "open_minutes_8", bit: 15, #[cfg(feature = "docs")] doc: "8 min of them." },
             ],
         };
     }
@@ -2159,21 +2194,22 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "HouseSet",
+            #[cfg(feature = "docs")]
             doc: "Which of the house's settings were set on a coordinator (§12.8, §5.7 0x004F); the others are at the firmware's defaults.",
             provisional: false,
             bits: &[
-                crate::Bit { name: "language", bit: 0, doc: "`language`." },
-                crate::Bit { name: "clock_show", bit: 1, doc: "`clock_show`." },
-                crate::Bit { name: "time_format", bit: 2, doc: "`time_format`." },
-                crate::Bit { name: "date_format", bit: 3, doc: "`date_format`." },
-                crate::Bit { name: "accent", bit: 4, doc: "`accent`." },
-                crate::Bit { name: "tz_offset", bit: 5, doc: "`tz_offset`." },
-                crate::Bit { name: "dst_save", bit: 6, doc: "`dst_save`." },
-                crate::Bit { name: "dst_start", bit: 7, doc: "`dst_start`." },
-                crate::Bit { name: "dst_start_time", bit: 8, doc: "`dst_start_time`." },
-                crate::Bit { name: "dst_end", bit: 9, doc: "`dst_end`." },
-                crate::Bit { name: "dst_end_time", bit: 10, doc: "`dst_end_time`." },
-                crate::Bit { name: "actuator_type", bit: 11, doc: "`actuator_type`." },
+                crate::Bit { name: "language", bit: 0, #[cfg(feature = "docs")] doc: "`language`." },
+                crate::Bit { name: "clock_show", bit: 1, #[cfg(feature = "docs")] doc: "`clock_show`." },
+                crate::Bit { name: "time_format", bit: 2, #[cfg(feature = "docs")] doc: "`time_format`." },
+                crate::Bit { name: "date_format", bit: 3, #[cfg(feature = "docs")] doc: "`date_format`." },
+                crate::Bit { name: "accent", bit: 4, #[cfg(feature = "docs")] doc: "`accent`." },
+                crate::Bit { name: "tz_offset", bit: 5, #[cfg(feature = "docs")] doc: "`tz_offset`." },
+                crate::Bit { name: "dst_save", bit: 6, #[cfg(feature = "docs")] doc: "`dst_save`." },
+                crate::Bit { name: "dst_start", bit: 7, #[cfg(feature = "docs")] doc: "`dst_start`." },
+                crate::Bit { name: "dst_start_time", bit: 8, #[cfg(feature = "docs")] doc: "`dst_start_time`." },
+                crate::Bit { name: "dst_end", bit: 9, #[cfg(feature = "docs")] doc: "`dst_end`." },
+                crate::Bit { name: "dst_end_time", bit: 10, #[cfg(feature = "docs")] doc: "`dst_end_time`." },
+                crate::Bit { name: "actuator_type", bit: 11, #[cfg(feature = "docs")] doc: "`actuator_type`." },
             ],
         };
     }
@@ -2186,10 +2222,11 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ZoneActuatorsSet",
+            #[cfg(feature = "docs")]
             doc: "Which of the selected zone's actuator settings were set on a coordinator (§12.8, §5.7 0x0127); the others are at the firmware's defaults.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "actuators", bit: 0, doc: "`zone_board`, `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
+                crate::Bit { name: "actuators", bit: 0, #[cfg(feature = "docs")] doc: "`zone_board`, `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the lengths of the loops on them (`zone_length_0` to `zone_length_31`), one setting: where its actuators are was set, none included; unset, a coordinator takes them from the child that holds them." },
             ],
         };
     }
@@ -2220,19 +2257,20 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "ZoneSet",
+            #[cfg(feature = "docs")]
             doc: "Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0x011E); the others are at the firmware's defaults.",
             provisional: false,
             bits: &[
-                crate::Bit { name: "setpoint_min", bit: 0, doc: "`setpoint_min`." },
-                crate::Bit { name: "setpoint_max", bit: 1, doc: "`setpoint_max`." },
-                crate::Bit { name: "override_duration", bit: 2, doc: "`override_duration`." },
-                crate::Bit { name: "override_permanent", bit: 3, doc: "`override_permanent`." },
-                crate::Bit { name: "condensation_guard", bit: 4, doc: "`condensation_guard`." },
-                crate::Bit { name: "condensation_margin", bit: 5, doc: "`condensation_margin`." },
-                crate::Bit { name: "zone_mode", bit: 6, doc: "`zone_mode`." },
-                crate::Bit { name: "manual_setpoint", bit: 7, doc: "`manual_setpoint`." },
-                crate::Bit { name: "condensation_max", bit: 8, doc: "`condensation_max`." },
-                crate::Bit { name: "zone_unit", bit: 9, doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
+                crate::Bit { name: "setpoint_min", bit: 0, #[cfg(feature = "docs")] doc: "`setpoint_min`." },
+                crate::Bit { name: "setpoint_max", bit: 1, #[cfg(feature = "docs")] doc: "`setpoint_max`." },
+                crate::Bit { name: "override_duration", bit: 2, #[cfg(feature = "docs")] doc: "`override_duration`." },
+                crate::Bit { name: "override_permanent", bit: 3, #[cfg(feature = "docs")] doc: "`override_permanent`." },
+                crate::Bit { name: "condensation_guard", bit: 4, #[cfg(feature = "docs")] doc: "`condensation_guard`." },
+                crate::Bit { name: "condensation_margin", bit: 5, #[cfg(feature = "docs")] doc: "`condensation_margin`." },
+                crate::Bit { name: "zone_mode", bit: 6, #[cfg(feature = "docs")] doc: "`zone_mode`." },
+                crate::Bit { name: "manual_setpoint", bit: 7, #[cfg(feature = "docs")] doc: "`manual_setpoint`." },
+                crate::Bit { name: "condensation_max", bit: 8, #[cfg(feature = "docs")] doc: "`condensation_max`." },
+                crate::Bit { name: "zone_unit", bit: 9, #[cfg(feature = "docs")] doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
             ],
         };
     }
@@ -2271,23 +2309,24 @@ pub mod bits {
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
             name: "NetworkSet",
+            #[cfg(feature = "docs")]
             doc: "Which of a coordinator's network settings were set (§12.8 region 2, §5.7 0x0901); the others are at the firmware's defaults.",
             provisional: true,
             bits: &[
-                crate::Bit { name: "root", bit: 0, doc: "`root`." },
-                crate::Bit { name: "wifi_ssid", bit: 1, doc: "The Wi-Fi network's name, 0x0910–0x091F." },
-                crate::Bit { name: "wifi_password", bit: 2, doc: "The Wi-Fi network's password, 0x0920–0x093F." },
-                crate::Bit { name: "ntp_server", bit: 3, doc: "The NTP server, 0x0940–0x095F." },
-                crate::Bit { name: "mqtt_host", bit: 4, doc: "The MQTT broker's host, 0x0970–0x098F." },
-                crate::Bit { name: "mqtt_port", bit: 5, doc: "`mqtt_port`." },
-                crate::Bit { name: "mqtt_user", bit: 6, doc: "The MQTT user, 0x0990–0x09AF." },
-                crate::Bit { name: "mqtt_password", bit: 7, doc: "The MQTT password, 0x09B0–0x09CF." },
-                crate::Bit { name: "mqtt_prefix", bit: 8, doc: "The MQTT topics' prefix, 0x09D0–0x09DF." },
-                crate::Bit { name: "mqtt_tls", bit: 9, doc: "`mqtt_tls`." },
-                crate::Bit { name: "mqtt_tls_insecure", bit: 10, doc: "`mqtt_tls_insecure`." },
-                crate::Bit { name: "mqtt_ca", bit: 11, doc: "The owner's root certificate for the broker, 0x0A00–0x0BFF." },
-                crate::Bit { name: "admin_frame", bit: 12, doc: "The origins that may show the admin page in a frame, 0x0C20–0x0C5F." },
-                crate::Bit { name: "admin_password", bit: 13, doc: "The admin page's password, 0x0C60–0x0C7F." },
+                crate::Bit { name: "root", bit: 0, #[cfg(feature = "docs")] doc: "`root`." },
+                crate::Bit { name: "wifi_ssid", bit: 1, #[cfg(feature = "docs")] doc: "The Wi-Fi network's name, 0x0910–0x091F." },
+                crate::Bit { name: "wifi_password", bit: 2, #[cfg(feature = "docs")] doc: "The Wi-Fi network's password, 0x0920–0x093F." },
+                crate::Bit { name: "ntp_server", bit: 3, #[cfg(feature = "docs")] doc: "The NTP server, 0x0940–0x095F." },
+                crate::Bit { name: "mqtt_host", bit: 4, #[cfg(feature = "docs")] doc: "The MQTT broker's host, 0x0970–0x098F." },
+                crate::Bit { name: "mqtt_port", bit: 5, #[cfg(feature = "docs")] doc: "`mqtt_port`." },
+                crate::Bit { name: "mqtt_user", bit: 6, #[cfg(feature = "docs")] doc: "The MQTT user, 0x0990–0x09AF." },
+                crate::Bit { name: "mqtt_password", bit: 7, #[cfg(feature = "docs")] doc: "The MQTT password, 0x09B0–0x09CF." },
+                crate::Bit { name: "mqtt_prefix", bit: 8, #[cfg(feature = "docs")] doc: "The MQTT topics' prefix, 0x09D0–0x09DF." },
+                crate::Bit { name: "mqtt_tls", bit: 9, #[cfg(feature = "docs")] doc: "`mqtt_tls`." },
+                crate::Bit { name: "mqtt_tls_insecure", bit: 10, #[cfg(feature = "docs")] doc: "`mqtt_tls_insecure`." },
+                crate::Bit { name: "mqtt_ca", bit: 11, #[cfg(feature = "docs")] doc: "The owner's root certificate for the broker, 0x0A00–0x0BFF." },
+                crate::Bit { name: "admin_frame", bit: 12, #[cfg(feature = "docs")] doc: "The origins that may show the admin page in a frame, 0x0C20–0x0C5F." },
+                crate::Bit { name: "admin_password", bit: 13, #[cfg(feature = "docs")] doc: "The admin page's password, 0x0C60–0x0C7F." },
             ],
         };
     }
@@ -2318,6 +2357,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Register map version, major.minor (§5.2). Read first, always. Never moves.",
     };
 
@@ -2339,6 +2379,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "2 on a room unit. Never moves.",
     };
 
@@ -2360,6 +2401,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Firmware version. Never moves.",
     };
 
@@ -2381,6 +2423,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Seconds since boot.",
     };
 
@@ -2402,6 +2445,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Computed: the override while one is active, else the baseline. Read-only.",
     };
 
@@ -2423,6 +2467,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Increments on any change of the setpoint state (baseline, override, hold start, expiry, cancel); not on the countdown.",
     };
 
@@ -2444,6 +2489,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`.",
     };
 
@@ -2465,6 +2511,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Policy: highest setpoint the knob or the bus can set.",
     };
 
@@ -2486,6 +2533,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "The real target. HA and the schedule write here. Clamped to [min, max].",
     };
 
@@ -2507,6 +2555,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long.",
     };
 
@@ -2528,6 +2577,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.",
     };
 
@@ -2549,6 +2599,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says.",
     };
 
@@ -2570,6 +2621,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "heat (2 is reserved). `off` is refused until a zone can be off (owner, 17.12.2026): it was taken and did nothing. Not in NVM per §5.6: reads heat after a reboot.",
     };
 
@@ -2591,6 +2643,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Reserved, not implemented (§9.7). Reads 0; only 0 may be written.",
     };
 
@@ -2612,6 +2665,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift.",
     };
 
@@ -2633,6 +2687,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Air temperature, offset-corrected.",
     };
 
@@ -2654,6 +2709,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Relative humidity, offset-corrected.",
     };
 
@@ -2675,6 +2731,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Barometric pressure, offset-corrected.",
     };
 
@@ -2696,6 +2753,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "CO₂, offset-corrected. 0xFFFF = not fitted.",
     };
 
@@ -2717,6 +2775,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "VOC index 0–500. 0xFFFF = not fitted.",
     };
 
@@ -2738,6 +2797,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "NOx index 0–500. 0xFFFF = not fitted, as for CO₂ and VOC.",
     };
 
@@ -2759,6 +2819,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC.",
     };
 
@@ -2780,6 +2841,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "MCU die temperature, for offset modelling.",
     };
 
@@ -2801,6 +2863,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Supply voltage measured at the node.",
     };
 
@@ -2822,6 +2885,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Increments on any observable change (§5.4): setpoints, policy, mode, flags, calibration, and temperature, humidity, CO₂ or pressure moving by 0.05 °C, 0.5 %RH, 10 ppm or 10 Pa (§13.4) from the value that last moved it. Not on uptime, the hold countdown or error ageing, nor on VOC, NOx, light, MCU temperature or supply voltage, which the 30 s full read collects. Wraps.",
     };
 
@@ -2843,6 +2907,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Present / healthy per sensor.",
     };
 
@@ -2864,6 +2929,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The board the firmware was built for. A coordinator offers a unit the room unit's image it carries only where this is the board that image is for, so a release never puts one board's firmware on another (§12.7).",
     };
 
@@ -2885,6 +2951,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Added to the raw air temperature (bench calibration, §11.4).",
     };
 
@@ -2906,6 +2973,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Added to the raw humidity.",
     };
 
@@ -2927,6 +2995,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Added to the raw CO₂.",
     };
 
@@ -2948,6 +3017,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Added to the raw pressure.",
     };
 
@@ -2969,6 +3039,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.",
     };
 
@@ -2990,6 +3061,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.",
     };
 
@@ -3011,6 +3083,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The language of the words on the glass. Chosen centrally: the root coordinator's setting, written to every unit.",
     };
 
@@ -3032,6 +3105,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Whether the screens show the time and, on home, the date.",
     };
 
@@ -3053,6 +3127,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How times of day are written: the clock and a hold's end.",
     };
 
@@ -3074,6 +3149,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How the date on home is written.",
     };
 
@@ -3095,6 +3171,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The primary colour of the screens.",
     };
 
@@ -3116,6 +3193,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.",
     };
 
@@ -3137,6 +3215,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Currently active conditions.",
     };
 
@@ -3158,6 +3237,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Error events since boot. Saturates.",
     };
 
@@ -3179,6 +3259,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Code of the most recent error event.",
     };
 
@@ -3200,6 +3281,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Seconds since the most recent error event. Saturates; 0xFFFF before the first one.",
     };
 
@@ -3221,6 +3303,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Write a command. Reads 0. A command the device does not support gets exception 03. Never moves.",
     };
 
@@ -3242,6 +3325,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3263,6 +3347,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 1 of the schedule ahead: the base from that minute.",
     };
 
@@ -3284,6 +3369,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3305,6 +3391,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 2 of the schedule ahead: the base from that minute.",
     };
 
@@ -3326,6 +3413,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3347,6 +3435,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 3 of the schedule ahead: the base from that minute.",
     };
 
@@ -3368,6 +3457,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3389,6 +3479,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 4 of the schedule ahead: the base from that minute.",
     };
 
@@ -3410,6 +3501,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3431,6 +3523,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 5 of the schedule ahead: the base from that minute.",
     };
 
@@ -3452,6 +3545,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3473,6 +3567,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 6 of the schedule ahead: the base from that minute.",
     };
 
@@ -3494,6 +3589,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
     };
 
@@ -3515,6 +3611,7 @@ pub mod room_unit {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Change 7 of the schedule ahead: the base from that minute.",
     };
 
@@ -3536,6 +3633,7 @@ pub mod room_unit {
         alias_of: Some(&CHANGE_COUNTER),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `change_counter`.",
     };
 
@@ -3557,6 +3655,7 @@ pub mod room_unit {
         alias_of: Some(&SETPOINT_EFFECTIVE),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `setpoint_effective`.",
     };
 
@@ -3578,6 +3677,7 @@ pub mod room_unit {
         alias_of: Some(&TEMP_AIR),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `temp_air`.",
     };
 
@@ -3599,6 +3699,7 @@ pub mod room_unit {
         alias_of: Some(&HUMIDITY),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of humidity.",
     };
 
@@ -3620,6 +3721,7 @@ pub mod room_unit {
         alias_of: Some(&ERROR_FLAGS),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `error_flags`.",
     };
 
@@ -3641,6 +3743,7 @@ pub mod room_unit {
         alias_of: Some(&OVERRIDE_REMAINING),
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `override_remaining`.",
     };
 
@@ -3717,6 +3820,7 @@ pub mod room_unit {
         name: "schedule_ahead",
         first: 0x0061,
         last: 0x006f,
+        #[cfg(feature = "docs")]
         doc: "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.",
     };
 
@@ -3725,6 +3829,7 @@ pub mod room_unit {
         name: "hot",
         first: 0x0070,
         last: 0x0075,
+        #[cfg(feature = "docs")]
         doc: "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.",
     };
 
@@ -3738,6 +3843,7 @@ pub mod room_unit {
     pub const BLOCK: crate::Block = crate::Block {
         name: "room_unit",
         title: "Room unit",
+        #[cfg(feature = "docs")]
         doc: "The room unit's whole device block (§5.6): one read of 125 registers fetches it. Gaps read 0.",
         base: BASE,
         len: LEN,
@@ -4033,6 +4139,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Register map version, major.minor (§5.2). Never moves, the same on every device type.",
     };
 
@@ -4054,6 +4161,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "1 on a coordinator. Never moves.",
     };
 
@@ -4075,6 +4183,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Firmware version. Never moves.",
     };
 
@@ -4096,6 +4205,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Seconds since boot.",
     };
 
@@ -4117,6 +4227,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.",
     };
 
@@ -4138,6 +4249,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.",
     };
 
@@ -4159,6 +4271,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.",
     };
 
@@ -4180,6 +4293,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which settings of this board's own were set, the others at the firmware's defaults (§12.8): bit p − 1 for `port_p_mode`, bit 15 for `min_open_length`. With the five registers after it in the block a parent mirrors, so the root holds every board's.",
     };
 
@@ -4201,6 +4315,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "A copy of `min_open_length`, which lies past what a parent mirrors.",
     };
 
@@ -4222,6 +4337,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The ports of this board that can be `room_unit`, bit p − 1 for port p. `unconfigured` every port can be.",
     };
 
@@ -4243,6 +4359,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The ports of this board that can be `uplink_slave`, bit p − 1 for port p. `unconfigured` every port can be.",
     };
 
@@ -4264,6 +4381,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The ports of this board that can be `uplink_master`, bit p − 1 for port p. `unconfigured` every port can be.",
     };
 
@@ -4285,6 +4403,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The ports of this board that can be `actuator_out`, bit p − 1 for port p. `unconfigured` every port can be.",
     };
 
@@ -4306,6 +4425,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How many ports this board has: `port_1_mode` to `port_N_mode` apply; the rest read 0 and refuse any other value (03).",
     };
 
@@ -4327,6 +4447,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 1 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4348,6 +4469,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 2 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4369,6 +4491,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 3 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4390,6 +4513,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 4 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4411,6 +4535,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 5 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4432,6 +4557,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 6 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4453,6 +4579,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 7 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4474,6 +4601,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 8 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4495,6 +4623,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 9 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4516,6 +4645,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 10 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4537,6 +4667,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 11 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4558,6 +4689,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 12 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4579,6 +4711,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 13 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4600,6 +4733,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 14 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4621,6 +4755,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What port 15 does (§4.2), stored. A write the port cannot do, or that would make a second `uplink_slave`, gets 03. Writing it at its value sets it; there is no reset but `unconfigured`.",
     };
 
@@ -4642,6 +4777,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The time, UTC, in seconds since 2000-01-01 00:00 (§8.1); 0xFFFFFFFF while `clock_status` is `unset`. Both words in one request. A write sets the coordinator's clock as the request arrives, and its RTC at the next whole second; the units' `local_time` follows within a full read. Local time, summer time included, is worked out in firmware.",
     };
 
@@ -4663,6 +4799,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How the coordinator knows the time (§8.1: `rtc_valid`).",
     };
 
@@ -4684,6 +4821,7 @@ pub mod coordinator {
         alias_of: Some(&ROLLOUT_VERSION),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What every port's rollout does, at once (§12.7; a proposal, 21.12.2026): alias of `rollout_version`, in the block a parent mirrors, so the root holds every coordinator's rollout. The rollout page (0x0800) lies outside it and shows one port.",
     };
 
@@ -4705,6 +4843,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What the rollout does on ports 1 to 8: a nibble a port, port 1 in the least significant, as a path's hops: bits 0–2 the port's `RolloutState`, bit 3 set where its device failed the image and is not offered it again until `rollout_retry`. 0 for a port with no device the release is for.",
     };
 
@@ -4726,6 +4865,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `rollouts_state_1_8`, for ports 9 to 15, port 9 in the least significant nibble.",
     };
 
@@ -4747,6 +4887,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The rollout's progress on ports 1 to 4: a byte a port, the first in the least significant: how much of the image its device has, 0–100 %, 100 while it holds the image or boots it on trial. It means something only while the port's state is `sending` or `holding`.",
     };
 
@@ -4768,6 +4909,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `rollouts_progress_1_4`, for ports 5 to 8.",
     };
 
@@ -4789,6 +4931,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `rollouts_progress_1_4`, for ports 9 to 12.",
     };
 
@@ -4810,6 +4953,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `rollouts_progress_1_4`, for ports 13 to 15.",
     };
 
@@ -4831,6 +4975,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 1's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4852,6 +4997,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 2's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4873,6 +5019,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 3's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4894,6 +5041,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 4's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4915,6 +5063,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 5's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4936,6 +5085,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 6's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4957,6 +5107,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 7's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4978,6 +5129,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 8's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -4999,6 +5151,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 9's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5020,6 +5173,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 10's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5041,6 +5195,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 11's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5062,6 +5217,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 12's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5083,6 +5239,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 13's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5104,6 +5261,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 14's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5125,6 +5283,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house (0–47), whose `zone_unit` is port 15's room unit (§10.2); \"not available\" for none: the unit is polled and kept, but no zone regulates on it. A view of the zones, not stored of its own: a parent reads it in this coordinator's own block to see what it regulates.",
     };
 
@@ -5146,6 +5305,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the language on every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5167,6 +5327,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: what the top of every room unit's screens shows (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5188,6 +5349,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: how every room unit shows the time (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5209,6 +5371,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: how every room unit shows the date (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5230,6 +5393,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the accent colour of every room unit's glass (§9.5), which the coordinator keeps on its units; unset, the room unit's default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5251,6 +5415,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: its time zone's offset from UTC outside daylight saving, east positive (§8.1); CET's 60 by default. The coordinator works out local time from its clock (UTC) and this rule, for the schedule and its units' clocks. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5272,6 +5437,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: what daylight saving adds to `tz_offset`; 0 for a time zone without it. 60 by default (CET). Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5293,6 +5459,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the day daylight saving starts, as month × 100 + week × 10 + weekday, a POSIX `Mm.w.d` rule: week 1–5 (5 the last), weekday 0–6 (0 Sunday). 350 by default, the last Sunday of March; any other week or weekday gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5314,6 +5481,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the local time daylight saving starts at, in standard time, minutes after midnight; 120 (02:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5335,6 +5503,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the day daylight saving ends, as `dst_start`; 1050 by default, the last Sunday of October. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5356,6 +5525,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: the local time daylight saving ends at, in summer time, minutes after midnight; 180 (03:00) by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5377,6 +5547,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -5398,6 +5569,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004C–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.",
     };
 
@@ -5419,6 +5591,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Currently active conditions (§13.7), as on a room unit: `nvm_fault` while a save to flash fails, `bus_errors` for a malformed frame from the parent in the last 60 s, `port_link` and `port_incompatible` for a port's device.",
     };
 
@@ -5440,6 +5613,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Error events since boot: each rising edge of a condition, and each malformed frame. Saturates.",
     };
 
@@ -5461,6 +5635,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Code of the most recent error event.",
     };
 
@@ -5482,6 +5657,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Seconds since the most recent error event. Saturates; 0xFFFF before the first one.",
     };
 
@@ -5503,6 +5679,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How many polls of the device on ports 1 and 2 failed since this coordinator started, or since the port's mode last changed (§4.6, §13.8): a byte a port, port 1's the low one, each saturating at 255. A poll fails where a cycle's request got no good reply after its retries; three in a row make the device stale. 0 for a port that polls nothing. In the block a parent mirrors, so the root knows how well every line holds, and a line that is getting worse shows before its device goes silent. They move no version: a parent has them with its next sweep. A proposal (24.12.2026).",
     };
 
@@ -5524,6 +5701,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 3 and 4, port 3's the low byte.",
     };
 
@@ -5545,6 +5723,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 5 and 6, port 5's the low byte.",
     };
 
@@ -5566,6 +5745,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 7 and 8, port 7's the low byte.",
     };
 
@@ -5587,6 +5767,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 9 and 10, port 9's the low byte.",
     };
 
@@ -5608,6 +5789,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 11 and 12, port 11's the low byte.",
     };
 
@@ -5629,6 +5811,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for ports 13 and 14, port 13's the low byte.",
     };
 
@@ -5650,6 +5833,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0.",
     };
 
@@ -5671,6 +5855,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.",
     };
 
@@ -5692,6 +5877,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Moves whenever what 0x0062–0x006A show changes: what every actuator channel of this board does now (§6.2), at once and within the first 125 registers, which a parent mirrors, so the root can show every board's channels (a proposal, 21.12.2026). A parent reads this block again when the hot block's copy moves. From 0 after a boot; wraps.",
     };
 
@@ -5713,6 +5899,7 @@ pub mod coordinator {
         alias_of: Some(&CHANNEL_COUNT),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Alias of `channel_count`, where a parent's mirror holds it.",
     };
 
@@ -5734,6 +5921,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The channels whose loop is to be open, bit c for channel c: `channel_valve` `open` or `kept_open`.",
     };
 
@@ -5755,6 +5943,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Those of `channels_open` that only the minimum open pipe length holds open (`channel_valve` `kept_open`, §10.6).",
     };
 
@@ -5776,6 +5965,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The channels whose actuators are fed now (`channel_feed` `on`), bit c for channel c.",
     };
 
@@ -5797,6 +5987,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The channels to be fed that wait for their turn (`channel_feed` `waiting`), bit c for channel c.",
     };
 
@@ -5818,6 +6009,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Why each device on ports 1 to 8 does not run the release this coordinator offered it: an `UpdateError` a port, a nibble, port 1's in the least significant. With the port's failed bit in `rollouts_state_1_8` it is why it failed the image; without it, `cut_off` or `on_trial`: the transfer broke off or could not begin, and it is offered the image again. 0 for none. In the block a parent mirrors, so the root knows it of every device (21.12.2026, in place of the last offer's outcome, device and error).",
     };
 
@@ -5839,6 +6031,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "As `rollouts_error_1_8`, for ports 9 to 15, port 9 in the least significant nibble.",
     };
 
@@ -5860,6 +6053,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
     };
 
@@ -5881,6 +6075,7 @@ pub mod coordinator {
         alias_of: Some(&CONFIG_VERSION),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `config_version`.",
     };
 
@@ -5902,6 +6097,7 @@ pub mod coordinator {
         alias_of: Some(&INVENTORY_VERSION),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `inventory_version`.",
     };
 
@@ -5923,6 +6119,7 @@ pub mod coordinator {
         alias_of: Some(&ZONE_STATE_VERSION),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `zone_state_version`.",
     };
 
@@ -5944,6 +6141,7 @@ pub mod coordinator {
         alias_of: Some(&ERROR_FLAGS),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `error_flags`.",
     };
 
@@ -5965,6 +6163,7 @@ pub mod coordinator {
         alias_of: Some(&CLOCK_STATUS),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `clock_status`.",
     };
 
@@ -5986,6 +6185,7 @@ pub mod coordinator {
         alias_of: Some(&DOWN_PENDING),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `down_pending`, so a parent sees its child's every second.",
     };
 
@@ -6007,6 +6207,7 @@ pub mod coordinator {
         alias_of: Some(&ROLLOUT_PAUSE),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `rollout_pause`, so a parent sees every second whether its child holds what it keeps there.",
     };
 
@@ -6028,6 +6229,7 @@ pub mod coordinator {
         alias_of: Some(&ROLLOUT_RETRY),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `rollout_retry`, likewise.",
     };
 
@@ -6049,6 +6251,7 @@ pub mod coordinator {
         alias_of: Some(&ROLLOUT_GO),
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block: alias of `rollout_go`, likewise.",
     };
 
@@ -6070,6 +6273,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How often a zone's setpoint changed here or below, at its unit or in what this coordinator took from below (owner, 17.12.2026): a parent looks at it several times a second and, where it moved by up to four, reads the zones `recent_zones` names ahead of everything else. Only a hint: what it misses, the versions and the sweep still find. From 0 after a boot; wraps.",
     };
 
@@ -6091,6 +6295,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zones of the last four `zone_changes`, a byte each, the newest lowest; 0xFF where there was none.",
     };
 
@@ -6112,6 +6317,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
     };
 
@@ -6133,6 +6339,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Chooses the actuator channel 0x00C2–0x00C3 show (§6.2), numbered from 0 on this board; a channel past `channel_count` gets 03. Not stored: 0 after a boot.",
     };
 
@@ -6154,6 +6361,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How many actuator channels this board has (§6.2).",
     };
 
@@ -6175,6 +6383,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone, by its number in the house, whose loops the selected channel's actuators open and close (§10.2): the zone whose `zone_board` is this coordinator and whose `zone_channels` hold the channel; \"not available\" for none, and the channel stays unfed. A view of the zones (owner, 16.12.2026: what a terminal drives belongs to the zone, so the root holds it), not stored of its own.",
     };
 
@@ -6196,6 +6405,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which way the selected channel's actuators work: normally closed or open where its zone's `zone_channels_nc` or `zone_channels_no` holds the channel, else the house's `actuator_type`. A view, as `channel_zone` is.",
     };
 
@@ -6217,6 +6427,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Whether the selected channel's loop is to be open: its zone's (`zone_flags` `open`), as this coordinator regulates it, a child below it shows it in its zone state, or the parent gives it (0x04F8–0x04FD), in that order; open where none of them knows the zone, as the failsafe would leave it (proposals, 19.12.2026). `kept_open` where the minimum open pipe length (`min_open_length`) holds it open. Closed for a channel in no zone, which stays unfed.",
     };
 
@@ -6238,6 +6449,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Whether the selected channel's actuators are fed now: `channel_valve` through `channel_actuator` (§6.2: NO fed to close, NC fed to open), switched on one channel at a time.",
     };
 
@@ -6259,6 +6471,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it.",
     };
 
@@ -6280,6 +6493,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own.",
     };
 
@@ -6301,6 +6515,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6322,6 +6537,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The selected zone's highest setpoint (§9.3), as `setpoint_min`. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6343,6 +6559,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6364,6 +6581,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6385,6 +6603,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6406,6 +6625,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
@@ -6427,6 +6647,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The selected zone's mode (§8.3): auto, the default, follows the grid; manual, the manual setpoint. Reads the value in effect; writing the \"not available\" value resets it (§12.8).",
     };
 
@@ -6448,6 +6669,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in an empty cell of the grid or without valid time: the zone's normal temperature. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8).",
     };
 
@@ -6469,6 +6691,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot.",
     };
 
@@ -6490,6 +6713,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it.",
     };
 
@@ -6511,6 +6735,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone.",
     };
 
@@ -6532,6 +6757,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
     };
 
@@ -6553,6 +6779,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The coordinator whose actuator channels open and close the selected zone's loops (§6.2, §10.2; owner, 16.12.2026): its path from this coordinator (§4.3), 0 for this one. With `zone_channels`, `zone_channels_nc`, `zone_channels_no` and the channels' lengths (0x0128–0x0147) one setting, `zone_actuators_set` bit 0: a write to any of them sets all, those not written keeping the values in effect, and is checked as a whole. A path whose first hop is not one of this coordinator's ports gets 03. Stored; writing 0xFFFFFFFF here resets the setting (§12.8): no actuators, and unset, a coordinator takes them from the child that holds them. A parent keeps them on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. A zone's loops are on one board (owner, 16.12.2026; the stored entry leaves room for more).",
     };
 
@@ -6574,6 +6801,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The channels of `zone_board` whose actuators serve the selected zone: bit c for channel c; 0, the default, for none. On this board, a channel past `channel_count` gets 03, and a channel another zone holds moves to this zone, so a channel is in one zone at most. See `zone_board`.",
     };
 
@@ -6595,6 +6823,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Those of `zone_channels` whose actuators are normally closed whatever the house's `actuator_type` is (owner, 22.12.2026; until then this held those of the other type than the house's, which turned with it); 0, the default, for none. One in neither this nor `zone_channels_no` is as the house. A channel not in `zone_channels`, or written into both, gets 03; one written into one of them leaves the other. Where neither is written, a channel keeps its type, also where it comes from another zone of that board. See `zone_board`.",
     };
 
@@ -6616,6 +6845,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which of the selected zone's actuator settings (0x0120–0x0125 and 0x0128–0x0149, one setting) were set; else they are at the firmware's defaults (§12.8).",
     };
 
@@ -6637,6 +6867,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 0 of `zone_board`, for the minimum open pipe length (§10.6; owner, 22.12.2026: a length a channel, where one a zone was before); 0, the default, while unknown. Part of the setting `zone_board` names: a write of one alone keeps the rest. A channel not in `zone_channels` has none: one other than 0 gets 03. One not written stays with its channel, also where the channel comes from another zone of that board.",
     };
 
@@ -6658,6 +6889,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 1 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6679,6 +6911,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 2 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6700,6 +6933,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 3 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6721,6 +6955,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 4 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6742,6 +6977,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 5 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6763,6 +6999,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 6 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6784,6 +7021,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 7 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6805,6 +7043,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 8 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6826,6 +7065,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 9 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6847,6 +7087,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 10 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6868,6 +7109,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 11 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6889,6 +7131,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 12 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6910,6 +7153,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 13 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6931,6 +7175,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 14 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6952,6 +7197,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 15 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6973,6 +7219,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 16 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -6994,6 +7241,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 17 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7015,6 +7263,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 18 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7036,6 +7285,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 19 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7057,6 +7307,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 20 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7078,6 +7329,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 21 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7099,6 +7351,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 22 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7120,6 +7373,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 23 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7141,6 +7395,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 24 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7162,6 +7417,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 25 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7183,6 +7439,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 26 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7204,6 +7461,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 27 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7225,6 +7483,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 28 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7246,6 +7505,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 29 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7267,6 +7527,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 30 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7288,6 +7549,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The length of the loop on channel 31 of `zone_board`, as `zone_length_0`.",
     };
 
@@ -7309,6 +7571,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`.",
     };
 
@@ -7330,6 +7593,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Moves, wrapping, whenever any zone's state in 0x0400–0x04FF changes, so a parent reads the zone state only when it moved. 0 after a boot.",
     };
 
@@ -7351,6 +7615,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Zones 0–15 whose state the parent gives, bit k − 0 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
     };
 
@@ -7372,6 +7637,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Zones 16–31 whose state the parent gives, bit k − 16 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
     };
 
@@ -7393,6 +7659,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Zones 32–47 whose state the parent gives, bit k − 32 for zone k (a proposal, 19.12.2026): zones whose actuators are on this board or below it and are regulated elsewhere, where the parent knows their state. Written by the parent, the six of 0x04F8–0x04FD alone in one request (else 03), whenever their state changes and every 20 s; held for 60 s, then read 0, as if none were given. Not stored.",
     };
 
@@ -7414,6 +7681,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Of `above_zones_0`, those whose loops are to be open, bit k − 0 for zone k; a bit outside them gets 03. See `above_zones_0`.",
     };
 
@@ -7435,6 +7703,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Of `above_zones_1`, those whose loops are to be open, bit k − 16 for zone k; a bit outside them gets 03. See `above_zones_0`.",
     };
 
@@ -7456,6 +7725,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Of `above_zones_2`, those whose loops are to be open, bit k − 32 for zone k; a bit outside them gets 03. See `above_zones_0`.",
     };
 
@@ -7477,6 +7747,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Seconds since the parent last gave the zones' state (0x04F8–0x04FD), saturating at 65534; \"not available\" before it first did, and once what it gave is past its 60 s.",
     };
 
@@ -7498,6 +7769,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 0,
         provisional: false,
+        #[cfg(feature = "docs")]
         doc: "Path of the device whose block the window shows (§4.3, §4.4), relative to this coordinator. 4 bits per hop, first hop in the low nibble; 0, the default, is the coordinator itself. Both words in one request.",
     };
 
@@ -7519,6 +7791,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Whether the selector names a device this coordinator holds: itself, a device on one of its ports that it has identified and read in full, or one below a child coordinator, as that child holds it (§4.4, §4.5). A stale device stays ready, its data ageing; one removed after 30 min of staleness is unknown (§4.6).",
     };
 
@@ -7540,6 +7813,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How old the window's data is, in seconds since the selected device last answered a full or hot read, saturating at 65534 (§4.5). 0 for the coordinator itself; n/a while the selector names no device.",
     };
 
@@ -7561,6 +7835,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Write a path (as `selector`) to read that device's full block at once, out of turn, rather than within 30 s (§4.6 forced refresh); its `data_age` then drops to 0 within a second. A path this coordinator does not hold gets exception 0A, a malformed one 03; 0, the coordinator itself, does nothing. Both words in one request.",
     };
 
@@ -7582,6 +7857,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What this coordinator has written to the selected device and not yet read back (§4.6, §5.7): until a bit clears, the window shows the device's old value. 0 for the coordinator itself.",
     };
 
@@ -7603,6 +7879,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot.",
     };
 
@@ -7624,6 +7901,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.",
     };
 
@@ -7645,6 +7923,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.",
     };
 
@@ -7666,6 +7945,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The temperature of a `set` or `hold` command. Reads 0.",
     };
 
@@ -7687,6 +7967,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How long a `hold` command holds. Reads 0.",
     };
 
@@ -7708,6 +7989,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.",
     };
 
@@ -7729,6 +8011,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which setting: the address, on that device, of a coordinator's `port_1_mode` to `port_15_mode` or `min_open_length`, of a room unit's `cal_temp_offset` to `cal_pressure_offset`, or of either's `cmd`, which only takes `reboot` here (24.12.2026); any other, or one of the other kind of device, gets 03. Reads 0.",
     };
 
@@ -7750,6 +8033,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0.",
     };
 
@@ -7771,6 +8055,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes, and all of them between `board_names_sync`'s `begin` and `end` whenever that child restarts, so a board replaced or moved gets the names of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.",
     };
 
@@ -7792,6 +8077,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing.",
     };
 
@@ -7813,6 +8099,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.",
     };
 
@@ -7834,6 +8121,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Moves, wrapping, when a device joins or leaves the inventory or turns stale or fresh, so a parent reads the entries only when it changed (§4.6). 0 after a boot. Ages do not move it.",
     };
 
@@ -7855,6 +8143,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the rollout of the release this coordinator carries stands (§12.7): what it does, or what it waits for. One device at a time.",
     };
 
@@ -7876,6 +8165,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The `fw_version` of the image it passes down: one it holds, received from its parent and not booted yet, where it holds one; else its own release's; 0 where it carries none.",
     };
 
@@ -7897,6 +8187,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How its last offer ended, to `rollout_device`.",
     };
 
@@ -7918,6 +8209,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The path (as `selector`) of the device the rollout sends to, or last sent to; 0 before the first offer.",
     };
 
@@ -7939,6 +8231,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "How much of the image the device has received, 0–100, while `rollout_state` is `sending`; 100 while the device boots it on trial. N/a otherwise.",
     };
 
@@ -7960,6 +8253,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "1 holds the rollout: no offer starts (§12.7's pause from HA), no device boots an image it holds, and a transfer under way goes on to its end. 0, the default, lets it run. Kept in RAM, so a restart lifts it. A parent keeps its own on its child coordinators, as 1 also while its rollout is halted, so a pause or a halt at the root holds the whole tree.",
     };
 
@@ -7981,6 +8275,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, and a change to 0 is a parent that restarted, which asks for nothing.",
     };
 
@@ -8002,6 +8297,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The go (§12.7; owner, 16.12.2026): the `fw_version` that devices holding its image may boot, 0 for none. The parent writes it, and keeps it on its child coordinators: its own go where its parent gave one, else its own release once it has confirmed it, so the root's confirmation reaches the whole tree within a second a level. Kept in RAM, so a restart forgets it until the parent writes it again; reads what the parent wrote, not this coordinator's own go.",
     };
 
@@ -8023,6 +8319,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Why the last offer failed: for a rollback, why its trial image did not confirm itself (`trial_*`), as the device said; for a failed transfer, the device's `update_error`; else what this coordinator saw (`cut_off`, `silent`, `refused`, `trial_lost`, `on_trial`). `none` where it did not fail.",
     };
 
@@ -8044,6 +8341,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.",
     };
 
@@ -8065,6 +8363,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Which of the network settings were set; the others are at the firmware's defaults. The password reads 0, so this is how a tool sees that one is set.",
     };
 
@@ -8086,6 +8385,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the Wi-Fi stands.",
     };
 
@@ -8107,6 +8407,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The signal of the network's access point, while `online`.",
     };
 
@@ -8128,6 +8429,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The IPv4 address the network's DHCP server gave, the first octet in the high byte; 0 with none.",
     };
 
@@ -8149,6 +8451,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Seconds since the clock was last set from NTP, saturating at 65534; n/a before the first time.",
     };
 
@@ -8170,6 +8473,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the NTP server last asked came from: the setting, the DHCP server, or the default.",
     };
 
@@ -8191,6 +8495,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The NTP server last asked, by its IPv4 address, the first octet in the high byte; 0 before the first.",
     };
 
@@ -8212,6 +8517,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the link to the MQTT broker stands (§13).",
     };
 
@@ -8233,6 +8539,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The MQTT broker's TCP port; 0, the default, is MQTT's own: 1883, or 8883 over TLS. 0xFFFF resets it. Stored where set (region 2).",
     };
 
@@ -8254,6 +8561,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "1: the root talks to the broker over TLS 1.3, and takes it only with a certificate valid for its host name that leads to a root it trusts (ISRG Root X2, Let's Encrypt's ECDSA root, and the owner's at 0x0A00), unless `mqtt_tls_insecure`; 0, the default, plain TCP. The time must be known first. 0xFFFF resets it. Stored where set (region 2).",
     };
 
@@ -8275,6 +8583,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "1: over TLS, take any broker that holds the key of the certificate it sends, whoever issued it and for whatever name: the connection is encrypted, but a server that pretends to be the broker is not told apart (owner, 16.12.2026: for a broker on the LAN). 0, the default, checks the certificate as `mqtt_tls` says. 0xFFFF resets it. Stored where set (region 2).",
     };
 
@@ -8296,6 +8605,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the admin page's HTTPS server stands (§4.9).",
     };
 
@@ -8317,6 +8627,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Writing 1 drops the server's key; the root makes a new one, and a new self-signed certificate from it, within seconds, and the fingerprint at 0x0C10 changes. A certificate of the owner's own, uploaded to the admin page, is dropped with it: the way back where one keeps every browser out (21.12.2026). Browsers that took the old certificate then warn once more. Reads 0.",
     };
 
@@ -8338,6 +8649,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Writing 1 logs everyone out of the admin page: the root drops the key that signs its sessions and makes another within seconds, so no session started before holds. Reads 0.",
     };
 
@@ -8556,6 +8868,7 @@ pub mod coordinator {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
+        #[cfg(feature = "docs")]
         doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
@@ -8564,6 +8877,7 @@ pub mod coordinator {
         name: "schedule",
         first: 0x0100,
         last: 0x03ff,
+        #[cfg(feature = "docs")]
         doc: "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).",
     };
 
@@ -8572,6 +8886,7 @@ pub mod coordinator {
         name: "zone_state",
         first: 0x0400,
         last: 0x04ff,
+        #[cfg(feature = "docs")]
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
@@ -8580,6 +8895,7 @@ pub mod coordinator {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
+        #[cfg(feature = "docs")]
         doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.",
     };
 
@@ -8588,6 +8904,7 @@ pub mod coordinator {
         name: "window",
         first: 0x0600,
         last: 0x067c,
+        #[cfg(feature = "docs")]
         doc: "Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).",
     };
 
@@ -8596,6 +8913,7 @@ pub mod coordinator {
         name: "inventory",
         first: 0x0700,
         last: 0x07ff,
+        #[cfg(feature = "docs")]
         doc: "Subtree inventory (§4.6): `inventory_count` 0x0700, `inventory_version` 0x0701, then from 0x0704 an entry of 4 registers per device, entry k at 0x0704 + 4k, room for 63: its path (u32, as `selector`, 2 registers), its status (`InventoryStatus`), and its age in seconds since it last answered a read (as `data_age`). Entries are in path order; past `inventory_count` they read 0. A proposal (14.12.2026): one read of 125 registers covers the first 30 entries.",
     };
 
@@ -8604,6 +8922,7 @@ pub mod coordinator {
         name: "rollout",
         first: 0x0800,
         last: 0x08ff,
+        #[cfg(feature = "docs")]
         doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
@@ -8612,6 +8931,7 @@ pub mod coordinator {
         name: "network",
         first: 0x0900,
         last: 0x09ff,
+        #[cfg(feature = "docs")]
         doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.",
     };
 
@@ -8620,6 +8940,7 @@ pub mod coordinator {
         name: "mqtt_ca",
         first: 0x0a00,
         last: 0x0bff,
+        #[cfg(feature = "docs")]
         doc: "The owner's root certificate for the MQTT broker (§13.12; a proposal, 16.12.2026), trusted beside ISRG Root X2: up to 1024 bytes of DER (X.509, an ECDSA P-256 or P-384 key), two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 for none. Written in as many requests as it takes, each within the range; taken as the certificate its first bytes say (a DER SEQUENCE), and one that is no certificate trusts nothing. Readable, as a root certificate is public. Stored in region 2 with the network's settings, where set.",
     };
 
@@ -8628,6 +8949,7 @@ pub mod coordinator {
         name: "admin",
         first: 0x0c00,
         last: 0x0cff,
+        #[cfg(feature = "docs")]
         doc: "The admin page (§4.9; a proposal, 16.12.2026): `https_state` 0x0C00, `https_renew` 0x0C01. The certificate's SHA-256 fingerprint at 0x0C10–0x0C1F, two bytes a register, the first in the high byte; 0 while none. The certificate is the owner's own where one was uploaded over HTTPS (21.12.2026, in region 4, neither it nor its key read over the bus); else it is self-signed, for the names `heatbus` and `heatbus.local`, made on the board from a P-256 key it keeps in region 2 (never read over the bus, nor kept in a backup), the same at every start. Then two texts, as the network's: the origins that may show the admin page in a frame, such as Home Assistant's (`https://ha.example.com`), at 0x0C20–0x0C5F (up to 128 bytes of CSP sources, separated by spaces: printable ASCII without `;` or `,`; none lets only the page itself frame it), stored in region 2 where set, as `network_set` bit 12; and the admin page's password at 0x0C60–0x0C7F (20.12.2026: 8 to 64 bytes, write-only, reading 0; all 0 sets none, and nobody can log in; only the root takes one, else 03, as only the root hashes it), never stored as written: the root keeps PBKDF2-HMAC-SHA-256 of it with a salt of its own, made on its network's core within a second of the write, and a new password logs everyone out. `network_set` bit 13 shows one is set. `admin_logout` 0x0C02. The key that signs the page's sessions is the root's own, from its TRNG, in region 2 beside the password's hash, neither read over the bus nor kept in a backup.",
     };
 
@@ -8636,6 +8958,7 @@ pub mod coordinator {
         name: "layout",
         first: 0x0d00,
         last: 0x0dff,
+        #[cfg(feature = "docs")]
         doc: "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated: any coordinator keeps what is written here, but only the root's is shown. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0.",
     };
 
@@ -8658,6 +8981,7 @@ pub mod coordinator {
     pub const BLOCK: crate::Block = crate::Block {
         name: "coordinator",
         title: "Coordinator",
+        #[cfg(feature = "docs")]
         doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout.",
         base: BASE,
         len: LEN,
@@ -8691,6 +9015,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Where the update stands.",
     };
 
@@ -8712,6 +9037,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Why the last transfer failed, while `update_state` is `failed`.",
     };
 
@@ -8733,6 +9059,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The largest image the device takes: the size of the partition it does not run from. 0 where it cannot be updated over the bus (it was not booted from an A/B partition table).",
     };
 
@@ -8754,6 +9081,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Bytes of the image received and programmed so far: the offset of the next chunk. A parent that lost track reads it and goes on from there.",
     };
 
@@ -8775,6 +9103,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The image's size in bytes, even. Written before `update_begin`, or in the same request.",
     };
 
@@ -8796,6 +9125,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again.",
     };
 
@@ -8817,6 +9147,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "Begin, apply or abort. `update_size` to `update_control` is one request of 20 registers that describes the image and begins it.",
     };
 
@@ -8838,6 +9169,7 @@ pub mod update {
         alias_of: None,
         since_minor: 1,
         provisional: true,
+        #[cfg(feature = "docs")]
         doc: "A chunk: its offset in the image, then its data from 0x0F22, 1 to 120 registers (2 bytes each, the first byte in the high half), in one request. A chunk at `update_received` is programmed and moves it on; one wholly below it was programmed already, and is answered without effect (a reply that was lost); any other gets 03. A failed program gets 04 and `update_state` `failed`.",
     };
 
@@ -8858,6 +9190,7 @@ pub mod update {
         name: "update_sha256",
         first: 0x0f09,
         last: 0x0f18,
+        #[cfg(feature = "docs")]
         doc: "The image's SHA-256, 16 registers, the first byte in the high half of the first; written with `update_size`.",
     };
 
@@ -8866,6 +9199,7 @@ pub mod update {
         name: "update_data",
         first: 0x0f22,
         last: 0x0f99,
+        #[cfg(feature = "docs")]
         doc: "A chunk's data, after `update_offset`: up to 120 registers, 240 bytes; written only, reads 0.",
     };
 
@@ -8874,6 +9208,7 @@ pub mod update {
         name: "update_signature",
         first: 0x0fa0,
         last: 0x0fbf,
+        #[cfg(feature = "docs")]
         doc: "The release key's ECDSA P-256 signature of the image announced, `r` then `s`, 32 registers, the first byte in the high half of the first; written before `update_begin`, and read back as written. The root takes an image only with it, and refuses `update_begin` otherwise (03, `update_error` `signature`); a device below the root takes its parent's image without one (§12.7; a proposal, 20.12.2026). What is signed: `heatbus_node::update::signature`.",
     };
 
@@ -8888,6 +9223,7 @@ pub mod update {
     pub const BLOCK: crate::Block = crate::Block {
         name: "update",
         title: "Firmware update",
+        #[cfg(feature = "docs")]
         doc: "Receiving a firmware image (§12.7), the same on every device type, beside its own block: a parent writes the image into the partition the device does not run from, while the device goes on working, then has it boot the image on trial. Like the header and `cmd`, these registers **never move**, so that any parent can update any device whatever either runs. A proposal (15.12.2026). The SHA-256 at 0x0F09–0x0F18, the chunk's data from 0x0F22 and the signature at 0x0FA0–0x0FBF are ranges below.",
         base: BASE,
         len: LEN,
