@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 import {
+  calibrates,
   countWords,
   offsetOf,
   offsetShown,
@@ -68,6 +69,9 @@ test('each sensor works, has failed, or is not fitted', () => {
     rows.map(({ offsets }) => offsets),
     [['cal_temp', 'cal_rh'], ['cal_co2'], [], ['cal_pressure'], []],
   );
+  assert.ok(calibrates(rows));
+  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0b10100, healthy: 0b10100 }) ?? []), 'none with an offset');
+  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0, healthy: 0 }) ?? []), 'a unit with no sensors');
 });
 
 test('an offset is shown and typed in its own unit', () => {

@@ -104,6 +104,11 @@ export function sensorRows(state: UnitState | null): SensorRow[] | null {
   });
 }
 
+/** Whether any of `rows` has an offset to set: a sensor not fitted has none. */
+export function calibrates(rows: readonly SensorRow[]): boolean {
+  return rows.some(({ state, offsets }) => state !== 'absent' && offsets.length > 0);
+}
+
 /** An offset as its field shows it: `-0.35`, `1.5`, `0`. */
 export function offsetShown(key: OffsetKey, value: number): string {
   const { scale, digits } = OFFSETS[key];

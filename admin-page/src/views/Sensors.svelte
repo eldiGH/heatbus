@@ -3,7 +3,7 @@
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
   import type { Device } from '../lib/messages.ts';
-  import { OFFSETS, type OffsetKey, offsetOf, offsetShown, offsetWords, sensorRows } from '../lib/unit.ts';
+  import { OFFSETS, type OffsetKey, calibrates, offsetOf, offsetShown, offsetWords, sensorRows } from '../lib/unit.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import { appear, fold } from './moves.ts';
@@ -55,7 +55,7 @@
       <div class="label">Sensors</div>
       <div class="right">
         <Said sign={$draft.said} />
-        {#if form && !$draft.changed && wrong.length === 0}
+        {#if form && calibrates(rows) && !$draft.changed && wrong.length === 0}
           <button
             type="button"
             class="button"
