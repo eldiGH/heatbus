@@ -25,6 +25,8 @@ test('the next switch settles on the moment the minutes change, and starts anew 
   const closed = { ...HALLWAY, open: false, switchMinutes: 84 };
   assert.equal(nextTurn(closed, 12 * MIN, later, settled), 96 * MIN);
   assert.equal(nextTurn({ ...HALLWAY, share: 50, switchMinutes: 36 }, 0, HALLWAY, first), 36 * MIN, 'another share');
+  // Review, 24.12.2026: a page asleep for a whole cycle kept the hour a minute early.
+  assert.equal(nextTurn(HALLWAY, 240 * MIN, HALLWAY, first), 252 * MIN, 'of a cycle long past');
   assert.equal(nextTurn({ ...HALLWAY, switchMinutes: 0 }, 0, HALLWAY, first), null);
 });
 

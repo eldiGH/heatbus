@@ -30,7 +30,8 @@ export function nextTurn(
   if (zone.switchMinutes === 0) return null;
   const latest = at + zone.switchMinutes * MINUTE;
   if (told?.open !== zone.open || told.share !== zone.share || typeof before !== 'number') return latest;
-  return Math.min(latest, Math.max(latest - MINUTE, before));
+  // One too early for the minutes told is of a cycle the page did not see end.
+  return before <= latest - MINUTE ? latest : Math.min(latest, before);
 }
 
 /** A cycle's dial, each a part of the whole round, 0 to 1, from its top. */
