@@ -86,7 +86,15 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     reportCompressedSize: false,
     // The one library in the bundle beside Svelte keeps its notice, as its licence asks: the build drops comments.
-    rolldownOptions: { output: { postBanner: licence('smol-toml') } },
+    rolldownOptions: {
+      // The service worker beside the page, at the root's path, which is what it may answer for, and under a name that
+      // stays: a browser asks for the same one again to see whether it changed. It shares no module with the page.
+      input: { index: 'index.html', sw: 'src/worker/sw.ts' },
+      output: {
+        entryFileNames: ({ name }) => (name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js'),
+        postBanner: ({ name }) => (name === 'sw' ? '' : licence('smol-toml')),
+      },
+    },
   },
   server: root
     ? {

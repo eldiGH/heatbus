@@ -12,6 +12,7 @@
     session,
     setCertificate as sendCertificate,
   } from './lib/api.ts';
+  import { Away } from './lib/away.ts';
   import { type Command, after } from './lib/control.ts';
   import { Drafts } from './lib/drafts.ts';
   import { Link, MAX_WAIT_MS, type View } from './lib/link.ts';
@@ -121,13 +122,10 @@
     clearInterval(timer);
   });
 
-  // Back in view after a laptop slept: try at once rather than at the next retry.
-  function shown() {
-    if (document.visibilityState === 'visible') link.retryNow();
-  }
-
-  /** Whether leaving the page now would lose something: a release being sent, a backup restored, something unsaved. */
-  const busy = () => $upload.kind === 'sending' || $backups.kind === 'restoring' || $drafts.length > 0;
+  /** Whether something goes on that needs the feed: a release being sent, a backup restored. */
+  const underWay = () => $upload.kind === 'sending' || $backups.kind === 'restoring';
+  /** Whether leaving the page now would lose something: that, or something unsaved. */
+  const busy = () => underWay() || $drafts.length > 0;
 
   // The browser asks before it leaves such a page.
   function leaving(event: BeforeUnloadEvent) {
@@ -158,6 +156,27 @@
       link.start();
     },
   });
+
+  // Hidden, the page gives its connection back after a while: what is unsaved stays.
+  const away = new Away({
+    // The renewal closes the feed itself, and opens it again where the reload does not come.
+    needed: () => underWay() || $renewal === 'renewing',
+    close: () => {
+      link.pause();
+    },
+    open: () => {
+      link.start();
+    },
+    after,
+  });
+  function looked() {
+    if (document.visibilityState === 'hidden') away.hidden();
+    // Back in view after a laptop slept: try at once rather than at the next retry.
+    else if (!away.shown()) link.retryNow();
+  }
+  // Opened in a tab behind, nobody has looked at it yet.
+  if (document.visibilityState === 'hidden') away.hidden();
+
   let hello: View['hello'] = null;
   onDestroy(
     link.subscribe((view) => {
@@ -192,7 +211,7 @@
     if (event.persisted) link.start();
   }}
 />
-<svelte:document onvisibilitychange={shown} />
+<svelte:document onvisibilitychange={looked} />
 
 {#key screen}
   <div class="screen" in:appear>

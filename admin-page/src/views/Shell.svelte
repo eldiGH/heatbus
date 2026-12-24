@@ -225,7 +225,7 @@
     display: flex;
     align-items: center;
     gap: 16px;
-    padding: 12px clamp(16px, 4vw, 40px);
+    padding: calc(12px + env(safe-area-inset-top)) var(--side) 12px;
     backdrop-filter: blur(12px);
     background: color-mix(in srgb, var(--bg) 70%, transparent);
     border-bottom: 1px solid var(--line);
@@ -250,7 +250,7 @@
     view-transition-name: page;
     max-width: 1180px;
     margin: 0 auto;
-    padding: clamp(18px, 4vw, 36px) clamp(16px, 4vw, 40px);
+    padding: clamp(18px, 4vw, 36px) var(--side);
     transition:
       opacity var(--slow) var(--ease),
       filter var(--slow) var(--ease);
@@ -265,12 +265,12 @@
     gap: 20px;
   }
   .bar {
-    /* Under the header, which is 55 px high, also where the page is scrolled. */
+    /* Under the header, which is 55 px high and what a phone keeps at its top, also where the page is scrolled. */
     position: sticky;
-    top: 55px;
+    top: calc(55px + env(safe-area-inset-top));
     z-index: 1;
     margin: 0;
-    padding: 14px clamp(16px, 4vw, 40px);
+    padding: 14px var(--side);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -341,7 +341,8 @@
       inset: auto 0 0;
       z-index: 2;
       display: block;
-      padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+      padding: 6px max(8px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom))
+        max(8px, env(safe-area-inset-left));
       backdrop-filter: blur(14px);
       background: color-mix(in srgb, var(--bg) 92%, transparent);
       border-top: 1px solid var(--line);

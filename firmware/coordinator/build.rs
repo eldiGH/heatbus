@@ -55,8 +55,16 @@ fn main() {
 }
 
 /// What the admin page's build reads: a change to any of them builds it again.
-const ADMIN_PAGE_SOURCES: &[&str] =
-    &["src", "index.html", "package.json", "package-lock.json", "vite.config.ts", "svelte.config.js", "tsconfig.json"];
+const ADMIN_PAGE_SOURCES: &[&str] = &[
+    "src",
+    "public",
+    "index.html",
+    "package.json",
+    "package-lock.json",
+    "vite.config.ts",
+    "svelte.config.js",
+    "tsconfig.json",
+];
 
 /// Build the admin page into `out` and write the table of its files.
 fn admin_page(out: &Path) {

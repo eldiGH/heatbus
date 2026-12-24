@@ -164,6 +164,12 @@ export class Link {
     this.#drop();
   }
 
+  /** Nobody looks at the page: as `stop`, but no longer said to be live, as what is shown grows old. `start` ends it. */
+  pause(): void {
+    this.stop();
+    if (this.#view.status.kind === 'live') this.#set({ status: { kind: 'connecting' } });
+  }
+
   /**
    * A new session's cookie came, from a login or a change of the password: open the feed under it. Whatever the old
    * one's end began is dropped, as the feed's 4001 may come before the answer that sets the cookie.

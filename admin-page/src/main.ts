@@ -33,3 +33,9 @@ await styled({
   wait: () => new Promise((resolve) => setTimeout(resolve, 1000)),
 });
 mount(App, { target });
+
+// The offline page's (`worker/sw.ts`). Refused under a certificate the browser does not trust: the page then does
+// without. Not from the development server, which has no `/sw.js`.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => undefined);
+}

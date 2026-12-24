@@ -13,7 +13,10 @@
 //! release's page is taken at the next load; the files under `/assets/`
 //! carry a hash of their bytes in their names (Vite's), so a browser keeps
 //! them a year and never asks again: a reload then costs one request, not
-//! five, on a root that serves two connections at once.
+//! five, on a root that serves two connections at once. Everything else
+//! is `no-store` as the entry is: the app's manifest and icons, asked for
+//! as it is installed, and the service worker (`/sw.js`), whose name must
+//! stay, as a browser asks for the same one to see whether it changed.
 //!
 //! **The platform's contract:** for [`super::Answer::Page`], look the
 //! request's target up ([`find`]); write [`write_head`] and, for a `GET`,
@@ -50,6 +53,7 @@ impl File {
             Some("svg") => "image/svg+xml",
             Some("woff2") => "font/woff2",
             Some("json") => "application/json",
+            Some("webmanifest") => "application/manifest+json",
             Some("png") => "image/png",
             Some("txt") => "text/plain; charset=utf-8",
             _ => "application/octet-stream",
@@ -133,6 +137,14 @@ mod tests {
         write_head(&mut out, &FILES[2], "'self'", false).unwrap();
         assert!(out.contains("Content-Type: font/woff2\r\n"), "{out}");
         assert!(!out.contains("Content-Encoding"), "{out}");
+    }
+
+    #[test]
+    fn the_app_s_manifest_has_its_type_and_the_worker_is_never_kept() {
+        let manifest = File { path: "/manifest.webmanifest", body: b"{}", gzip: false };
+        assert_eq!(manifest.content_type(), "application/manifest+json");
+        let worker = File { path: "/sw.js", body: b"js", gzip: true };
+        assert_eq!((worker.content_type(), worker.cache()), ("text/javascript; charset=utf-8", Cache::NoStore));
     }
 
     #[test]

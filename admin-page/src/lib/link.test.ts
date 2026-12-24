@@ -528,3 +528,39 @@ test('a page being left closes its feed and tries nothing more, until it is show
   await w.pass(0);
   assert.notEqual(w.socket, left);
 });
+
+test('a page nobody looks at closes its feed, is no longer live, and is again once shown', async () => {
+  const w = new World();
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  w.socket.tell(HELLO);
+  const left = w.socket;
+  w.link.pause();
+  assert.equal(left.closed, true);
+  assert.equal(w.status().kind, 'connecting');
+  assert.ok(w.link.view.hello, 'what was shown stays');
+  await w.pass(600_000);
+  assert.equal(w.socket, left, 'nothing is tried meanwhile');
+  w.sessions.push({ kind: 'held' });
+  w.link.start();
+  await w.pass(0);
+  assert.notEqual(w.socket, left);
+  w.socket.tell(HELLO);
+  assert.equal(w.status().kind, 'live');
+});
+
+test('a page paused while the root is lost asks nothing until it is shown', async () => {
+  const w = new World();
+  w.link.start();
+  await w.pass(0);
+  assert.equal(w.status().kind, 'lost');
+  w.link.pause();
+  w.sessions.push({ kind: 'held' });
+  await w.pass(600_000);
+  assert.equal(w.sockets.length, 0);
+  assert.equal(w.status().kind, 'lost');
+  w.link.start();
+  await w.pass(0);
+  assert.equal(w.sockets.length, 1);
+});

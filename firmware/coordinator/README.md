@@ -506,7 +506,15 @@ heatbus -d PATH network admin-frame=https://ha.example.com       # let Home Assi
 heatbus -d PATH network --renew-certificate                      # a new key and certificate; one of your own uploaded goes too
 ```
 
-Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heatbus`, trusting `heatbus.pem` (or skipping the check), and set `admin-frame` to the origin Home Assistant is reached at.
+Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heatbus`, trusting `heatbus.pem` (or skipping the check), and set `admin-frame` to the origin Home Assistant is reached at. What such a proxy needs (24.12.2026):
+
+- **`Host` as the browser sent it,** or `X-Forwarded-Host` with it: the root checks `Origin` against it and refuses a login otherwise.
+- **No more than two connections to the root,** which serves two: a browser's burst of HTTP/2 requests then waits in the proxy instead of meeting the root's 503. A third load while two pages are open waits there too; the page's service worker gives it up after 10 s and says so.
+- **An idle connection dropped before the root drops it,** which is after 1 s: 750 ms, say. Else a request now and then goes into a connection just closed.
+- **HTTP/1.1 to the root,** the only one it speaks.
+- **WebSockets kept across the proxy's own reload** where it can; else every page's feed is lost for a moment and opens again.
+
+With a certificate the browser trusts on the proxy, the page can be installed as an app on a phone, with a page of its own for when the root cannot be reached; under the root's self-signed certificate a browser offers neither.
 
 The login, the session and the feed (`docs/notes/admin-page.md`, "The server as built"), from a PC on the root's network, trusting `heatbus.pem` as above:
 
