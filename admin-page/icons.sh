@@ -3,8 +3,10 @@
 # public/icons/. Run by hand after the mark changes, and the files committed: the build has no rasteriser.
 # Needs rsvg-convert (librsvg) and magick (ImageMagick 7).
 #
-# icon-*: the mark as it is, rounded, on nothing. maskable-* and apple-touch-icon: a full square, which the phone cuts
+# icon-*: the mark as it is, rounded, on nothing. maskable-864 and apple-touch-icon: a full square, which the phone cuts
 # to its own shape, with the glyph at 78 %, inside the circle Android keeps (four fifths across).
+# One maskable size alone, and large: of several, Android's Chrome takes the one nearest its home screen's size and
+# stretches it over the splash screen.
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
@@ -21,6 +23,5 @@ draw() {
 }
 draw src/icon.svg 192 icon-192
 draw src/icon.svg 512 icon-512
-draw "$work/full.svg" 192 maskable-192
-draw "$work/full.svg" 512 maskable-512
+draw "$work/full.svg" 864 maskable-864
 draw "$work/full.svg" 180 apple-touch-icon
