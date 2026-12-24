@@ -746,17 +746,13 @@ fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static S
     })))
 }
 
-/// The master ports' pollers, as `config` says: their own static, each
-/// put there from flash ([`poll::Port::of`]), as an array of them built by
-/// value would take 47 KB of core 0's stack.
+/// The master ports' pollers, as `config` says: their own static, all
+/// zeros until each is put there from flash ([`poll::Port::follow`]), as an
+/// array of them built by value would take 47 KB of core 0's stack.
 #[inline(never)]
 fn ports(config: &Config) -> &'static mut [poll::Port; MASTERS] {
-    static POLLERS: StaticCell<heapless::Vec<poll::Port, MASTERS>> = StaticCell::new();
-    let ports = POLLERS.init_with(heapless::Vec::new);
-    for _ in 0..MASTERS {
-        assert!(ports.push(const { poll::Port::Off }).is_ok(), "the vector has room for every master port");
-    }
-    let ports: &mut [poll::Port; MASTERS] = ports.as_mut_slice().try_into().expect("a poller for every master port");
+    static POLLERS: ConstStaticCell<[poll::Port; MASTERS]> = ConstStaticCell::new([const { poll::Port::Off }; MASTERS]);
+    let ports = POLLERS.take();
     for (port, polled) in MASTER_PORTS.into_iter().zip(ports.iter_mut()) {
         polled.follow::<UNIT>(config.ports.mode(port));
         if let Some(unit) = polled.room_unit_mut() {

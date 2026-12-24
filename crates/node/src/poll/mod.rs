@@ -893,11 +893,18 @@ const fn problem(e: MasterError) -> Problem {
 
 /// What a coordinator's port polls (§4.2): a room unit, a coordinator below
 /// it, or nothing.
+///
+/// `Off` comes first, with `repr(u8)`, so that its tag is 0 and a static of
+/// ports that are off is all zeros: it lies in `.bss`, not as 25 KB of
+/// flash a port.
+#[repr(u8)]
 #[expect(
     clippy::large_enum_variant,
     reason = "a coordinator's mirrors of its subtree are the point; without a heap, each port holds its own"
 )]
 pub enum Port {
+    /// Nothing: `uplink_slave` or `actuator_out`.
+    Off,
     /// `room_unit` mode.
     RoomUnit(RoomUnitPoller),
     /// `uplink_master` mode.
@@ -905,8 +912,6 @@ pub enum Port {
     /// `unconfigured`: listening, and probed while the coordinator has a
     /// parent ([`probe`]).
     Listening(probe::Prober),
-    /// Nothing: `uplink_slave` or `actuator_out`.
-    Off,
 }
 
 impl Port {
@@ -936,13 +941,15 @@ impl Port {
         !same
     }
 
-    /// A new poller for `mode`, in place ([`Port::of`]).
+    /// A new poller for `mode`, in place ([`Port::of`]). Each constant is a
+    /// whole `Port`: of a poller alone the compiler makes the port on the
+    /// stack, 25 KB, and copies it from there.
     const fn become_of<const UNIT: u8>(&mut self, mode: PortMode) {
-        *self = match mode {
-            PortMode::RoomUnit => Port::RoomUnit(const { RoomUnitPoller::new(UNIT) }),
-            PortMode::UplinkMaster => Port::Coordinator(const { child::ChildPoller::new(UNIT) }),
-            PortMode::Unconfigured => Port::Listening(const { probe::Prober::new(UNIT) }),
-            PortMode::UplinkSlave | PortMode::ActuatorOut => Port::Off,
+        match mode {
+            PortMode::RoomUnit => *self = Port::RoomUnit(const { RoomUnitPoller::new(UNIT) }),
+            PortMode::UplinkMaster => *self = const { Port::Coordinator(child::ChildPoller::new(UNIT)) },
+            PortMode::Unconfigured => *self = Port::Listening(const { probe::Prober::new(UNIT) }),
+            PortMode::UplinkSlave | PortMode::ActuatorOut => *self = Port::Off,
         }
     }
 
