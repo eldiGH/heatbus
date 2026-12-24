@@ -65,9 +65,11 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{down_pending, error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    Command, DeviceType, MqttState, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
+    Command, DeviceType, MqttState, NamesSync, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
 };
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
+
+use crate::names::Syncing;
 
 use crate::baseline::{self, Base, Keeper, ZoneCommand};
 use crate::board::{self, BoardSetting, Shown};
@@ -170,6 +172,8 @@ pub struct Coordinator {
     channel: usize,
     /// The coordinator whose name the name page shows, from here.
     name_path: Path,
+    /// The round of all the names its parent is writing, if any.
+    names_syncing: Syncing,
     changes: Changes,
     /// What changed here since the last [`Coordinator::advance`]
     /// (`DownPending` bits): on its way down, though no poller knows yet.
@@ -352,6 +356,7 @@ impl Coordinator {
             zone: 0,
             channel: 0,
             name_path: Path::HERE,
+            names_syncing: Syncing::NONE,
             changes: Changes::NONE,
             down_changed: 0,
             listed: [Listing::Absent; MAX_PORTS],
@@ -814,14 +819,37 @@ impl Coordinator {
     /// name.
     pub fn set_board_name(&mut self, ports: &[Port], board: Path, name: Name) -> Result<(), Exception> {
         self.check_board_name(ports, board, name)?;
-        if self.config.names.set(board, name).map_err(|_| Exception::ServerDeviceBusy)? {
+        // Checked: it has room, so nothing is given up for a name not kept.
+        let names = &mut self.config.names;
+        let changed = self.names_syncing.set(names, board, name).map_err(|_| Exception::ServerDeviceBusy)?;
+        self.names_changed(changed, !board.is_here());
+        Ok(())
+    }
+
+    /// Where its names `changed`: stored, and, where those `below` did, on
+    /// their way down.
+    const fn names_changed(&mut self, changed: bool, below: bool) {
+        if changed {
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes::OWN);
-            if !board.is_here() {
+            if below {
                 self.down_changed |= down_pending::BOARD;
             }
         }
-        Ok(())
+    }
+
+    /// The parent begins or ends a round of all the names
+    /// (`board_names_sync`, [`Syncing`]): at its end those below that it
+    /// did not write are forgotten, here and, by a round of this
+    /// coordinator's own, below.
+    fn sync_names(&mut self, sync: NamesSync) {
+        match sync {
+            NamesSync::Begin => self.names_syncing = Syncing::begin(&self.config.names),
+            NamesSync::End => {
+                let changed = self.names_syncing.end(&mut self.config.names);
+                self.names_changed(changed, true);
+            }
+        }
     }
 
     /// Whether [`Coordinator::set_board_name`] would take it, and why not
@@ -837,8 +865,8 @@ impl Coordinator {
         if board.first().is_some_and(|hop| usize::from(hop) > self.board.ports.len()) || (unit && !name.is_empty()) {
             return Err(Exception::IllegalDataValue);
         }
-        let mut names = self.config.names;
-        names.set(board, name).map(|_| ()).map_err(|_| Exception::ServerDeviceBusy)
+        let (mut names, mut syncing) = (self.config.names, self.names_syncing);
+        syncing.set(&mut names, board, name).map(|_| ()).map_err(|_| Exception::ServerDeviceBusy)
     }
 
     /// Pass `setting` down with the next [`Coordinator::advance`]; `false`
@@ -1773,15 +1801,21 @@ impl Bank<'_> {
         }
     }
 
-    /// A write to the name page (`board_name_path`, then the name): `None`
-    /// for a write elsewhere. It is the path alone, which chooses; the path
-    /// and the whole name, which sets that coordinator's; or the whole name
-    /// alone, for the coordinator chosen (else 03).
+    /// A write to the name page (`board_name_path`, the name, then
+    /// `board_names_sync`): `None` for a write elsewhere. It is the path
+    /// alone, which chooses; the path and the whole name, which sets that
+    /// coordinator's; the whole name alone, for the coordinator chosen; or
+    /// `board_names_sync` alone (else 03).
     fn write_board_name(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
         let end = usize::from(start) + values.len();
-        let page = usize::from(co::BOARD_NAME_PATH.addr)..usize::from(BOARD_NAME) + NAME_REGISTERS;
-        (usize::from(start) < page.end && end > page.start).then(|| {
-            let inside = usize::from(start) >= page.start && end <= page.end;
+        let page = usize::from(co::BOARD_NAME_PATH.addr)..=usize::from(co::BOARD_NAMES_SYNC.addr);
+        (usize::from(start) <= *page.end() && end > *page.start()).then(|| {
+            let inside = usize::from(start) >= *page.start() && end <= *page.end();
+            if let (&[value], true) = (values, start == co::BOARD_NAMES_SYNC.addr) {
+                let sync = NamesSync::from_raw(value).ok_or(Exception::IllegalDataValue)?;
+                self.coordinator.sync_names(sync);
+                return Ok(());
+            }
             let (path, name) = match values.len() {
                 _ if !inside => return Err(Exception::IllegalDataValue),
                 2 if start == co::BOARD_NAME_PATH.addr => (Some(values), None),
@@ -2330,12 +2364,12 @@ pub(crate) mod tests {
         run_child(child, &mut k2, &k2_ports, (0, 1_200), false);
         assert_eq!(k2.config().house, k1.config().house, "set, and the accent reset");
         assert_eq!(k2.config().house.set, Set::NONE.with(0).with(5));
-        assert_eq!(child.counters().writes, 1, "one request");
+        assert_eq!(child.counters().writes, 4, "one request, after the names' three: begin, its own, end");
         let version = k2.config_version;
 
         // Nothing differs: nothing written, even across sweeps.
         run_child(child, &mut k2, &k2_ports, (1_200, 25_000), false);
-        assert_eq!((child.counters().writes, k2.config_version), (1, version));
+        assert_eq!((child.counters().writes, k2.config_version), (4, version));
 
         // The parent resets its language: so does the child, at its next sweep.
         write(&mut k1.bank(&[], 25_000), co::LANGUAGE.addr, &[na::U16]).unwrap();
@@ -3011,6 +3045,34 @@ pub(crate) mod tests {
         assert!(chain[2].0.config().names.own.is_empty(), "K3 has none");
         assert_eq!(chain[1].0.config().names.own.as_str(), "Downstairs", "K2 keeps its own");
         assert_eq!(chain[0].0.down_pending(&chain[0].1, 90_000), 0);
+    }
+
+    /// The review of 24.12.2026: a board moved to a place without a name
+    /// kept the name it brought, and passed the names below it on.
+    #[test]
+    fn a_board_moved_takes_the_names_of_its_new_place_and_keeps_none_it_brought() {
+        let mut chain = chain_of_boards();
+        let mut brought = *chain[1].0.config();
+        brought.names.set(Path::HERE, Name::of("Old place").unwrap()).unwrap();
+        brought.names.set(Path::from_hops(&[1]).unwrap(), Name::of("Old child").unwrap()).unwrap();
+        brought.names.set(Path::from_hops(&[2, 1]).unwrap(), Name::of("Old other").unwrap()).unwrap();
+        chain[1].0 = Coordinator::new(&BOARD, brought);
+        let mut below = *chain[2].0.config();
+        below.names.set(Path::HERE, Name::of("Old child").unwrap()).unwrap();
+        chain[2].0 = Coordinator::new(&BOARD, below);
+        let (root, ports) = &mut chain[0];
+        write(&mut root.bank(ports, 0), co::BOARD_NAME_PATH.addr, &named(&[1, 1], "Loft")).unwrap();
+        run_chain(&mut chain, 0, 30_000);
+        let kept = |i: usize| chain[i].0.config().names;
+        assert_eq!(kept(1), crate::names::Names { own: Name::EMPTY, ..kept(1) });
+        let below: Vec<_> = kept(1).below.iter().map(|(_, path, name)| (path, name)).collect();
+        assert_eq!(below, [(Path::from_hops(&[1]).unwrap(), Name::of("Loft").unwrap())]);
+        assert_eq!(kept(2), crate::names::Names { own: Name::of("Loft").unwrap(), ..crate::names::Names::DEFAULT });
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 30_000), 0);
+        assert!(chain[1].0.take_changes().own() && chain[2].0.take_changes().own(), "stored");
+        // The same names again cost no record.
+        run_chain_booted(&mut chain, 30_000, 60_000, 30_000);
+        assert!(!chain[1].0.take_changes().own() && !chain[2].0.take_changes().own());
     }
 
     #[test]
@@ -3806,6 +3868,8 @@ pub(crate) mod tests {
         let closed = |t: &Tree| t.k[1].regulator().zone(0).is_some_and(|z| z.flags != 0 && !z.is_open());
         t.until(closed);
         t.until(|t| t.k[0].outputs().valve(0) == Valve::Closed);
+        // Past the first sweep of the child's zones, which the state's read waits for.
+        t.run(10_000);
         // Turned up at the wall: open on K2, then on K1's channel.
         t.turn(250);
         t.until(|t| t.k[1].regulator().zone(0).is_some_and(regulate::ZoneState::is_open));

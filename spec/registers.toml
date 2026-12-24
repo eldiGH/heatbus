@@ -49,6 +49,14 @@ values = [
 ]
 
 [[enum]]
+name = "NamesSync"
+doc = "Values for the write-only `board_names_sync` register (0x051E; a proposal, 24.12.2026): how a parent says that the names it wrote are all the names of the places below a child."
+values = [
+  { name = "begin", value = 1, doc = "The names below this coordinator are written anew from here on." },
+  { name = "end", value = 2, doc = "They were all written: forget the name of every coordinator below that was not written since `begin`." },
+]
+
+[[enum]]
 name = "Mode"
 doc = "Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3)."
 values = [
@@ -3025,7 +3033,17 @@ type = "u32"
 access = "rw"
 since_minor = 1
 provisional = true
-doc = "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot."
+doc = "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes, and all of them between `board_names_sync`'s `begin` and `end` whenever that child restarts, so a board replaced or moved gets the names of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot."
+
+[[block.register]]
+addr = 0x051E
+name = "board_names_sync"
+type = "u16"
+access = "w"
+enum = "NamesSync"
+since_minor = 1
+provisional = true
+doc = "How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing."
 
 [[block.register]]
 addr = 0x0700
@@ -3287,7 +3305,7 @@ doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version`
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03)."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E."
 
 [[block.range]]
 first = 0x0600

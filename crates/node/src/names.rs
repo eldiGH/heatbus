@@ -11,7 +11,12 @@
 //! place, and any coordinator knows the names of its subtree.
 //!
 //! Names only go down. One taken away stays as an empty name, so that it
-//! is taken away below too; with no room left, an empty one makes way.
+//! is taken away below too; with no room left, an empty one makes way, and
+//! is then taken away below by the next round of all the names
+//! ([`crate::poll::naming`]). A round is how a board's names are replaced
+//! by its place's: between `begin` and `end` of `board_names_sync` its
+//! parent writes them all, and at `end` the board forgets those below it
+//! that were not written ([`Syncing`]).
 
 use heatbus_protocol::path::Path;
 use heatbus_store::entries::{Entries, EntryError, Writer};
@@ -50,6 +55,27 @@ impl Below {
         self.0.iter().enumerate().filter_map(|(i, entry)| entry.map(|(path, name)| (i, path, name)))
     }
 
+    /// The places in use, bit i for place i.
+    pub fn places(&self) -> u16 {
+        self.iter().fold(0, |places, (i, ..)| places | 1 << i)
+    }
+
+    /// The place of the name of the coordinator at `path`.
+    pub fn place(&self, path: Path) -> Option<usize> {
+        self.iter().find(|&(_, p, _)| p == path).map(|(i, ..)| i)
+    }
+
+    /// Give up the `places` (bit i for place i): whether any was in use.
+    pub fn forget(&mut self, places: u16) -> bool {
+        let before = *self;
+        for (i, entry) in self.0.iter_mut().enumerate() {
+            if places & 1 << i != 0 {
+                *entry = None;
+            }
+        }
+        *self != before
+    }
+
     /// Those of them below the child on `port`, each in its place, by its
     /// path from that child: what the child is to hold.
     #[must_use]
@@ -62,6 +88,49 @@ impl Below {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Full;
+
+/// A round of the names being written by a parent: the places below whose
+/// names were there at `begin` and are not written yet. They go at `end`,
+/// and make way for a name with no room meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Syncing(u16);
+
+impl Syncing {
+    /// No round: nothing goes.
+    pub const NONE: Syncing = Syncing(0);
+
+    /// A round begins over `names`.
+    pub fn begin(names: &Names) -> Syncing {
+        Syncing(names.below.places())
+    }
+
+    /// Call the coordinator at `path` `name` in `names`, as
+    /// [`Names::set`], within this round: whether that changed anything.
+    pub fn set(&mut self, names: &mut Names, path: Path, name: Name) -> Result<bool, Full> {
+        let changed = match names.set(path, name) {
+            // One the parent has not named makes way.
+            Err(Full) if self.0 != 0 => {
+                let place = 1 << self.0.trailing_zeros();
+                names.below.forget(place);
+                self.0 &= !place;
+                names.set(path, name)?;
+                true
+            }
+            other => other?,
+        };
+        if let Some(i) = names.below.place(path) {
+            self.0 &= !(1 << i);
+        }
+        Ok(changed)
+    }
+
+    /// The round ends: `names` lose those not written in it. Whether any
+    /// went.
+    pub fn end(&mut self, names: &mut Names) -> bool {
+        names.below.forget(core::mem::take(&mut self.0))
+    }
+}
 
 /// A coordinator's name, and those of the coordinators below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +221,26 @@ fn below(value: &[u8]) -> Option<(Path, Name)> {
 mod tests {
     use super::*;
     use heatbus_store::entries::read;
+
+    #[test]
+    fn a_round_replaces_the_names_below_and_those_not_written_make_way() {
+        let mut names = Names::DEFAULT;
+        names.set(Path::HERE, name("Old place")).unwrap();
+        for i in 1..=15 {
+            names.set(path(&[1, i]), name("brought along")).unwrap();
+        }
+        names.set(path(&[2]), name("Loft")).unwrap();
+        let mut round = Syncing::begin(&names);
+        assert_eq!(round.set(&mut names, Path::HERE, Name::EMPTY), Ok(true));
+        assert_eq!(round.set(&mut names, path(&[2]), name("Loft")), Ok(false), "as it was: nothing to store");
+        assert_eq!(round.set(&mut names, path(&[3]), name("Shed")), Ok(true), "one not written yet made way");
+        assert!(round.end(&mut names));
+        let kept: Vec<_> = names.below.iter().map(|(_, p, n)| (p, n)).collect();
+        assert_eq!(kept, [(path(&[3]), name("Shed")), (path(&[2]), name("Loft"))]);
+        assert!(names.own.is_empty());
+        assert!(!round.end(&mut names), "an end without a begin forgets nothing");
+        assert_eq!(round.set(&mut names, path(&[4]), name("x")), Ok(true), "outside a round, as ever");
+    }
 
     fn path(hops: &[u8]) -> Path {
         Path::from_hops(hops).unwrap()

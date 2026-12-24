@@ -66,6 +66,60 @@ pub mod enums {
         }
     }
 
+    /// Values for the write-only `board_names_sync` register (0x051E; a proposal, 24.12.2026): how a parent says that the names it wrote are all the names of the places below a child.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum NamesSync {
+        /// The names below this coordinator are written anew from here on.
+        Begin = 1,
+        /// They were all written: forget the name of every coordinator below that was not written since `begin`.
+        End = 2,
+    }
+
+    impl NamesSync {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "NamesSync",
+            doc: "Values for the write-only `board_names_sync` register (0x051E; a proposal, 24.12.2026): how a parent says that the names it wrote are all the names of the places below a child.",
+            provisional: false,
+            values: &[
+                crate::EnumValue { name: "begin", value: 1, doc: "The names below this coordinator are written anew from here on." },
+                crate::EnumValue { name: "end", value: 2, doc: "They were all written: forget the name of every coordinator below that was not written since `begin`." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                1 => Some(Self::Begin),
+                2 => Some(Self::End),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Begin => "begin",
+                Self::End => "end",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for NamesSync {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -7701,7 +7755,7 @@ pub mod coordinator {
 
     /// `0x0510` `board_name_path`: u32, R/W, since protocol 1.1, provisional.
     ///
-    /// Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.
+    /// Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes, and all of them between `board_names_sync`'s `begin` and `end` whenever that child restarts, so a board replaced or moved gets the names of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.
     pub const BOARD_NAME_PATH: crate::Reg = crate::Reg {
         name: "board_name_path",
         addr: 0x0510,
@@ -7717,7 +7771,28 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.",
+        doc: "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes, and all of them between `board_names_sync`'s `begin` and `end` whenever that child restarts, so a board replaced or moved gets the names of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.",
+    };
+
+    /// `0x051e` `board_names_sync`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing.
+    pub const BOARD_NAMES_SYNC: crate::Reg = crate::Reg {
+        name: "board_names_sync",
+        addr: 0x051e,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::NamesSync::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing.",
     };
 
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
@@ -8447,6 +8522,7 @@ pub mod coordinator {
         BOARD_REGISTER,
         BOARD_VALUE,
         BOARD_NAME_PATH,
+        BOARD_NAMES_SYNC,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
         ROLLOUT_STATE,
@@ -8499,12 +8575,12 @@ pub mod coordinator {
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03).
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03).",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).

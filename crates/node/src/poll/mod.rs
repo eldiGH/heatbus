@@ -57,6 +57,7 @@ pub mod changes;
 pub mod child;
 pub mod commands;
 mod link;
+pub mod naming;
 pub mod own;
 pub mod probe;
 pub(crate) mod started;
