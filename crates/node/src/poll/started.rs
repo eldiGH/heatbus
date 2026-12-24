@@ -7,7 +7,8 @@
 //! device below a child the time of the read is the child's, up to its 30 s
 //! between two full reads late. Every such error makes the start look later
 //! than it was, so the earliest of the estimates is kept, and a later one
-//! only where it is later by more than [`SLACK_S`]: the device restarted.
+//! only where the device restarted: its uptime went back, or the estimate
+//! is later by more than [`SLACK_S`], where a read between was missed.
 
 /// How much later than the kept one an estimate may be for the same start,
 /// in seconds: above a child's 30 s between two full reads of a room unit.
@@ -16,11 +17,16 @@ const SLACK_S: i32 = 45;
 /// A device's start, in seconds on this coordinator's clock, which may be
 /// before the coordinator's own start, so negative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Started(i32);
+pub(crate) struct Started {
+    /// The start, [`i32::MIN`] while it is not known.
+    start_s: i32,
+    /// The uptime the last read showed, in seconds.
+    uptime_s: u32,
+}
 
 impl Started {
     /// Not known: no read yet.
-    pub(crate) const UNKNOWN: Started = Started(i32::MIN);
+    pub(crate) const UNKNOWN: Started = Started { start_s: i32::MIN, uptime_s: 0 };
 
     /// A read at `at_ms` showed `uptime_s`.
     pub(crate) fn read(&mut self, at_ms: u64, uptime_s: u32) {
@@ -30,14 +36,16 @@ impl Started {
         if estimate == i32::MIN {
             return;
         }
-        if *self == Started::UNKNOWN || estimate < self.0 || estimate > self.0.saturating_add(SLACK_S) {
-            self.0 = estimate;
+        let restarted = uptime_s < self.uptime_s || estimate > self.start_s.saturating_add(SLACK_S);
+        if self.start_s == i32::MIN || restarted || estimate < self.start_s {
+            self.start_s = estimate;
         }
+        self.uptime_s = uptime_s;
     }
 
     /// The start, in seconds on this coordinator's clock.
     pub(crate) fn seconds(self) -> Option<i32> {
-        (self != Started::UNKNOWN).then_some(self.0)
+        (self.start_s != i32::MIN).then_some(self.start_s)
     }
 }
 
@@ -59,5 +67,18 @@ mod tests {
         assert_eq!(started.seconds(), Some(195), "it restarted");
         started.read(10_000, 3_600);
         assert_eq!(started.seconds(), Some(-3_590), "before this coordinator did");
+    }
+
+    #[test]
+    fn a_restart_soon_after_the_last_start_is_seen() {
+        let mut started = Started::UNKNOWN;
+        started.read(1_000_000, 5);
+        assert_eq!(started.seconds(), Some(995));
+        started.read(1_020_000, 25);
+        // It restarted at 1025 s, within the slack of its start before.
+        started.read(1_030_000, 5);
+        assert_eq!(started.seconds(), Some(1_025), "its uptime went back");
+        started.read(1_060_000, 35);
+        assert_eq!(started.seconds(), Some(1_025));
     }
 }

@@ -7,10 +7,11 @@ import { device } from './testing.ts';
 
 test('what a device tells of its past, in words', () => {
   const now = Date.UTC(2026, 11, 24, 12);
-  assert.equal(runningWords(now - 3 * 3_600_000, now), 'Running for 3 h');
-  assert.equal(runningWords(now + 2000, now), 'Running for 0 s', 'a clock a little ahead');
-  assert.equal(runningWords(null, now), null);
-  assert.equal(runningWords(now, null), null);
+  assert.equal(runningWords(device('1', { started: now - 3 * 3_600_000 }), now), 'Running for 3 h');
+  assert.equal(runningWords(device('1', { started: now + 2000 }), now), 'Running for 0 s', 'a clock a little ahead');
+  assert.equal(runningWords(device('1'), now), null);
+  assert.equal(runningWords(device('1', { started: now }), null), null);
+  assert.equal(runningWords(device('1', { started: now - 60_000, stale: true }), now), null, 'nobody knows');
   assert.equal(lastErrorWords(device('1')), null);
   assert.equal(
     lastErrorWords(device('1', { lastError: { code: 'sensor_fault', at: null } })),
@@ -74,7 +75,7 @@ test('a restart refused, or never seen, says so', async () => {
   assert.match(refused.error() ?? '', /does not answer/);
 
   const silent = bench();
-  silent.restart.feed(null);
+  silent.restart.feed(1_000_000);
   silent.restart.confirm(true);
   await silent.restart.restart();
   assert.deepEqual(
@@ -89,13 +90,18 @@ test('a restart refused, or never seen, says so', async () => {
   assert.equal(silent.error(), null);
 });
 
-test('a device whose start was not known is back at its first start told', async () => {
+test('without the root’s clock a restart is asked, and not said to have failed or worked', async () => {
   const b = bench();
   b.restart.feed(null);
   b.restart.confirm(true);
   await b.restart.restart();
-  b.restart.feed(null);
-  assert.equal(b.phase(), 'waiting');
+  assert.deepEqual(b.asked, [{ type: 'restart', path: '1-2' }]);
+  assert.equal(b.phase(), 'unseen');
+  // The clock is set meanwhile: every device's start is told, which is no restart.
   b.restart.feed(2_000_000);
-  assert.equal(b.phase(), 'done');
+  assert.equal(b.phase(), 'unseen');
+  assert.equal(b.timers.length, 1, 'nothing waits to call it failed');
+  b.timers[0]?.f();
+  assert.equal(b.phase(), 'idle');
+  assert.equal(b.error(), null);
 });

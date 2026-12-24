@@ -26,16 +26,16 @@
     return (rootTime !== null && rootTime - moment < DAY_MS ? time : day).format(moment);
   }
 
-  let running = $derived(runningWords(device.started, rootTime));
+  let running = $derived(runningWords(device, rootTime));
   let error = $derived(lastErrorWords(device));
   let failed = $derived(failedWords(device.failedPolls));
 </script>
 
-{#if running && device.started !== null}
+{#if device.started !== null}
   <div>
     <dt>Last start</dt>
     <dd class="figures">{at(device.started)}</dd>
-    <dd class="age">{running}</dd>
+    {#if running}<dd class="age">{running}</dd>{/if}
   </div>
 {/if}
 {#if failed}
@@ -45,7 +45,7 @@
     <dd class="age">Since its coordinator started</dd>
   </div>
 {/if}
-{#if running !== null || error !== null}
+{#if device.started !== null || error !== null}
   <div class="wide">
     <dt>Last error</dt>
     <dd>{error ?? 'None since its start'}</dd>

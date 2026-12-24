@@ -98,7 +98,7 @@ use heatbus_protocol::pdu::Exception;
 use heatbus_protocol::rtu::{Adu, MAX_ADU, timing};
 use heatbus_registers::bits::{down_pending, error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ClockStatus, DeviceType, SelectorStatus};
+use heatbus_registers::enums::{ClockStatus, Command, DeviceType, SelectorStatus};
 use heatbus_registers::{na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
@@ -886,8 +886,7 @@ impl ChildPoller {
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
                     .expect("four registers fit any request")
             }
-            Request::Board => master::write_multiple(self.unit, co::BOARD_PATH.addr, &self.send_board(), out)
-                .expect("four registers fit any request"),
+            Request::Board => self.encode_board(out),
             Request::Rollout => {
                 self.sent_rollout = self.rollout;
                 master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
@@ -1132,6 +1131,9 @@ impl ChildPoller {
             Request::Command(k) => {
                 let n = u16::try_from(self.command_registers(k).1).expect("at most four");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
+            }
+            Request::Board if self.restarts_child() => {
+                master::write_single_response(adu, self.unit, co::CMD.addr, Command::Reboot.raw())
             }
             #[expect(clippy::cast_possible_truncation, reason = "four registers")]
             Request::Board => {
@@ -1629,10 +1631,28 @@ impl ChildPoller {
         }
     }
 
+    /// The request that passes on the next setting, being sent from now.
+    fn encode_board(&mut self, out: &mut [u8; MAX_ADU]) -> usize {
+        let registers = self.send_board();
+        if self.restarts_child() {
+            master::write_single(self.unit, co::CMD.addr, Command::Reboot.raw(), out)
+        } else {
+            master::write_multiple(self.unit, co::BOARD_PATH.addr, &registers, out)
+                .expect("four registers fit any request")
+        }
+    }
+
     /// The registers that pass on the next setting, being sent from now.
     fn send_board(&mut self) -> [u16; BoardSetting::WORDS] {
         self.sent_board = self.next_board();
         self.sent_board.map_or([0; BoardSetting::WORDS], |setting| setting.registers())
+    }
+
+    /// Whether what is being sent restarts the child itself: that is its
+    /// `cmd`, written as such, which it takes in safe mode too
+    /// ([`crate::safe_mode::Guarded`]), where a restart is a way out.
+    fn restarts_child(&self) -> bool {
+        self.sent_board.is_some_and(|setting| setting.is_restart() && setting.board.is_here())
     }
 
     /// The child answered the setting sent: forget it, unless a newer value

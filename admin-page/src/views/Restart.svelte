@@ -84,6 +84,10 @@
       </button>
       {#if $restart.phase === 'done'}
         <span class="done" role="status" transition:fold><span aria-hidden="true">✓</span> Restarted</span>
+      {:else if $restart.phase === 'unseen'}
+        <span class="unseen" role="status" transition:fold>
+          Asked to restart. Whether it did cannot be seen while the root's clock is not set.
+        </span>
       {/if}
     </div>
   {/if}
@@ -116,6 +120,10 @@
   .failed {
     margin: 10px 0 0;
     font-size: 13px;
+  }
+  .unseen {
+    font-size: 13px;
+    color: var(--muted);
   }
   .done {
     font-size: 13px;

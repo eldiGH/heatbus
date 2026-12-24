@@ -16,7 +16,8 @@
 //!   (`null` also where it is more than 18 h ago, as its age then counts no
 //!   further). `failed_polls`, how many polls of it failed on the
 //!   coordinator whose port it is on, since that one started; 255 is that
-//!   or more, `null` unknown, as for the root. A room unit's `fitted` and
+//!   or more, `null` unknown, as for the root, and while the device is
+//!   silent, when it would rise with every poll. A room unit's `fitted` and
 //!   `healthy`, which sensors it has and which of them work (the low and
 //!   the high byte of its `sensor_flags`), and its calibration offsets,
 //!   `cal_temp` in K, `cal_rh` in %, `cal_co2` in ppm and `cal_pressure` in
@@ -365,7 +366,10 @@ impl Watcher {
         let uptime = uptime.map(|(high, low)| u32::from(high) << 16 | u32::from(low));
         let error = [word(co::LAST_ERROR_CODE.addr), word(co::LAST_ERROR_AGE.addr)];
         history(&mut j, v, node.and_then(tree::Node::started_s), uptime, error);
-        j.key("failed_polls").fixed_or_null(tree::failed_polls(v.ports, device.path).map(i64::from), 0);
+        // Not of a silent device, whose count rises with every poll: its
+        // message would go out each second, and it is said to be silent.
+        let failed = tree::failed_polls(v.ports, device.path).filter(|_| !device.stale);
+        j.key("failed_polls").fixed_or_null(failed.map(i64::from), 0);
         if device.coordinator {
             let word = |addr: u16| node.and_then(|n| n.word(addr)).unwrap_or(0);
             let mut words = [0; Summary::WORDS];
@@ -757,6 +761,15 @@ mod tests {
         let since = unit["since"].as_str().expect("the time it last answered");
         assert!(since.starts_with("2000-01-01T00:16:4") && since.ends_with('Z'), "{since}");
         assert!(pass(&mut w, &c, &ports, 10_000).iter().all(|m| m["path"] != "1"), "the same a second later");
+        // Its polls go on failing, and their count rising: no news of it.
+        let mut ports = ports;
+        let Some(Port::RoomUnit(poller)) = ports.pop() else { unreachable!() };
+        let failed = poller.counters().failed_polls;
+        b.poller = poller;
+        b.run_until(20_000);
+        assert!(b.poller.counters().failed_polls > failed);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        assert!(pass(&mut w, &c, &ports, 20_000).iter().all(|m| m["path"] != "1"), "said once");
     }
 
     #[test]

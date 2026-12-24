@@ -6,11 +6,11 @@ import { type Command, type Outcome, outcomeWords } from './control.ts';
 import type { Device } from './messages.ts';
 import { span } from './time.ts';
 
-/** For how long a device has run, in words: since `started` on the root's clock, now `rootNow`; `null` where either
- * is not known. */
-export function runningWords(started: number | null, rootNow: number | null): string | null {
-  if (started === null || rootNow === null) return null;
-  return `Running for ${span(Math.max(0, rootNow - started))}`;
+/** For how long a device has run, in words: since it started on the root's clock, now `rootNow`; `null` where either
+ * is not known, and for a silent one, of which nobody knows whether it still runs. */
+export function runningWords(device: Device, rootNow: number | null): string | null {
+  if (device.started === null || rootNow === null || device.stale) return null;
+  return `Running for ${span(Math.max(0, rootNow - device.started))}`;
 }
 
 /** What each error was, by its code's name (`ErrorCode`). */
@@ -46,11 +46,14 @@ export function failedWords(failed: number | null): string | null {
 export const RESTART_MS = 90_000;
 /** How long "Restarted" is said, ms. */
 const DONE_MS = 4000;
+/** How long it is said that a restart was asked and cannot be seen, ms. */
+const UNSEEN_MS = 10_000;
 
 /** Where a device's restart stands. */
 export interface RestartState {
-  /** Nothing asked; asked whether to; the root is being asked; the device is waited for; it started anew. */
-  phase: 'idle' | 'confirming' | 'asking' | 'waiting' | 'done';
+  /** Nothing asked; asked whether to; the root is being asked; the device is waited for; it started anew; it was
+   * asked to, and whether it did cannot be seen, as the root's clock is not set. */
+  phase: 'idle' | 'confirming' | 'asking' | 'waiting' | 'done' | 'unseen';
   /** Why the last one failed, until the next. */
   error: string | null;
 }
@@ -68,9 +71,10 @@ export class Restart {
   readonly #effects: RestartEffects;
   readonly #path: string;
   #state: RestartState = { phase: 'idle', error: null };
-  /** When the device had started as the restart was asked; `undefined` before the feed told. */
-  #started: number | null | undefined = undefined;
-  #before: number | null | undefined = undefined;
+  /** When the device started, as the feed last told; `null` where it does not know: the root's clock is not set. */
+  #started: number | null = null;
+  /** The same as the restart was asked; `null` while none is waited for. */
+  #before: number | null = null;
   #cancel: (() => void) | null = null;
   readonly #listeners = new Set<(state: RestartState) => void>();
 
@@ -91,8 +95,8 @@ export class Restart {
     this.#started = started;
     // A start later than the one before: it is back. Some slack, as the same start is told a second or two apart.
     const before = this.#before;
-    if (this.#state.phase !== 'waiting' || started === null || before === undefined) return;
-    if (before === null || started > before + 5000) this.#end('done', null);
+    if (this.#state.phase !== 'waiting' || started === null || before === null) return;
+    if (started > before + 5000) this.#end('done');
   }
 
   /** Ask whether to, or take that back. */
@@ -104,20 +108,27 @@ export class Restart {
   /** Restart it. */
   async restart(): Promise<void> {
     if (this.#state.phase !== 'confirming') return;
-    this.#before = this.#started ?? null;
+    const before = this.#started;
     this.#set({ phase: 'asking', error: null });
     const outcome = await this.#effects.ask({ type: 'restart', path: this.#path });
     if (outcome.kind !== 'done') {
       this.#set({ phase: 'idle', error: outcomeWords(outcome) });
       return;
     }
+    if (before === null) {
+      // A start told later would be the clock's news, not the device's.
+      this.#end('unseen');
+      return;
+    }
+    this.#before = before;
     this.#set({ phase: 'waiting' });
     this.#cancel = this.#effects.after(RESTART_MS, () => {
       this.#cancel = null;
+      this.#before = null;
       this.#set({ phase: 'idle', error: 'It was asked to restart, but shows no new start.' });
     });
     // It may be back already where the feed was faster than the result.
-    if (this.#started !== undefined) this.feed(this.#started);
+    this.feed(this.#started);
   }
 
   /** Stop waiting: the page is left. */
@@ -126,10 +137,11 @@ export class Restart {
     this.#cancel = null;
   }
 
-  #end(phase: 'done', error: string | null): void {
+  #end(phase: 'done' | 'unseen'): void {
     this.drop();
-    this.#set({ phase, error });
-    this.#cancel = this.#effects.after(DONE_MS, () => {
+    this.#before = null;
+    this.#set({ phase });
+    this.#cancel = this.#effects.after(phase === 'done' ? DONE_MS : UNSEEN_MS, () => {
       this.#cancel = null;
       this.#set({ phase: 'idle' });
     });

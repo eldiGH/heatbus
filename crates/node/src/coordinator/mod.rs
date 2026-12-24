@@ -1598,10 +1598,10 @@ fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
         Some(Node::Itself) | None => return Err(Exception::GatewayPathUnavailable),
     };
     let word = |addr: u16| node.and_then(|node| node.word(addr)).unwrap_or(0);
-    // A coordinator in safe mode takes no command to pass on or carry out; a
-    // room unit takes its `cmd`.
+    // A device in safe mode takes no setting, and a coordinator none to pass
+    // on; either takes its `cmd`, which whoever holds its port writes there.
     let safe = word(co::ERROR_FLAGS.addr) & error_flags::SAFE_MODE != 0;
-    if stale || (safe && (coordinator || !setting.is_restart())) {
+    if stale || (safe && !setting.is_restart()) {
         return Err(Exception::GatewayPathUnavailable);
     }
     if !setting.fits(coordinator) {
@@ -4176,6 +4176,21 @@ pub(crate) mod tests {
     fn child(ports: &mut [Port]) -> &mut ChildPoller {
         let Port::Coordinator(child) = &mut ports[0] else { unreachable!() };
         child
+    }
+
+    #[test]
+    fn a_child_in_safe_mode_is_restarted_from_above_and_takes_nothing_else() {
+        let (mut k1, mut k1_ports, ..) = agreed_tree();
+        run_safe(&mut k1, &mut k1_ports, 12_000, 60_000);
+        assert!(child(&mut k1_ports).in_safe_mode());
+        let k2 = Path::from_hops(&[1]).unwrap();
+        // A restart is a way out of safe mode: its `cmd` is written there.
+        k1.board_command(&k1_ports, BoardSetting::restart(k2), 0).unwrap();
+        let mut safe = run_safe(&mut k1, &mut k1_ports, 60_000, 70_000);
+        assert_eq!(safe.take_command(), Some(Command::Reboot));
+        assert_eq!(k1.down_pending(&k1_ports, 70_000) & down_pending::BOARD, 0, "sent, and done with");
+        let length = BoardSetting::of(k2, co::MIN_OPEN_LENGTH.addr, 100).unwrap();
+        assert_eq!(k1.board_command(&k1_ports, length, 0), Err(Exception::GatewayPathUnavailable));
     }
 
     #[test]
