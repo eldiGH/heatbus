@@ -75,6 +75,29 @@ export const HEALTH_WORDS: Record<Health, string> = {
   stale: 'Does not answer',
 };
 
+/**
+ * Whether the list says each silent port of the coordinator at `path` already, so that its own `port_link` would say
+ * the same again: a room's unit that does not answer is its room's line, a device the root holds and no longer hears
+ * its own. Not so for a port set up for a device that was never found and is no room's, nor where the coordinator
+ * did not tell its ports or the page finds none of them silent.
+ */
+function portsSaid(house: House, path: string): boolean {
+  const board = house.boards.get(path);
+  if (!board) return false;
+  let silent = 0;
+  for (const [i, mode] of board.ports.entries()) {
+    const port = i + 1;
+    if (board.uplink === port || (mode !== 'room_unit' && mode !== 'uplink_master')) continue;
+    const at = path === 'root' ? String(port) : `${path}-${port}`;
+    const device = house.devices.get(at);
+    if (device && !device.stale) continue;
+    const zone = zoneOf(house.zones, at);
+    if (!(zone ? zone.stale : device !== undefined)) return false;
+    silent += 1;
+  }
+  return silent > 0;
+}
+
 const ORDER: Record<Severity, number> = { bad: 0, wait: 1, note: 2 };
 
 /** Everything that wants a look, the worst first: the rooms in their order, then the devices in the tree's. */
@@ -91,7 +114,10 @@ export function attention(house: House, clock: { utc: number | null; at: number 
   for (const { device } of ordered(house.devices)) {
     const zone = zoneOf(house.zones, device.path);
     // A failed update raises a flag on every coordinator above it: the halt's line says it once, with the device's name.
-    const errors = halted ? device.errors.filter((error) => error !== 'update_failed') : device.errors;
+    const said = device.kind === 'coordinator' && portsSaid(house, device.path);
+    const errors = device.errors.filter(
+      (error) => !(halted && error === 'update_failed') && !(said && error === 'port_link'),
+    );
     const trouble = deviceTrouble({ ...device, errors }, zone);
     if (trouble) {
       // A unit in no room has no name of its own: its port tells it from another such one.
@@ -131,7 +157,7 @@ export function worst(items: readonly Trouble[]): Severity | null {
 /**
  * What the tabs show from every view: on the rooms' the worst of all that wants a look, as its list has it; on the
  * devices' the worst of what is wrong with a device, the root's clock not set or an update, a room's silent unit too, which the list says as the
- * room's. Notes show nowhere.
+ * room's, and a port where nothing answers, though its room says it. Notes show nowhere.
  */
 export function alarms(
   house: House,
@@ -139,8 +165,11 @@ export function alarms(
 ): Partial<Record<Section, Severity | null>> {
   const items = attention(house, clock).filter((item) => item.severity !== 'note');
   const silent = [...house.devices.values()].some((device) => device.stale);
+  // A silent port the list says as its room's is still a port where nothing answers, which Devices shows.
+  const port = [...house.devices.values()].some((device) => device.errors.includes('port_link'));
+  const devices = worst(items.filter((i) => sectionOf(i.route) === 'devices'));
   return {
     rooms: worst(items),
-    devices: silent ? 'bad' : worst(items.filter((i) => sectionOf(i.route) === 'devices')),
+    devices: silent ? 'bad' : (devices ?? (port ? 'wait' : null)),
   };
 }

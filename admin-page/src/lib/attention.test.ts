@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { alarms, attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
-import type { Device, Zone } from './messages.ts';
+import type { Board, Device, Zone } from './messages.ts';
 import { BROKER, OWN_CERTIFICATE, device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 
@@ -138,4 +138,56 @@ test('the devices’ tab tells of a silent device, a root without its time or a 
     trial: null,
   } as const;
   assert.deepEqual(of({ ...house([], [root]), update: refused }), { rooms: 'wait', devices: 'wait' });
+});
+
+/** The coordinator on the root's port 1, its ports 1 and 2 for room units, and what the root holds on them. */
+function below(zones: Zone[], devices: Device[], ports: Board['ports'] = ['room_unit', 'room_unit', null]): House {
+  const takes = { room_unit: 0b11, uplink_slave: 0b100, uplink_master: 0b11, actuator_out: 0 };
+  const board: Board = { type: 'board', path: '1', ports, takes, uplink: 3, minOpen: 0 };
+  const coordinator = device('1', { kind: 'coordinator', errors: ['port_link'] });
+  return {
+    ...house(zones, [device('root', { kind: 'coordinator' }), coordinator, ...devices]),
+    boards: new Map([['1', board]]),
+  };
+}
+
+const abouts = (h: House): string[] => attention(h, CLOCK).map((item) => `${item.about}: ${item.text}`);
+
+// Owner, 24.12.2026: a room's unit that does not answer was said twice, as the room's and as its coordinator's port.
+const LIVING = zone({ zone: 0, name: 'Living room', unit: '1-1' });
+const BEDROOM = zone({ zone: 1, name: 'Bedroom', unit: '1-2', stale: true });
+const BEDROOM_SAYS = 'Bedroom: Its room unit does not answer';
+const PORT_SAYS = 'Coordinator: Nothing answers on a port set up for a device';
+
+test('a silent port is not said of its coordinator where its room says it', () => {
+  assert.deepEqual(abouts(below([LIVING, BEDROOM], [device('1-1')])), [BEDROOM_SAYS]);
+  // The same for a unit the root holds and no longer hears, in a room or in none.
+  assert.deepEqual(abouts(below([LIVING, BEDROOM], [device('1-1'), device('1-2', { stale: true })])), [BEDROOM_SAYS]);
+  assert.deepEqual(abouts(below([LIVING], [device('1-1'), device('1-2', { stale: true })])), [
+    'Room unit on port 1.2: Does not answer',
+  ]);
+});
+
+test('a silent port is said of its coordinator where nothing else says it', () => {
+  // A port set up for a device that was never found, in no room.
+  assert.deepEqual(abouts(below([LIVING], [device('1-1')])), [PORT_SAYS]);
+  // One of two silent ports is a room's: the other still wants saying.
+  assert.deepEqual(abouts(below([BEDROOM], [])), [BEDROOM_SAYS, PORT_SAYS]);
+  // Its ports not told: nothing to go by.
+  const untold = { ...below([LIVING, BEDROOM], [device('1-1')]), boards: new Map() };
+  assert.deepEqual(abouts(untold), [BEDROOM_SAYS, PORT_SAYS]);
+  // No port of it is silent as far as the page knows: the coordinator knows better.
+  assert.deepEqual(abouts(below([LIVING], [device('1-1')], ['room_unit', null, null])), [PORT_SAYS]);
+});
+
+test('a coordinator’s other errors stay where its silent port is its room’s', () => {
+  const said = below([LIVING, BEDROOM], [device('1-1')]);
+  const coordinator = device('1', { kind: 'coordinator', errors: ['port_link', 'nvm_fault'] });
+  const more = { ...said, devices: new Map([...said.devices, ['1', coordinator]]) };
+  assert.equal(abouts(more).length, 2);
+  assert.ok(!abouts(more)[1]?.includes('Nothing answers'));
+});
+
+test('the devices’ tab still marks a silent port that the list says as its room’s', () => {
+  assert.equal(alarms(below([LIVING, BEDROOM], [device('1-1')]), CLOCK).devices, 'wait');
 });
