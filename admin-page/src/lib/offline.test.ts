@@ -49,7 +49,12 @@ test('with no network the offline page says that the heating cannot be reached',
   assert.match(response.headers.get('Content-Security-Policy') ?? '', /default-src 'none'/);
   const page = await response.text();
   assert.match(page, /The heating cannot be reached/);
-  assert.match(page, /setTimeout\(again, 10000\)/, 'it tries again by itself');
+  assert.match(page, /setTimeout\(retry, 10000\)/, 'it tries again by itself');
+  assert.match(
+    page,
+    /if \(document\.hidden\) document\.addEventListener\('visibilitychange', again\)/,
+    'once looked at',
+  );
   assert.doesNotMatch(page, /http-equiv="refresh"/, 'which loads nothing at an address with a fragment');
   assert.ok(page.includes(ICON));
   assert.doesNotMatch(page, /src=|<link/, 'nothing from the network');

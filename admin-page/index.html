@@ -7,7 +7,8 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#f5f3ef" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#12110f" media="(prefers-color-scheme: dark)" />
-    <link rel="manifest" href="manifest.webmanifest" vite-ignore />
+    <!-- With the cookies, for a proxy that asks for a login of its own: a manifest is fetched without them. -->
+    <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" vite-ignore />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" vite-ignore />
     <link rel="icon" href="/src/icon.svg" type="image/svg+xml" />
     <title>heatbus</title>

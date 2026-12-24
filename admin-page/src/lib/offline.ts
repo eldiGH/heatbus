@@ -78,6 +78,7 @@ function words(why: Offline): { title: string; text: string } {
  * The offline page, in the colours of `app.css`. It tries again by a script, not by `<meta http-equiv="refresh">` and a
  * link: to an address with a fragment, which is where one is in the page, Chrome takes that refresh for a jump within
  * the page and loads nothing (24.12.2026), and a link would lose the fragment. A reload loads, and keeps it.
+ * Where nobody looks at it, it waits until somebody does: else an app left on it would ask for the page for good.
  */
 export function offlinePage(why: Offline, icon: string): string {
   const { title, text } = words(why);
@@ -112,7 +113,11 @@ ${icon.trim()}
 <script>
 const again = () => location.reload();
 document.querySelector('button').onclick = again;
-setTimeout(again, ${AGAIN_MS});
+const retry = () => {
+  if (document.hidden) document.addEventListener('visibilitychange', again);
+  else again();
+};
+setTimeout(retry, ${AGAIN_MS});
 </script>
 </body>
 </html>

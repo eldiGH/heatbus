@@ -511,6 +511,7 @@ Behind a reverse proxy, point it at `https://ADDRESS` with the server name `heat
 - **`Host` as the browser sent it,** or `X-Forwarded-Host` with it: the root checks `Origin` against it and refuses a login otherwise.
 - **No more than two connections to the root,** which serves two: a browser's burst of HTTP/2 requests then waits in the proxy instead of meeting the root's 503. A third load while two pages are open waits there too; the page's service worker gives it up after 10 s and says so.
 - **An idle connection dropped before the root drops it,** which is after 1 s: 750 ms, say. Else a request now and then goes into a connection just closed.
+- **No login of its own by HTTP Basic auth:** the page's service worker asks for the page in the browser's place, and the browser then is expected not to ask for the password (review, 24.12.2026; not tried). One by a cookie is fine.
 - **HTTP/1.1 to the root,** the only one it speaks.
 - **WebSockets kept across the proxy's own reload** where it can; else every page's feed is lost for a moment and opens again.
 
