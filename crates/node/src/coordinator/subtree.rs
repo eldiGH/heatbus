@@ -221,14 +221,18 @@ fn compare(
         job.push(co::ZONE_LENGTH_0.addr, &rest);
     }
     let drive = zone.drive_words();
+    // The child is told of no unit that is not below it, and would run the
+    // duty cycle that the unit wins over: no control is set there then.
+    let elsewhere = !zone.unit.is_here() && zone.unit.first() != Some(port);
+    let is_set =
+        |i: usize| zone.set.contains(DRIVE + i) && !(elsewhere && Zone::DRIVE[i].addr == co::ZONE_CONTROL.addr);
     let differs = |i: usize| {
-        let set = zone.set.contains(DRIVE + i);
+        let set = is_set(i);
         set != theirs.contains(DRIVE + i) || (set && word(Zone::DRIVE[i]) != drive[i])
     };
     if (0..drive.len()).any(differs) {
-        let values: [u16; Zone::DRIVE.len()] = core::array::from_fn(|i| {
-            if zone.set.contains(DRIVE + i) { drive[i] } else { reset(Zone::DRIVE[i]).unwrap_or(drive[i]) }
-        });
+        let values: [u16; Zone::DRIVE.len()] =
+            core::array::from_fn(|i| if is_set(i) { drive[i] } else { reset(Zone::DRIVE[i]).unwrap_or(drive[i]) });
         job.push(co::ZONE_CONTROL.addr, &values);
     }
 

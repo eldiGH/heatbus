@@ -3952,6 +3952,31 @@ pub(crate) mod tests {
         t.until(|t| t.k[1].regulator().zone(5).unwrap().flags == 0);
     }
 
+    // Review, 24.12.2026: the child was told the zone has no unit, and ran the
+    // duty cycle over the root's regulation.
+    #[test]
+    fn a_unit_on_another_board_wins_over_the_duty_cycle() {
+        use heatbus_registers::enums::{Valve, ZoneControl};
+        let mut t = Tree::new();
+        let board = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, ..Actuators::NONE };
+        t.k[0].config.zones[5].set_actuators(board);
+        t.until(|t| t.k[1].config().channel_zone(2) == Some(5));
+        let write_root = |t: &mut Tree, addr: u16, words: &[u16]| {
+            let (now, k1, ports) = (t.now, &mut t.k[0], &t.ports[0]);
+            let mut bank = k1.bank(ports, now);
+            write(&mut bank, co::ZONE.addr, &[5]).unwrap();
+            write(&mut bank, addr, words)
+        };
+        write_root(&mut t, co::ZONE_CONTROL.addr, &[ZoneControl::DutyCycle.raw(), 0]).unwrap();
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Closed);
+        // Now the room gets a unit, on the root's own port 2.
+        write_root(&mut t, co::ZONE_UNIT.addr, &[0, 2]).unwrap();
+        assert_eq!(t.k[0].config().zones[5].duty_cycle(), None, "the root goes by the unit");
+        t.run(20_000);
+        assert_eq!(t.k[1].regulator().zone(5).unwrap().flags, 0, "the child runs no duty cycle");
+        assert_eq!(t.k[1].outputs().valve(2), Valve::Open, "it follows the root: lost, open");
+    }
+
     #[test]
     fn what_the_parent_gives_of_a_zone_reaches_its_board_below_and_lapses() {
         use heatbus_registers::enums::Valve;
