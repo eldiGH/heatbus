@@ -325,7 +325,8 @@ fn a_coordinator_below_has_its_own_length_kept() {
     backup.boards.insert(0, away("9"));
     backup.boards.insert(1, away("1"));
     let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
-    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]", "[1]"]);
+    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]", "[9]", "[1]", "[1]"]);
+    assert!(missed.iter().step_by(2).all(|(_, why)| why.to_string() == "its name"), "{missed:?}");
     assert_eq!(net.board_name(path).unwrap().unwrap().as_str(), "Loft", "the board after them has its name");
     let started = Instant::now();
     while net.min_open_length_of(path).unwrap() != 123 {

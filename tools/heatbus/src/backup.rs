@@ -564,9 +564,12 @@ pub fn restore(
         // Its name is its place's, which this coordinator keeps: it needs
         // no answer from the board, and is set also where the length is
         // not. One refused ends no restore, as a board away does not.
-        let (named, kept) = (restore_name(net, path, name), restore_board(net, path, length));
-        if let Err(why) = named.and(kept) {
-            missed.push((path, why));
+        if let Err(why) = restore_name(net, path, name) {
+            missed.push((path, why.context("its name")));
+        }
+        if let Err(why) = restore_board(net, path, length) {
+            let what = "its minimum open length, which is its own: restore again once `heatbus status` shows it";
+            missed.push((path, why.context(what)));
         }
     }
     Ok(missed)

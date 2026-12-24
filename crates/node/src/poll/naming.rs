@@ -8,8 +8,8 @@
 //! where its place has none), every name below it, and `end`, on which the
 //! child forgets what was not written. A board moved here therefore keeps
 //! no name it brought along. After that a changed name is written alone,
-//! and the whole round again once a name's place is given up, which only a
-//! round takes away below.
+//! and the whole round again, every name with it, once a name's place is
+//! given up, which only a round takes away below.
 //!
 //! The contract: [`Naming::due`] gives the next write with what it carries,
 //! taken when the step is chosen, and the caller passes both back to
@@ -139,7 +139,8 @@ impl Naming {
     /// The child took `step`, which carried `sent`.
     pub fn taken(&mut self, step: NameStep, sent: Option<Named>) {
         match step {
-            NameStep::Begin => self.round = Round::Names,
+            // At its `end` the child forgets what is not written from here.
+            NameStep::Begin => (self.round, self.held, self.refused) = (Round::Names, 0, 0),
             NameStep::Own => self.own_held |= sent == Some((Path::HERE, self.own())),
             // Unless another took its place meanwhile.
             NameStep::Below(i) => self.held |= u16::from(sent == self.names.get(usize::from(i))) << i,
@@ -215,6 +216,17 @@ mod tests {
         round(&mut naming);
         naming.want(&names(&[(&[3], "Shed")]));
         assert_eq!(round(&mut naming), ["names: begin", "name 0, [3]: Shed", "names: end"], "its own name it has");
+    }
+
+    /// The second review of 24.12.2026: the round wrote `begin` and `end`
+    /// without the names the child held already, so it forgot them all.
+    #[test]
+    fn a_round_writes_again_the_names_that_keep_their_places() {
+        let mut naming = Naming::NEW;
+        naming.want(&names(&[(&[], "Attic"), (&[2], "Loft"), (&[3], "Shed")]));
+        round(&mut naming);
+        naming.want(&names(&[(&[], "Attic"), (&[2], "Loft")]));
+        assert_eq!(round(&mut naming), ["names: begin", "name 1, [2]: Loft", "names: end"]);
     }
 
     #[test]

@@ -3075,6 +3075,32 @@ pub(crate) mod tests {
         assert!(!chain[1].0.take_changes().own() && !chain[2].0.take_changes().own());
     }
 
+    /// The second review of 24.12.2026: a coordinator that forgot one name
+    /// at its parent's `end` made its child forget all of them.
+    #[test]
+    fn a_name_forgotten_at_a_rounds_end_takes_no_other_along() {
+        let mut chain = chain_of_boards();
+        let (root, ports) = &mut chain[0];
+        let mut bank = root.bank(ports, 0);
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1, 1], "Keep")).unwrap();
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1, 2], "Gone")).unwrap();
+        run_chain(&mut chain, 0, 30_000);
+        // The root's parent names all but one.
+        let (root, ports) = &mut chain[0];
+        let mut bank = root.bank(ports, 30_000);
+        write(&mut bank, co::BOARD_NAMES_SYNC.addr, &[NamesSync::Begin.raw()]).unwrap();
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1, 1], "Keep")).unwrap();
+        write(&mut bank, co::BOARD_NAMES_SYNC.addr, &[NamesSync::End.raw()]).unwrap();
+        assert_eq!(exception(write(&mut bank, co::BOARD_NAMES_SYNC.addr, &[3])), Exception::IllegalDataValue);
+        run_chain(&mut chain, 30_000, 60_000);
+        let below = |i: usize| chain[i].0.config().names.below.iter().map(|(_, p, n)| (p, n)).collect::<Vec<_>>();
+        let keep = Name::of("Keep").unwrap();
+        assert_eq!(below(0), [(Path::from_hops(&[1, 1]).unwrap(), keep)]);
+        assert_eq!(below(1), [(Path::from_hops(&[1]).unwrap(), keep)]);
+        assert_eq!(chain[2].0.config().names.own, keep);
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 60_000), 0);
+    }
+
     #[test]
     fn a_name_is_written_whole_for_a_place_this_board_can_have() {
         let mut k = Coordinator::new(&BOARD, Config::DEFAULT);

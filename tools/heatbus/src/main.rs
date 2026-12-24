@@ -1010,8 +1010,7 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     eprintln!();
     wait_down(net)?;
     for (path, why) in missed {
-        eprintln!("not restored: the coordinator at {path}, whose minimum open length is its own: {why:#}");
-        eprintln!("restore again once `heatbus status` shows it");
+        eprintln!("not restored for the coordinator at {path}: {why:#}");
     }
     println!("restored from {}", file.display());
     Ok(())
