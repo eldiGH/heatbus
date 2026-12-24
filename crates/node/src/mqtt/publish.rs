@@ -1260,7 +1260,7 @@ mod tests {
     fn a_named_coordinators_diagnostics_say_its_name() {
         let mut b = bench();
         let mut c = root();
-        c.set_board_name(Path::HERE, Name::of("Cellar \"A\"").unwrap()).unwrap();
+        c.set_board_name(&[], Path::HERE, Name::of("Cellar \"A\"").unwrap()).unwrap();
         b.run_until(1_500);
         let mut ports = vec![Port::RoomUnit(b.poller)];
         c.advance(1_500, &mut ports);

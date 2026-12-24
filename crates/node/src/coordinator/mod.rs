@@ -809,10 +809,11 @@ impl Coordinator {
     /// Call the coordinator at `board` from here `name`, none where empty
     /// ([`crate::names`]): kept here, and passed down to the board with the
     /// next [`Coordinator::advance`], and again whenever a child on the way
-    /// restarts. 03 for a path through no port of this board, 06 with no
-    /// room for another name.
-    pub fn set_board_name(&mut self, board: Path, name: Name) -> Result<(), Exception> {
-        self.check_board_name(board, name)?;
+    /// restarts. 03 for a path through no port of this board and for a
+    /// name where `ports` hold a room unit, 06 with no room for another
+    /// name.
+    pub fn set_board_name(&mut self, ports: &[Port], board: Path, name: Name) -> Result<(), Exception> {
+        self.check_board_name(ports, board, name)?;
         if self.config.names.set(board, name).map_err(|_| Exception::ServerDeviceBusy)? {
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes::OWN);
@@ -825,8 +826,15 @@ impl Coordinator {
 
     /// Whether [`Coordinator::set_board_name`] would take it, and why not
     /// where it would not; nothing is changed.
-    pub fn check_board_name(&self, board: Path, name: Name) -> Result<(), Exception> {
-        if board.first().is_some_and(|hop| usize::from(hop) > self.board.ports.len()) {
+    pub fn check_board_name(&self, ports: &[Port], board: Path, name: Name) -> Result<(), Exception> {
+        // A coordinator's place, wherever one may come to be: not a room
+        // unit's, whose name can only be taken away.
+        let unit = match tree::at(ports, board) {
+            Some(Node::Port(..)) => true,
+            Some(Node::Below(_, device)) => !device.is_coordinator(),
+            Some(Node::Itself | Node::Child(..)) | None => false,
+        };
+        if board.first().is_some_and(|hop| usize::from(hop) > self.board.ports.len()) || (unit && !name.is_empty()) {
             return Err(Exception::IllegalDataValue);
         }
         let mut names = self.config.names;
@@ -1790,7 +1798,7 @@ impl Bank<'_> {
             };
             if let Some(words) = name {
                 let name = Name::EMPTY.written(0, words).ok_or(Exception::IllegalDataValue)?;
-                c.set_board_name(path, name)?;
+                c.set_board_name(self.ports, path, name)?;
             }
             c.name_path = path;
             Ok(())
@@ -3028,6 +3036,23 @@ pub(crate) mod tests {
         assert_eq!(exception(full), Exception::ServerDeviceBusy, "no room for a seventeenth");
         assert_eq!(read(&mut bank, co::BOARD_NAME_PATH.addr, 2).unwrap(), named(&[1, 1, 2], "")[..2], "as last chosen");
         assert!(k.take_changes().own(), "stored in its own region");
+    }
+
+    /// On the bench (24.12.2026, release 0.196) the root took a name for
+    /// its child's room unit, and passed it down.
+    #[test]
+    fn a_room_units_place_takes_no_name() {
+        let mut b = crate::poll::tests::bench();
+        b.run_until(1_500);
+        let mut k = Coordinator::new(&BOARD, Config::DEFAULT);
+        with_port(&mut b, |ports| {
+            let mut bank = k.bank(ports, 1_500);
+            let refused = write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1], "x"));
+            assert_eq!(exception(refused), Exception::IllegalDataValue);
+            write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1], "")).unwrap();
+            write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[2], "x")).unwrap();
+        });
+        assert!(k.config().names.of(Path::from_hops(&[1]).unwrap()).is_empty());
     }
 
     #[test]

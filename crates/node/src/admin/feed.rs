@@ -166,7 +166,6 @@ use crate::board::{self, BoardSetting};
 use crate::clock::UNIX_2000_S;
 use crate::config::{Actuators, CHANNELS, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
-use crate::coordinator::tree::{self, Node};
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
@@ -919,22 +918,13 @@ fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8], dry: bool) -> 
         None => None,
     };
     if let Some(name) = name {
-        // A coordinator's, wherever one may be: not a room unit's.
-        let unit = match tree::at(ports, path) {
-            Some(Node::Port(..)) => true,
-            Some(Node::Below(_, device)) => !device.is_coordinator(),
-            Some(Node::Itself | Node::Child(..)) | None => false,
-        };
-        if unit {
-            return Err(Refused::Payload);
-        }
-        c.check_board_name(path, name).map_err(refusal)?;
+        c.check_board_name(ports, path, name).map_err(refusal)?;
     }
     c.check_board(ports, path, settings.clone()).map_err(refusal)?;
     if !dry {
         c.set_board(ports, path, settings).map_err(refusal)?;
         if let Some(name) = name {
-            c.set_board_name(path, name).map_err(refusal)?;
+            c.set_board_name(ports, path, name).map_err(refusal)?;
         }
     }
     Ok(())

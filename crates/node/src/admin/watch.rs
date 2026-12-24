@@ -962,8 +962,8 @@ mod tests {
         // A name is its place's, as the root keeps it: the child's is told
         // though the child does not have it yet.
         let name = |text| crate::name::Name::of(text).unwrap();
-        c.set_board_name(Path::HERE, name("Piwnica")).unwrap();
-        c.set_board_name(Path::from_hops(&[2]).unwrap(), name("Parter")).unwrap();
+        c.set_board_name(&[], Path::HERE, name("Piwnica")).unwrap();
+        c.set_board_name(&[], Path::from_hops(&[2]).unwrap(), name("Parter")).unwrap();
         let sent = pass(&mut w, &c, &ports, 5_500);
         let named =
             |path: &str| sent.iter().find(|m| m["type"] == "device" && m["path"] == path).unwrap()["name"].clone();
