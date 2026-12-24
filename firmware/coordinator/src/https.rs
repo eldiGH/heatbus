@@ -846,6 +846,10 @@ fn carry_out(
         if s.coordinator.has_news() {
             crate::NEWS.signal(());
         }
+        if matches!(ask.asked, Ok(messages::Asked::Restart)) {
+            // The root's own, if it was: taken once this result is out.
+            crate::RESTART.signal(());
+        }
         Some(n.ok_or(Ended::Request))
     })
 }

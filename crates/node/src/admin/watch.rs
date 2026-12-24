@@ -9,7 +9,18 @@
 //!   `v_supply`, and its readings: `temperature`, `humidity`, `co2`, `voc`,
 //!   `nox`, `pressure`, `lux`, `sensors_ok`). The root's are its own
 //!   (`wifi_rssi`, `clock`). Not its uptime or age, which change each
-//!   second: the page counts from when a message came. A device that is
+//!   second: the page counts from when a message came. Instead `started`,
+//!   when it last started (`crate::poll::started`; `null` while that or
+//!   the root's clock is not known), `last_error`, an `ErrorCode`'s name
+//!   (`null` for none since its start), and `last_error_at`, when that was
+//!   (`null` also where it is more than 18 h ago, as its age then counts no
+//!   further). `failed_polls`, how many polls of it failed on the
+//!   coordinator whose port it is on, since that one started; 255 is that
+//!   or more, `null` unknown, as for the root. A room unit's `fitted` and
+//!   `healthy`, which sensors it has and which of them work (the low and
+//!   the high byte of its `sensor_flags`), and its calibration offsets,
+//!   `cal_temp` in K, `cal_rh` in %, `cal_co2` in ppm and `cal_pressure` in
+//!   Pa, each added to what its sensor reads. A device that is
 //!   stale says `since` when, the time its copy was last read (`null` while
 //!   it answers, or the root's clock is not set), once, so the page can
 //!   say for how long: a child coordinator's own block, read every sweep,
@@ -101,7 +112,8 @@ use crate::update::rollout;
 use super::feed;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ActuatorType, PortMode, UpdateError, UpdateState};
+use heatbus_registers::enums::{ActuatorType, ErrorCode, PortMode, UpdateError, UpdateState};
+use heatbus_registers::{na, room_unit as ru};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
 pub const DEVICES: usize = 64;
@@ -231,6 +243,8 @@ impl Watcher {
         j.open().key("type").string("device").key("path").string("root").key("stale").bool(false);
         j.key("kind").string("coordinator");
         publish::root_fields(&mut j, v)?;
+        let [_, _, code, age] = v.c.errors().words();
+        history(&mut j, v, Some(0), Some(v.c.uptime_s()), [Some(code), Some(age)]);
         let next = v.c.outputs().next_on_s().and_then(|at| (v.utc_ms()? + u64::from(at) * 1000).checked_sub(v.now_ms));
         channels(&mut j, v, Path::HERE, v.c.board().channels, v.c.outputs().summary(), next);
         j.close();
@@ -346,6 +360,12 @@ impl Watcher {
         let since = device.age_ms.filter(|_| device.stale).and_then(|age| v.utc_ms()?.checked_sub(age));
         j.key("since").time_or_null(since);
         publish::device_fields(&mut j, device, node);
+        let word = |addr: u16| node.and_then(|n| n.word(addr));
+        let uptime = word(co::UPTIME.addr).zip(word(co::UPTIME.addr + 1));
+        let uptime = uptime.map(|(high, low)| u32::from(high) << 16 | u32::from(low));
+        let error = [word(co::LAST_ERROR_CODE.addr), word(co::LAST_ERROR_AGE.addr)];
+        history(&mut j, v, node.and_then(tree::Node::started_s), uptime, error);
+        j.key("failed_polls").fixed_or_null(tree::failed_polls(v.ports, device.path).map(i64::from), 0);
         if device.coordinator {
             let word = |addr: u16| node.and_then(|n| n.word(addr)).unwrap_or(0);
             let mut words = [0; Summary::WORDS];
@@ -359,6 +379,11 @@ impl Watcher {
             channels(&mut j, v, device.path, usize::from(word(co::CHANNELS_COUNT.addr)), summary, next);
         } else {
             publish::measurement_fields(&mut j, node);
+            let [fitted, healthy] = word(ru::SENSOR_FLAGS.addr).unwrap_or(0).to_le_bytes();
+            j.key("fitted").int(fitted.into()).key("healthy").int(healthy.into());
+            for (key, reg) in feed::UNIT_SETTINGS {
+                j.key(key).register(reg, [word(reg.addr), None]);
+            }
         }
         j.close();
         let text = j.finish()?;
@@ -384,6 +409,38 @@ impl Watcher {
         Some(j.finish()?.len())
     }
 }
+
+/// When a device started and what its last error was, as the members
+/// `started`, `last_error` and `last_error_at` of an object open in `j`:
+/// from its start `started_s` on the root's clock, its `uptime_s`, and its
+/// `last_error_code` and `last_error_age`, both as the same read showed
+/// them, so that the error's time does not move with the copy's age.
+fn history(j: &mut Json<'_>, v: &View<'_>, started_s: Option<i32>, uptime_s: Option<u32>, error: [Option<u16>; 2]) {
+    // The time `seconds` after the device's start: the root's clock at its
+    // own start, then what the device began after it, or before.
+    let at = |seconds: i64| {
+        let boot = i64::try_from(v.utc_ms()?.checked_sub(v.now_ms)?).ok()?;
+        u64::try_from(boot + (i64::from(started_s?) + seconds) * 1_000).ok()
+    };
+    j.key("started").time_or_null(at(0));
+    let code = error[0].and_then(ErrorCode::from_raw).filter(|&code| code != ErrorCode::None);
+    j.key("last_error");
+    match code {
+        Some(code) => j.string(code.name()),
+        None => j.null(),
+    };
+    // An age at its limit is that or more: when is not known.
+    let age = error[1].filter(|&age| age < na::U16 - 1);
+    let when = code.and_then(|_| uptime_s.zip(age)).and_then(|(uptime, age)| at(i64::from(uptime) - i64::from(age)));
+    j.key("last_error_at").time_or_null(when);
+}
+
+const _: () = assert!(
+    co::LAST_ERROR_CODE.addr == ru::LAST_ERROR_CODE.addr
+        && co::LAST_ERROR_AGE.addr == ru::LAST_ERROR_AGE.addr
+        && co::UPTIME.addr == ru::UPTIME.addr,
+    "every device tells its uptime and its last error at the same places"
+);
 
 /// What the `count` actuator channels of the coordinator at `board` do, as
 /// the member `channels` of an object open in `j`: each one's zone and
@@ -626,6 +683,53 @@ mod tests {
         let next = pass(&mut w, &c, &ports, 4_000);
         assert!(next.iter().any(|m| m["path"] == "1" && m["gone"] == true), "{next:?}");
         assert!(pass(&mut w, &c, &ports, 5_000).iter().all(|m| m["path"] != "1"));
+    }
+
+    #[test]
+    fn a_device_says_when_it_started_its_last_error_its_sensors_and_its_link() {
+        let mut b = bench();
+        let mut c = named("Living room");
+        // The root's clock was 1000 s past 2000 as it started.
+        c.clock_mut().set(0, 1_000);
+        b.run_until(3_000);
+        let mut w = Watcher::NEW;
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        let first = pass(&mut w, &c, &ports, 3_000);
+        let unit = first.iter().find(|m| m["path"] == "1").unwrap().clone();
+        assert_eq!(unit["started"], "2000-01-01T00:16:40Z", "with the root");
+        assert_eq!((&unit["last_error"], &unit["last_error_at"]), (&Value::Null, &Value::Null));
+        assert_eq!(
+            (&unit["failed_polls"], unit["cal_temp"].as_f64(), &unit["cal_co2"]),
+            (&0.into(), Some(0.0), &0.into())
+        );
+        let root = first.iter().find(|m| m["path"] == "root").unwrap();
+        assert_eq!((&root["started"], &root["last_error"]), (&"2000-01-01T00:16:40Z".into(), &Value::Null));
+        assert!(root.get("failed_polls").is_none() && root.get("fitted").is_none());
+
+        // A sensor fails 40 s on, and the unit is given an offset.
+        let Some(Port::RoomUnit(poller)) = ports.pop() else { unreachable!() };
+        b.poller = poller;
+        b.run_until(40_000);
+        b.device.set_sensor_flags(0x0103);
+        let offset = crate::board::BoardSetting::of(Path::HERE, ru::CAL_TEMP_OFFSET.addr, (-35i16).cast_unsigned());
+        assert!(b.poller.set_own(offset.unwrap()));
+        b.run_until(75_000);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let next = pass(&mut w, &c, &ports, 75_000);
+        let unit = next.iter().find(|m| m["path"] == "1").expect("sent again");
+        assert_eq!(unit["started"], "2000-01-01T00:16:40Z", "the same start");
+        assert_eq!((&unit["fitted"], &unit["healthy"], &unit["sensors_ok"]), (&3.into(), &1.into(), &false.into()));
+        assert_eq!(unit["cal_temp"], -0.35);
+        assert_eq!(unit["last_error"], "sensor_fault");
+        let at = unit["last_error_at"].as_str().expect("when it failed");
+        assert!(at.starts_with("2000-01-01T00:17:2"), "{at}");
+        // The error's time stays where it was as its age grows.
+        let Some(Port::RoomUnit(poller)) = { ports }.pop() else { unreachable!() };
+        b.poller = poller;
+        b.run_until(140_000);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let later = pass(&mut w, &c, &ports, 140_000);
+        assert!(later.iter().all(|m| m["path"] != "1" || m["last_error_at"] == at), "{later:?}");
     }
 
     #[test]
@@ -931,7 +1035,19 @@ mod tests {
         let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
         assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
-        assert!(longest.1 + 12 * 3 + flags <= MAX_MESSAGE, "a device of {} bytes, {flags} of flags", longest.1);
+        // Its sensors' masks at two digits more, its link's count and its
+        // offsets at their longest: `-327.68` for `0.00`, `-32768` for `0`.
+        let unit = 2 + 2 + 2 * 3 + 2 * 5;
+        let device = longest.1 + 12 * 3 + flags + history_room() + unit;
+        assert!(device <= MAX_MESSAGE, "a device of {device} bytes: {} here, {flags} of flags", longest.1);
+    }
+
+    /// How much longer a device's start and last error are at their longest
+    /// than as `null`.
+    fn history_room() -> usize {
+        let time = r#""2000-01-01T00:00:00Z""#.len() - "null".len();
+        let code = heatbus_registers::enums::ErrorCode::DEF.values.iter().map(|v| v.name.len()).max().unwrap();
+        2 * time + code + 2 - "null".len()
     }
 
     /// A coordinator's message at its longest: every channel a board can
@@ -966,7 +1082,8 @@ mod tests {
         let since = r#","since":"2000-01-01T00:00:00Z""#.len();
         let count = r#","error_count":65535"#.len();
         let own = r#""wifi_rssi":-128,"clock":"#.len() + 24;
-        let longest = root.len() + masks + next + flags + (path + since + count).max(own);
+        let failed = r#","failed_polls":255"#.len();
+        let longest = root.len() + masks + next + flags + history_room() + (path + since + count + failed).max(own);
         assert!(longest <= MAX_MESSAGE, "a coordinator of {longest} bytes: {} here, {flags} of flags", root.len());
     }
 }

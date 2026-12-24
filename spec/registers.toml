@@ -1955,6 +1955,78 @@ provisional = true
 doc = "Seconds since the most recent error event. Saturates; 0xFFFF before the first one."
 
 [[block.register]]
+addr = 0x0054
+name = "failed_polls_1_2"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How many polls of the device on ports 1 and 2 failed since this coordinator started, or since the port's mode last changed (§4.6, §13.8): a byte a port, port 1's the low one, each saturating at 255. A poll fails where a cycle's request got no good reply after its retries; three in a row make the device stale. 0 for a port that polls nothing. In the block a parent mirrors, so the root knows how well every line holds, and a line that is getting worse shows before its device goes silent. They move no version: a parent has them with its next sweep. A proposal (24.12.2026)."
+
+[[block.register]]
+addr = 0x0055
+name = "failed_polls_3_4"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 3 and 4, port 3's the low byte."
+
+[[block.register]]
+addr = 0x0056
+name = "failed_polls_5_6"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 5 and 6, port 5's the low byte."
+
+[[block.register]]
+addr = 0x0057
+name = "failed_polls_7_8"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 7 and 8, port 7's the low byte."
+
+[[block.register]]
+addr = 0x0058
+name = "failed_polls_9_10"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 9 and 10, port 9's the low byte."
+
+[[block.register]]
+addr = 0x0059
+name = "failed_polls_11_12"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 11 and 12, port 11's the low byte."
+
+[[block.register]]
+addr = 0x005A
+name = "failed_polls_13_14"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for ports 13 and 14, port 13's the low byte."
+
+[[block.register]]
+addr = 0x005B
+name = "failed_polls_15"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0."
+
+[[block.register]]
 addr = 0x0060
 name = "cmd"
 type = "u16"
@@ -2926,7 +2998,7 @@ type = "u32"
 access = "w"
 since_minor = 1
 provisional = true
-doc = "The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0."
+doc = "The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0."
 
 [[block.register]]
 addr = 0x050E
@@ -2935,7 +3007,7 @@ type = "u16"
 access = "w"
 since_minor = 1
 provisional = true
-doc = "Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0."
+doc = "Which setting: the address, on that device, of a coordinator's `port_1_mode` to `port_15_mode` or `min_open_length`, of a room unit's `cal_temp_offset` to `cal_pressure_offset`, or of either's `cmd`, which only takes `reboot` here (24.12.2026); any other, or one of the other kind of device, gets 03. Reads 0."
 
 [[block.register]]
 addr = 0x050F
@@ -2944,7 +3016,7 @@ type = "u16"
 access = "w"
 since_minor = 1
 provisional = true
-doc = "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0."
+doc = "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0."
 
 [[block.register]]
 addr = 0x0700
@@ -3188,7 +3260,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
+doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
 
 [[block.range]]
 first = 0x0100

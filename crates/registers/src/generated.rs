@@ -5431,6 +5431,174 @@ pub mod coordinator {
         doc: "Seconds since the most recent error event. Saturates; 0xFFFF before the first one.",
     };
 
+    /// `0x0054` `failed_polls_1_2`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many polls of the device on ports 1 and 2 failed since this coordinator started, or since the port's mode last changed (§4.6, §13.8): a byte a port, port 1's the low one, each saturating at 255. A poll fails where a cycle's request got no good reply after its retries; three in a row make the device stale. 0 for a port that polls nothing. In the block a parent mirrors, so the root knows how well every line holds, and a line that is getting worse shows before its device goes silent. They move no version: a parent has them with its next sweep. A proposal (24.12.2026).
+    pub const FAILED_POLLS_1_2: crate::Reg = crate::Reg {
+        name: "failed_polls_1_2",
+        addr: 0x0054,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "How many polls of the device on ports 1 and 2 failed since this coordinator started, or since the port's mode last changed (§4.6, §13.8): a byte a port, port 1's the low one, each saturating at 255. A poll fails where a cycle's request got no good reply after its retries; three in a row make the device stale. 0 for a port that polls nothing. In the block a parent mirrors, so the root knows how well every line holds, and a line that is getting worse shows before its device goes silent. They move no version: a parent has them with its next sweep. A proposal (24.12.2026).",
+    };
+
+    /// `0x0055` `failed_polls_3_4`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 3 and 4, port 3's the low byte.
+    pub const FAILED_POLLS_3_4: crate::Reg = crate::Reg {
+        name: "failed_polls_3_4",
+        addr: 0x0055,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 3 and 4, port 3's the low byte.",
+    };
+
+    /// `0x0056` `failed_polls_5_6`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 5 and 6, port 5's the low byte.
+    pub const FAILED_POLLS_5_6: crate::Reg = crate::Reg {
+        name: "failed_polls_5_6",
+        addr: 0x0056,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 5 and 6, port 5's the low byte.",
+    };
+
+    /// `0x0057` `failed_polls_7_8`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 7 and 8, port 7's the low byte.
+    pub const FAILED_POLLS_7_8: crate::Reg = crate::Reg {
+        name: "failed_polls_7_8",
+        addr: 0x0057,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 7 and 8, port 7's the low byte.",
+    };
+
+    /// `0x0058` `failed_polls_9_10`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 9 and 10, port 9's the low byte.
+    pub const FAILED_POLLS_9_10: crate::Reg = crate::Reg {
+        name: "failed_polls_9_10",
+        addr: 0x0058,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 9 and 10, port 9's the low byte.",
+    };
+
+    /// `0x0059` `failed_polls_11_12`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 11 and 12, port 11's the low byte.
+    pub const FAILED_POLLS_11_12: crate::Reg = crate::Reg {
+        name: "failed_polls_11_12",
+        addr: 0x0059,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 11 and 12, port 11's the low byte.",
+    };
+
+    /// `0x005a` `failed_polls_13_14`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for ports 13 and 14, port 13's the low byte.
+    pub const FAILED_POLLS_13_14: crate::Reg = crate::Reg {
+        name: "failed_polls_13_14",
+        addr: 0x005a,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for ports 13 and 14, port 13's the low byte.",
+    };
+
+    /// `0x005b` `failed_polls_15`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0.
+    pub const FAILED_POLLS_15: crate::Reg = crate::Reg {
+        name: "failed_polls_15",
+        addr: 0x005b,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0.",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -7470,7 +7638,7 @@ pub mod coordinator {
 
     /// `0x050c` `board_path`: u32, W, since protocol 1.1, provisional.
     ///
-    /// The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0.
+    /// The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.
     pub const BOARD_PATH: crate::Reg = crate::Reg {
         name: "board_path",
         addr: 0x050c,
@@ -7486,12 +7654,12 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "The coordinator a setting of a board's own is for: its path from this one, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the board, then passed on hop by hop, as a setpoint command is, and checked and stored by the board itself. A path to no coordinator that answers gets 0A, and one more than there is room for 06. It is not kept for a board that goes silent before it has it. Reads 0.",
+        doc: "The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.",
     };
 
     /// `0x050e` `board_register`: u16, W, since protocol 1.1, provisional.
     ///
-    /// Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0.
+    /// Which setting: the address, on that device, of a coordinator's `port_1_mode` to `port_15_mode` or `min_open_length`, of a room unit's `cal_temp_offset` to `cal_pressure_offset`, or of either's `cmd`, which only takes `reboot` here (24.12.2026); any other, or one of the other kind of device, gets 03. Reads 0.
     pub const BOARD_REGISTER: crate::Reg = crate::Reg {
         name: "board_register",
         addr: 0x050e,
@@ -7507,12 +7675,12 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "Which setting: the address, on that board, of `port_1_mode` to `port_15_mode` or of `min_open_length`; any other gets 03. Reads 0.",
+        doc: "Which setting: the address, on that device, of a coordinator's `port_1_mode` to `port_15_mode` or `min_open_length`, of a room unit's `cal_temp_offset` to `cal_pressure_offset`, or of either's `cmd`, which only takes `reboot` here (24.12.2026); any other, or one of the other kind of device, gets 03. Reads 0.",
     };
 
     /// `0x050f` `board_value`: u16, W, since protocol 1.1, provisional.
     ///
-    /// What to set it to, as a write of that register takes it, its "not available" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0.
+    /// What to set it to, as a write of that register takes it, its "not available" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0.
     pub const BOARD_VALUE: crate::Reg = crate::Reg {
         name: "board_value",
         addr: 0x050f,
@@ -7528,7 +7696,7 @@ pub mod coordinator {
         alias_of: None,
         since_minor: 1,
         provisional: true,
-        doc: "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). Reads 0.",
+        doc: "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0.",
     };
 
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
@@ -8149,6 +8317,14 @@ pub mod coordinator {
         ERROR_COUNT,
         LAST_ERROR_CODE,
         LAST_ERROR_AGE,
+        FAILED_POLLS_1_2,
+        FAILED_POLLS_3_4,
+        FAILED_POLLS_5_6,
+        FAILED_POLLS_7_8,
+        FAILED_POLLS_9_10,
+        FAILED_POLLS_11_12,
+        FAILED_POLLS_13_14,
+        FAILED_POLLS_15,
         CMD,
         CHANNELS_VERSION,
         CHANNELS_COUNT,
@@ -8277,12 +8453,12 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
-        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
+        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

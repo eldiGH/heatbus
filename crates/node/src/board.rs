@@ -15,11 +15,19 @@
 //! above puts a board out of its parent's reach. One for a board that goes
 //! silent before it has it is dropped: a mode set hours later, when somebody
 //! may have wired the port otherwise, would be a surprise.
+//!
+//! The same command reaches a room unit (24.12.2026, a proposal): its
+//! calibration offsets, which are its own as a coordinator's ports are, and
+//! which the coordinator whose port it is on writes to it
+//! (`crate::poll::own`). And it restarts either kind of device, `cmd` with
+//! `reboot` ([`BoardSetting::is_restart`]): passed on once, never again where
+//! a reply was lost, so that nothing restarts twice.
 
 use heatbus_protocol::path::Path;
 use heatbus_registers::Reg;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::PortMode;
+use heatbus_registers::enums::{Command, PortMode};
+use heatbus_registers::room_unit as ru;
 
 use crate::config::{Manifold, PORTS, Ports};
 
@@ -36,11 +44,18 @@ const _: () = assert!(
     "a setting is a bit of `own_set`, and a command is one request"
 );
 
-/// One setting of one board, to be set.
+const _: () = assert!(co::CMD.addr == ru::CMD.addr, "a restart is the same write to either kind of device");
+
+/// A room unit's own settings a command sets: its calibration offsets
+/// (§11.4), each added to what its sensor reads.
+pub const UNIT_SETTINGS: [&Reg; 4] =
+    [&ru::CAL_TEMP_OFFSET, &ru::CAL_RH_OFFSET, &ru::CAL_CO2_OFFSET, &ru::CAL_PRESSURE_OFFSET];
+
+/// One setting of one board, to be set, or its restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BoardSetting {
-    /// The board, a coordinator, from here.
+    /// The board, a coordinator or a room unit, from here.
     pub board: Path,
     /// The setting's register on it.
     addr: u16,
@@ -53,15 +68,47 @@ impl BoardSetting {
     pub const WORDS: usize = 4;
 
     /// The setting at `addr` of `board`, to be `value`; `None` where that is
-    /// no setting of a board's own, or no value of it.
+    /// no setting of a board's own, or no value of it. Which kind of device
+    /// takes it is not known here ([`BoardSetting::fits`]).
     pub fn of(board: Path, addr: u16, value: u16) -> Option<BoardSetting> {
         let setting = BoardSetting { board, addr, value };
-        setting.reg().is_some_and(|reg| reg.accepts(value.into())).then_some(setting)
+        let valid = if addr == co::CMD.addr {
+            value == Command::Reboot.raw()
+        } else {
+            setting.reg().or_else(|| setting.unit_reg()).is_some_and(|reg| reg.accepts(value.into()))
+        };
+        valid.then_some(setting)
     }
 
-    /// Its register.
+    /// The restart of `board`.
+    pub const fn restart(board: Path) -> BoardSetting {
+        BoardSetting { board, addr: co::CMD.addr, value: Command::Reboot.raw() }
+    }
+
+    /// Its register, where it is a coordinator's own setting.
     pub fn reg(&self) -> Option<&'static Reg> {
         Ports::SETTINGS.into_iter().chain(Manifold::SETTINGS).find(|reg| reg.addr == self.addr)
+    }
+
+    /// Its register, where it is a room unit's own setting.
+    fn unit_reg(self) -> Option<&'static Reg> {
+        UNIT_SETTINGS.into_iter().find(|reg| reg.addr == self.addr)
+    }
+
+    /// Whether it restarts the board, and sets nothing.
+    pub const fn is_restart(&self) -> bool {
+        self.addr == co::CMD.addr
+    }
+
+    /// Whether a board of that kind takes it: a coordinator its ports and
+    /// its manifold, a room unit its calibration, either a restart.
+    pub fn fits(&self, coordinator: bool) -> bool {
+        self.is_restart() || if coordinator { self.reg().is_some() } else { self.unit_reg().is_some() }
+    }
+
+    /// Its register's address on the board.
+    pub const fn addr(&self) -> u16 {
+        self.addr
     }
 
     /// Its value as a write request of the board takes it.
@@ -251,9 +298,24 @@ mod tests {
         assert_eq!(of(co::PORT_1_MODE.addr, na::U16), None, "a mode has no reset");
         assert!(of(co::MIN_OPEN_LENGTH.addr, na::U16).is_some());
         assert_eq!(of(co::MIN_OPEN_LENGTH.addr, 10_001), None);
-        assert_eq!(of(co::CMD.addr, 1), None);
+        assert_eq!(of(co::CMD.addr, Command::Bootloader.raw()), None, "a restart is all `cmd` takes here");
         assert_eq!(of(co::LANGUAGE.addr, 0), None);
         assert_eq!(setting(&[2, 1], &co::PORT_3_MODE, 1).registers(), [0, 0x12, co::PORT_3_MODE.addr, 1]);
+    }
+
+    #[test]
+    fn a_room_units_calibration_and_a_restart_make_a_command_for_their_kind_of_board() {
+        let of = |addr: u16, value| BoardSetting::of(Path::HERE, addr, value);
+        let offset = of(ru::CAL_TEMP_OFFSET.addr, (-35i16).cast_unsigned()).unwrap();
+        assert!(offset.fits(false) && !offset.fits(true) && !offset.is_restart());
+        assert!(of(ru::CAL_PRESSURE_OFFSET.addr, 0).is_some());
+        assert_eq!(of(ru::SETPOINT_BASELINE.addr, 210), None, "not a unit's own setting");
+        let port = of(co::PORT_1_MODE.addr, 1).unwrap();
+        assert!(port.fits(true) && !port.fits(false));
+        let restart = of(co::CMD.addr, Command::Reboot.raw()).unwrap();
+        assert_eq!(restart, BoardSetting::restart(Path::HERE));
+        assert!(restart.is_restart() && restart.fits(true) && restart.fits(false));
+        assert_eq!(restart.reg(), None, "nothing to store");
     }
 
     #[test]

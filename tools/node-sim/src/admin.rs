@@ -174,6 +174,10 @@ impl Root {
             self.update.write_upload(&mut self.partition);
             self.flash_free_ms = now_ms + SECTOR_MS;
         }
+        if self.house.root.take_restart() {
+            // Asked from the page: out of reach for as long, and back as it was.
+            self.down_until_ms = now_ms + RESTART_MS;
+        }
         if self.update.take_apply() {
             // Booted: the receiver starts anew, on trial as the house plays it.
             self.down_until_ms = now_ms + RESTART_MS;

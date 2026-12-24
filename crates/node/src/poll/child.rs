@@ -110,6 +110,7 @@ use crate::stored::Set;
 use crate::valves::{self, Told};
 
 use super::link::{Link, Next};
+use super::started::Started;
 use super::{CYCLE_MS, Counters, Event, Failure, LOOK_MS, LOOK_ROOM_MS, Problem, bump, problem};
 
 /// How often the subtree is read through the window (§4.5, 10 s).
@@ -486,10 +487,31 @@ pub struct Device {
     /// The child's `data_age` for it then, ms; `None` when the child had
     /// none.
     age_then_ms: Option<u64>,
+    /// When it started, as its windows showed.
+    started: Started,
 }
 
+/// A device's `uptime` in its `block`, s: at the same place in a room unit's
+/// and in a coordinator's.
+fn uptime(block: &[u16; LEN]) -> u32 {
+    let at = usize::from(co::UPTIME.addr);
+    u32::from(block[at]) << 16 | u32::from(block[at + 1])
+}
+
+const _: () = assert!(
+    co::UPTIME.addr == heatbus_registers::room_unit::UPTIME.addr && (co::UPTIME.addr as usize) + 1 < LEN,
+    "every device tells its uptime at the same place"
+);
+
 impl Device {
-    const NONE: Device = Device { path: Path::HERE, status: 0, block: [0; LEN], read_ms: None, age_then_ms: None };
+    const NONE: Device = Device {
+        path: Path::HERE,
+        status: 0,
+        block: [0; LEN],
+        read_ms: None,
+        age_then_ms: None,
+        started: Started::UNKNOWN,
+    };
 
     /// Its path, relative to the child.
     pub const fn path(&self) -> Path {
@@ -515,6 +537,12 @@ impl Device {
     /// (§4.5: absolute); `None` before its window was read.
     pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
         Some(self.age_then_ms? + now_ms.saturating_sub(self.read_ms?))
+    }
+
+    /// When it started, in seconds on the platform's clock, as its windows
+    /// showed ([`Started`]); `None` before one was read.
+    pub fn started_s(&self) -> Option<i32> {
+        self.started.seconds().filter(|_| self.read_ms.is_some())
     }
 
     /// Whether its window was read.
@@ -548,6 +576,8 @@ pub struct ChildPoller {
     own: [u16; LEN],
     /// When the own block was last read; `None` before.
     own_ms: Option<u64>,
+    /// When the child started, as its own block showed.
+    started: Started,
     /// The child's `inventory_version` its entries were read at, all of
     /// them.
     listed_version: Option<u16>,
@@ -699,6 +729,7 @@ impl ChildPoller {
             compatible: true,
             own: [0; LEN],
             own_ms: None,
+            started: Started::UNKNOWN,
             listed_version: None,
             announced_version: 0,
             hot_inventory_version: 0,
@@ -1027,7 +1058,17 @@ impl ChildPoller {
             (self.step, self.next_look_ms) = (Step::Wait, u64::MAX);
             return None;
         }
+        // A restart may have been taken, its reply lost: never sent again, so
+        // that nothing restarts twice.
+        let once = request == Request::Board && self.sent_board.is_some_and(|setting| setting.is_restart());
+        if once {
+            self.board_done();
+        }
         match self.link.failed(now_ms) {
+            Next::Retry if once => {
+                self.step = Step::Wait;
+                None
+            }
             // Not at once: at the next tick of the parent's second.
             Next::Retry if request == Request::Clock => {
                 self.step = Step::Wait;
@@ -1243,6 +1284,7 @@ impl ChildPoller {
                 // what it runs may have changed with it.
                 self.rollout_moved = self.own_ms.is_some() && states != rollout_states(&self.own);
                 self.own_ms = Some(now_ms);
+                self.started.read(now_ms, uptime(&self.own));
                 // A child restarted, or running other firmware, may take
                 // what it refused.
                 if before.is_some_and(|before| {
@@ -1268,6 +1310,9 @@ impl ChildPoller {
                     self.shown_version = self.shown_version.wrapping_add(1);
                 }
                 device.age_then_ms = self.sweep_age_ms;
+                if let Some(age_ms) = self.sweep_age_ms {
+                    device.started.read(now_ms.saturating_sub(age_ms), uptime(&device.block));
+                }
             }
         }
     }
@@ -1599,7 +1644,8 @@ impl ChildPoller {
 
     /// Pass `setting` of a board's own on to the child: its own, where the
     /// board's path from the child is [`Path::HERE`], else for it to pass
-    /// on. One the line lost is tried again each cycle; it is dropped where
+    /// on. One the line lost is tried again each cycle, but a restart, which
+    /// is sent once; it is dropped where
     /// the child refuses it ([`Event::ChildRefused`]) or is silent, now or
     /// before it has it. `false` where there is no room for it yet.
     pub fn set_board(&mut self, setting: BoardSetting) -> bool {
@@ -1984,6 +2030,7 @@ impl ChildPoller {
     /// Drop every mirror.
     const fn forget(&mut self) {
         self.own_ms = None;
+        self.started = Started::UNKNOWN;
         self.listed_version = None;
         self.zone_state_version = None;
         // A child replaced or long gone: compare everything afresh, and let
@@ -2012,6 +2059,12 @@ impl ChildPoller {
     /// Time since the child's own block was read.
     pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
         self.own_ms.map(|at| now_ms.saturating_sub(at))
+    }
+
+    /// When the child started, in seconds on the platform's clock, as its
+    /// own block showed ([`Started`]); `None` before it was read.
+    pub fn started_s(&self) -> Option<i32> {
+        self.started.seconds().filter(|_| self.own_ms.is_some())
     }
 
     /// The devices below the child whose windows were read, in its

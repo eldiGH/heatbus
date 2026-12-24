@@ -57,7 +57,9 @@ pub mod changes;
 pub mod child;
 pub mod commands;
 mod link;
+pub mod own;
 pub mod probe;
+pub(crate) mod started;
 pub mod writes;
 
 use core::fmt;
@@ -71,6 +73,8 @@ use heatbus_registers::room_unit as ru;
 
 use commands::{Command, Commands};
 use link::{Link, Next};
+use own::{Own, OwnWrite};
+use started::Started;
 use writes::{Write, Writes};
 
 /// One poll cycle.
@@ -157,6 +161,8 @@ pub enum Request {
     Write(Write),
     /// Pass a setpoint command on to the unit ([`commands`]).
     Command(Command),
+    /// Write a register of the unit's own, or restart it ([`own`]).
+    Own(OwnWrite),
 }
 
 impl Request {
@@ -170,6 +176,7 @@ impl Request {
             Request::Full => (ru::BASE, ru::LEN),
             Request::Write(w) => (w.first.addr, w.count()),
             Request::Command(c) => c.span(),
+            Request::Own(w) => (w.addr, 1),
         }
     }
 
@@ -190,6 +197,7 @@ impl Request {
                 writes::Group::Ahead => "schedule ahead write",
             },
             Request::Command(c) => c.name(),
+            Request::Own(w) => w.name(),
         }
     }
 }
@@ -199,6 +207,8 @@ impl fmt::Display for Request {
         match self {
             Request::Write(w) => write!(f, "write {w}"),
             Request::Command(c) => write!(f, "setpoint: {c}"),
+            Request::Own(w) if w.is_restart() => f.write_str("restart"),
+            Request::Own(w) => write!(f, "own setting 0x{:04X} = {}", w.addr, w.value),
             r => f.write_str(r.name()),
         }
     }
@@ -433,6 +443,10 @@ pub struct RoomUnitPoller {
     compatible: bool,
     writes: Writes,
     commands: Commands,
+    /// What waits of the unit's own settings, and its restart.
+    own: Own,
+    /// When the unit started, as its full reads showed.
+    started: Started,
     /// An event that came with another, given with the next reply.
     deferred: Option<Event>,
     /// The next cycle reads the full block ([`Self::refresh`]).
@@ -469,6 +483,8 @@ impl RoomUnitPoller {
             compatible: true,
             writes: Writes::NONE,
             commands: Commands::NONE,
+            own: Own::NONE,
+            started: Started::UNKNOWN,
             deferred: None,
             refresh: false,
             changed: false,
@@ -506,8 +522,14 @@ impl RoomUnitPoller {
                         self.step = Step::Sent(Request::Command(command));
                         return Some((Request::Command(command), self.encode_command(command, out)));
                     }
-                    None if core::mem::take(&mut self.writes.confirm) => Step::Send(Request::Full),
-                    None => Step::Wait,
+                    None => match self.next_own() {
+                        Some(write) => {
+                            self.step = Step::Sent(Request::Own(write));
+                            return Some((Request::Own(write), self.encode_own(write, out)));
+                        }
+                        None if core::mem::take(&mut self.writes.confirm) => Step::Send(Request::Full),
+                        None => Step::Wait,
+                    },
                 },
             };
         }
@@ -566,6 +588,7 @@ impl RoomUnitPoller {
         let words = match request {
             Request::Write(write) => return self.written(write, now_ms, adu),
             Request::Command(command) => return self.commanded(command, now_ms, adu),
+            Request::Own(write) => return self.own_written(write, now_ms, adu),
             Request::Header | Request::Hot | Request::Look | Request::First | Request::Full => {
                 adu.and_then(|adu| master::read_response(adu, self.unit, count).map_err(problem))
             }
@@ -639,7 +662,7 @@ impl RoomUnitPoller {
             }
             Request::Full => self.full_read(now_ms, &words),
             // Answered above.
-            Request::Write(_) | Request::Command(_) => None,
+            Request::Write(_) | Request::Command(_) | Request::Own(_) => None,
         }
     }
 
@@ -668,6 +691,8 @@ impl RoomUnitPoller {
         self.last_full_ms = self.cycle_start_ms;
         self.full_ms = now_ms;
         self.last_ok_ms = now_ms;
+        let uptime = [ru::UPTIME.addr, ru::UPTIME.addr + 1].map(|addr| self.image[index(addr)]);
+        self.started.read(now_ms, u32::from(uptime[0]) << 16 | u32::from(uptime[1]));
         let event = self.link.online();
         let not_held = self.check_writes();
         let superseded = self.check_commands();
@@ -751,7 +776,7 @@ impl RoomUnitPoller {
         if self.step == Step::Wait
             && now_ms < self.next_cycle_ms
             && !self.link.is_failing()
-            && (self.next_command().is_some() || self.next_write(now_ms).is_some())
+            && (self.next_command().is_some() || self.next_own().is_some() || self.next_write(now_ms).is_some())
         {
             self.next_cycle_ms = now_ms;
         }
@@ -766,6 +791,12 @@ impl RoomUnitPoller {
     /// The link's health since start.
     pub const fn counters(&self) -> &Counters {
         &self.link.counters
+    }
+
+    /// When the unit started, in seconds on the platform's clock, as its
+    /// full reads showed ([`started`]); `None` without a mirror.
+    pub fn started_s(&self) -> Option<i32> {
+        self.started.seconds().filter(|_| self.have_image)
     }
 
     /// How many times the mirror showed the device restarted, or running
@@ -829,7 +860,7 @@ impl RoomUnitPoller {
         match self.link.failed(now_ms) {
             Next::Retry => {
                 self.step = match request {
-                    Request::Write(_) | Request::Command(_) => Step::Writes,
+                    Request::Write(_) | Request::Command(_) | Request::Own(_) => Step::Writes,
                     read => Step::Send(read),
                 };
                 None
@@ -838,7 +869,10 @@ impl RoomUnitPoller {
                 self.step = Step::Wait;
                 match event {
                     // Whatever answers next may have been updated or replaced.
-                    Some(Event::Stale) => self.identified = false,
+                    Some(Event::Stale) => {
+                        self.identified = false;
+                        self.forget_own();
+                    }
                     Some(Event::Removed) => self.have_image = false,
                     _ => {}
                 }
@@ -925,6 +959,17 @@ impl Port {
             Port::RoomUnit(poller) => Some(poller),
             Port::Coordinator(_) | Port::Listening(_) | Port::Off => None,
         }
+    }
+
+    /// How many polls of the port's device failed since the port took its
+    /// mode, at most 255 (`failed_polls_1_2`); `None` where it polls none.
+    pub fn failed_polls(&self) -> Option<u8> {
+        let counters = match self {
+            Port::RoomUnit(poller) => poller.counters(),
+            Port::Coordinator(poller) => poller.counters(),
+            Port::Listening(_) | Port::Off => return None,
+        };
+        Some(u8::try_from(counters.failed_polls).unwrap_or(u8::MAX))
     }
 
     /// Whether the device on the port is stale.
@@ -1103,7 +1148,7 @@ pub(crate) mod tests {
                 let mut req = [0u8; MAX_ADU];
                 let Some((read, n)) = self.poller.request(self.now, &mut req) else { continue };
                 self.log.push((self.now, read));
-                if matches!(read, Request::Write(_) | Request::Command(_))
+                if matches!(read, Request::Write(_) | Request::Command(_) | Request::Own(_))
                     && let Some(act) = self.on_wire.take()
                 {
                     act(&mut self.poller);
@@ -1120,7 +1165,7 @@ pub(crate) mod tests {
                 let lost = match self.line {
                     Line::Drop => true,
                     Line::DropFull => read == Request::Full,
-                    Line::DropWrite => matches!(read, Request::Write(_) | Request::Command(_)),
+                    Line::DropWrite => matches!(read, Request::Write(_) | Request::Command(_) | Request::Own(_)),
                     Line::Good | Line::Corrupt => false,
                 };
                 let event = match self.line {

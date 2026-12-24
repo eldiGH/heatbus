@@ -58,7 +58,13 @@
 //! for none. All are taken or none. The root's own are set at once; another
 //! coordinator's go down to it, `unreachable` where it does not answer and
 //! `busy` while too many are on their way, and the watcher's `board`
-//! message tells them once it has them.
+//! message tells them once it has them. With a room unit's `path` it takes
+//! the unit's calibration offsets instead, each added to what its sensor
+//! reads: `cal_temp` in K, `cal_rh` in %, `cal_co2` in ppm and
+//! `cal_pressure` in Pa; the watcher's `device` message tells them once the
+//! unit has them. `restart`, with a device's `path`, restarts it: the root
+//! once the result is out, another by a command passed down once, so a
+//! device that never got it is not restarted later.
 //!
 //! Of the root's network (`crate::network`), told by the watcher's
 //! `network` message ([`network`]):
@@ -150,10 +156,10 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_HOPS, Path};
 use heatbus_registers::bits::network_set;
 use heatbus_registers::enums::{NtpSource, ZoneMode};
-use heatbus_registers::{Kind, Reg, coordinator as co, na};
+use heatbus_registers::{Kind, Reg, coordinator as co, na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
-use crate::board;
+use crate::board::{self, BoardSetting};
 use crate::clock::UNIX_2000_S;
 use crate::config::{Actuators, CHANNELS, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
@@ -489,6 +495,8 @@ pub enum Asked {
     HouseSettings,
     /// One board's own settings set to those the message has.
     BoardSettings,
+    /// The device at the message's `path` restarted.
+    Restart,
     /// The NTP server set to the message's `server`.
     Ntp,
     /// The MQTT broker's settings set to those the message has.
@@ -551,9 +559,24 @@ fn layout_in(text: &str) -> Option<Layout> {
     (n == layout::BYTES).then(|| Layout::from_bytes(&bytes))?
 }
 
-/// One board's own settings in a message, each with its register there.
-const BOARD_SETTINGS: [Setting; board::SETTINGS] = {
-    let mut all = [("min_open", &co::MIN_OPEN_LENGTH); board::SETTINGS];
+/// A room unit's own settings in a message and on the feed, each with its
+/// register there: its calibration offsets (`crate::board::UNIT_SETTINGS`).
+pub(super) const UNIT_SETTINGS: [Setting; board::UNIT_SETTINGS.len()] = [
+    ("cal_temp", &ru::CAL_TEMP_OFFSET),
+    ("cal_rh", &ru::CAL_RH_OFFSET),
+    ("cal_co2", &ru::CAL_CO2_OFFSET),
+    ("cal_pressure", &ru::CAL_PRESSURE_OFFSET),
+];
+
+/// One board's own settings in a message, each with its register there: a
+/// coordinator's, then a room unit's.
+const BOARD_SETTINGS: [Setting; board::SETTINGS + UNIT_SETTINGS.len()] = {
+    let mut all = [("min_open", &co::MIN_OPEN_LENGTH); board::SETTINGS + UNIT_SETTINGS.len()];
+    let mut u = 0;
+    while u < UNIT_SETTINGS.len() {
+        all[board::SETTINGS + u] = UNIT_SETTINGS[u];
+        u += 1;
+    }
     let names = [
         "port_1", "port_2", "port_3", "port_4", "port_5", "port_6", "port_7", "port_8", "port_9", "port_10", "port_11",
         "port_12", "port_13", "port_14", "port_15",
@@ -888,11 +911,25 @@ fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8], dry: bool) -> 
     let path = field(text.trim(), "path").and_then(path_of).ok_or(Refused::Payload)?;
     let settings = settings_in(text, &BOARD_SETTINGS);
     let done = if dry { c.check_board(ports, path, settings) } else { c.set_board(ports, path, settings) };
-    done.map_err(|why| match why {
+    done.map_err(refusal)
+}
+
+/// Restart the device at `message`'s `path`, through `c`: the root itself
+/// once the result is out ([`Coordinator::take_command`]), another by a
+/// command passed down ([`crate::board`]).
+fn restart(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Refused> {
+    let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?;
+    let path = field(text.trim(), "path").and_then(path_of).ok_or(Refused::Payload)?;
+    c.board_command(ports, BoardSetting::restart(path), 0).map_err(refusal)
+}
+
+/// Why a board's command was not taken, as the page is told.
+const fn refusal(why: Exception) -> Refused {
+    match why {
         Exception::GatewayPathUnavailable => Refused::Unreachable,
         Exception::ServerDeviceBusy => Refused::Busy,
         _ => Refused::Payload,
-    })
+    }
 }
 
 /// Whether `message`, which asks for `asked`, would be taken; `c` is not
@@ -925,6 +962,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "layout" => return Ok(Asked::Layout),
         "house_settings" => return Ok(Asked::HouseSettings),
         "board_settings" => return Ok(Asked::BoardSettings),
+        "restart" => return Ok(Asked::Restart),
         "ntp" => return Ok(Asked::Ntp),
         "mqtt_settings" => return Ok(Asked::MqttSettings),
         "mqtt_ca" => return Ok(Asked::MqttCa),
@@ -1018,6 +1056,7 @@ pub fn carry_out<'a>(
         }
         Asked::ZoneSettings(k) => done(set_zone(c, k, message, false).is_some(), Refused::Payload),
         Asked::BoardSettings => set_board(c, ports, message, false).map(|()| Answer::Done),
+        Asked::Restart => restart(c, ports, message).map(|()| Answer::Done),
         Asked::HouseSettings => done(set_house(c, message, false).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
@@ -1872,6 +1911,42 @@ mod tests {
         assert_eq!(sent(&mut c, r#"{"type":"mqtt_settings","tls":null,"check":null,"id":1}"#), Value::Null);
         let told = read(&mut c, "read_mqtt");
         assert_eq!((&told["tls"], &told["check"]), (&Value::Null, &Value::Null));
+    }
+
+    #[test]
+    fn a_restart_and_a_units_calibration_are_asked_by_the_devices_path() {
+        use crate::config::Config;
+        use heatbus_registers::enums::Command;
+        use serde_json::Value;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut b = crate::poll::tests::bench();
+        b.run_until(3_000);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let ask_with = |c: &mut Coordinator, ports: &[Port], text: &str| -> Value {
+            let mut out = [0; MAX_MESSAGE];
+            let ask = ask(text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, ports, &mut Receiver::new(), 3_000, &mut out).unwrap();
+            serde_json::from_slice::<Value>(result).unwrap()["error"].clone()
+        };
+        let offsets = r#"{"type":"board_settings","path":"1","cal_temp":-0.35,"cal_rh":1.5,"id":1}"#;
+        assert_eq!(ask_with(&mut c, &ports, offsets), Value::Null);
+        assert_eq!(c.down_pending(&ports, 3_000) & heatbus_registers::bits::down_pending::BOARD, 1 << 3);
+        for (text, why) in [
+            (r#"{"type":"board_settings","path":"1","port_1":"room_unit","id":1}"#, "invalid_payload"),
+            (r#"{"type":"board_settings","path":"root","cal_temp":1,"id":1}"#, "invalid_payload"),
+            (r#"{"type":"board_settings","path":"2","cal_temp":1,"id":1}"#, "unreachable"),
+            (r#"{"type":"restart","path":"2","id":1}"#, "unreachable"),
+            (r#"{"type":"restart","id":1}"#, "invalid_payload"),
+            // No restore restarts anything.
+            (r#"{"type":"restart","path":"root","dry":true,"id":1}"#, "invalid_payload"),
+        ] {
+            assert_eq!(ask_with(&mut c, &ports, text), why, "{text}");
+        }
+        assert_eq!(c.take_command(), None);
+        assert_eq!(ask_with(&mut c, &ports, r#"{"type":"restart","path":"1","id":1}"#), Value::Null);
+        assert_eq!(c.take_command(), None, "the unit's, not the root's");
+        assert_eq!(ask_with(&mut c, &ports, r#"{"type":"restart","path":"root","id":1}"#), Value::Null);
+        assert_eq!(c.take_command(), Some(Command::Reboot));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::inventory_status;
+use heatbus_registers::coordinator as co;
 
 use crate::poll::Port;
 use crate::poll::RoomUnitPoller;
@@ -43,6 +44,17 @@ impl Node<'_> {
         }
     }
 
+    /// When it started, in seconds on this coordinator's clock, which began
+    /// at its own start: negative for a device that has run for longer.
+    pub fn started_s(self) -> Option<i32> {
+        match self {
+            Node::Itself => Some(0),
+            Node::Port(_, poller) => poller.started_s(),
+            Node::Child(_, poller) => poller.started_s(),
+            Node::Below(_, device) => device.started_s(),
+        }
+    }
+
     /// How long ago, at `now_ms`, it last answered a read.
     pub fn age_ms(self, now_ms: u64) -> Option<u64> {
         match self {
@@ -53,6 +65,36 @@ impl Node<'_> {
         }
     }
 }
+
+/// How many polls of the device at `path` failed on the coordinator whose
+/// port it is on, at most 255 (`failed_polls_1_2`): this coordinator's own
+/// count, or what the copy of that coordinator's own block says. `None` for
+/// this coordinator itself, and where no copy tells.
+pub fn failed_polls(ports: &[Port], path: Path) -> Option<u8> {
+    let last = path.hops().last()?;
+    if path.rest().is_here() {
+        return ports.get(usize::from(last).checked_sub(1)?)?.failed_polls();
+    }
+    // The coordinator it hangs on: the path without its last hop.
+    let above = Path::from_raw(path.raw() & !(0xF << (4 * (path.len() - 1)))).ok()?;
+    let pair = at(ports, above)?.word(co::FAILED_POLLS_1_2.addr + u16::from(last - 1) / 2)?;
+    Some(pair.to_le_bytes()[usize::from(last - 1) % 2])
+}
+
+/// Register `addr` of a coordinator's `failed_polls_1_2` to
+/// `failed_polls_15`, for its `ports`; `None` for any other address.
+pub fn failed_polls_word(ports: &[Port], addr: u16) -> Option<u16> {
+    let n = usize::from(addr.checked_sub(co::FAILED_POLLS_1_2.addr)?);
+    (addr <= co::FAILED_POLLS_15.addr).then(|| {
+        let of = |i: usize| ports.get(i).and_then(Port::failed_polls).unwrap_or(0);
+        u16::from_le_bytes([of(2 * n), of(2 * n + 1)])
+    })
+}
+
+const _: () = assert!(
+    co::FAILED_POLLS_15.addr == co::FAILED_POLLS_1_2.addr + 7,
+    "a register two ports, port 15 the last one's low byte"
+);
 
 /// The device at `path` among `ports`, if the coordinator holds it.
 pub fn at(ports: &[Port], path: Path) -> Option<Node<'_>> {

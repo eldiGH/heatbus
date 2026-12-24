@@ -765,7 +765,10 @@ impl Coordinator {
             // No uplink to keep: the page does not come by the root's ports.
             let shown = self.board_shown();
             for setting in settings.clone() {
-                shown.allows(&of(setting?)?, 0).then_some(()).ok_or(Exception::IllegalDataValue)?;
+                let setting = of(setting?)?;
+                // Its own stored settings: not a room unit's.
+                let allowed = setting.reg().is_some() && shown.allows(&setting, 0);
+                allowed.then_some(()).ok_or(Exception::IllegalDataValue)?;
             }
             return self.check_settings(self.zone, settings);
         }
@@ -778,6 +781,26 @@ impl Coordinator {
             return Err(Exception::ServerDeviceBusy);
         }
         Ok(())
+    }
+
+    /// Carry out `setting` ([`crate::board`]): this board's own at once, a
+    /// restart after the reply ([`Coordinator::take_command`]), another
+    /// board's passed down with `ports`. `uplink` is the port that answers
+    /// the parent it came from, 0 for none, as from the admin page. 03 for
+    /// what the board cannot take, 0A where none answers there, 06 where
+    /// there is no room for it yet.
+    pub fn board_command(&mut self, ports: &[Port], setting: BoardSetting, uplink: usize) -> Result<(), Exception> {
+        if !setting.board.is_here() {
+            passes(ports, setting)?;
+            return self.pass_board(setting).then_some(()).ok_or(Exception::ServerDeviceBusy);
+        }
+        if setting.is_restart() {
+            self.command = Some(request::command(setting.value(), self.board.commands)?);
+            return Ok(());
+        }
+        let allowed = self.board_shown().allows(&setting, uplink);
+        let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
+        self.configure(self.zone, None, [Ok((reg, setting.value().into()))])
     }
 
     /// Pass `setting` down with the next [`Coordinator::advance`]; `false`
@@ -862,6 +885,12 @@ impl Coordinator {
     /// Its own error conditions (§13.7).
     pub const fn errors(&self) -> &Errors {
         &self.errors
+    }
+
+    /// Seconds since its start, as of the last [`Coordinator::advance`]:
+    /// what its errors' ages count from.
+    pub const fn uptime_s(&self) -> u32 {
+        self.uptime_s
     }
 
     /// The board it runs on, and the release.
@@ -970,6 +999,7 @@ impl Coordinator {
                     bit(&[Group::Appearance], down_pending::HOUSE)
                         | bit(&[Group::Policy, Group::Ahead], down_pending::ZONES)
                         | bit(&[Group::Setpoint], down_pending::SETPOINT)
+                        | if unit.own_pending() { down_pending::BOARD } else { 0 }
                 }
                 _ => 0,
             }
@@ -995,8 +1025,15 @@ impl Coordinator {
         // any more is no board's.
         self.boards.retain(|setting| {
             let port = setting.board.first().and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
-            let Some(Port::Coordinator(child)) = port else { return false };
-            !child.set_board(setting.one_hop_on())
+            match port {
+                Some(Port::Coordinator(child)) => !child.set_board(setting.one_hop_on()),
+                // A room unit's own, for this coordinator to write.
+                Some(Port::RoomUnit(unit)) if setting.board.rest().is_here() => {
+                    unit.set_own(setting.one_hop_on());
+                    false
+                }
+                _ => false,
+            }
         });
         for (i, port) in ports.iter_mut().enumerate() {
             if let Port::Coordinator(child) = port {
@@ -1220,6 +1257,14 @@ impl Coordinator {
         self.command.take()
     }
 
+    /// Whether a restart was asked for, by `cmd` or by a board's command
+    /// ([`Coordinator::board_command`]), and is now taken: for where no
+    /// reply to the parent comes first, as from the admin page. Any other
+    /// command stays for [`Coordinator::take_command`].
+    pub fn take_restart(&mut self) -> bool {
+        self.command.take_if(|command| *command == Command::Reboot).is_some()
+    }
+
     /// The ports the parent asked to read out of turn since the last call,
     /// as indices into the ports given to [`Self::bank`].
     pub fn take_refresh(&mut self) -> impl Iterator<Item = usize> + use<> {
@@ -1335,6 +1380,7 @@ impl Bank<'_> {
         }
         let c = &self.coordinator;
         let word = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.summary_word(addr));
+        let word = word.or_else(|| tree::failed_polls_word(self.ports, addr));
         if let Some(word) = word.or_else(|| Shown::has(addr).then(|| c.board_shown().word(addr))?) {
             return Ok(word);
         }
@@ -1540,17 +1586,29 @@ fn reaches_unit(config: &Config, ports: &[Port], k: usize) -> bool {
 }
 
 /// Whether `setting` can be passed down, as far as this coordinator knows
-/// the board below it through its `ports`: 0A where no coordinator answers
-/// there, or it runs in safe mode, 03 where the board does not take it.
+/// the board below it through its `ports`: 0A where no device answers
+/// there, or it runs in safe mode and is asked for more than a room unit's
+/// restart, 03 where a board of its kind does not take it.
 fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
-    let node = tree::at(ports, setting.board).filter(|node| match node {
-        Node::Child(_, child) => !child.is_stale(),
-        Node::Below(i, device) => device.is_coordinator() && !device.is_stale() && !ports[*i].is_stale(),
-        Node::Itself | Node::Port(..) => false,
-    });
+    let node = tree::at(ports, setting.board);
+    let (coordinator, stale) = match node {
+        Some(Node::Child(_, child)) => (true, child.is_stale()),
+        Some(Node::Below(i, device)) => (device.is_coordinator(), device.is_stale() || ports[i].is_stale()),
+        Some(Node::Port(_, unit)) => (false, unit.is_stale()),
+        Some(Node::Itself) | None => return Err(Exception::GatewayPathUnavailable),
+    };
     let word = |addr: u16| node.and_then(|node| node.word(addr)).unwrap_or(0);
-    if node.is_none() || word(co::ERROR_FLAGS.addr) & error_flags::SAFE_MODE != 0 {
+    // A coordinator in safe mode takes no command to pass on or carry out; a
+    // room unit takes its `cmd`.
+    let safe = word(co::ERROR_FLAGS.addr) & error_flags::SAFE_MODE != 0;
+    if stale || (safe && (coordinator || !setting.is_restart())) {
         return Err(Exception::GatewayPathUnavailable);
+    }
+    if !setting.fits(coordinator) {
+        return Err(Exception::IllegalDataValue);
+    }
+    if !coordinator {
+        return Ok(());
     }
     let shown = Shown::from_words(core::array::from_fn(|i| {
         word(Shown::FIRST + u16::try_from(i).expect("a handful of registers"))
@@ -1558,6 +1616,11 @@ fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
     let allowed = shown.allows(&setting, word(co::UPLINK_PORT.addr).into());
     allowed.then_some(()).ok_or(Exception::IllegalDataValue)
 }
+
+const _: () = assert!(
+    co::ERROR_FLAGS.addr == heatbus_registers::room_unit::ERROR_FLAGS.addr,
+    "every device tells its errors at the same place"
+);
 
 /// How long a hold asked for, or its end, counts over what the zone's unit
 /// last showed, in seconds: on the bench it showed below a child within
@@ -1648,14 +1711,8 @@ impl Bank<'_> {
 
     /// Carry out `setting`: this board's own at once, another's passed on.
     fn board_command(&mut self, setting: BoardSetting) -> Result<(), Exception> {
-        let c = &mut *self.coordinator;
-        if setting.board.is_here() {
-            let allowed = c.board_shown().allows(&setting, c.uplink_port(self.now_ms));
-            let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
-            return c.configure(c.zone, None, [Ok((reg, setting.value().into()))]);
-        }
-        passes(self.ports, setting)?;
-        c.pass_board(setting).then_some(()).ok_or(Exception::ServerDeviceBusy)
+        let uplink = self.coordinator.uplink_port(self.now_ms);
+        self.coordinator.board_command(self.ports, setting, uplink)
     }
 
     /// A write of what the parent gives of the zones ([`valves::written`]);
@@ -2839,6 +2896,98 @@ pub(crate) mod tests {
         assert_eq!(root.config().ports, Ports::DEFAULT);
         // Its own ports have no uplink to keep: the page does not come by them.
         root.set_board(ports, Path::HERE, [Ok((&co::PORT_3_MODE, 2))].into_iter()).unwrap();
+    }
+
+    #[test]
+    fn a_room_units_calibration_goes_down_from_the_root_and_is_read_back() {
+        let mut t = Tree::new();
+        t.run(20_000);
+        let unit = Path::from_hops(&[1, 1]).unwrap();
+        let offset = BoardSetting::of(unit, ru::CAL_TEMP_OFFSET.addr, (-35i16).cast_unsigned()).unwrap();
+        write(&mut t.k[0].bank(&t.ports[0], t.now), co::BOARD_PATH.addr, &offset.registers()).unwrap();
+        assert_eq!(t.k[0].down_pending(&t.ports[0], t.now), down_pending::BOARD);
+        let took = t.until(|t| t.unit.image().cal_temp_offset == -35);
+        assert!(took <= 1_500, "{took} ms");
+        t.until(|t| t.k[0].down_pending(&t.ports[0], t.now) == 0);
+        // From the page's side; the root's copy shows it with K2's next sweep.
+        let humidity = [Ok((&ru::CAL_RH_OFFSET, 150))];
+        t.k[0].set_board(&t.ports[0], unit, humidity.into_iter()).unwrap();
+        let shown = |t: &Tree, reg: &Reg| tree::at(&t.ports[0], unit).and_then(|u| u.word(reg.addr));
+        t.until(|t| shown(t, &ru::CAL_RH_OFFSET) == Some(150));
+        assert_eq!(shown(&t, &ru::CAL_TEMP_OFFSET), Some((-35i16).cast_unsigned()));
+
+        // Each kind of board takes its own, and only that.
+        let now = t.now;
+        let mut refused =
+            |values: &[u16]| exception(write(&mut t.k[0].bank(&t.ports[0], now), co::BOARD_PATH.addr, values));
+        let value = Exception::IllegalDataValue;
+        assert_eq!(refused(&board_command(&[1, 1], &co::PORT_1_MODE, 1)), value, "a room unit has no ports");
+        assert_eq!(refused(&board_command(&[1], &ru::CAL_TEMP_OFFSET, 10)), value, "a coordinator no sensors");
+        assert_eq!(refused(&board_command(&[], &ru::CAL_TEMP_OFFSET, 10)), value);
+        assert_eq!(refused(&board_command(&[1, 2], &ru::CAL_TEMP_OFFSET, 10)), Exception::GatewayPathUnavailable);
+        let own = [Ok((&ru::CAL_TEMP_OFFSET, 10))];
+        assert_eq!(t.k[0].set_board(&t.ports[0], Path::HERE, own.into_iter()), Err(value));
+        assert_eq!(t.k[0].down_pending(&t.ports[0], t.now), 0, "nothing left on its way");
+    }
+
+    #[test]
+    fn a_restart_from_the_root_restarts_that_device_once() {
+        let mut t = Tree::new();
+        t.run(20_000);
+        let restart = |hops: &[u8]| BoardSetting::restart(Path::from_hops(hops).unwrap());
+        // Even where every other reply is lost on the way.
+        t.lose = 2;
+        t.k[0].board_command(&t.ports[0], restart(&[1, 1]), 0).unwrap();
+        let mut restarts = [0; 3];
+        let mut count = |t: &mut Tree, ms: u64| {
+            for _ in 0..ms {
+                t.step();
+                let taken = [t.k[0].take_command(), t.k[1].take_command(), t.unit.take_command()];
+                for (n, command) in restarts.iter_mut().zip(taken) {
+                    *n += u32::from(command == Some(Command::Reboot));
+                }
+            }
+            restarts
+        };
+        assert_eq!(count(&mut t, 20_000), [0, 0, 1], "the room unit, and nothing else");
+        t.lose = 0;
+        t.run(20_000);
+        t.k[0].board_command(&t.ports[0], restart(&[1]), 0).unwrap();
+        assert_eq!(count(&mut t, 20_000), [0, 1, 1], "K2");
+        // The root itself, from its page or from the bus.
+        t.k[0].board_command(&t.ports[0], restart(&[]), 0).unwrap();
+        assert_eq!(t.k[0].take_command(), Some(Command::Reboot));
+        write(&mut t.k[0].bank(&t.ports[0], t.now), co::BOARD_PATH.addr, &restart(&[]).registers()).unwrap();
+        assert_eq!(t.k[0].take_command(), Some(Command::Reboot));
+        assert_eq!(t.k[0].down_pending(&t.ports[0], t.now), 0);
+    }
+
+    #[test]
+    fn the_root_knows_when_each_device_started_and_how_many_of_its_polls_failed() {
+        let mut t = Tree::new();
+        t.run(25_000);
+        let at = |hops: &[u8]| Path::from_hops(hops).unwrap();
+        let started = |t: &Tree, hops: &[u8]| tree::at(&t.ports[0], at(hops)).and_then(Node::started_s);
+        // All three began at 0; a read tells a start late, never early: the
+        // unit's by up to K2's 30 s between two full reads of it.
+        for (hops, late) in [(&[][..], 0), (&[1], 2), (&[1, 1], 30)] {
+            assert!(started(&t, hops).is_some_and(|s| (0..=late).contains(&s)), "{hops:?}: {:?}", started(&t, hops));
+        }
+        let first = started(&t, &[1, 1]);
+        let failed = |t: &Tree, hops: &[u8]| tree::failed_polls(&t.ports[0], at(hops));
+        assert_eq!((failed(&t, &[]), failed(&t, &[1]), failed(&t, &[1, 1])), (None, Some(0), Some(0)));
+        // Both lines lose everything for a while: polls fail on each.
+        t.lose = 1;
+        t.run(1_800);
+        t.lose = 0;
+        t.run(25_000);
+        let (k1s, k2s) = (t.ports[0][0].failed_polls().unwrap(), t.ports[1][0].failed_polls().unwrap());
+        assert!(k1s > 0 && k2s > 0, "{k1s}, {k2s}");
+        assert_eq!((failed(&t, &[1]), failed(&t, &[1, 1])), (Some(k1s), Some(k2s)), "K2's own count, as K1 mirrors it");
+        let word = read(&mut t.k[1].bank(&t.ports[1], t.now), co::FAILED_POLLS_1_2.addr, 8).unwrap();
+        assert_eq!(word, [u16::from(k2s), 0, 0, 0, 0, 0, 0, 0], "port 1's in the low byte");
+        // The same start after it all, or a nearer one: no restart was seen.
+        assert!(started(&t, &[1, 1]).is_some_and(|s| s >= 0) && started(&t, &[1, 1]) <= first);
     }
 
     /// A mode that came down hours after it was asked for would be a

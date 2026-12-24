@@ -573,6 +573,8 @@ impl House {
         if self.child_ports.iter_mut().any(Port::take_news) || self.child.has_news() {
             self.child.advance(now_ms, &mut self.child_ports);
         }
+        // A restart of the child is taken and not played: it goes on as it was.
+        let _ = self.child.take_restart();
         for (coordinator, ports) in [(&mut self.root, &mut self.root_ports), (&mut self.child, &mut self.child_ports)] {
             if !coordinator.take_changes().is_empty() {
                 want(coordinator, ports);
@@ -829,7 +831,9 @@ mod tests {
             ("root", r#""min_open":1001"#.to_owned(), Some("invalid_payload")),
             ("nowhere", r#""min_open":1"#.to_owned(), Some("invalid_payload")),
             ("6", r#""min_open":1"#.to_owned(), Some("unreachable")),
-            ("5-1", r#""min_open":1"#.to_owned(), Some("unreachable")),
+            // A room unit: it is reached, and takes only its calibration.
+            ("5-1", r#""min_open":1"#.to_owned(), Some("invalid_payload")),
+            ("5-1", r#""cal_temp":-0.5"#.to_owned(), None),
         ] {
             assert_eq!(ask(&settings(path, &rest)).as_deref(), refused, "{path}: {rest}");
         }

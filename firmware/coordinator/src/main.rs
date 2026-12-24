@@ -392,6 +392,25 @@ static PORT_WAKE: [Signal<CriticalSectionRawMutex, ()>; MASTERS] = [const { Sign
 /// Something came that does not wait for the second ([`pass_on`]).
 static NEWS: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// The admin page asked for a restart of the root ([`restarts`]).
+static RESTART: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Restarts the root where its admin page asked for it: `cmd` over the bus
+/// is taken after its reply ([`upstream_port`]), and the root has no parent
+/// to send one. The page's result is out before the feeds are told.
+#[embassy_executor::task]
+async fn restarts(shared: &'static SharedCell) -> ! {
+    loop {
+        RESTART.wait().await;
+        if shared.lock(|s| s.borrow_mut().coordinator.take_restart()) {
+            info!("restarting, asked from the admin page");
+            farewell().await;
+            shared.lock(|s| s.borrow_mut().save_waiting());
+            heatbus_rp::reset::reboot().await;
+        }
+    }
+}
+
 /// Passes on at once what the parent wrote, what came over MQTT and what a
 /// port's replies brought (owner, 17.12.2026): a change goes up and down
 /// the tree without waiting for each coordinator's second.
@@ -441,6 +460,7 @@ async fn uploads(shared: &'static SharedCell) -> ! {
 /// Spawn the tasks that only wait for a signal of another's.
 fn spawn_signalled(spawner: Spawner, shared: &'static SharedCell) {
     spawner.spawn(pass_on(shared).expect("spawned once"));
+    spawner.spawn(restarts(shared).expect("spawned once"));
     spawner.spawn(uploads(shared).expect("spawned once"));
     spawner.spawn(certificate::keep(shared).expect("spawned once"));
 }
