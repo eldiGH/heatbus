@@ -1374,6 +1374,10 @@ fn ask(s: &mut Shared, port: usize, now_ms: u64, req: &mut [u8; MAX_ADU]) -> Opt
     }
 }
 
+/// Less of core 0's stack than this never used is a warning in the log: at
+/// 0 it ran out, or was about to.
+const STACK_FLOOR: usize = 2048;
+
 /// Log master port `port`'s link counters, and core 0's stack.
 fn log_stats(port: usize, polled: &poll::Port, framing_errors: u32, now: Instant) {
     match polled {
@@ -1390,7 +1394,11 @@ fn log_stats(port: usize, polled: &poll::Port, framing_errors: u32, now: Instant
         poll::Port::Listening(_) | poll::Port::Off => {}
     }
     let (unused, size) = heatbus_rp::stack::core0_unused();
-    info!("core 0's stack: {=usize} of {=usize} B never used", unused, size);
+    if unused < STACK_FLOOR {
+        warn!("core 0's stack: only {=usize} of {=usize} B never used", unused, size);
+    } else {
+        info!("core 0's stack: {=usize} of {=usize} B never used", unused, size);
+    }
 }
 
 /// One transaction of an update, and its progress in the log.

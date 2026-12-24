@@ -904,7 +904,7 @@ const fn problem(e: MasterError) -> Problem {
 )]
 pub enum Port {
     /// Nothing: `uplink_slave` or `actuator_out`.
-    Off,
+    Off = 0,
     /// `room_unit` mode.
     RoomUnit(RoomUnitPoller),
     /// `uplink_master` mode.
