@@ -214,6 +214,9 @@ test('a device lost in its trial does not run the release, whatever it said last
   assert.equal(o.current, 3);
   assert.match(phaseWords(o), /^The coordinator on port 3 did not take 0.2/);
   assert.match(standingWords(of(h, '3'), '0.2') ?? '', /Check its power and its cable$/);
+  const loft = device('3', { kind: 'coordinator', firmware: '0.2', stale: true, name: 'loft' });
+  const named = house({}, rollout('root', [port('halted'), null, failed('silent')]), loft);
+  assert.match(phaseWords(overview(named)), /^loft did not take 0.2/, 'by its name, as it is written');
 });
 
 // A child coordinator holds its own rollout for a halt above it, and tells that as a pause.

@@ -1,7 +1,7 @@
 <!-- What a coordinator is called (`lib/board.ts`): typed, and saved by its button. The root keeps the name for that
      place in the tree, so it is saved also while the board there is silent. -->
 <script lang="ts">
-  import { boardName, naming } from '../lib/board.ts';
+  import { boardName, nameTold, naming } from '../lib/board.ts';
   import { type Command, type Outcome, outcomeWords } from '../lib/control.ts';
   import type { Device } from '../lib/messages.ts';
   import { fold } from './moves.ts';
@@ -20,23 +20,27 @@
 
   /** What was typed; `null` while the field shows the name the root tells. */
   let typed = $state<string | null>(null);
+  /** The name last saved, until the root tells it. */
+  let saved = $state<string | null>(null);
   let saving = $state(false);
   let failed = $state<string | null>(null);
 
   let shown = $derived(typed ?? device.name ?? '');
   let check = $derived(naming(device.name, shown));
 
-  // Once the root tells what was typed, the field follows the root again.
+  // Once the root tells what was saved, the field follows the root again; not before, and not while one types.
   $effect(() => {
-    if (typed !== null && !saving && typed.trim() === (device.name ?? '')) typed = null;
+    if (nameTold(saved, device.name)) [typed, saved] = [null, null];
   });
 
   async function save() {
     saving = true;
     failed = null;
-    const outcome = await ask(boardName(device.path, shown));
+    const name = shown.trim();
+    const outcome = await ask(boardName(device.path, name));
     saving = false;
-    if (outcome.kind !== 'done') failed = outcomeWords(outcome);
+    if (outcome.kind === 'done') saved = name;
+    else failed = outcomeWords(outcome);
   }
 </script>
 
@@ -62,6 +66,7 @@
       value={shown}
       oninput={(event) => {
         typed = event.currentTarget.value;
+        saved = null;
         failed = null;
       }}
     />

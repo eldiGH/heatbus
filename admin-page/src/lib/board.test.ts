@@ -12,6 +12,7 @@ import {
   isUplink,
   modeChoices,
   modeOf,
+  nameTold,
   naming,
   portsOf,
 } from './board.ts';
@@ -163,4 +164,13 @@ test('a coordinator’s name is sent as its bytes, and saved only where it is an
   assert.deepEqual(naming('Parter', ' Parter '), { fault: null, changed: false });
   assert.deepEqual(naming('Parter', ''), { fault: null, changed: true }, 'taken away');
   assert.equal(naming(null, 'x'.repeat(25)).fault?.startsWith('Too long'), true);
+});
+
+// The review of 24.12.2026: the field let go of what was typed whenever it came to the root's name, so a space
+// typed after "Cellar" went at once, and "Cellar 2" could not be typed on.
+test('a name’s field follows the root again only once the root tells what was saved', () => {
+  assert.equal(nameTold(null, 'Cellar'), false, 'typed, nothing saved: “Cellar ” stays as typed');
+  assert.equal(nameTold('Cellar 2', 'Cellar'), false, 'saved, the root not there yet');
+  assert.equal(nameTold('Cellar 2', 'Cellar 2'), true);
+  assert.equal(nameTold('', null), true, 'a name taken away');
 });

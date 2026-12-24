@@ -106,9 +106,9 @@ function called({ name, number }: ZoneConfig): string {
   return name === '' ? `Zone ${number + 1}` : name;
 }
 
-/** The coordinator at `path`, for a reader. */
-function coordinator(path: string): string {
-  return `The coordinator on port ${path.replaceAll('-', ', then port ')}`;
+/** The coordinator at `path`, for a reader: by its name among `names`, else by where it is. */
+function coordinator(path: string, names: ReadonlyMap<string, string>): string {
+  return names.get(path) ?? `The coordinator on port ${path.replaceAll('-', ', then port ')}`;
 }
 
 /** An object's members, none where it is not one. */
@@ -245,12 +245,16 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
     steps.push({ what: 'the root’s name, ports and least open length', command: own });
   }
   for (const [path, metres] of wanted.boards) {
-    const command: BoardSettings = { type: 'board_settings', path };
-    if (held.boards.get(path) !== metres) command.min_open = metres;
-    // One the file lists without a name has none.
+    const what = coordinator(path, wanted.names);
+    // One the file lists without a name has none. The root keeps a name for the place, so it is set whether the
+    // coordinator there answers or not, in a message of its own.
     const name = wanted.names.get(path) ?? '';
-    if ((held.names.get(path) ?? '') !== name) command.name = boardName(path, name).name;
-    if (Object.keys(command).length > 2) steps.push({ what: coordinator(path), command, board: path });
+    if ((held.names.get(path) ?? '') !== name) {
+      steps.push({ what: `${what}’s name`, command: boardName(path, name) });
+    }
+    if (held.boards.get(path) !== metres) {
+      steps.push({ what, command: { type: 'board_settings', path, min_open: metres }, board: path });
+    }
   }
   return steps;
 }
@@ -269,9 +273,9 @@ function notesOn(held: Config, wanted: Config): string[] {
   return notes;
 }
 
-/** A coordinator that did not take its settings, for a reader. */
-function missed(path: string): string {
-  return `${coordinator(path)} does not answer: its least open length is not restored. Restore the file again once it does.`;
+/** A coordinator that did not take its least open length, for a reader; `names` are the file's. */
+function missed(path: string, names: ReadonlyMap<string, string>): string {
+  return `${coordinator(path, names)} does not answer: its least open length is not restored. Restore the file again once it does.`;
 }
 
 /** The date and time as the file and its name have them. */
@@ -341,7 +345,7 @@ export class Backups {
           file: name,
           rooms: wanted.zones.map(called),
           cleared: held.zones.filter((zone) => !inFile.has(zone.number)).map(called),
-          notes: [...notesOn(held, wanted), ...[...away].map(missed)],
+          notes: [...notesOn(held, wanted), ...[...away].map((path) => missed(path, wanted.names))],
           changes: steps.length - away.size,
         },
       });
@@ -378,7 +382,7 @@ export class Backups {
         const began = done === 0 ? 'Nothing was restored' : 'The restore stopped part way: choose the file again';
         throw new Failed(`${began}. At ${step.what}: ${outcomeWords(outcome)}`);
       }
-      this.#set({ kind: 'restored', notes: [...away].map(missed) });
+      this.#set({ kind: 'restored', notes: [...away].map((path) => missed(path, wanted.names)) });
     });
   }
 
@@ -434,6 +438,14 @@ export class Backups {
     const below = [...boards].filter(([path]) => path !== 'root').sort(([a], [b]) => (a < b ? -1 : 1));
     const lengths = below.flatMap(([path, { minOpen }]) => (minOpen === null ? [] : [[path, minOpen] as const]));
     const untold = below.filter(([, { minOpen }]) => minOpen === null);
+    const named = (paths: readonly string[]) =>
+      new Map(
+        paths.flatMap((path) => {
+          const name = devices.get(path)?.name ?? null;
+          return name === null ? [] : [[path, name] as const];
+        }),
+      );
+    const names = named(below.map(([path]) => path));
     return {
       config: {
         house,
@@ -443,15 +455,12 @@ export class Backups {
         network,
         groups: layout,
         boards: new Map(lengths),
-        names: new Map(
-          lengths.flatMap(([path]) => {
-            const name = devices.get(path)?.name ?? null;
-            return name === null ? [] : [[path, name] as const];
-          }),
-        ),
+        names: named(lengths.map(([path]) => path)),
         zones,
       },
-      notes: untold.map(([path]) => `${coordinator(path)} did not tell its least open length: it is not in the file.`),
+      notes: untold.map(
+        ([path]) => `${coordinator(path, names)} did not tell its least open length: it is not in the file.`,
+      ),
     };
   }
 

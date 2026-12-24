@@ -198,6 +198,7 @@ const ACTIVE: readonly Standing['kind'][] = ['receiving', 'holding', 'trying', '
 function called(house: House, device: Device): string {
   const zone = zoneOf(house.zones, device.path);
   if (zone && device.kind === 'room_unit') return deviceName(device, zone);
+  if (device.kind === 'coordinator' && device.name !== null) return device.name;
   return `The ${device.kind === 'coordinator' ? 'coordinator' : 'room unit'} on ${pathWords(device.path)}`;
 }
 

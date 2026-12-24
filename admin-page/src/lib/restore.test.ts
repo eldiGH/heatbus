@@ -136,7 +136,13 @@ class Root {
         return { kind: 'done', told: { zone: number, name, week, set } };
       }
       default:
-        if ('path' in command && command.path !== 'root' && !this.boards.has(command.path)) {
+        // A name is the root's to keep, for a place: the coordinator there need not answer.
+        if (
+          'path' in command &&
+          command.path !== 'root' &&
+          !this.boards.has(command.path) &&
+          Object.keys(command).some((member) => !['type', 'path', 'name'].includes(member))
+        ) {
           return { kind: 'refused', reason: 'unreachable' };
         }
         if (!dry) {
@@ -228,6 +234,7 @@ class Root {
         const name = command.name === undefined ? undefined : text(command.name).replaceAll('\0', '');
         if (path !== 'root') {
           if (metres !== undefined) this.boards.set(path, metres);
+          else assert.ok(name !== undefined, 'a name or a length');
           if (name !== undefined && name !== '') this.names.set(path, name);
           else if (name === '') this.names.delete(path);
           break;
@@ -281,7 +288,7 @@ test('a coordinator that does not tell its length is said to be missing from the
   await root.backups.save();
   const { state } = root.backups;
   assert.ok(state.kind === 'saved');
-  assert.match(state.notes.join(), /on port 2, then port 1 did not tell/);
+  assert.match(state.notes.join(), /^Poddasze did not tell/);
   assert.ok(!root.saved[0]?.text.includes('path = "2,1"'));
 });
 
@@ -368,12 +375,15 @@ test('a file the root would not take changes nothing', async () => {
 test('a coordinator below that is away ends no restore, and is told', async () => {
   const root = new Root(blank(), [['1', 5]]);
   const preview = await root.choose(SHARED);
-  assert.match(preview.notes.join('\n'), /on port 2, then port 1 does not answer/);
+  assert.match(preview.notes.join('\n'), /^Poddasze does not answer: its least open length is not restored/m);
   await root.backups.restore();
   const { state } = root.backups;
   assert.ok(state.kind === 'restored', root.failure);
   assert.equal(state.notes.length, 1);
   assert.equal(root.boards.get('1'), 0);
+  // The review of 24.12.2026: its name went in the message with its length, and was lost with it.
+  assert.equal(root.names.get('2-1'), 'Poddasze', 'the root keeps its place’s name all the same');
+  assert.equal(root.boards.has('2-1'), false);
 });
 
 test('an answer lost or a busy root is asked again; one that stays silent stops it, and says so', async () => {

@@ -59,6 +59,12 @@ export function naming(name: string | null, typed: string): { fault: string | nu
   return { fault: nameFault(typed), changed: typed.trim() !== (name ?? '') };
 }
 
+/** Whether the root tells the name last `saved` from a coordinator's field, none where nothing was: only then does
+ * the field show the root's `name` again in place of what was typed. */
+export function nameTold(saved: string | null, name: string | null): boolean {
+  return saved !== null && saved === (name ?? '');
+}
+
 /** What each mode says of its port. */
 const MODES: Readonly<Record<PortMode, string>> = {
   unconfigured: 'Not set',

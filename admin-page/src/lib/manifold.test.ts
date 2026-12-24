@@ -147,6 +147,9 @@ test('the channels as the house are told by coordinator, before its type is chan
     { board: 'root', name: 'The root coordinator', count: 2, rooms: ['Hall, channel 1', 'Zone 8, channel 3'] },
     { board: '5', name: 'The coordinator on port 5', count: 1, rooms: ['Study, channel 2'] },
   ]);
+  const loft = device('5', { kind: 'coordinator', channels: channels(null, 1), name: 'loft' });
+  const named = new Map([...HOUSE.devices, ['5', loft]]);
+  assert.equal(followers({ ...HOUSE, devices: named })[1]?.name, 'loft', 'a name as it is written');
   const own = new Map([[0, { ...HALL, no: 0b01 }] as [number, Zone]]);
   assert.deepEqual(followers({ ...HOUSE, zones: own, devices: new Map() }), [], 'each has its own type');
 });

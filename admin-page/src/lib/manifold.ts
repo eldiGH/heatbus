@@ -314,7 +314,9 @@ export function followers(house: House): Followers[] {
   const boards = new Map<string, Followers>();
   const add = (board: string, zone: number, channels: readonly number[]) => {
     if (channels.length === 0) return;
-    const of = boards.get(board) ?? { board, name: capital(boardWords(house, board)), count: 0, rooms: [] };
+    // A name stands as it is written.
+    const name = house.devices.get(board)?.name ?? capital(boardWords(house, board));
+    const of = boards.get(board) ?? { board, name, count: 0, rooms: [] };
     of.count += channels.length;
     of.rooms.push(`${roomName(house, zone)}, ${channelWords(channels)}`);
     boards.set(board, of);
