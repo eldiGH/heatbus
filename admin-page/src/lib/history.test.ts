@@ -84,7 +84,7 @@ test('a restart refused, or never seen, says so', async () => {
   );
   silent.timers[0]?.f();
   assert.equal(silent.phase(), 'idle');
-  assert.match(silent.error() ?? '', /no new start/);
+  assert.match(silent.error() ?? '', /no new start\. One restarted within the last minute may not show another\.$/);
   // Confirming again forgets it.
   silent.restart.confirm(true);
   assert.equal(silent.error(), null);

@@ -692,7 +692,7 @@ impl RoomUnitPoller {
         self.full_ms = now_ms;
         self.last_ok_ms = now_ms;
         let uptime = [ru::UPTIME.addr, ru::UPTIME.addr + 1].map(|addr| self.image[index(addr)]);
-        self.started.read(now_ms, u32::from(uptime[0]) << 16 | u32::from(uptime[1]));
+        self.started.read_now(now_ms, u32::from(uptime[0]) << 16 | u32::from(uptime[1]));
         let event = self.link.online();
         let not_held = self.check_writes();
         let superseded = self.check_commands();

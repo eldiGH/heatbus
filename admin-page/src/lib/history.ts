@@ -125,10 +125,18 @@ export class Restart {
     this.#cancel = this.#effects.after(RESTART_MS, () => {
       this.#cancel = null;
       this.#before = null;
-      this.#set({ phase: 'idle', error: 'It was asked to restart, but shows no new start.' });
+      this.#set({ phase: 'idle', error: this.#unseen() });
     });
     // It may be back already where the feed was faster than the result.
     this.feed(this.#started);
+  }
+
+  /** What is said where no new start showed. A unit below another coordinator shows one only where it is some
+   * 45 s after the start before (`heatbus_node::poll::started`). */
+  #unseen(): string {
+    const deep = this.#path.includes('-');
+    const again = deep ? ' One restarted within the last minute may not show another.' : '';
+    return `It was asked to restart, but shows no new start.${again}`;
   }
 
   /** Stop waiting: the page is left. */

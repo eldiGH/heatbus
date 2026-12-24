@@ -1286,7 +1286,7 @@ impl ChildPoller {
                 // what it runs may have changed with it.
                 self.rollout_moved = self.own_ms.is_some() && states != rollout_states(&self.own);
                 self.own_ms = Some(now_ms);
-                self.started.read(now_ms, uptime(&self.own));
+                self.started.read_now(now_ms, uptime(&self.own));
                 // A child restarted, or running other firmware, may take
                 // what it refused.
                 if before.is_some_and(|before| {
@@ -1313,7 +1313,7 @@ impl ChildPoller {
                 }
                 device.age_then_ms = self.sweep_age_ms;
                 if let Some(age_ms) = self.sweep_age_ms {
-                    device.started.read(now_ms.saturating_sub(age_ms), uptime(&device.block));
+                    device.started.read_copy(now_ms.saturating_sub(age_ms), uptime(&device.block));
                 }
             }
         }
