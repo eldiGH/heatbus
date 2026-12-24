@@ -6,6 +6,7 @@ import { HEALTH_WORDS, health } from './attention.ts';
 import type { Outcome } from './control.ts';
 import { degrees, deviceName, heating, zoneName } from './format.ts';
 import type { Board, Device, Offsets, PortMode, Zone } from './messages.ts';
+import { nameBytes, nameFault } from './name.ts';
 import { type Choice, has } from './place.ts';
 import { type House, below, hops, parent, zoneOf } from './tree.ts';
 
@@ -21,6 +22,8 @@ export interface BoardSettings extends Partial<Offsets> {
   path: string;
   /** `default` takes it back to none set, as a restore does (`lib/restore.ts`). */
   min_open?: number | 'default';
+  /** What the coordinator is called: its name's bytes in base64 (`lib/name.ts`), all 0 for none. */
+  name?: string;
   [port: PortField]: PortMode;
 }
 
@@ -43,6 +46,17 @@ export function boardSettings(path: string, change: Partial<BoardForm>): BoardSe
     if (mode) settings[key as PortField] = mode;
   }
   return settings;
+}
+
+/** The message that calls the coordinator at `path` `name`; an empty one takes its name away. The root keeps it for
+ * that place in the tree and passes it down, so the board there need not answer. */
+export function boardName(path: string, name: string): BoardSettings {
+  return { type: 'board_settings', path, name: btoa(String.fromCharCode(...nameBytes(name))) };
+}
+
+/** What `typed` comes to for a coordinator called `name`: why the root would not take it, and whether it is another. */
+export function naming(name: string | null, typed: string): { fault: string | null; changed: boolean } {
+  return { fault: nameFault(typed), changed: typed.trim() !== (name ?? '') };
 }
 
 /** What each mode says of its port. */
@@ -144,7 +158,7 @@ export function portsOf(house: House, path: string): PortRow[] {
 /** A device's name within a sentence. */
 function named(device: Device, zone: Zone | undefined): string {
   if (zone) return `${zoneName(zone)}’s room unit`;
-  return `the ${deviceName(device, undefined).toLowerCase()}`;
+  return device.name ?? `the ${deviceName(device, undefined).toLowerCase()}`;
 }
 
 /** What saving `form` cuts off, a sentence each: a device on a port set to something else. A port not set finds its

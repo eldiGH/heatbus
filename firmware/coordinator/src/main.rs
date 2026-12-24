@@ -841,7 +841,7 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
     }
     let mut zones = None;
     coordinator.restore(|config| {
-        (config.ports, config.manifold) = (own.ports, own.manifold);
+        (config.ports, config.manifold, config.names) = (own.ports, own.manifold, own.names);
         config.house = house.map_or(House::DEFAULT, |(house, _)| house);
         config.network = network.map_or(Network::DEFAULT, |(network, _)| network);
         config.layout = layout.map_or(Layout::DEFAULT, |(layout, _)| layout);
@@ -889,7 +889,7 @@ enum Record {
 fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -> bool {
     let mut ok = true;
     if changes.own() {
-        let own = Own { ports: config.ports, manifold: config.manifold };
+        let own = Own { ports: config.ports, manifold: config.manifold, names: config.names };
         ok &= report(Record::Own, nvm.save(&mut stores.own, &own));
     }
     if changes.house() {

@@ -59,6 +59,16 @@ enum Command {
     },
     /// Name a zone (up to 24 bytes; "" clears the name).
     Name { zone: String, name: String },
+    /// What a coordinator is called: the one at the port, or the one at
+    /// COORDINATOR below it (2, or 2,1). The one at the port keeps the name
+    /// for that place in the tree and passes it down, so a board replaced
+    /// there gets it.
+    Coordinator {
+        coordinator: Option<Path>,
+        /// Call it NAME (up to 24 bytes; "" clears the name).
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Set a zone's temperature for good, as HA does: in a manual zone its
     /// setpoint, in an auto one until the week's next change.
     Set { zone: String, temperature: String },
@@ -209,6 +219,7 @@ fn main() -> Result<()> {
             println!("zone {} is now {}", page.number, if name.is_empty() { "unnamed" } else { &name });
             Ok(())
         }
+        Command::Coordinator { coordinator, name } => coordinator_name(&mut net, coordinator, name.as_deref()),
         Command::Set { zone, temperature } => {
             let page = net.find_zone(&zone)?;
             let value = setting::find(&setting::ZONE, "setpoint")?.parse(&temperature)?;
@@ -489,6 +500,20 @@ fn typed(what: &str, line: &str) -> Result<String> {
     Ok(password.to_owned())
 }
 
+/// What the coordinator at `path` is called, the one at the port for none,
+/// called `name` first where one is given.
+fn coordinator_name(net: &mut Network, path: Option<Path>, name: Option<&str>) -> Result<()> {
+    let path = path.unwrap_or(Path::HERE);
+    if let Some(name) = name {
+        net.set_board_name(path, name)?;
+        wait_down(net)?;
+    }
+    let held = net.board_name(path)?;
+    let which = if path.is_here() { "this coordinator".to_owned() } else { format!("the coordinator at {path}") };
+    println!("{which}: {}", if held.is_empty() { "no name" } else { held.as_str() });
+    Ok(())
+}
+
 fn status(net: &mut Network) -> Result<()> {
     let own = net.own()?;
     let local = match own.clock.0 {
@@ -498,6 +523,12 @@ fn status(net: &mut Network) -> Result<()> {
             .strftime("%Y-%m-%d %H:%M:%S")
             .to_string(),
     };
+    // A firmware before names refuses the page.
+    if let Ok(name) = net.board_name(Path::HERE)
+        && !name.is_empty()
+    {
+        println!("{}", name.as_str());
+    }
     println!("{}", show::own(&own, &local));
     let devices = net.devices()?;
     if devices.is_empty() {

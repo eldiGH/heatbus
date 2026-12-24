@@ -317,7 +317,7 @@ fn a_coordinator_below_has_its_own_length_kept() {
     assert_ne!(net.min_open_length_of(path).unwrap(), 123);
     board.min_open = "12.3 m".to_owned();
     // One that nothing answers for ends no restore.
-    backup.boards.insert(0, BoardBackup { path: "9".to_owned(), min_open: "5 m".to_owned() });
+    backup.boards.insert(0, BoardBackup { path: "9".to_owned(), name: None, min_open: "5 m".to_owned() });
     let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
     assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]"]);
     let started = Instant::now();

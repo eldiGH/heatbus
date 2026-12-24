@@ -122,9 +122,10 @@ pub fn port(port: &PortInfo, zone_name: Option<&str>, device: Option<&DeviceInfo
 /// A device's line: what it is, its firmware, how fresh.
 pub fn device_line(d: &DeviceInfo) -> String {
     let kind = match d.kind {
-        Some(DeviceType::RoomUnit) => "room unit",
-        Some(DeviceType::Coordinator) => "coordinator",
-        None => "unknown",
+        Some(DeviceType::RoomUnit) => "room unit".to_owned(),
+        Some(DeviceType::Coordinator) if !d.name.is_empty() => format!("coordinator \"{}\"", d.name.as_str()),
+        Some(DeviceType::Coordinator) => "coordinator".to_owned(),
+        None => "unknown".to_owned(),
     };
     let age = d.entry.age_s.map_or_else(|| "never read".to_owned(), |s| format!("read {} ago", age(u64::from(s))));
     let stale = if d.entry.status & inventory_status::STALE != 0 { ", NOT ANSWERING" } else { "" };
@@ -449,13 +450,14 @@ pub fn reached(devices: &[DeviceInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use heatbus_modbus_cli::Entry;
+    use heatbus_node::name::Name;
     use heatbus_protocol::path::Path;
 
     use super::*;
 
     fn device(path: Path, status: u16) -> DeviceInfo {
         let entry = Entry { path, status, age_s: Some(1) };
-        DeviceInfo { entry, kind: Some(DeviceType::RoomUnit), fw_version: 1, error_flags: 0 }
+        DeviceInfo { entry, kind: Some(DeviceType::RoomUnit), fw_version: 1, error_flags: 0, name: Name::EMPTY }
     }
 
     #[test]

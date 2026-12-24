@@ -37,6 +37,8 @@
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
 //! - [`board`]: one board's own settings, its ports' modes and minimum open
 //!   pipe length, shown to its parent and set from above.
+//! - [`names`]: the coordinators' names, each kept by its place in the
+//!   tree and passed down to the board there.
 //! - [`layout`]: the rooms' groups and order on the admin page, the root's.
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
 //!   listening port promoting itself (§4.8).
@@ -61,6 +63,7 @@ pub mod layout;
 pub mod led;
 pub mod mqtt;
 pub mod name;
+pub mod names;
 pub mod network;
 pub mod outputs;
 pub mod poll;

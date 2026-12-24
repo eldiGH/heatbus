@@ -69,12 +69,16 @@ export interface Config {
   house: Values;
   /** The root's ports that have a mode, by number from 1. */
   ports: ReadonlyMap<number, PortMode>;
+  /** What the root is called; empty for no name. */
+  name: string;
   /** The least length of loops the root's manifold keeps open, m; 0 for none. */
   minOpen: number;
   network: NetworkConfig;
   groups: readonly RoomGroup[];
   /** The coordinators below, by path as the feed has it, each with its least open length, m. */
   boards: ReadonlyMap<string, number>;
+  /** What those of them with a name are called, by path. */
+  names: ReadonlyMap<string, string>;
   /** By number. */
   zones: readonly ZoneConfig[];
 }
@@ -178,9 +182,13 @@ function table(head: string, members: readonly (readonly [key: string, value: un
 
 /** `config` as a file's text, in the tool's own order. */
 export function writeBackup(config: Config): string {
-  const { house, ports, minOpen, network, groups, boards, zones } = config;
+  const { house, ports, name, minOpen, network, groups, boards, names, zones } = config;
   const tables: string[] = [];
-  if (minOpen !== 0) tables.push(table('', [['min_open', showMetres(minOpen)]]));
+  const own = table('', [
+    ['name', name],
+    ['min_open', minOpen === 0 ? null : showMetres(minOpen)],
+  ]);
+  if (own !== '') tables.push(own);
   const settings = showAll(HOUSE, house);
   if (settings.length > 0) tables.push(table('[house]', settings));
   // By their numbers' text, as the tool's map has them: 1, 10, 2.
@@ -214,6 +222,7 @@ export function writeBackup(config: Config): string {
     tables.push(
       table('[[board]]', [
         ['path', showPath(path)],
+        ['name', names.get(path)],
         ['min_open', showMetres(metres)],
       ]),
     );
@@ -391,16 +400,26 @@ function readGroups(tables: readonly Table[]): RoomGroup[] {
   });
 }
 
-function readBoards(tables: readonly Table[]): Map<string, number> {
+/** A coordinator's name in a file, trimmed; empty for none. */
+function readName(what: string, text: string | undefined): string {
+  const fault = nameFault(text ?? '');
+  if (fault !== null) throw new Fault(`${what}: ${fault}`);
+  return (text ?? '').trim();
+}
+
+function readBoards(tables: readonly Table[]): { boards: Map<string, number>; names: Map<string, string> } {
   const boards = new Map<string, number>();
+  const names = new Map<string, string>();
   for (const t of tables) {
     const path = readPath(t.place('path'), t.text('path') ?? '');
+    const name = readName(t.place('name'), t.text('name'));
     const metres = readMetres(t.place('min_open'), t.text('min_open') ?? '');
     t.end();
     if (boards.has(path)) throw new Fault(`${t.place('path')}: this coordinator is in the file twice.`);
     boards.set(path, metres);
+    if (name !== '') names.set(path, name);
   }
-  return boards;
+  return { boards, names };
 }
 
 function readLoops(what: string, value: unknown): Loops {
@@ -471,15 +490,17 @@ function isEmpty(config: Config): boolean {
 export function readBackup(text: string): { config: Config } | { error: string } {
   try {
     const t = new Table('', parse(text));
+    const name = readName('name', t.text('name'));
     const minOpen = t.text('min_open');
     const house = t.take('house');
     const config: Config = {
       house: house === undefined ? {} : readAll(HOUSE, '[house]', new Table('[house]', house).texts()),
       ports: readPorts(t.take('ports')),
+      name,
       minOpen: minOpen === undefined ? 0 : readMetres('min_open', minOpen),
       network: readNetwork(t.take('network')),
       groups: readGroups(t.tables('group', (i) => `Group ${i + 1}`)),
-      boards: readBoards(t.tables('board', (i) => `Board ${i + 1}`)),
+      ...readBoards(t.tables('board', (i) => `Board ${i + 1}`)),
       zones: readZones(t.tables('zone', (i) => `The file’s zone ${i + 1}`)),
     };
     t.end();

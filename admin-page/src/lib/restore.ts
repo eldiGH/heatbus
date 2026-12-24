@@ -23,7 +23,7 @@ import {
   sameZone,
   writeBackup,
 } from './backup.ts';
-import type { BoardSettings } from './board.ts';
+import { type BoardSettings, boardName } from './board.ts';
 import { type Command, type Outcome, outcomeWords } from './control.ts';
 import { encodeLayout } from './layout.ts';
 import { channelsIn, lengthsOf } from './messages.ts';
@@ -240,11 +240,17 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
   // A port the file does not name keeps its mode: one may be the way to this page's own coordinators.
   for (const [port, mode] of wanted.ports) if (held.ports.get(port) !== mode) own[`port_${port}`] = mode;
   if (held.minOpen !== wanted.minOpen) own.min_open = wanted.minOpen === 0 ? 'default' : wanted.minOpen;
-  if (Object.keys(own).length > 2) steps.push({ what: 'the root’s ports and least open length', command: own });
+  if (held.name !== wanted.name) own.name = boardName('root', wanted.name).name;
+  if (Object.keys(own).length > 2) {
+    steps.push({ what: 'the root’s name, ports and least open length', command: own });
+  }
   for (const [path, metres] of wanted.boards) {
-    if (held.boards.get(path) === metres) continue;
-    const command: Command = { type: 'board_settings', path, min_open: metres };
-    steps.push({ what: coordinator(path), command, board: path });
+    const command: BoardSettings = { type: 'board_settings', path };
+    if (held.boards.get(path) !== metres) command.min_open = metres;
+    // One the file lists without a name has none.
+    const name = wanted.names.get(path) ?? '';
+    if ((held.names.get(path) ?? '') !== name) command.name = boardName(path, name).name;
+    if (Object.keys(command).length > 2) steps.push({ what: coordinator(path), command, board: path });
   }
   return steps;
 }
@@ -432,10 +438,17 @@ export class Backups {
       config: {
         house,
         ports: new Map(ports),
+        name: devices.get('root')?.name ?? '',
         minOpen: root.minOpen ?? 0,
         network,
         groups: layout,
         boards: new Map(lengths),
+        names: new Map(
+          lengths.flatMap(([path]) => {
+            const name = devices.get(path)?.name ?? null;
+            return name === null ? [] : [[path, name] as const];
+          }),
+        ),
         zones,
       },
       notes: untold.map(([path]) => `${coordinator(path)} did not tell its least open length: it is not in the file.`),

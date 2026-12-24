@@ -120,6 +120,9 @@ pub struct DeviceInfo {
     pub fw_version: u16,
     /// Its `error_flags`.
     pub error_flags: u16,
+    /// A coordinator's name, as the one at the port keeps it for that
+    /// place; empty for none, and for a room unit.
+    pub name: Name,
 }
 
 /// What the coordinator says of itself.
@@ -502,10 +505,40 @@ impl Network {
             } else {
                 (None, 0, 0)
             };
-            out.push(DeviceInfo { entry, kind, fw_version, error_flags });
+            out.push(DeviceInfo { entry, kind, fw_version, error_flags, name: Name::EMPTY });
         }
         write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
+        for device in out.iter_mut().filter(|d| d.kind == Some(DeviceType::Coordinator)) {
+            // A firmware before names refuses the page: no name then.
+            device.name = self.board_name(device.entry.path).unwrap_or(Name::EMPTY);
+        }
         Ok(out)
+    }
+
+    /// What the coordinator at `coordinator` is called, [`Path::HERE`] for
+    /// the one at the port: its name as this one keeps it for that place in
+    /// the tree, empty for none.
+    pub fn board_name(&mut self, coordinator: Path) -> Result<Name> {
+        let m = &mut self.master;
+        write_words(m, co::BOARD_NAME_PATH.addr, &coordinator.to_words()).context("choosing a coordinator's name")?;
+        #[expect(clippy::cast_possible_truncation, reason = "12 registers")]
+        let words = read(m, coordinator::BOARD_NAME, NAME_REGISTERS as u16)?;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        Name::from_bytes(&bytes).ok_or_else(|| anyhow!("the name of the coordinator at {coordinator} is no text"))
+    }
+
+    /// Call the coordinator at `coordinator` `name`, "" for none. The one
+    /// at the port keeps the name for that place, and passes it down.
+    pub fn set_board_name(&mut self, coordinator: Path, name: &str) -> Result<()> {
+        let name = Name::of(name).ok_or_else(|| anyhow!("{name:?}: a name is up to 24 bytes of text on one line"))?;
+        let words: Vec<u16> =
+            coordinator.to_words().into_iter().chain((0..NAME_REGISTERS).map(|i| name.word(i))).collect();
+        write_words(&mut self.master, co::BOARD_NAME_PATH.addr, &words).with_context(|| {
+            format!(
+                "the name of the coordinator at {coordinator}: its path must lead through a port of this one, which \
+                 keeps at most 16 names of coordinators below it"
+            )
+        })
     }
 
     /// Pass a setpoint command to zone `k`'s unit, as HA does (§8.3).

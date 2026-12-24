@@ -105,6 +105,8 @@ use crate::baseline::ZoneCommand;
 use crate::board::{self, BoardSetting};
 use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
+use crate::name::{NAME_REGISTERS, Name};
+use crate::names::{BOARDS, Below};
 use crate::regulate;
 use crate::stored::Set;
 use crate::valves::{self, Told};
@@ -185,6 +187,8 @@ pub enum Kept {
     Valves,
     /// A setting of a board's own, the child's or one's below it.
     Board(BoardSetting),
+    /// A coordinator's name, the child's or one's below it.
+    Name,
 }
 
 impl fmt::Display for Kept {
@@ -196,12 +200,21 @@ impl fmt::Display for Kept {
             Kept::Command(k) => write!(f, "zone {k}'s setpoint command"),
             Kept::Rollout => f.write_str("the rollout's pause, retry and go"),
             Kept::Valves => f.write_str("the zones' valves"),
+            Kept::Name => f.write_str("a coordinator's name"),
             Kept::Board(setting) => {
                 write!(f, "{} of the board at {}", setting.reg().map_or("a setting", |reg| reg.name), setting.board)
             }
         }
     }
 }
+
+/// The registers a name's write takes: its coordinator's path, then the
+/// name.
+const NAME_WORDS: usize = 2 + NAME_REGISTERS;
+const _: () = assert!(
+    crate::coordinator::BOARD_NAME == co::BOARD_NAME_PATH.addr + 2,
+    "a name's write is the path and the name after it"
+);
 
 /// The zone page a parent reads: the selected zone's settings to its
 /// channels' lengths. A child of an earlier 1.1 build reads 0 past
@@ -425,6 +438,9 @@ pub enum Request {
     Valves,
     /// Pass on a setting of a board's own.
     Board,
+    /// Write the name kept in place `i` ([`crate::names`]): the child's
+    /// own, or one for it to keep and pass on.
+    Name(u8),
 }
 
 impl Request {
@@ -440,6 +456,7 @@ impl Request {
                 | Request::Rollout
                 | Request::Valves
                 | Request::Board
+                | Request::Name(_)
         )
     }
 }
@@ -469,6 +486,7 @@ impl fmt::Display for Request {
             Request::Rollout => f.write_str("rollout pause, retry and go"),
             Request::Valves => f.write_str("zones' valves"),
             Request::Board => f.write_str("a board's setting"),
+            Request::Name(i) => write!(f, "name {i}"),
         }
     }
 }
@@ -691,6 +709,15 @@ pub struct ChildPoller {
     valves_written_ms: Option<u64>,
     /// What the child refused, not sent again until it changes.
     valves_refused: Option<Told>,
+    /// The names of the coordinators at the child and below it, each by its
+    /// path from the child, to keep there ([`crate::names`]).
+    names: Below,
+    /// Those the child took, and those it refused, bit i for place i:
+    /// neither is written again until it changes or the child restarts.
+    names_held: u16,
+    names_refused: u16,
+    /// The one last sent, which its reply is about.
+    sent_name: Option<(Path, Name)>,
     /// What was written to the child since its last hot block was read
     /// (`DownPending` bits): the child may not show it as its own yet.
     written_since_hot: u16,
@@ -793,6 +820,10 @@ impl ChildPoller {
             sent_valves: Told::NONE,
             valves_written_ms: None,
             valves_refused: None,
+            names: Below::NONE,
+            names_held: 0,
+            names_refused: 0,
+            sent_name: None,
         }
     }
 
@@ -887,6 +918,7 @@ impl ChildPoller {
                     .expect("four registers fit any request")
             }
             Request::Board => self.encode_board(out),
+            Request::Name(i) => self.encode_name(i, out),
             Request::Rollout => {
                 self.sent_rollout = self.rollout;
                 master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
@@ -989,6 +1021,7 @@ impl ChildPoller {
                 // Perhaps of another release now, and restarted.
                 self.rollout_refused = None;
                 (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
+                (self.names_held, self.names_refused) = (0, 0);
                 self.step = Step::Send(Request::Base);
                 None
             }
@@ -1041,7 +1074,8 @@ impl ChildPoller {
             | Request::Command(_)
             | Request::Rollout
             | Request::Valves
-            | Request::Board => {
+            | Request::Board
+            | Request::Name(_) => {
                 self.step = self.after(request, now_ms);
                 None
             }
@@ -1132,6 +1166,10 @@ impl ChildPoller {
                 let n = u16::try_from(self.command_registers(k).1).expect("at most four");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
             }
+            #[expect(clippy::cast_possible_truncation, reason = "fourteen registers")]
+            Request::Name(_) => {
+                master::write_multiple_response(adu, self.unit, co::BOARD_NAME_PATH.addr, NAME_WORDS as u16)
+            }
             Request::Board if self.restarts_child() => {
                 master::write_single_response(adu, self.unit, co::CMD.addr, Command::Reboot.raw())
             }
@@ -1172,6 +1210,14 @@ impl ChildPoller {
             self.board_done();
             self.step = Step::Wait;
             return Event::ChildRefused { kept: Kept::Board(setting), code };
+        }
+        if let Request::Name(i) = request {
+            // A child of a build without names, or with no room for it.
+            if self.sent_name == self.names.get(usize::from(i)) {
+                self.names_refused |= 1 << i;
+            }
+            self.step = self.first_or_rest(now_ms);
+            return Event::ChildRefused { kept: Kept::Name, code };
         }
         if request == Request::Clock {
             // Not again before the next sync.
@@ -1214,7 +1260,8 @@ impl ChildPoller {
             | Request::Command(_)
             | Request::Rollout
             | Request::Valves
-            | Request::Board => 0,
+            | Request::Board
+            | Request::Name(_) => 0,
         }
     }
 
@@ -1233,7 +1280,8 @@ impl ChildPoller {
             | Request::Command(_)
             | Request::Rollout
             | Request::Valves
-            | Request::Board => {}
+            | Request::Board
+            | Request::Name(_) => {}
             Request::Look => self.zones_changed([word(0), word(1), word(2)]),
             Request::First(i) => {
                 let device = &mut self.devices[usize::from(i)];
@@ -1383,6 +1431,7 @@ impl ChildPoller {
     fn afresh(&mut self) {
         (self.house_refused, self.rollout_refused) = (None, None);
         (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
+        (self.names_held, self.names_refused) = (0, 0);
         (self.job, self.page, self.page_for, self.page_urgent) = (None, None, None, false);
         (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
         for sync in &mut self.sync {
@@ -1446,6 +1495,15 @@ impl ChildPoller {
             Request::Valves => {
                 bump(&mut self.link.counters.writes);
                 (self.valves_held, self.valves_written_ms) = (self.sent_valves, Some(now_ms));
+                self.first_or_rest(now_ms)
+            }
+            Request::Name(i) => {
+                bump(&mut self.link.counters.writes);
+                // Unless another took its place meanwhile.
+                if self.sent_name == self.names.get(usize::from(i)) {
+                    self.names_held |= 1 << i;
+                }
+                self.written_since_hot |= down_pending::BOARD;
                 self.first_or_rest(now_ms)
             }
             Request::FirstSelect(i) => Step::Send(Request::First(i)),
@@ -1559,6 +1617,27 @@ impl ChildPoller {
             && (self.valves != self.valves_held || stale)
     }
 
+    /// Keep `names` on the child ([`crate::names`]): its own name and those
+    /// of the coordinators below it, each by its path from the child. One
+    /// that changed is written again; so are all after the child restarted,
+    /// which is how a board replaced gets the name of its place.
+    pub fn want_names(&mut self, names: &Below) {
+        for i in 0..BOARDS {
+            if names.get(i) != self.names.get(i) {
+                (self.names_held, self.names_refused) = (self.names_held & !(1 << i), self.names_refused & !(1 << i));
+            }
+        }
+        self.names = *names;
+    }
+
+    /// The place of the next name to write: one the child neither took nor
+    /// refused. None while it is in safe mode, where it takes no setting.
+    fn name_due(&self) -> Option<u8> {
+        let settled = self.names_held | self.names_refused;
+        let due = self.names.iter().map(|(i, ..)| i).find(|i| settled & 1 << i == 0);
+        due.filter(|_| self.identified && !self.in_safe_mode()).and_then(|i| u8::try_from(i).ok())
+    }
+
     /// Keep `house` on the child (§8.4), or nothing where `None`: a parent
     /// keeps its own house's settings on each child.
     pub fn want_house(&mut self, house: Option<&House>) {
@@ -1600,7 +1679,7 @@ impl ChildPoller {
         bit(house, down_pending::HOUSE)
             | bit(zones, down_pending::ZONES)
             | bit(commands, down_pending::SETPOINT)
-            | bit(!self.boards.is_empty(), down_pending::BOARD)
+            | bit(!self.boards.is_empty() || self.name_due().is_some(), down_pending::BOARD)
             | self.written_since_hot
             | self.hot_down_pending
     }
@@ -1640,6 +1719,19 @@ impl ChildPoller {
             master::write_multiple(self.unit, co::BOARD_PATH.addr, &registers, out)
                 .expect("four registers fit any request")
         }
+    }
+
+    /// The write of the name kept in place `i`, being sent from now: its
+    /// coordinator's path from the child, then the name.
+    fn encode_name(&mut self, i: u8, out: &mut [u8; MAX_ADU]) -> usize {
+        self.sent_name = self.names.get(usize::from(i));
+        let (path, name) = self.sent_name.unwrap_or((Path::HERE, Name::EMPTY));
+        let mut words = [0; NAME_WORDS];
+        words[..2].copy_from_slice(&path.to_words());
+        for (n, word) in words[2..].iter_mut().enumerate() {
+            *word = name.word(n);
+        }
+        master::write_multiple(self.unit, co::BOARD_NAME_PATH.addr, &words, out).expect("a name fits any request")
     }
 
     /// The registers that pass on the next setting, being sent from now.
@@ -1791,6 +1883,9 @@ impl ChildPoller {
         }
         if self.house_due(now_ms) {
             return Step::Send(Request::House);
+        }
+        if let Some(i) = self.name_due() {
+            return Step::Send(Request::Name(i));
         }
         if self.job.is_some() || self.urgent_read() {
             return self.zone_or_sweep(now_ms);
@@ -2068,6 +2163,7 @@ impl ChildPoller {
         (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
         (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, [0; 3], None);
         (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
+        (self.names_held, self.names_refused) = (0, 0);
     }
 
     /// The child's own block, its first [`LEN`] registers; `None` before

@@ -1,4 +1,4 @@
-<!-- One device's page. A coordinator's: whether it answers, or for how long it has not, its firmware and errors, its
+<!-- One device's page. A coordinator's: its name (`Naming.svelte`), whether it answers, or for how long it has not, its firmware and errors, its
      past and its restart, its manifold and its ports; the root's clock. A room unit's: how it is (`Unit.svelte`), its
      sensors (`Sensors.svelte`), and its room, or the way into one where it has none. -->
 <script lang="ts">
@@ -13,6 +13,7 @@
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
 
   import Manifold from './Manifold.svelte';
+  import Naming from './Naming.svelte';
   import NewRoom from './NewRoom.svelte';
   import Past from './Past.svelte';
   import Ports from './Ports.svelte';
@@ -86,6 +87,9 @@
         data-shared="{itemOf({ view: 'device', path })}/card"
       >
         <div class="label">State</div>
+        {#key path}
+          <Naming {device} {live} {ask} />
+        {/key}
         <dl class="facts">
           <div>
             <dt>Link</dt>

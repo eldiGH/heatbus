@@ -6,7 +6,7 @@
 // changes, and one to the board for its least length; a room is on one coordinator at most, and comes here whole.
 
 import type { Command } from './control.ts';
-import { pathWords, zoneName } from './format.ts';
+import { coordinatorWords, zoneName } from './format.ts';
 import { type ActuatorType, type Zone, channelsIn } from './messages.ts';
 import { type Choice, has } from './place.ts';
 import type { ZoneSettings } from './settings.ts';
@@ -230,9 +230,9 @@ export function roomName(house: House, zone: number): string {
   return room ? zoneName(room) : `Zone ${zone + 1}`;
 }
 
-/** The coordinator at `path`, within a sentence. */
-export function boardWords(path: string): string {
-  return path === 'root' ? 'the root coordinator' : `the coordinator on ${pathWords(path)}`;
+/** The coordinator at `path`, within a sentence: by its name, where it has one. */
+export function boardWords(house: House, path: string): string {
+  return coordinatorWords({ path, name: house.devices.get(path)?.name ?? null });
 }
 
 /** The rooms a channel of the coordinator at `path` can serve, `chosen` among them; one whose loops are on another
@@ -240,7 +240,7 @@ export function boardWords(path: string): string {
 export function roomChoices(house: House, path: string, chosen: number | null): Choice[] {
   const rooms = zonesInOrder(house.zones).map((zone): Choice => {
     const away = zone.board !== path && zone.channels !== 0;
-    return [String(zone.zone), `${zoneName(zone)}${away ? `, now on ${boardWords(zone.board)}` : ''}`];
+    return [String(zone.zone), `${zoneName(zone)}${away ? `, now on ${boardWords(house, zone.board)}` : ''}`];
   });
   if (chosen !== null && !house.zones.has(chosen)) rooms.push([String(chosen), roomName(house, chosen)]);
   return [['', 'Not in use'], ...rooms];
@@ -264,16 +264,20 @@ function capital(words: string): string {
 
 /** Where `zone`'s loops are, for its page, and the coordinator whose page sets them: the one its unit hangs on where it
  * has none yet. */
-export function loopsOf(zone: Zone): { board: string; name: string; sub: string } {
+export function loopsOf(house: House, zone: Zone): { board: string; name: string; sub: string } {
   if (zone.channels === 0) {
     const board = (zone.unit && parent(zone.unit)) ?? 'root';
-    return { board, name: 'Floor loops', sub: `None yet: its channels are chosen on the page of ${boardWords(board)}` };
+    return {
+      board,
+      name: 'Floor loops',
+      sub: `None yet: its channels are chosen on the page of ${boardWords(house, board)}`,
+    };
   }
   const length = together(channelsIn(zone.channels), (channel) => zone.lengths.get(channel) ?? null);
   return {
     board: zone.board,
     name: 'Floor loops',
-    sub: `${capital(maskWords(zone.channels))} on the manifold of ${boardWords(zone.board)}, ${length}`,
+    sub: `${capital(maskWords(zone.channels))} on the manifold of ${boardWords(house, zone.board)}, ${length}`,
   };
 }
 
@@ -310,7 +314,7 @@ export function followers(house: House): Followers[] {
   const boards = new Map<string, Followers>();
   const add = (board: string, zone: number, channels: readonly number[]) => {
     if (channels.length === 0) return;
-    const of = boards.get(board) ?? { board, name: capital(boardWords(board)), count: 0, rooms: [] };
+    const of = boards.get(board) ?? { board, name: capital(boardWords(house, board)), count: 0, rooms: [] };
     of.count += channels.length;
     of.rooms.push(`${roomName(house, zone)}, ${channelWords(channels)}`);
     boards.set(board, of);
@@ -334,9 +338,9 @@ export function followers(house: House): Followers[] {
 
 /** What the loops of `zone` on the coordinator at `path` depend on besides it: the lines to the coordinator whose port
  * its room unit is on. `null` where the unit is on the same one, or there is none. */
-export function reliesOn(zone: Zone, path: string): string | null {
+export function reliesOn(house: House, zone: Zone, path: string): string | null {
   const regulator = zone.unit === null ? null : parent(zone.unit);
-  return regulator === null || regulator === path ? null : `Regulated by ${boardWords(regulator)}`;
+  return regulator === null || regulator === path ? null : `Regulated by ${boardWords(house, regulator)}`;
 }
 
 /** What saving `form` for the coordinator at `path` takes from the rooms, a sentence each. */
@@ -349,7 +353,7 @@ export function manifoldLosses(house: House, path: string, form: ManifoldForm): 
     }
     if (!here.has(zone.zone)) return [];
     const were = maskWords(zone.channels);
-    return [`${zoneName(zone)} leaves ${boardWords(zone.board)}: it no longer has ${were} there.`];
+    return [`${zoneName(zone)} leaves ${boardWords(house, zone.board)}: it no longer has ${were} there.`];
   });
 }
 

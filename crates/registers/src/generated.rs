@@ -7699,6 +7699,27 @@ pub mod coordinator {
         doc: "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0.",
     };
 
+    /// `0x0510` `board_name_path`: u32, R/W, since protocol 1.1, provisional.
+    ///
+    /// Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.
+    pub const BOARD_NAME_PATH: crate::Reg = crate::Reg {
+        name: "board_name_path",
+        addr: 0x0510,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        doc: "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot.",
+    };
+
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
@@ -8425,6 +8446,7 @@ pub mod coordinator {
         BOARD_PATH,
         BOARD_REGISTER,
         BOARD_VALUE,
+        BOARD_NAME_PATH,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
         ROLLOUT_STATE,
@@ -8477,12 +8499,12 @@ pub mod coordinator {
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), the duty it runs (%, 0–100), and what sets its setpoint (`SetpointSource`). `zone_state_version` moves when a zone's flags, target or duty change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F.
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03).
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F.",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03).",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).

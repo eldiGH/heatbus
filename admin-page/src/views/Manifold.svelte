@@ -66,7 +66,7 @@
       const zone = channel.zone === null ? undefined : house.zones.get(channel.zone);
       const name = channel.zone === null ? null : roomName(house, channel.zone);
       const length = zone?.lengths.get(number);
-      const relies = zone ? reliesOn(zone, path) : null;
+      const relies = zone ? reliesOn(house, zone, path) : null;
       return { number, zone, name, words: channelWords(channel, zone, stale ? null : rootTime), length, relies };
     }),
   );

@@ -153,6 +153,7 @@ test('a zone, a device and what went', () => {
     type: 'device',
     path: '2-1',
     kind: 'room_unit',
+    name: null,
     stale: false,
     firmware: '0.1',
     errors: ['sensor'],
@@ -191,6 +192,17 @@ test('a zone, a device and what went', () => {
       '"started":null,"last_error":"port_link","last_error_at":null,"failed_polls":255}',
   );
   assert.deepEqual(old?.type === 'device' && old.lastError, { code: 'port_link', at: null });
+  // A coordinator's name, as the root keeps it for its place; none where it is empty, or a root tells none.
+  assert.equal(old?.type === 'device' && old.name, null);
+  const named = (name: string) =>
+    parse(
+      `{"type":"device","path":"1","stale":false,"kind":"coordinator","name":${name},"fw_version":"0.1","errors":[]}`,
+    );
+  const downstairs = named('"Parter"');
+  assert.equal(downstairs?.type === 'device' && downstairs.name, 'Parter');
+  const nameless = named('""');
+  assert.equal(nameless?.type === 'device' && nameless.name, null);
+  assert.equal(named('7'), null);
   const odd = '{"type":"device","path":"1","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],';
   assert.equal(parse(`${odd}"started":"soon"}`), null);
   assert.equal(parse(`${odd}"last_error":7}`), null);

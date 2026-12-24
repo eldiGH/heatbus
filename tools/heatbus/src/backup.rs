@@ -58,6 +58,9 @@ pub struct Backup {
     /// The ports with a mode, by number.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<String, PortBackup>,
+    /// What the coordinator is called, where it has a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The coordinator's minimum open pipe length (§10.6), where it holds
     /// any open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,19 +151,29 @@ impl NetworkBackup {
 pub struct BoardBackup {
     /// Its path from the coordinator at the port: "2,1".
     pub path: String,
+    /// What it is called, where it has a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Its minimum open pipe length (§10.6): "30.0 m".
     pub min_open: String,
 }
 
-/// The boards of a backup, checked: where each is, and its length.
-fn checked_boards(boards: &[BoardBackup]) -> Result<Vec<(Path, u16)>> {
-    let mut out: Vec<(Path, u16)> = Vec::new();
+/// The name `name` of a backup, checked; none is no name.
+fn checked_name(name: Option<&str>) -> Result<Name> {
+    let name = name.unwrap_or_default();
+    Name::of(name).ok_or_else(|| anyhow::anyhow!("name {name:?}: up to 24 bytes of text on one line"))
+}
+
+/// The boards of a backup, checked: where each is, its name and its length.
+fn checked_boards(boards: &[BoardBackup]) -> Result<Vec<(Path, Name, u16)>> {
+    let mut out: Vec<(Path, Name, u16)> = Vec::new();
     for board in boards {
         let what = || format!("board {:?}", board.path);
         let path = board.path.parse::<Path>().with_context(what)?;
         anyhow::ensure!(!path.is_here(), "{}: a coordinator below, as 2,1", what());
-        anyhow::ensure!(out.iter().all(|&(p, _)| p != path), "{}: in it twice", what());
-        out.push((path, setting::MIN_OPEN.parse(&board.min_open).with_context(what)?));
+        anyhow::ensure!(out.iter().all(|&(p, ..)| p != path), "{}: in it twice", what());
+        let name = checked_name(board.name.as_deref()).with_context(what)?;
+        out.push((path, name, setting::MIN_OPEN.parse(&board.min_open).with_context(what)?));
     }
     Ok(out)
 }
@@ -331,7 +344,8 @@ fn take_boards(net: &mut Network, taken: &mut Taken) -> Result<()> {
         match net.min_open_length_of(path) {
             Ok(word) => {
                 let min_open = setting::MIN_OPEN.show(word);
-                taken.backup.boards.push(BoardBackup { path: unit_text(path), min_open });
+                let name = (!device.name.is_empty()).then(|| device.name.as_str().to_owned());
+                taken.backup.boards.push(BoardBackup { path: unit_text(path), name, min_open });
             }
             Err(why) => taken.untold.push((path, why)),
         }
@@ -352,6 +366,9 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
+    // A firmware before names refuses the page: none then.
+    let name = net.board_name(Path::HERE).unwrap_or(Name::EMPTY);
+    backup.name = (!name.is_empty()).then(|| name.as_str().to_owned());
     let min_open = net.min_open_length()?;
     backup.min_open = (min_open != 0).then(|| setting::MIN_OPEN.show(min_open));
     let network = net.network()?;
@@ -509,6 +526,7 @@ pub fn restore(
     let there: Vec<u16> = net.ports()?.iter().map(|port| port.number).collect();
     let ports = checked_ports(&backup.ports, &there)?;
     let min_open = backup.min_open.as_deref().map(|m| setting::MIN_OPEN.parse(m)).transpose().context("min_open")?;
+    let name = checked_name(backup.name.as_deref())?;
     let boards = checked_boards(&backup.boards)?;
     let network = backup.network.clone().unwrap_or_default();
     let ca = network.checked().context("[network]")?;
@@ -528,6 +546,7 @@ pub fn restore(
     if laid_out.is_some_and(|held| groups_of(&held) != groups_of(&layout)) {
         net.set_layout(&layout).context(STOPPED)?;
     }
+    restore_name(net, Path::HERE, name).context(STOPPED)?;
     let wanted = min_open.unwrap_or(setting::NA_U16);
     if min_open.unwrap_or(0) != net.min_open_length().context(STOPPED)? {
         net.set_min_open_length(wanted).context(STOPPED)?;
@@ -536,12 +555,28 @@ pub fn restore(
         net.set_port_mode(number, mode).context(STOPPED)?;
     }
     let mut missed = Vec::new();
-    for (path, length) in boards {
+    for (path, name, length) in boards {
+        // Its name is its place's, which this coordinator keeps: it needs
+        // no answer from the board.
+        restore_name(net, path, name).context(STOPPED)?;
         if let Err(why) = restore_board(net, path, length) {
             missed.push((path, why));
         }
     }
     Ok(missed)
+}
+
+/// Call the coordinator at `path` `name`, unless it is. A firmware before
+/// names is left alone where the file has none for it.
+fn restore_name(net: &mut Network, path: Path, name: Name) -> Result<()> {
+    let held = net.board_name(path);
+    if held.is_err() && name.is_empty() {
+        return Ok(());
+    }
+    if held? != name {
+        net.set_board_name(path, name.as_str())?;
+    }
+    Ok(())
 }
 
 /// Make the coordinator at `path` below keep `length` open, unless it does.

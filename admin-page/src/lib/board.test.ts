@@ -6,11 +6,13 @@ import {
   HELD_MS,
   Holds,
   boardForm,
+  boardName,
   boardSettings,
   cutOff,
   isUplink,
   modeChoices,
   modeOf,
+  naming,
   portsOf,
 } from './board.ts';
 import { encode } from './control.ts';
@@ -145,4 +147,20 @@ test('a change counts once the board shows it', async () => {
   assert.equal(timers[0]?.ms, HELD_MS);
   timers[0].f();
   assert.deepEqual(await never, { kind: 'refused', reason: 'not_seen' });
+});
+
+test('a coordinator’s name is sent as its bytes, and saved only where it is another the root takes', () => {
+  const sent = boardName('2-1', ' Piętro ');
+  assert.equal(sent.path, '2-1');
+  const bytes = Uint8Array.from(atob(sent.name ?? ''), (c) => c.charCodeAt(0));
+  assert.equal(bytes.length, 24);
+  assert.equal(new TextDecoder().decode(bytes).replace(/\0+$/, ''), 'Piętro');
+  assert.deepEqual(
+    [...Uint8Array.from(atob(boardName('root', '').name ?? ''), (c) => c.charCodeAt(0))],
+    Array(24).fill(0),
+  );
+  assert.deepEqual(naming(null, ''), { fault: null, changed: false });
+  assert.deepEqual(naming('Parter', ' Parter '), { fault: null, changed: false });
+  assert.deepEqual(naming('Parter', ''), { fault: null, changed: true }, 'taken away');
+  assert.equal(naming(null, 'x'.repeat(25)).fault?.startsWith('Too long'), true);
 });

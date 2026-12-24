@@ -98,6 +98,9 @@ export interface Device {
   type: 'device';
   path: string;
   kind: 'room_unit' | 'coordinator';
+  /** What a coordinator is called, as the root keeps it for that place in the tree; `null` for none, and for a room
+   * unit, which goes by its room's. */
+  name: string | null;
   stale: boolean;
   /** Its firmware, `major.minor`; `null` before it was read. */
   firmware: string | null;
@@ -651,10 +654,14 @@ function device(m: Record<string, unknown>, path: string): Device | null {
   const supply = millivolts === null ? null : millivolts / 1000;
   const unit = kind === 'room_unit' ? { supply, chip, sensorsOk: sensors, fitted, healthy, offsets } : null;
   const lastError = code === null ? null : { code, at: errorAt };
+  // A root of an earlier build tells none.
+  const name = m.name ?? '';
+  if (typeof name !== 'string') return null;
   return {
     type: 'device',
     path,
     kind,
+    name: kind === 'coordinator' && name !== '' ? name : null,
     stale,
     firmware,
     errors,

@@ -38,6 +38,8 @@ class Root {
   answers: (command: Command, dry: boolean) => Outcome | null = () => null;
   /** The coordinators below that answer. */
   readonly boards: Map<string, number | null>;
+  /** What those of them with a name are called. */
+  readonly names: Map<string, string>;
   saved: { name: string; text: string }[] = [];
   errors: string[] = [];
   readonly backups: Backups;
@@ -45,6 +47,7 @@ class Root {
   constructor(held: Config, boards: [string, number | null][] = [...held.boards]) {
     this.held = held;
     this.boards = new Map(boards);
+    this.names = new Map(held.names);
     this.backups = new Backups({
       ask: (command, dry = false) => Promise.resolve(this.#answer(command, dry)),
       house: () => this.#house(),
@@ -76,7 +79,14 @@ class Root {
         board('root', ports, this.held.minOpen),
         ...[...this.boards].map(([path, metres]) => board(path, [], metres)),
       ]),
-      devices: new Map([['root', device('root', { kind: 'coordinator', errors: this.errors })]]),
+      devices: new Map(
+        [
+          device('root', { kind: 'coordinator', errors: this.errors, name: this.held.name || null }),
+          ...[...this.boards.keys()].map((path) =>
+            device(path, { kind: 'coordinator', name: this.names.get(path) ?? null }),
+          ),
+        ].map((d) => [d.path, d]),
+      ),
     };
   }
 
@@ -215,8 +225,11 @@ class Root {
       case 'board_settings': {
         const { path, min_open } = command;
         const metres = min_open === 'default' ? 0 : min_open;
+        const name = command.name === undefined ? undefined : text(command.name).replaceAll('\0', '');
         if (path !== 'root') {
-          this.boards.set(path, metres ?? 0);
+          if (metres !== undefined) this.boards.set(path, metres);
+          if (name !== undefined && name !== '') this.names.set(path, name);
+          else if (name === '') this.names.delete(path);
           break;
         }
         const ports = new Map(this.held.ports);
@@ -224,7 +237,7 @@ class Root {
           const mode = command[`port_${port}`];
           if (mode) ports.set(port, mode);
         }
-        this.held = { ...this.held, ports, minOpen: metres ?? this.held.minOpen };
+        this.held = { ...this.held, ports, minOpen: metres ?? this.held.minOpen, name: name ?? this.held.name };
         break;
       }
       default:
@@ -292,8 +305,10 @@ test('a restore makes a root what the file says, but its Wi-Fi', async () => {
   assert.deepEqual(root.backups.state, { kind: 'restored', notes: [] }, root.failure);
   const wanted = config(SHARED);
   assert.deepEqual([...root.boards], [...wanted.boards]);
+  assert.deepEqual([...root.names], [...wanted.names]);
   const network = { ...wanted.network, wifi: 'own' };
-  assert.equal(writeBackup({ ...root.held, boards: wanted.boards }), writeBackup({ ...wanted, network }));
+  const { boards, names } = wanted;
+  assert.equal(writeBackup({ ...root.held, boards, names }), writeBackup({ ...wanted, network }));
   // Once more, there is nothing left to do.
   assert.equal((await root.choose(SHARED)).changes, 0);
 });
@@ -308,11 +323,22 @@ test('only what differs is sent, and what is set but not in the file goes back t
   const steps = stepsTo(held, wanted);
   assert.deepEqual(
     steps.map(({ what }) => what),
-    ['the house’s settings', 'Living room', 'the root’s ports and least open length'],
+    ['the house’s settings', 'Living room', 'the root’s name, ports and least open length'],
   );
   const zone = steps[1]?.command as unknown as Record<string, unknown>;
   assert.deepEqual([zone.max, zone.min, zone.unit, zone.lengths], ['default', 16, '1', '42.5 20']);
   assert.deepEqual(steps[2]?.command, { type: 'board_settings', path: 'root', min_open: 'default' });
+  // A coordinator's name is the file's: another where it differs, none where the file has none for it.
+  const none = 'A'.repeat(32);
+  const renamed = stepsTo(held, { ...held, name: '', names: new Map([['1', 'Parter']]) });
+  assert.deepEqual(
+    renamed.map(({ command }) => command),
+    [
+      { type: 'board_settings', path: 'root', name: none },
+      { type: 'board_settings', path: '1', name: `${btoa('Parter')}${none.slice(8)}` },
+      { type: 'board_settings', path: '2-1', name: none },
+    ],
+  );
 });
 
 test('a port the file does not name keeps its mode', () => {

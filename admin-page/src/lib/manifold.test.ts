@@ -152,9 +152,11 @@ test('the channels as the house are told by coordinator, before its type is chan
 });
 
 test('a channel whose room is regulated on another coordinator says so', () => {
-  assert.equal(reliesOn(STUDY, '5'), null);
-  assert.equal(reliesOn({ ...STUDY, board: 'root' }, 'root'), 'Regulated by the coordinator on port 5');
-  assert.equal(reliesOn(ATTIC, 'root'), null, 'no room unit');
+  assert.equal(reliesOn(HOUSE, STUDY, '5'), null);
+  assert.equal(reliesOn(HOUSE, { ...STUDY, board: 'root' }, 'root'), 'Regulated by the coordinator on port 5');
+  assert.equal(reliesOn(HOUSE, ATTIC, 'root'), null, 'no room unit');
+  const devices = new Map(HOUSE.devices).set('5', device('5', { kind: 'coordinator', name: 'Upstairs' }));
+  assert.equal(reliesOn({ ...HOUSE, devices }, { ...STUDY, board: 'root' }, 'root'), 'Regulated by Upstairs');
 });
 
 test('a room’s loops are counted together, and one not known is said', () => {
@@ -228,14 +230,14 @@ test('the rooms to choose from say which are on another coordinator', () => {
 });
 
 test('a room’s page says where its loops are, and leads to where they are set', () => {
-  assert.deepEqual(loopsOf(HALL), {
+  assert.deepEqual(loopsOf(HOUSE, HALL), {
     board: 'root',
     name: 'Floor loops',
     sub: 'Channels 1 and 2 on the manifold of the root coordinator, 82.5\u00a0m without channel 2',
   });
-  assert.deepEqual(loopsOf({ ...STUDY, channels: 0 }).board, '5', 'its unit’s coordinator');
-  assert.equal(loopsOf(ATTIC).board, 'root');
-  assert.equal(loopsOf(STUDY).sub, 'Channel 2 on the manifold of the coordinator on port 5, length not known');
+  assert.deepEqual(loopsOf(HOUSE, { ...STUDY, channels: 0 }).board, '5', 'its unit’s coordinator');
+  assert.equal(loopsOf(HOUSE, ATTIC).board, 'root');
+  assert.equal(loopsOf(HOUSE, STUDY).sub, 'Channel 2 on the manifold of the coordinator on port 5, length not known');
   assert.equal(maskWords(0x8000_0003), 'channels 1, 2 and 32');
 });
 

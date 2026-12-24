@@ -168,6 +168,8 @@ pub struct Coordinator {
     zone: usize,
     /// The actuator channel the channel page shows.
     channel: usize,
+    /// The coordinator whose name the name page shows, from here.
+    name_path: Path,
     changes: Changes,
     /// What changed here since the last [`Coordinator::advance`]
     /// (`DownPending` bits): on its way down, though no poller knows yet.
@@ -349,6 +351,7 @@ impl Coordinator {
             config_version: 0,
             zone: 0,
             channel: 0,
+            name_path: Path::HERE,
             changes: Changes::NONE,
             down_changed: 0,
             listed: [Listing::Absent; MAX_PORTS],
@@ -803,6 +806,33 @@ impl Coordinator {
         self.configure(self.zone, None, [Ok((reg, setting.value().into()))])
     }
 
+    /// Call the coordinator at `board` from here `name`, none where empty
+    /// ([`crate::names`]): kept here, and passed down to the board with the
+    /// next [`Coordinator::advance`], and again whenever a child on the way
+    /// restarts. 03 for a path through no port of this board, 06 with no
+    /// room for another name.
+    pub fn set_board_name(&mut self, board: Path, name: Name) -> Result<(), Exception> {
+        self.check_board_name(board, name)?;
+        if self.config.names.set(board, name).map_err(|_| Exception::ServerDeviceBusy)? {
+            self.config_version = self.config_version.wrapping_add(1);
+            self.record(Changes::OWN);
+            if !board.is_here() {
+                self.down_changed |= down_pending::BOARD;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether [`Coordinator::set_board_name`] would take it, and why not
+    /// where it would not; nothing is changed.
+    pub fn check_board_name(&self, board: Path, name: Name) -> Result<(), Exception> {
+        if board.first().is_some_and(|hop| usize::from(hop) > self.board.ports.len()) {
+            return Err(Exception::IllegalDataValue);
+        }
+        let mut names = self.config.names;
+        names.set(board, name).map(|_| ()).map_err(|_| Exception::ServerDeviceBusy)
+    }
+
     /// Pass `setting` down with the next [`Coordinator::advance`]; `false`
     /// where there is no room.
     fn pass_board(&mut self, setting: BoardSetting) -> bool {
@@ -1051,6 +1081,7 @@ impl Coordinator {
                     }
                 }
                 if let Ok(hop) = u8::try_from(i + 1) {
+                    child.want_names(&self.config.names.below.through(hop));
                     zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms);
                 }
             }
@@ -1372,7 +1403,7 @@ impl Bank<'_> {
                 &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
             return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
         }
-        if let Some(word) = self.root_word(addr) {
+        if let Some(word) = self.board_name_word(addr).or_else(|| self.root_word(addr)) {
             return Ok(word);
         }
         if !co::BLOCK.contains(addr) {
@@ -1467,6 +1498,7 @@ impl RegisterBank for Bank<'_> {
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
         let whole = self.write_text_or_grid(start, values).or_else(|| self.write_above(start, values));
+        let whole = whole.or_else(|| self.write_board_name(start, values));
         if let Some(written) = whole.or_else(|| self.write_board(start, values)) {
             return written;
         }
@@ -1649,6 +1681,20 @@ const _: () = assert!(
     "the name lies at the zone page's end, past its settings and those reserved"
 );
 
+/// Where the name page's name starts, after its path.
+pub const BOARD_NAME: u16 = co::BOARD_NAME_PATH.addr + 2;
+
+const _: () = assert!(
+    BOARD_NAME + NAME_REGISTERS_U16 <= co::RANGE_SELECTION.last + 1,
+    "the name page lies in the selection's range"
+);
+
+/// The register of the name page's name `addr` is, counted from its first.
+fn board_name_offset(addr: u16) -> Option<usize> {
+    let n = addr.checked_sub(BOARD_NAME)?;
+    (n < NAME_REGISTERS_U16).then_some(usize::from(n))
+}
+
 /// The name register `addr` is, counted from the name's first.
 fn name_offset(addr: u16) -> Option<usize> {
     let n = addr.checked_sub(NAME)?;
@@ -1706,6 +1752,48 @@ impl Bank<'_> {
             let whole = usize::from(start) == command.start && end == command.end;
             let setting = BoardSetting::from_registers(values).filter(|_| whole).ok_or(Exception::IllegalDataValue)?;
             self.board_command(setting)
+        })
+    }
+
+    /// Register `addr` of the name page: the path chosen, then the name
+    /// kept for the coordinator there; `None` elsewhere.
+    fn board_name_word(&self, addr: u16) -> Option<u16> {
+        let c = &self.coordinator;
+        match addr.checked_sub(co::BOARD_NAME_PATH.addr)? {
+            n @ 0..2 => Some(c.name_path.to_words()[usize::from(n)]),
+            _ => Some(c.config.names.of(c.name_path).word(board_name_offset(addr)?)),
+        }
+    }
+
+    /// A write to the name page (`board_name_path`, then the name): `None`
+    /// for a write elsewhere. It is the path alone, which chooses; the path
+    /// and the whole name, which sets that coordinator's; or the whole name
+    /// alone, for the coordinator chosen (else 03).
+    fn write_board_name(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        let end = usize::from(start) + values.len();
+        let page = usize::from(co::BOARD_NAME_PATH.addr)..usize::from(BOARD_NAME) + NAME_REGISTERS;
+        (usize::from(start) < page.end && end > page.start).then(|| {
+            let inside = usize::from(start) >= page.start && end <= page.end;
+            let (path, name) = match values.len() {
+                _ if !inside => return Err(Exception::IllegalDataValue),
+                2 if start == co::BOARD_NAME_PATH.addr => (Some(values), None),
+                n if n == 2 + NAME_REGISTERS && start == co::BOARD_NAME_PATH.addr => {
+                    (Some(&values[..2]), Some(&values[2..]))
+                }
+                n if n == NAME_REGISTERS && start == BOARD_NAME => (None, Some(values)),
+                _ => return Err(Exception::IllegalDataValue),
+            };
+            let c = &mut *self.coordinator;
+            let path = match path {
+                Some(&[high, low]) => Path::from_words([high, low]).map_err(|_| Exception::IllegalDataValue)?,
+                _ => c.name_path,
+            };
+            if let Some(words) = name {
+                let name = Name::EMPTY.written(0, words).ok_or(Exception::IllegalDataValue)?;
+                c.set_board_name(path, name)?;
+            }
+            c.name_path = path;
+            Ok(())
         })
     }
 
@@ -2637,12 +2725,18 @@ pub(crate) mod tests {
     /// Run a chain of coordinators, each the child on its parent's port 1,
     /// from `from` to `to`, all booted at 0.
     fn run_chain(chain: &mut [(Coordinator, Vec<Port>)], from: u64, to: u64) {
+        run_chain_booted(chain, from, to, 0);
+    }
+
+    /// The same, the last of them, which has no child, booted at `booted`.
+    fn run_chain_booted(chain: &mut [(Coordinator, Vec<Port>)], from: u64, to: u64, booted: u64) {
         let (mut now, mut next_second) = (from, from);
         let mut req = [0u8; MAX_ADU];
+        let last = chain.len() - 1;
         while now <= to {
             if now >= next_second {
-                for (k, ports) in chain.iter_mut() {
-                    k.advance(now, ports);
+                for (i, (k, ports)) in chain.iter_mut().enumerate() {
+                    k.advance(if i == last { now - booted } else { now }, ports);
                 }
                 next_second += 1_000;
             }
@@ -2862,6 +2956,78 @@ pub(crate) mod tests {
         root.set_board(ports, Path::from_hops(&[1, 1]).unwrap(), reset.into_iter()).unwrap();
         run_chain(&mut chain, 45_000, 60_000);
         assert_eq!(chain[2].0.config().manifold, Manifold::DEFAULT);
+    }
+
+    /// A write to the name page: the coordinator at `hops`, and `name`.
+    fn named(hops: &[u8], name: &str) -> Vec<u16> {
+        let name = Name::of(name).unwrap();
+        let path = Path::from_hops(hops).unwrap().to_words();
+        path.into_iter().chain((0..NAME_REGISTERS).map(|n| name.word(n))).collect()
+    }
+
+    #[test]
+    fn a_coordinators_name_is_kept_by_its_place_and_a_replaced_board_gets_it() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        let (root, ports) = &mut chain[0];
+        let mut bank = root.bank(ports, 30_000);
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[], "Cellar")).unwrap();
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1], "Downstairs")).unwrap();
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1, 1], "Poddasze")).unwrap();
+        // The page shows the one chosen.
+        assert_eq!(read(&mut bank, co::BOARD_NAME_PATH.addr, 14).unwrap(), named(&[1, 1], "Poddasze"));
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1], "")[..2]).unwrap();
+        assert_eq!(read(&mut bank, BOARD_NAME, 12).unwrap(), named(&[1], "Downstairs")[2..]);
+        let pending = |chain: &[(Coordinator, Vec<Port>)], now| chain[0].0.down_pending(&chain[0].1, now);
+        assert_eq!(pending(&chain, 30_000), down_pending::BOARD);
+        run_chain(&mut chain, 30_000, 45_000);
+        assert_eq!(pending(&chain, 45_000), 0, "all the way down");
+        let name = |i: usize, hops: &[u8]| chain[i].0.config().names.of(Path::from_hops(hops).unwrap());
+        assert_eq!((name(0, &[]).as_str(), name(0, &[1, 1]).as_str()), ("Cellar", "Poddasze"));
+        assert_eq!((name(1, &[]).as_str(), name(1, &[1]).as_str()), ("Downstairs", "Poddasze"));
+        assert_eq!(name(2, &[]).as_str(), "Poddasze", "its own");
+
+        // K3 replaced by a blank board, which starts then: it gets the
+        // name of its place.
+        chain[2].0 = chain_of_boards().pop().unwrap().0;
+        run_chain_booted(&mut chain, 45_000, 75_000, 45_000);
+        assert_eq!(chain[2].0.config().names.own.as_str(), "Poddasze", "restored");
+
+        // Taken away at the root, by the name alone for the one chosen: gone
+        // below too.
+        let (root, ports) = &mut chain[0];
+        let mut bank = root.bank(ports, 75_000);
+        write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[1, 1], "")[..2]).unwrap();
+        write(&mut bank, BOARD_NAME, &[0; NAME_REGISTERS]).unwrap();
+        run_chain_booted(&mut chain, 75_000, 90_000, 45_000);
+        assert!(chain[2].0.config().names.own.is_empty(), "K3 has none");
+        assert_eq!(chain[1].0.config().names.own.as_str(), "Downstairs", "K2 keeps its own");
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 90_000), 0);
+    }
+
+    #[test]
+    fn a_name_is_written_whole_for_a_place_this_board_can_have() {
+        let mut k = Coordinator::new(&BOARD, Config::DEFAULT);
+        let mut bank = k.bank(&[], 0);
+        let past = u8::try_from(BOARD.ports.len() + 1).unwrap();
+        assert_eq!(
+            exception(write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[past], "x"))),
+            Exception::IllegalDataValue
+        );
+        assert_eq!(exception(write(&mut bank, BOARD_NAME, &[0x4142])), Exception::IllegalDataValue, "a part of it");
+        assert_eq!(exception(write(&mut bank, BOARD_NAME - 1, &[0; 13])), Exception::IllegalDataValue, "half a path");
+        assert_eq!(exception(write(&mut bank, co::BOARD_VALUE.addr, &[0; 3])), Exception::IllegalDataValue);
+        let mut bad = named(&[1], "x");
+        bad[2] = 0x0041;
+        assert_eq!(exception(write(&mut bank, co::BOARD_NAME_PATH.addr, &bad)), Exception::IllegalDataValue, "no text");
+        for n in 0..crate::names::BOARDS {
+            let hops = [1, u8::try_from(n % 15 + 1).unwrap(), u8::try_from(n / 15 + 1).unwrap()];
+            write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&hops, "x")).unwrap();
+        }
+        let full = write(&mut bank, co::BOARD_NAME_PATH.addr, &named(&[2], "x"));
+        assert_eq!(exception(full), Exception::ServerDeviceBusy, "no room for a seventeenth");
+        assert_eq!(read(&mut bank, co::BOARD_NAME_PATH.addr, 2).unwrap(), named(&[1, 1, 2], "")[..2], "as last chosen");
+        assert!(k.take_changes().own(), "stored in its own region");
     }
 
     #[test]

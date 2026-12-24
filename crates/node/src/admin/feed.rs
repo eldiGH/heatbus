@@ -55,7 +55,10 @@
 //! with the coordinator's `path` from the root (`"root"`, `"2"`) and any
 //! of `port_1` to `port_15`, that port's mode by its name (`PortMode`), and
 //! `min_open`, the least length of loops its manifold keeps open in m, 0
-//! for none. All are taken or none. The root's own are set at once; another
+//! for none; and `name`, what the coordinator is called (`crate::names`),
+//! as a zone's `name`, all 0 bytes for none: kept by the root for that
+//! place in the tree and passed down, so it needs no board that answers
+//! there, only no room unit; the watcher's `device` message tells it. All are taken or none. The root's own are set at once; another
 //! coordinator's go down to it, `unreachable` where it does not answer and
 //! `busy` while too many are on their way, and the watcher's `board`
 //! message tells them once it has them. With a room unit's `path` it takes
@@ -163,6 +166,7 @@ use crate::board::{self, BoardSetting};
 use crate::clock::UNIX_2000_S;
 use crate::config::{Actuators, CHANNELS, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
+use crate::coordinator::tree::{self, Node};
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
@@ -910,8 +914,30 @@ fn set_board(c: &mut Coordinator, ports: &[Port], message: &[u8], dry: bool) -> 
     let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?;
     let path = field(text.trim(), "path").and_then(path_of).ok_or(Refused::Payload)?;
     let settings = settings_in(text, &BOARD_SETTINGS);
-    let done = if dry { c.check_board(ports, path, settings) } else { c.set_board(ports, path, settings) };
-    done.map_err(refusal)
+    let name = match field(text.trim(), "name") {
+        Some(chars) => Some(name_of(chars).ok_or(Refused::Payload)?),
+        None => None,
+    };
+    if let Some(name) = name {
+        // A coordinator's, wherever one may be: not a room unit's.
+        let unit = match tree::at(ports, path) {
+            Some(Node::Port(..)) => true,
+            Some(Node::Below(_, device)) => !device.is_coordinator(),
+            Some(Node::Itself | Node::Child(..)) | None => false,
+        };
+        if unit {
+            return Err(Refused::Payload);
+        }
+        c.check_board_name(path, name).map_err(refusal)?;
+    }
+    c.check_board(ports, path, settings.clone()).map_err(refusal)?;
+    if !dry {
+        c.set_board(ports, path, settings).map_err(refusal)?;
+        if let Some(name) = name {
+            c.set_board_name(path, name).map_err(refusal)?;
+        }
+    }
+    Ok(())
 }
 
 /// Restart the device at `message`'s `path`, through `c`: the root itself
@@ -1943,6 +1969,34 @@ mod tests {
             assert_eq!(ask_with(&mut c, &ports, text), why, "{text}");
         }
         assert_eq!(c.take_command(), None);
+        // A coordinator's name: the root's own, and one for a place where
+        // no board answers yet; never a room unit's.
+        let name = |name: &str| {
+            let mut bytes = [0; NAME_BYTES];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            base64_of(&bytes)
+        };
+        let named = |path: &str, text: &str, more: &str| {
+            format!(r#"{{"type":"board_settings","path":"{path}","name":"{}"{more},"id":1}}"#, name(text))
+        };
+        assert_eq!(ask_with(&mut c, &ports, &named("root", "Piwnica", r#","min_open":30"#)), Value::Null);
+        assert_eq!(ask_with(&mut c, &ports, &named("2", "Parter", "")), Value::Null);
+        assert_eq!(ask_with(&mut c, &ports, &named("2-1", "Piętro", r#","dry":true"#)), Value::Null);
+        let kept = c.config().names;
+        let at = |hops: &[u8]| kept.of(Path::from_hops(hops).unwrap());
+        assert_eq!((kept.own.as_str(), at(&[2]).as_str(), at(&[2, 1]).as_str()), ("Piwnica", "Parter", ""));
+        assert_eq!(c.config().manifold.min_open_dm, 300, "with the rest of the message");
+        for (text, why) in [
+            (named("1", "x", ""), "invalid_payload"),
+            (named("9", "x", ""), "invalid_payload"),
+            (named("root", "x", r#","min_open":-1"#), "invalid_payload"),
+            (r#"{"type":"board_settings","path":"root","name":"x","id":1}"#.to_owned(), "invalid_payload"),
+        ] {
+            assert_eq!(ask_with(&mut c, &ports, &text), why, "{text}");
+        }
+        assert_eq!(c.config().names, kept, "all or none");
+        assert_eq!(ask_with(&mut c, &ports, &named("2", "", "")), Value::Null);
+        assert!(c.config().names.of(Path::from_hops(&[2]).unwrap()).is_empty(), "taken away");
         assert_eq!(ask_with(&mut c, &ports, r#"{"type":"restart","path":"1","id":1}"#), Value::Null);
         assert_eq!(c.take_command(), None, "the unit's, not the root's");
         assert_eq!(ask_with(&mut c, &ports, r#"{"type":"restart","path":"root","id":1}"#), Value::Null);

@@ -30,7 +30,7 @@ export function whereOf(house: House, path: string): { words: string; to: Route 
   const port = hops(path)?.at(-1);
   if (!above || port === undefined) return null;
   return {
-    words: `Port ${port} of ${deviceName(above, undefined).toLowerCase()}`,
+    words: `Port ${port} of ${above.name ?? deviceName(above, undefined).toLowerCase()}`,
     to: { view: 'device', path: above.path },
   };
 }

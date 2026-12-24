@@ -38,7 +38,7 @@
   let locked = $derived(!live || $draft.saving);
   let noUnit = $derived(form && unitError(house, zone, form.unit));
   let lost = $derived(form && $draft.changed ? unitLoss(house, zone, form) : null);
-  let loops = $derived(loopsOf(zone));
+  let loops = $derived(loopsOf(house, zone));
   let flow = $derived(loopsState(house, zone));
 </script>
 

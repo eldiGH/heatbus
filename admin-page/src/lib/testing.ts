@@ -24,6 +24,7 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     type: 'device',
     path,
     kind: 'room_unit',
+    name: null,
     stale: false,
     firmware: '0.1',
     errors: [],

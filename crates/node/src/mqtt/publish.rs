@@ -983,7 +983,8 @@ pub(crate) fn measurement_fields(j: &mut Json<'_>, node: Option<Node<'_>>) {
 }
 
 /// A device's diagnostics (§13.8): its version, uptime, errors and how
-/// old its copy is; a room unit's die temperature and supply too.
+/// old its copy is; a room unit's die temperature and supply too, a
+/// coordinator's name where it has one.
 fn diagnostics(
     v: &View<'_>,
     device: &Held,
@@ -997,11 +998,22 @@ fn diagnostics(
     let mut j = Json::new(payload);
     j.open().key("ts").time_or_null(v.utc_ms());
     j.key("type").string(kind(device));
+    if device.coordinator {
+        name(&mut j, v.c.config().names.of(device.path));
+    }
     device_fields(&mut j, device, node);
     j.key("uptime").register(&ru::UPTIME, words(node, &ru::UPTIME));
     j.key("age").fixed_or_null(device.age_ms.map(|ms| i64::try_from(ms / 1000).unwrap_or(i64::MAX)), 0);
     j.key("stale").bool(device.stale).close();
     Some((j.finish()?.len(), false))
+}
+
+/// A coordinator's `name` as a member of an object open in `j`; none
+/// where it has no name.
+fn name(j: &mut Json<'_>, name: Name) {
+    if !name.is_empty() {
+        j.key("name").string(name.as_str());
+    }
 }
 
 /// What kind of device `device` is, as its diagnostics name it.
@@ -1034,6 +1046,7 @@ fn root_diagnostics(v: &View<'_>, topic: &mut Line<TOPIC_BYTES>, payload: &mut [
     let mut j = Json::new(payload);
     j.open().key("ts").time_or_null(v.utc_ms());
     j.key("type").string("coordinator");
+    name(&mut j, v.c.config().names.own);
     root_fields(&mut j, v)?;
     j.key("uptime").int(i64::try_from(v.now_ms / 1000).unwrap_or(i64::MAX)).close();
     Some((j.finish()?.len(), false))
@@ -1209,6 +1222,7 @@ mod tests {
         assert_eq!((measured["temperature"].as_f64(), measured["co2"].is_null()), (Some(21.37), true));
         assert_eq!(find(&msgs, "heatbus/node/root/diagnostics").1["fw_version"], "0.31");
         assert_eq!(find(&msgs, "heatbus/node/1/diagnostics").1["type"], "room_unit");
+        assert_eq!(find(&msgs, "heatbus/node/root/diagnostics").1.get("name"), None, "it has no name yet");
 
         assert_eq!(drain(&mut p, &c, &ports, 2_000), vec![], "nothing changed: nothing due");
         let later: Vec<_> = drain(&mut p, &c, &ports, 31_500).into_iter().map(|(t, ..)| t).collect();
@@ -1240,6 +1254,21 @@ mod tests {
         assert_eq!(measured(0x0103), Some(false), "the second fitted and not healthy");
         assert_eq!(measured(0x0003), Some(false), "none healthy");
         assert_eq!(measured(0x0000), Some(true), "none fitted: a reduced unit, no fault");
+    }
+
+    #[test]
+    fn a_named_coordinators_diagnostics_say_its_name() {
+        let mut b = bench();
+        let mut c = root();
+        c.set_board_name(Path::HERE, Name::of("Cellar \"A\"").unwrap()).unwrap();
+        b.run_until(1_500);
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        c.advance(1_500, &mut ports);
+        let mut p = Publisher::new();
+        p.connected();
+        let msgs = drain(&mut p, &c, &ports, 1_500);
+        assert_eq!(find(&msgs, "heatbus/node/root/diagnostics").1["name"], "Cellar \"A\"");
+        assert_eq!(find(&msgs, "heatbus/node/1/diagnostics").1.get("name"), None, "a room unit has none");
     }
 
     #[test]

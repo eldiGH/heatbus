@@ -118,6 +118,13 @@ pub const ZONE_CHANNELS_NO: u16 = ITEMS + 26;
 /// The admin page's groups' names, a tag a group, the first group's first,
 /// each as [`NAME`]; stored only where it has one. The root's layout region.
 pub const GROUP_NAMES: core::ops::Range<u16> = ITEMS + 0x80..ITEMS + 0xA0;
+/// A coordinator's own name ([`crate::names`]), in its own region; no
+/// entry for none.
+pub const BOARD_NAME: u16 = ITEMS + 27;
+/// The names of the coordinators below one, a tag a name: its path from
+/// this coordinator (u32, big-endian), then the name, empty where it was
+/// taken away.
+pub const BOARD_NAMES: core::ops::Range<u16> = ITEMS + 0xA0..ITEMS + 0xB0;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

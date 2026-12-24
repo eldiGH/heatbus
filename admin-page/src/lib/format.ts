@@ -61,11 +61,17 @@ export function zoneName(zone: Zone): string {
   return zone.name ?? `Zone ${zone.zone + 1}`;
 }
 
-/** A device's name in the tree: its zone's, where it is a zone's unit. */
+/** A device's name in the tree: a coordinator's own, where it has one; its zone's, where it is a zone's unit. */
 export function deviceName(device: Device, zone: Zone | undefined): string {
-  if (device.path === 'root') return 'Root coordinator';
-  if (device.kind === 'coordinator') return 'Coordinator';
+  if (device.kind === 'coordinator')
+    return device.name ?? (device.path === 'root' ? 'Root coordinator' : 'Coordinator');
   return zone ? zoneName(zone) : 'Room unit';
+}
+
+/** A coordinator within a sentence: by its name, or by where it is. */
+export function coordinatorWords(device: Pick<Device, 'path' | 'name'>): string {
+  if (device.name !== null) return device.name;
+  return device.path === 'root' ? 'the root coordinator' : `the coordinator on ${pathWords(device.path)}`;
 }
 
 /** What each error flag (`ErrorFlags` in the spec) says of its device, in a reader's words. */

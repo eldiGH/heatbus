@@ -3019,6 +3019,15 @@ provisional = true
 doc = "What to set it to, as a write of that register takes it, its \"not available\" value included. A command never takes away the line it came by: the mode of the port that answers the parent can only be `uplink_slave` or `unconfigured`, and no other port can become `uplink_slave` while it does (else 03). A restart is passed on once: where its reply is lost it is not sent again, so nothing restarts twice. Reads 0."
 
 [[block.register]]
+addr = 0x0510
+name = "board_name_path"
+type = "u32"
+access = "rw"
+since_minor = 1
+provisional = true
+doc = "Which coordinator's name 0x0512–0x051D show (24.12.2026, a proposal): its path from this coordinator, 0, the default, this one. A coordinator keeps its own name and that of every coordinator below it, by path, so a name belongs to a place in the tree: it writes each to the child its path leads through, without that hop, when it changes and whenever that child restarts, so a board replaced gets the name of its place. Written alone it chooses, and with the name after it in one request it sets that name; a path whose first hop is no port of this board gets 03, and one more than the 16 names below it can keep 06. Not stored: 0 after a boot."
+
+[[block.register]]
 addr = 0x0700
 name = "inventory_count"
 type = "u16"
@@ -3278,7 +3287,7 @@ doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version`
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03)."
 
 [[block.range]]
 first = 0x0600

@@ -1,3 +1,4 @@
+name = "Piwnica"
 min_open = "30.0 m"
 
 [house]
@@ -54,6 +55,7 @@ min_open = "0.0 m"
 
 [[board]]
 path = "2,1"
+name = "Poddasze"
 min_open = "42.5 m"
 
 [[zone]]

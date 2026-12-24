@@ -6,7 +6,8 @@
 //! floor's coordinator, the living room's two on two; the upper bathroom's
 //! are on the root's, the guest room's actuators of the other type than
 //! the house's, and the root's manifold has a minimum open pipe length, so
-//! the page has every kind of channel to show. Every device runs the firmware's own
+//! the page has every kind of channel to show. K2 has a name, which the
+//! root keeps and passes down to it; the root has none. Every device runs the firmware's own
 //! model: the coordinators `heatbus_node::coordinator`, the units [`Sim`].
 //! The links are in memory, a transaction a port every step: each request
 //! goes through the poller's master codec, `serve` and back, as on a wire.
@@ -30,6 +31,7 @@ use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, Config};
 use heatbus_node::coordinator::{Board, Coordinator};
+use heatbus_node::name::Name;
 use heatbus_node::poll::{Failure, Port};
 use heatbus_node::stored::Set;
 use heatbus_node::text::Text;
@@ -69,6 +71,9 @@ const MASTER: &[PortMode] = &[PortMode::RoomUnit, PortMode::UplinkMaster];
 /// The root's port its child coordinator is on, from 1: the one after its
 /// own room units'.
 const CHILD_PORT: u8 = 5;
+
+/// What the child coordinator is called; the root has no name.
+const CHILD_NAME: &str = "Upper floor";
 
 const _: () = {
     let (mut own, mut k) = (0, 0);
@@ -386,6 +391,8 @@ impl House {
         root.network = broker::set(root.network.with_root(1).with_wifi(wifi::network(wifi::HOME)));
         root.manifold.min_open_dm = MIN_OPEN_DM;
         let child = Path::from_hops(&[CHILD_PORT]).expect("one hop");
+        // The root keeps the child's name and passes it down; its own has none.
+        root.names.set(child, Name::of(CHILD_NAME).expect("a short name")).expect("room for a name");
         for (k, (zone, room)) in root.zones.iter_mut().zip(&ROOMS).enumerate() {
             if no_room.contains(&k) {
                 continue;
@@ -806,6 +813,28 @@ mod tests {
 
     /// The page sets the child's own settings through the root, which holds
     /// what the child then shows; the port that answers the root stays.
+    #[test]
+    fn the_child_is_told_its_name_and_a_new_one_from_the_page() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        assert_eq!(house.child.config().names.own.as_str(), CHILD_NAME);
+        assert!(house.root.config().names.own.is_empty());
+        // "Attic", padded to a name's 24 bytes.
+        let text = format!(r#"{{"type":"board_settings","id":1,"path":"5","name":"QXR0aWM{}"}}"#, "A".repeat(25));
+        let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+        let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+        let mut out = [0; feed::MAX_MESSAGE];
+        let House { root, root_ports, .. } = &mut house;
+        let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
+        let result: serde_json::Value = serde_json::from_slice(result.unwrap()).unwrap();
+        assert_eq!(result["error"], serde_json::Value::Null, "{result}");
+        for step in 1..=1_000 {
+            house.step(30_000 + step * STEP_MS as u64);
+        }
+        assert_eq!(house.child.config().names.own.as_str(), "Attic");
+    }
+
     #[test]
     fn a_boards_settings_set_on_the_page_are_the_childs() {
         use heatbus_node::admin::feed::{self, Incoming};

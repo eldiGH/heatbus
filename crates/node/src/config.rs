@@ -41,6 +41,7 @@ use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::layout::Layout;
 use crate::name::Name;
+use crate::names::Names;
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
@@ -66,6 +67,8 @@ pub struct Config {
     pub ports: Ports,
     /// Its manifold's own settings.
     pub manifold: Manifold,
+    /// Its name, and those of the coordinators below it.
+    pub names: Names,
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -87,6 +90,7 @@ impl Config {
     pub const DEFAULT: Config = Config {
         ports: Ports::DEFAULT,
         manifold: Manifold::DEFAULT,
+        names: Names::DEFAULT,
         house: House::DEFAULT,
         zones: [Zone::DEFAULT; ZONES],
         network: Network::DEFAULT,
@@ -398,7 +402,8 @@ const fn split(bits: u32) -> [u16; 2] {
 }
 
 /// What the coordinator's own region holds (§12.8 region 0): its ports and
-/// its manifold's settings, never replicated. What its actuator channels
+/// its manifold's settings, never replicated, and the names of the
+/// coordinators, its own and those below it. What its actuator channels
 /// drive is the zones'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -407,17 +412,20 @@ pub struct Own {
     pub ports: Ports,
     /// What its manifold asks of its channels.
     pub manifold: Manifold,
+    /// Its name, and those of the coordinators below it.
+    pub names: Names,
 }
 
 impl Own {
     /// Nothing set.
-    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, manifold: Manifold::DEFAULT };
+    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, manifold: Manifold::DEFAULT, names: Names::DEFAULT };
 }
 
 impl Settings for Own {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
         stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)?;
-        stored::put_registers(w, OWN, &Manifold::SETTINGS, &self.manifold.words(), self.manifold.set)
+        stored::put_registers(w, OWN, &Manifold::SETTINGS, &self.manifold.words(), self.manifold.set)?;
+        self.names.encode(w)
     }
 
     fn from_payload(payload: &[u8]) -> Own {
@@ -431,6 +439,7 @@ impl Settings for Own {
             // port.
             ports: Ports::from_words(words, set).unwrap_or(Ports::DEFAULT),
             manifold: Manifold::from_words(manifold, manifold_set).unwrap_or(Manifold::DEFAULT),
+            names: Names::from_entries(entries),
         }
     }
 
@@ -438,6 +447,7 @@ impl Settings for Own {
         // The retired channel settings are taken, so a save drops them.
         stored::takes(OWN, &Ports::SETTINGS, tag, value)
             || stored::takes(OWN, &Manifold::SETTINGS, tag, value)
+            || Names::takes(tag, value)
             || stored::RETIRED_CHANNELS.contains(&tag)
     }
 }
@@ -989,7 +999,7 @@ mod tests {
         words[0] = PortMode::RoomUnit.raw();
         words[1] = PortMode::UplinkSlave.raw();
         let ports = Ports::from_words(words, Set::NONE.with(0).with(1)).unwrap();
-        let own = Own { ports, manifold: Manifold::DEFAULT };
+        let own = Own { ports, ..Own::DEFAULT };
         let back = Own::from_payload(&payload(|w| own.encode(w))).ports;
         assert_eq!(back, ports);
         assert_eq!((back.mode(1), back.mode(16)), (PortMode::RoomUnit, PortMode::Unconfigured), "past the last port");
@@ -1004,11 +1014,11 @@ mod tests {
     #[test]
     fn the_minimum_open_length_is_stored_beside_the_ports_where_set() {
         let manifold = Manifold::from_words([350], Set::NONE.with(0)).unwrap();
-        let own = Own { ports: Ports::DEFAULT, manifold };
+        let own = Own { manifold, ..Own::DEFAULT };
         assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
         assert!(Own::takes(co::MIN_OPEN_LENGTH.addr, &[0x01, 0x5E]));
         assert!(!Own::takes(co::MIN_OPEN_LENGTH.addr, &[0x27, 0x11]), "outside its range");
-        let unset = Own { ports: Ports::DEFAULT, manifold: Manifold { min_open_dm: 350, set: Set::NONE } };
+        let unset = Own { manifold: Manifold { min_open_dm: 350, set: Set::NONE }, ..Own::DEFAULT };
         assert_eq!(Own::from_payload(&payload(|w| unset.encode(w))), Own::DEFAULT, "only what is set is stored");
         assert_eq!(Manifold::from_words([10_001], Set::NONE), None);
     }
@@ -1020,9 +1030,31 @@ mod tests {
         assert!(!Own::takes(stored::RETIRED_CHANNELS.end, &[0, 2]), "past them, a tag of a newer firmware's");
         let own = Own {
             ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap(),
-            manifold: Manifold::DEFAULT,
+            ..Own::DEFAULT
         };
         assert_eq!(Own::from_payload(&payload(|w| own.encode(w))), own);
+    }
+
+    /// The firmware keeps a board's own settings in 1 KiB slots, a record's
+    /// overhead 10 bytes of each.
+    #[test]
+    fn a_board_with_every_name_fits_its_slot() {
+        let long = Name::of("abcdefghijklmnopqrstuvwx").unwrap();
+        let mut names = Names::DEFAULT;
+        names.set(Path::HERE, long).unwrap();
+        for i in 0..crate::names::BOARDS {
+            let i = u8::try_from(i).unwrap();
+            names.set(Path::from_hops(&[1 + i % 4, 1 + i / 4]).unwrap(), long).unwrap();
+        }
+        let own = Own {
+            ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap(),
+            manifold: Manifold { min_open_dm: 350, set: Set::first(1) },
+            names,
+        };
+        let mut buf = [0; 1024 - 10];
+        let mut w = Writer::new(&mut buf).unwrap();
+        own.encode(&mut w).unwrap();
+        assert_eq!(Own::from_payload(w.finish()), own);
     }
 
     fn actuators(board: &[u8], channels: u32, nc: u32) -> Actuators {

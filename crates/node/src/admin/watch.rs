@@ -4,7 +4,9 @@
 //! opens and again whenever what it says changes, at most once a pass.
 //!
 //! - `device`: its `path` (`"root"`, `"1"`, `"3-1"`), whether it is
-//!   `stale`, its `kind` (`room_unit`, `coordinator`), and its diagnostics
+//!   `stale`, its `kind` (`room_unit`, `coordinator`), a coordinator's
+//!   `name` (`crate::names`), empty for none, as the root keeps it for
+//!   that place in the tree, and its diagnostics
 //!   as MQTT gives them (§13.8: `fw_version`, `errors`, `error_count`, a room unit's `temp_mcu` and
 //!   `v_supply`, and its readings: `temperature`, `humidity`, `co2`, `voc`,
 //!   `nox`, `pressure`, `lux`, `sensors_ok`). The root's are its own
@@ -242,7 +244,7 @@ impl Watcher {
     fn root(&mut self, v: &View<'_>, out: &mut [u8]) -> Option<usize> {
         let mut j = Json::new(out);
         j.open().key("type").string("device").key("path").string("root").key("stale").bool(false);
-        j.key("kind").string("coordinator");
+        j.key("kind").string("coordinator").key("name").string(v.c.config().names.own.as_str());
         publish::root_fields(&mut j, v)?;
         let [_, _, code, age] = v.c.errors().words();
         history(&mut j, v, Some(0), Some(v.c.uptime_s()), [Some(code), Some(age)]);
@@ -371,6 +373,8 @@ impl Watcher {
         let failed = tree::failed_polls(v.ports, device.path).filter(|_| !device.stale);
         j.key("failed_polls").fixed_or_null(failed.map(i64::from), 0);
         if device.coordinator {
+            // Its place's, which the root keeps: told before the board has it.
+            j.key("name").string(v.c.config().names.of(device.path).as_str());
             let word = |addr: u16| node.and_then(|n| n.word(addr)).unwrap_or(0);
             let mut words = [0; Summary::WORDS];
             for (addr, w) in (Summary::FIRST..).zip(&mut words) {
@@ -955,6 +959,15 @@ mod tests {
         c.restore(|config| config.manifold.min_open_dm = 0);
         let sent = boards(pass(&mut w, &c, &ports, 4_500));
         assert_eq!((sent.len(), sent[0]["min_open"].as_f64()), (1, Some(0.0)));
+        // A name is its place's, as the root keeps it: the child's is told
+        // though the child does not have it yet.
+        let name = |text| crate::name::Name::of(text).unwrap();
+        c.set_board_name(Path::HERE, name("Piwnica")).unwrap();
+        c.set_board_name(Path::from_hops(&[2]).unwrap(), name("Parter")).unwrap();
+        let sent = pass(&mut w, &c, &ports, 5_500);
+        let named =
+            |path: &str| sent.iter().find(|m| m["type"] == "device" && m["path"] == path).unwrap()["name"].clone();
+        assert_eq!((named("root"), named("2"), sent.len()), ("Piwnica".into(), "Parter".into(), 2));
     }
 
     #[test]
@@ -1096,7 +1109,10 @@ mod tests {
         let count = r#","error_count":65535"#.len();
         let own = r#""wifi_rssi":-128,"clock":"#.len() + 24;
         let failed = r#","failed_polls":255"#.len();
-        let longest = root.len() + masks + next + flags + history_room() + (path + since + count + failed).max(own);
+        // A name of 24 bytes, each a quote, which JSON writes as two.
+        let name = 2 * crate::name::NAME_BYTES;
+        let rest = (path + since + count + failed).max(own);
+        let longest = root.len() + masks + next + flags + history_room() + name + rest;
         assert!(longest <= MAX_MESSAGE, "a coordinator of {longest} bytes: {} here, {flags} of flags", root.len());
     }
 }

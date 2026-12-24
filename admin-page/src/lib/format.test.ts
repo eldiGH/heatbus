@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   degrees,
+  coordinatorWords,
   deviceName,
   errorWords,
   heating,
@@ -33,6 +34,7 @@ test('words for sources, devices and paths', () => {
     type: 'device',
     path: '2-1',
     kind: 'room_unit',
+    name: null,
     stale: false,
     firmware: null,
     errors: [],
@@ -47,6 +49,12 @@ test('words for sources, devices and paths', () => {
   };
   assert.equal(deviceName(unit, undefined), 'Room unit');
   assert.equal(deviceName({ ...unit, path: 'root', kind: 'coordinator' }, undefined), 'Root coordinator');
+  const downstairs: Device = { ...unit, path: '2', kind: 'coordinator', name: 'Downstairs' };
+  assert.equal(deviceName(downstairs, undefined), 'Downstairs');
+  assert.equal(deviceName({ ...downstairs, path: 'root' }, undefined), 'Downstairs', 'the root by its name too');
+  assert.equal(coordinatorWords(downstairs), 'Downstairs');
+  assert.equal(coordinatorWords({ ...downstairs, name: null }), 'the coordinator on port 2');
+  assert.equal(coordinatorWords({ ...downstairs, path: 'root', name: null }), 'the root coordinator');
   assert.equal(pathWords('2-1'), 'port 2.1');
   assert.equal(errorWords(['port_link']), 'Nothing answers on a port set up for a device');
   assert.equal(errorWords(['sensor_fault', 'supply_low']), 'A sensor of its own is faulty. Its supply voltage is low');
