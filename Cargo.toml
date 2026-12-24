@@ -66,11 +66,12 @@ heapless = { version = "0.9", default-features = false }
 
 # The admin page's HTTPS server (heatbus-tls's `server`, owner 16.12.2026):
 # rustls's audited TLS 1.3, without std, on a heap of its own on core 1;
-# the cryptography from RustCrypto at the versions p256 uses.
+# the cryptography from RustCrypto at the versions p256 uses. SHA-2 with its
+# rounds in a loop, not unrolled: 33 KB less, for hashes of a few KB.
 rustls = { version = "0.23.49", default-features = false }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 hmac = { version = "0.12", default-features = false }
-sha2-0-10 = { package = "sha2", version = "0.10", default-features = false }
+sha2-0-10 = { package = "sha2", version = "0.10", default-features = false, features = ["force-soft-compact"] }
 embedded-io-async = "0.7"
 # Host tests run an async connection to its end on a thread.
 embassy-futures = "0.1.2"
