@@ -23,7 +23,8 @@
 //!
 //! The commands run in the repository's `firmware/` workspace, with
 //! `--locked`, so that the release is built from the committed
-//! `Cargo.lock` or not at all; `cargo` and `rust-objcopy` (cargo-binutils)
+//! `Cargo.lock` or not at all, and with this PC's directories taken out of
+//! its texts; `cargo` and `rust-objcopy` (cargo-binutils)
 //! are taken from the `PATH`.
 
 use std::ffi::{OsStr, OsString};
@@ -145,12 +146,15 @@ pub fn make(plan: &Plan) -> Result<Made> {
     fs::create_dir_all(&elf).with_context(|| format!("creating {}", elf.display()))?;
 
     println!("== {name}: the room units");
-    let mut units = cargo_build(&firmware, &name);
+    // The sources' directories are known only once they are there.
+    run(Command::new("cargo").args(["fetch", "--locked", "--target", TARGET]).current_dir(&firmware))?;
+    let flags = remap_flags(plan.repo, &registry_sources()?);
+    let mut units = cargo_build(&firmware, &name, &flags);
     for unit in &ROOM_UNITS {
         units.args(["-p", unit.package]);
     }
     run(&mut units)?;
-    let mut coordinator = cargo_build(&firmware, &name);
+    let mut coordinator = cargo_build(&firmware, &name, &flags);
     coordinator.args(["-p", COORDINATOR]);
     for unit in &ROOM_UNITS {
         let image = staged.join(unit.file);
@@ -251,8 +255,9 @@ pub fn build_file(facts: &BuildFacts) -> String {
 /// [`TARGET`] whatever `CARGO_BUILD_TARGET` or a configuration says (the
 /// ELF files are read from its directory, and an old one there would be
 /// signed as the new release), with none of the shell's settings that
-/// would change what is built.
-fn cargo_build(firmware: &Path, name: &str) -> Command {
+/// would change what is built, but the compiler's `flags`
+/// ([`remap_flags`]).
+fn cargo_build(firmware: &Path, name: &str, flags: &OsStr) -> Command {
     let mut command = Command::new("cargo");
     command
         .args(["build", "--release", "--locked", "--target", TARGET])
@@ -264,7 +269,44 @@ fn cargo_build(firmware: &Path, name: &str) -> Command {
     for unit in &ROOM_UNITS {
         command.env_remove(unit.variable);
     }
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags);
     command
+}
+
+/// Where cargo keeps the sources of the crates it fetched: a directory for
+/// each registry.
+fn registry_sources() -> Result<Vec<PathBuf>> {
+    let home = match std::env::var_os("CARGO_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").context("neither CARGO_HOME nor HOME is set")?).join(".cargo"),
+    };
+    let sources = home.join("registry/src");
+    let read = || format!("reading {}", sources.display());
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(&sources).with_context(read)? {
+        dirs.push(entry.with_context(read)?.path());
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+/// The compiler's flags, as `CARGO_ENCODED_RUSTFLAGS` takes them, that
+/// leave this PC's directories out of a release: a panic's place is kept in
+/// it as text, 11 KB of `/home/<user>/...`, which would tell who built it and
+/// change its bytes with where the repository lies. `repo` becomes
+/// `heatbus`, each of the `registries` nothing.
+fn remap_flags(repo: &Path, registries: &[PathBuf]) -> OsString {
+    let mut flags = OsString::new();
+    for (from, to) in std::iter::once((repo, "heatbus")).chain(registries.iter().map(|dir| (dir.as_path(), ""))) {
+        if !flags.is_empty() {
+            flags.push("\x1f");
+        }
+        flags.push("--remap-path-prefix=");
+        flags.push(from);
+        flags.push("=");
+        flags.push(to);
+    }
+    flags
 }
 
 /// Of the variables `vars`, those a release is built without: defmt's
@@ -472,10 +514,21 @@ mod tests {
 
     #[test]
     fn the_firmware_is_built_for_the_target_its_elf_files_are_read_from() {
-        let command = cargo_build(Path::new("firmware"), "0.106");
+        let command = cargo_build(Path::new("firmware"), "0.106", OsStr::new("--flag"));
         let args: Vec<_> = command.get_args().collect();
         let at = args.iter().position(|a| *a == "--target").expect("--target given");
         assert_eq!(args[at + 1], TARGET, "whatever CARGO_BUILD_TARGET or the config says");
+        let flags = command.get_envs().find(|(var, _)| *var == "CARGO_ENCODED_RUSTFLAGS");
+        assert_eq!(flags.unwrap().1, Some(OsStr::new("--flag")), "the release's own, not the shell's");
+    }
+
+    #[test]
+    fn a_release_does_not_say_where_it_was_built() {
+        let flags = remap_flags(Path::new("/home/a/heatbus"), &["/home/a/.cargo/registry/src/x".into()]);
+        assert_eq!(
+            flags,
+            "--remap-path-prefix=/home/a/heatbus=heatbus\x1f--remap-path-prefix=/home/a/.cargo/registry/src/x="
+        );
     }
 
     #[test]
