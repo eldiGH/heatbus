@@ -810,49 +810,69 @@ fn coordinator() -> &'static mut Coordinator {
     COORDINATOR.take()
 }
 
-/// Fill in `coordinator`'s configuration as `nvm` holds it, in place; the
-/// stores to save it in.
+/// Fill in `coordinator`'s configuration as `nvm` holds it, in place, over
+/// the defaults it was built with; the stores to save it in. One region at
+/// a time ([`read_into`]): start-up is the deepest core 0's stack gets, and
+/// the records held together took 16 KB of it.
 #[inline(never)]
 fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
-    let (own_store, own) = open::<_, Own>(nvm, OWN);
-    if let Some((own, seq)) = &own {
-        info!("ports: record {=u32}: {}", seq, own.ports);
-    } else {
-        info!("ports: none stored; every port listening");
-    }
-    let own = own.map_or(Own::DEFAULT, |(own, _)| own);
-    let (house_store, house) = open::<_, House>(nvm, HOUSE);
-    if let Some((house, seq)) = &house {
-        info!("house: record {=u32}: {}", seq, house);
-    } else {
-        info!("house: none stored; the defaults: {}", House::DEFAULT);
-    }
-    let (network_store, network) = open::<_, Network>(nvm, NETWORK);
-    if let Some((network, seq)) = &network {
-        info!("network: record {=u32}: {}", seq, network);
-    }
-    let (layout_store, layout) = open::<_, Layout>(nvm, LAYOUT);
-    if let Some((_, seq)) = &layout {
-        info!("layout: record {=u32}", seq);
-    }
-    let mut zones = None;
+    let mut stores = None;
     coordinator.restore(|config| {
-        (config.ports, config.manifold, config.names) = (own.ports, own.manifold, own.names);
-        config.house = house.map_or(House::DEFAULT, |(house, _)| house);
-        config.network = network.map_or(Network::DEFAULT, |(network, _)| network);
-        config.layout = layout.map_or(Layout::DEFAULT, |(layout, _)| layout);
-        zones = Some(core::array::from_fn(|k| {
-            let (store, zone) = open::<_, Zone>(nvm, zone_region(k));
-            if let Some((zone, seq)) = zone {
-                info!("zone {=usize}: record {=u32}: {}", k, seq, zone);
-                config.zones[k] = zone;
-            }
-            store
-        }));
+        stores = Some(Stores {
+            own: read_into(nvm, OWN, |own: Option<(Own, u32)>| {
+                if let Some((own, seq)) = own {
+                    info!("ports: record {=u32}: {}", seq, own.ports);
+                    (config.ports, config.manifold, config.names) = (own.ports, own.manifold, own.names);
+                } else {
+                    info!("ports: none stored; every port listening");
+                }
+            }),
+            house: read_into(nvm, HOUSE, |house: Option<(House, u32)>| {
+                if let Some((house, seq)) = house {
+                    info!("house: record {=u32}: {}", seq, house);
+                    config.house = house;
+                } else {
+                    info!("house: none stored; the defaults: {}", House::DEFAULT);
+                }
+            }),
+            network: read_into(nvm, NETWORK, |network: Option<(Network, u32)>| {
+                if let Some((network, seq)) = network {
+                    info!("network: record {=u32}: {}", seq, network);
+                    config.network = network;
+                }
+            }),
+            layout: read_into(nvm, LAYOUT, |layout: Option<(Layout, u32)>| {
+                if let Some((layout, seq)) = layout {
+                    info!("layout: record {=u32}", seq);
+                    config.layout = layout;
+                }
+            }),
+            zones: core::array::from_fn(|k| {
+                read_into(nvm, zone_region(k), |zone: Option<(Zone, u32)>| {
+                    if let Some((zone, seq)) = zone {
+                        info!("zone {=usize}: record {=u32}: {}", k, seq, zone);
+                        config.zones[k] = zone;
+                    }
+                })
+            }),
+        });
     });
     info!("zones with no record: the defaults: {}", Zone::DEFAULT);
-    let zones = zones.expect("restore calls its closure");
-    Stores { own: own_store, house: house_store, network: network_store, layout: layout_store, zones }
+    stores.expect("restore calls its closure")
+}
+
+/// [`open`] `region` and give `fill` what it holds; its store. A function
+/// of its own, never inlined, so that the record is gone from the stack
+/// before the next is read.
+#[inline(never)]
+fn read_into<const SLOT: usize, T: Settings>(
+    nvm: &mut Nvm,
+    region: Region<SLOT>,
+    fill: impl FnOnce(Option<(T, u32)>),
+) -> Store<SLOT> {
+    let (store, settings) = open(nvm, region);
+    fill(settings);
+    store
 }
 
 /// Zone `k`'s region.
@@ -868,7 +888,8 @@ fn open<const SLOT: usize, T: Settings>(nvm: &mut Nvm, region: Region<SLOT>) -> 
     if found.torn > 0 {
         warn!("{}: {=u32} slots torn", region, found.torn);
     }
-    (store, found.payload.map(|payload| (T::from_payload(payload.as_slice()), found.seq)))
+    // Borrowed: moved out, the payload would be on the stack twice.
+    (store, found.payload.as_ref().map(|payload| (T::from_payload(payload.as_slice()), found.seq)))
 }
 
 /// What a region holds, for the log.
