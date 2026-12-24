@@ -508,7 +508,11 @@ fn coordinator_name(net: &mut Network, path: Option<Path>, name: Option<&str>) -
         net.set_board_name(path, name)?;
         wait_down(net)?;
     }
-    let held = net.board_name(path)?;
+    let held = net.board_name(path)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "the coordinator at the port keeps no name for {path}: a firmware before names, or no port of it"
+        )
+    })?;
     let which = if path.is_here() { "this coordinator".to_owned() } else { format!("the coordinator at {path}") };
     println!("{which}: {}", if held.is_empty() { "no name" } else { held.as_str() });
     Ok(())
@@ -523,8 +527,8 @@ fn status(net: &mut Network) -> Result<()> {
             .strftime("%Y-%m-%d %H:%M:%S")
             .to_string(),
     };
-    // A firmware before names refuses the page.
-    if let Ok(name) = net.board_name(Path::HERE)
+    // None with a firmware before names.
+    if let Some(name) = net.board_name(Path::HERE)?
         && !name.is_empty()
     {
         println!("{}", name.as_str());

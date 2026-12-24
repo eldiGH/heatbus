@@ -811,8 +811,8 @@ mod tests {
         assert_eq!(house.root.down_pending(&house.root_ports, 60_000), 0, "nothing left on its way");
     }
 
-    /// The page sets the child's own settings through the root, which holds
-    /// what the child then shows; the port that answers the root stays.
+    /// The root keeps the child's name and writes it down, the one the
+    /// house starts with and one the page sets.
     #[test]
     fn the_child_is_told_its_name_and_a_new_one_from_the_page() {
         use heatbus_node::admin::feed::{self, Incoming};
@@ -835,6 +835,8 @@ mod tests {
         assert_eq!(house.child.config().names.own.as_str(), "Attic");
     }
 
+    /// The page sets the child's own settings through the root, which holds
+    /// what the child then shows; the port that answers the root stays.
     #[test]
     fn a_boards_settings_set_on_the_page_are_the_childs() {
         use heatbus_node::admin::feed::{self, Incoming};

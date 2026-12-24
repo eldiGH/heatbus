@@ -316,10 +316,17 @@ fn a_coordinator_below_has_its_own_length_kept() {
     let path: Path = board.path.parse().unwrap();
     assert_ne!(net.min_open_length_of(path).unwrap(), 123);
     board.min_open = "12.3 m".to_owned();
-    // One that nothing answers for ends no restore.
-    backup.boards.insert(0, BoardBackup { path: "9".to_owned(), name: None, min_open: "5 m".to_owned() });
+    board.name = Some("Loft".to_owned());
+    // One that nothing answers for ends no restore, nor does a name the
+    // coordinator refuses: for no port of its board, and for a room unit's
+    // place. (The review of 24.12.2026: such a name stopped it part way.)
+    let away =
+        |path: &str| BoardBackup { path: path.to_owned(), name: Some("x".to_owned()), min_open: "5 m".to_owned() };
+    backup.boards.insert(0, away("9"));
+    backup.boards.insert(1, away("1"));
     let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
-    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]"]);
+    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]", "[1]"]);
+    assert_eq!(net.board_name(path).unwrap().unwrap().as_str(), "Loft", "the board after them has its name");
     let started = Instant::now();
     while net.min_open_length_of(path).unwrap() != 123 {
         assert!(started.elapsed() < Duration::from_secs(20), "it never held it");

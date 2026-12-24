@@ -366,8 +366,8 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             backup.ports.insert(port.number.to_string(), PortBackup { mode });
         }
     }
-    // A firmware before names refuses the page: none then.
-    let name = net.board_name(Path::HERE).unwrap_or(Name::EMPTY);
+    // None with a firmware before names.
+    let name = net.board_name(Path::HERE)?.unwrap_or(Name::EMPTY);
     backup.name = (!name.is_empty()).then(|| name.as_str().to_owned());
     let min_open = net.min_open_length()?;
     backup.min_open = (min_open != 0).then(|| setting::MIN_OPEN.show(min_open));
@@ -536,6 +536,11 @@ pub fn restore(
         laid_out.is_some() || backup.groups.is_empty(),
         "[[group]]: this coordinator's firmware has no groups of rooms: update it first"
     );
+    let named = !name.is_empty() || boards.iter().any(|(_, name, _)| !name.is_empty());
+    anyhow::ensure!(
+        !named || net.board_name(Path::HERE)?.is_some(),
+        "name: this coordinator's firmware has no names for coordinators: update it first"
+    );
 
     net.set_house(house).context(STOPPED)?;
     restore_network(net, &network, &ca).context(STOPPED)?;
@@ -557,23 +562,21 @@ pub fn restore(
     let mut missed = Vec::new();
     for (path, name, length) in boards {
         // Its name is its place's, which this coordinator keeps: it needs
-        // no answer from the board.
-        restore_name(net, path, name).context(STOPPED)?;
-        if let Err(why) = restore_board(net, path, length) {
+        // no answer from the board, and is set also where the length is
+        // not. One refused ends no restore, as a board away does not.
+        let (named, kept) = (restore_name(net, path, name), restore_board(net, path, length));
+        if let Err(why) = named.and(kept) {
             missed.push((path, why));
         }
     }
     Ok(missed)
 }
 
-/// Call the coordinator at `path` `name`, unless it is. A firmware before
-/// names is left alone where the file has none for it.
+/// Call the coordinator at `path` `name`, unless it is. Where no name is
+/// kept for that place ([`Network::board_name`]) and the file has none
+/// for it, there is nothing to do.
 fn restore_name(net: &mut Network, path: Path, name: Name) -> Result<()> {
-    let held = net.board_name(path);
-    if held.is_err() && name.is_empty() {
-        return Ok(());
-    }
-    if held? != name {
+    if net.board_name(path)?.unwrap_or(Name::EMPTY) != name {
         net.set_board_name(path, name.as_str())?;
     }
     Ok(())

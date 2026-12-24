@@ -509,22 +509,32 @@ impl Network {
         }
         write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
         for device in out.iter_mut().filter(|d| d.kind == Some(DeviceType::Coordinator)) {
-            // A firmware before names refuses the page: no name then.
-            device.name = self.board_name(device.entry.path).unwrap_or(Name::EMPTY);
+            device.name = self.board_name(device.entry.path)?.unwrap_or(Name::EMPTY);
         }
         Ok(out)
     }
 
     /// What the coordinator at `coordinator` is called, [`Path::HERE`] for
     /// the one at the port: its name as this one keeps it for that place in
-    /// the tree, empty for none.
-    pub fn board_name(&mut self, coordinator: Path) -> Result<Name> {
+    /// the tree, empty for none. `None` where it keeps no names for that
+    /// place: a firmware before names (exception 02), or a path through no
+    /// port of its board (03). Any other failure stays one, so a reply lost
+    /// is never read as no name.
+    pub fn board_name(&mut self, coordinator: Path) -> Result<Option<Name>> {
         let m = &mut self.master;
-        write_words(m, co::BOARD_NAME_PATH.addr, &coordinator.to_words()).context("choosing a coordinator's name")?;
+        let chosen = write_words(m, co::BOARD_NAME_PATH.addr, &coordinator.to_words());
+        if let Err(e) = &chosen
+            && let Some(Exception::IllegalDataAddress | Exception::IllegalDataValue) =
+                e.downcast_ref::<MasterError>().and_then(MasterError::exception)
+        {
+            return Ok(None);
+        }
+        chosen.context("choosing a coordinator's name")?;
         #[expect(clippy::cast_possible_truncation, reason = "12 registers")]
         let words = read(m, coordinator::BOARD_NAME, NAME_REGISTERS as u16)?;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
-        Name::from_bytes(&bytes).ok_or_else(|| anyhow!("the name of the coordinator at {coordinator} is no text"))
+        let name = Name::from_bytes(&bytes);
+        name.map(Some).ok_or_else(|| anyhow!("the name of the coordinator at {coordinator} is no text"))
     }
 
     /// Call the coordinator at `coordinator` `name`, "" for none. The one
