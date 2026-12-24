@@ -54,6 +54,8 @@
       class="input"
       type="text"
       autocomplete="off"
+      data-1p-ignore
+      data-lpignore="true"
       placeholder={device.path === 'root' ? 'Root coordinator' : 'Coordinator'}
       aria-invalid={check.fault !== null}
       disabled={saving}

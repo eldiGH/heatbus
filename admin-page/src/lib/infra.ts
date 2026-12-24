@@ -59,7 +59,7 @@ function board(house: House, path: string): BoardNode | null {
     const zone = zoneOf(house.zones, path === 'root' ? String(port) : `${path}-${port}`);
     const quiet = { port, device: undefined, of: null, loose: false, to: null, board: null };
     if (on) {
-      if (on.path === above) return { ...quiet, kind: 'up', name: `To ${name.toLowerCase()}` };
+      if (on.path === above) return { ...quiet, kind: 'up', name: `To ${on.name ?? name.toLowerCase()}` };
       return {
         port,
         kind: 'device',

@@ -90,6 +90,16 @@ test('each port is what is on it, and leads to its room or its device', () => {
   assert.equal(root.ports[0]?.board, null, 'a room unit has no ports');
 });
 
+// On the bench (24.12.2026) a root called "Bench root" was "To bench root" on its child's port.
+test('a named coordinator is called by its name, as it is written', () => {
+  const devices = new Map(HOUSE.devices);
+  devices.set('root', device('root', { kind: 'coordinator', name: 'Cellar' }));
+  devices.set('2', device('2', { kind: 'coordinator', name: 'Upper floor' }));
+  const root = wiring({ ...HOUSE, devices });
+  assert.deepEqual([root.name, root.ports[1]?.name], ['Cellar', 'Upper floor']);
+  assert.equal(child(root).ports.find(({ kind }) => kind === 'up')?.name, 'To Cellar');
+});
+
 test('a coordinator that tells no ports shows those with a device', () => {
   const root = wiring({ ...HOUSE, boards: new Map() });
   assert.deepEqual(
