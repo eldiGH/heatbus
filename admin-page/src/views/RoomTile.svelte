@@ -1,13 +1,25 @@
 <!-- One room in the overview: its name, its temperature as it moves, what it heats to and whether its loop is open.
      The rest is on the room's own page, which the tile leads to. -->
 <script lang="ts">
+  import { dial } from '../lib/cycle.ts';
   import { zoneTrouble } from '../lib/attention.ts';
   import { degrees, dutyWords, heating as heats, onDuty, percent, zoneName } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
+  import { clock } from '../lib/time.ts';
+  import Dial from './Dial.svelte';
   import Temperature from './Temperature.svelte';
 
-  let { zone }: { zone: Zone } = $props();
+  let {
+    zone,
+    turn,
+    now,
+  }: {
+    zone: Zone;
+    /** When its loops open or close next on a duty cycle; `null` where they do not. */
+    turn: number | null;
+    now: number;
+  } = $props();
 
   let item = $derived(itemOf({ view: 'room', zone: zone.zone }));
   let heating = $derived(heats(zone));
@@ -27,7 +39,10 @@
     {/if}
   </span>
   {#if duty}
-    <span class="temp figures" title={dutyWords(zone)} data-shared="{item}/temperature">{percent(zone.share)}</span>
+    <span class="cycle" title={dutyWords(zone)}>
+      <span class="temp figures" data-shared="{item}/temperature">{percent(zone.share)}</span>
+      <span class="ring" data-shared="{item}/dial"><Dial small {...dial(zone, turn, now)} {heating} /></span>
+    </span>
   {:else if zone.unit === null}
     <span class="lacks">Not controlled yet</span>
   {:else}
@@ -35,7 +50,9 @@
   {/if}
   <span class="bottom">
     <span class="target">
-      {#if duty}duty cycle{:else if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
+      {#if duty}
+        {#if turn === null}duty cycle{:else}to <strong class="figures">{clock(turn)}</strong>{/if}
+      {:else if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
     </span>
     <span class={{ state: true, on: heating }}>
       <span class="pulse" aria-hidden="true"></span>
@@ -99,6 +116,15 @@
     font-weight: 300;
     letter-spacing: -0.03em;
     line-height: 1.15;
+  }
+  .cycle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .ring {
+    width: 34px;
+    height: 34px;
   }
   /* In the temperature's place, as high as it. */
   .lacks {

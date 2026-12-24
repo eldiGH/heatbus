@@ -15,6 +15,13 @@ export function drift(clock: { utc: number | null; at: number } | null, toleranc
   return `${span(Math.abs(ms))} ${way} this computer`;
 }
 
+const HOUR = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/** The hour `at`, as this browser writes it: "23:41". */
+export function clock(at: number): string {
+  return HOUR.format(at);
+}
+
 /** A length of time, roughly: "4 s", "3 min", "2 h", "5 days". */
 export function span(ms: number): string {
   const s = Math.round(ms / 1000);

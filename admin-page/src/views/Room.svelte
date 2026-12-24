@@ -7,6 +7,7 @@
   import { onDestroy } from 'svelte';
 
   import { zoneTrouble } from '../lib/attention.ts';
+  import { dial, leftWords, openWords } from '../lib/cycle.ts';
   import { Act, type Command, HOLDS, type Outcome, SHARE_STEP, Wish, after, wishSign } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
@@ -26,9 +27,10 @@
   import type { Device, Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
-  import { span } from '../lib/time.ts';
+  import { clock, span } from '../lib/time.ts';
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
   import { placeSettings } from '../lib/place.ts';
+  import Dial from './Dial.svelte';
   import Place from './Place.svelte';
   import RemoveRoom from './RemoveRoom.svelte';
   import RoomSettings from './RoomSettings.svelte';
@@ -127,7 +129,6 @@
 
   const W = 600;
   const H = 150;
-  const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 
   let graph = $derived(zone ? spark(history, now, HISTORY_MS, W, H, zone.target) : null);
   /** Where the pointer is on the graph, 0 at its left edge to 1; `null` while it is not on it. */
@@ -141,6 +142,8 @@
   }
 
   let duty = $derived(zone !== undefined && onDuty(zone));
+  /** When its loops open or close next on that. */
+  let turn = $derived((zone && house.turns.get(zone.zone)) ?? null);
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
   /** What its tile among the rooms shares with this page. */
   let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
@@ -197,20 +200,29 @@
 
   {#if duty}
     <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
-      <div class="reading">
-        <div class="temp figures" data-shared="{item}/temperature">{percent(zone.share)}</div>
-        <div class="beside">
+      <div class="cycle">
+        <div class="dial" data-shared="{item}/dial">
+          <Dial {...dial(zone, turn, now)} {heating} />
+          <div class="share figures"><span data-shared="{item}/temperature">{percent(zone.share)}</span></div>
+        </div>
+        <div>
           <div class={{ state: true, on: heating }}>
             <span class="pulse" aria-hidden="true"></span>
             {heating ? 'Heating' : 'Idle'}
           </div>
-          <div class="target">of the time, on a duty cycle</div>
+          {#if turn === null}
+            <div class="turn">{dutyWords(zone)}</div>
+          {:else}
+            <div class="turn figures">{heating ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
+            <div class="target figures">{leftWords(turn, now)}</div>
+            <div class="measured">{openWords(zone.share)}</div>
+          {/if}
         </div>
       </div>
       <div class="control">
         <div class="set">
           <span class="what-set">
-            <span class="label">Open</span>
+            <span class="label">Share of the time open</span>
             <Said plain sign={wishSign($share)} way="Setting…" there="Set" />
           </span>
           <Stepper
@@ -230,7 +242,6 @@
         {#if $share.error}
           <p class="failed" transition:fold role="alert">{$share.error}</p>
         {/if}
-        <p class="sub">{dutyWords(zone)}</p>
       </div>
     </section>
   {:else}
@@ -278,7 +289,7 @@
             <div class="hold">
               {#if zone.hold}
                 <span class="held">
-                  Held until {clock.format(zone.hold.until)}{zone.hold.then === null
+                  Held until {clock(zone.hold.until)}{zone.hold.then === null
                     ? ''
                     : `, then ${degrees(zone.hold.then)}`}
                 </span>
@@ -385,7 +396,7 @@
             {#if zone.next && !zone.hold}
               <div class="wide" transition:fold>
                 <dt>Next change</dt>
-                <dd>{degrees(zone.next.setpoint)} at {clock.format(zone.next.at)}</dd>
+                <dd>{degrees(zone.next.setpoint)} at {clock(zone.next.at)}</dd>
               </div>
             {/if}
             {#if zone.condensationFloor !== null}
@@ -575,6 +586,34 @@
   }
   .now.heating {
     border-color: color-mix(in srgb, var(--warm) 30%, var(--line));
+  }
+  .cycle {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px 28px;
+  }
+  .dial {
+    position: relative;
+    width: 164px;
+    height: 164px;
+  }
+  .share {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font-size: 38px;
+    font-weight: 300;
+    letter-spacing: -0.03em;
+  }
+  .turn {
+    margin-top: 6px;
+    font-size: 22px;
+    font-weight: 350;
+  }
+  .turn strong {
+    font-weight: 600;
   }
   .reading {
     display: flex;

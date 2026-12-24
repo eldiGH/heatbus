@@ -111,3 +111,12 @@ test('a temperature steady for longer than the window keeps its level', () => {
     'only the newest of those before the window',
   );
 });
+
+test('a duty cycle’s next switch is kept on the page’s clock', () => {
+  const hallway = zone({ unit: null, control: 'duty_cycle', open: true, switchMinutes: 12 });
+  let h = run(EMPTY, 1000, hallway);
+  assert.equal(h.turns.get(0), 1000 + 12 * 60_000);
+  h = run(h, 31_000, { ...hallway, switchMinutes: 11 });
+  assert.equal(h.turns.get(0), 31_000 + 11 * 60_000);
+  assert.equal(run(h, 40_000, { type: 'gone', what: { zone: 0 } }).turns.size, 0);
+});

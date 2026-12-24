@@ -167,7 +167,7 @@
     {#key href(route)}
       <div class="view" data-pieces>
         {#if route.view === 'rooms'}
-          <Rooms {view} {live} {ask} />
+          <Rooms {view} {now} {live} {ask} />
         {:else if route.view === 'room'}
           <Room
             zone={room}

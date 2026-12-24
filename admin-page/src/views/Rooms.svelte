@@ -15,10 +15,12 @@
 
   let {
     view,
+    now,
     live,
     ask,
   }: {
     view: View;
+    now: number;
     /** Whether the feed is open: nothing can be asked while it is not. */
     live: boolean;
     /** Ask the root for a command. */
@@ -47,7 +49,7 @@
     <div class="grid" data-pieces>
       {#each group.zones as zone (zone.zone)}
         <div animate:glide transition:appear>
-          <RoomTile {zone} />
+          <RoomTile {zone} turn={view.house.turns.get(zone.zone) ?? null} {now} />
         </div>
       {/each}
     </div>
