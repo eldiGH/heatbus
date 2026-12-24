@@ -148,7 +148,9 @@ pub fn make(plan: &Plan) -> Result<Made> {
     println!("== {name}: the room units");
     // The sources' directories are known only once they are there.
     run(Command::new("cargo").args(["fetch", "--locked", "--target", TARGET]).current_dir(&firmware))?;
-    let flags = remap_flags(plan.repo, &registry_sources()?);
+    let sysroot = output(Command::new("rustc").args(["--print", "sysroot"]).current_dir(&firmware))?;
+    let library = Path::new(sysroot.trim_end()).join("lib/rustlib/src/rust");
+    let flags = remap_flags(plan.repo, &library, &registry_sources()?);
     let mut units = cargo_build(&firmware, &name, &flags);
     for unit in &ROOM_UNITS {
         units.args(["-p", unit.package]);
@@ -294,10 +296,12 @@ fn registry_sources() -> Result<Vec<PathBuf>> {
 /// leave this PC's directories out of a release: a panic's place is kept in
 /// it as text, 11 KB of `/home/<user>/...`, which would tell who built it and
 /// change its bytes with where the repository lies. `repo` becomes
-/// `heatbus`, each of the `registries` nothing.
-fn remap_flags(repo: &Path, registries: &[PathBuf]) -> OsString {
+/// `heatbus`, the standard library's sources, in `library`, `rust`, and each
+/// of the `registries` nothing.
+fn remap_flags(repo: &Path, library: &Path, registries: &[PathBuf]) -> OsString {
     let mut flags = OsString::new();
-    for (from, to) in std::iter::once((repo, "heatbus")).chain(registries.iter().map(|dir| (dir.as_path(), ""))) {
+    let registries = registries.iter().map(|dir| (dir.as_path(), ""));
+    for (from, to) in [(repo, "heatbus"), (library, "rust")].into_iter().chain(registries) {
         if !flags.is_empty() {
             flags.push("\x1f");
         }
@@ -524,10 +528,18 @@ mod tests {
 
     #[test]
     fn a_release_does_not_say_where_it_was_built() {
-        let flags = remap_flags(Path::new("/home/a/heatbus"), &["/home/a/.cargo/registry/src/x".into()]);
+        let flags = remap_flags(
+            Path::new("/home/a/heatbus"),
+            Path::new("/home/a/.rustup/rust"),
+            &["/home/a/.cargo/registry/src/x".into()],
+        );
         assert_eq!(
-            flags,
-            "--remap-path-prefix=/home/a/heatbus=heatbus\x1f--remap-path-prefix=/home/a/.cargo/registry/src/x="
+            flags.to_str().unwrap().split('\x1f').collect::<Vec<_>>(),
+            [
+                "--remap-path-prefix=/home/a/heatbus=heatbus",
+                "--remap-path-prefix=/home/a/.rustup/rust=rust",
+                "--remap-path-prefix=/home/a/.cargo/registry/src/x=",
+            ]
         );
     }
 
