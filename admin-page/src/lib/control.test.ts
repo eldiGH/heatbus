@@ -12,6 +12,7 @@ import {
   type WishState,
   encode,
   outcomeWords,
+  SHARE_STEP,
   stepped,
   wishSign,
 } from './control.ts';
@@ -39,6 +40,8 @@ test('a command is one flat object the root reads, its value in tenths', () => {
 
 test('a step lands on the half degree and stays within the limits', () => {
   assert.equal(stepped(21, 1, 5, 30), 21.5);
+  assert.equal(stepped(32, -1, 0, 100, SHARE_STEP), 30);
+  assert.equal(stepped(100, 1, 0, 100, SHARE_STEP), 100);
   assert.equal(stepped(21, -1, 5, 30), 20.5);
   assert.equal(stepped(21.3, 1, 5, 30), 21.5);
   assert.equal(stepped(21.3, -1, 5, 30), 21);

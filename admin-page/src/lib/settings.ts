@@ -56,6 +56,9 @@ export interface ZoneSettings {
   /** Its mode and normal temperature, which a room's everyday control sets (`lib/control.ts`): here only taken back. */
   mode?: Default;
   normal?: Default;
+  /** What opens and closes its loops without a unit, and the share of the time they are open then, % (`lib/place.ts`). */
+  control?: Zone['control'] | Default;
+  share?: number | Default;
   /** Its unit's path (`lib/place.ts`); its loops' coordinator and channels (`lib/manifold.ts`). */
   unit?: string | null;
   board?: string;

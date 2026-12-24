@@ -717,7 +717,7 @@ impl core::fmt::Write for Scratch<'_> {
 /// a login's head and form. Once answered, what the request leaves of it
 /// takes the answer's head ([`ANSWER_BYTES`]), or the feed's frames, of
 /// which a certificate for the MQTT broker needs the most.
-const REQUEST_BYTES: usize = 2432;
+const REQUEST_BYTES: usize = 2496;
 /// The longest answer's head, the page's headers and a cookie among them.
 const ANSWER_BYTES: usize = 1024;
 /// Of the request's buffer, the feed's frames coming in; the rest is for

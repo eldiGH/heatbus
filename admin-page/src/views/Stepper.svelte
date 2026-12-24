@@ -1,7 +1,7 @@
-<!-- A temperature set by its two buttons, a half degree a press, within its limits. `pending` marks a value asked
+<!-- A temperature, or a share of the time, set by its two buttons, a half degree or a `step` a press, within its limits. `pending` marks a value asked
      for and not yet the room's. -->
 <script lang="ts">
-  import { stepped } from '../lib/control.ts';
+  import { STEP, stepped } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
 
   let {
@@ -9,6 +9,8 @@
     min,
     max,
     label,
+    step: by = STEP,
+    words = degrees,
     pending = false,
     disabled = false,
     small = false,
@@ -19,6 +21,10 @@
     max: number;
     /** What it sets, for a screen reader: "Temperature". */
     label: string;
+    /** How much a press changes it. */
+    step?: number;
+    /** How it reads. */
+    words?: (value: number) => string;
     pending?: boolean;
     disabled?: boolean;
     small?: boolean;
@@ -26,7 +32,7 @@
   } = $props();
 
   function step(steps: number) {
-    const next = stepped(value, steps, min, max);
+    const next = stepped(value, steps, min, max, by);
     if (next !== value) onchange(next);
   }
 </script>
@@ -42,7 +48,7 @@
   >
     −
   </button>
-  <output class={{ figures: true, pending }} aria-live="polite">{degrees(value)}</output>
+  <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
   <button
     type="button"
     aria-label="Raise"

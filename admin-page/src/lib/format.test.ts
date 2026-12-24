@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   degrees,
+  dutyWords,
   coordinatorWords,
   deviceName,
   errorWords,
@@ -74,6 +75,18 @@ test('the rooms heating are counted among those with a unit', () => {
   assert.equal(heatingWords(zones.slice(1)), 'None heating');
   assert.equal(heatingWords(zones.slice(2)), null);
   assert.equal(heatingWords([]), null);
+});
+
+test('a duty cycle says what its loops do and until when', () => {
+  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, open: true, switchMinutes: 12 });
+  assert.equal(dutyWords(hallway), 'Open now, closes in 12 min');
+  assert.equal(dutyWords({ ...hallway, open: false }), 'Closed now, opens in 12 min');
+  assert.equal(dutyWords({ ...hallway, share: 100, switchMinutes: 0 }), 'Open all the time');
+  assert.equal(dutyWords({ ...hallway, open: false, share: 0, switchMinutes: 0 }), 'Closed all the time');
+  assert.equal(dutyWords({ ...hallway, regulation: null }), 'The coordinator with its loops has not told yet');
+  assert.equal(dutyWords({ ...hallway, channels: 0 }), 'No loop is set to it yet');
+  assert.equal(dutyWords({ ...hallway, unit: '1' }), null, 'a unit wins');
+  assert.equal(heatingWords([hallway]), '1 of 1 heating');
 });
 
 test('a zone with no name goes by its number, from 1', () => {

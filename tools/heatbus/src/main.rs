@@ -790,8 +790,12 @@ fn rows(table: &[(&str, &str, &str)]) -> Vec<setting::HelpRow> {
 fn zone_help() -> String {
     format!(
         "{}\n{}\nExamples:\n  heatbus zone salon mode=manual setpoint=21.5\n  \
-         heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 lengths=0:42.5,2:20",
-        setting::help(SETTINGS, &setting::help_rows(&setting::ZONE, &Zone::DEFAULT.words())),
+         heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 lengths=0:42.5,2:20\n  \
+         heatbus zone hallway control=duty-cycle share=30",
+        setting::help(
+            SETTINGS,
+            &setting::help_rows(&setting::ZONE, &[&Zone::DEFAULT.words()[..], &Zone::DEFAULT.drive_words()].concat())
+        ),
         setting::help("Its actuators", &rows(&ACTUATOR_HELP)),
     )
 }

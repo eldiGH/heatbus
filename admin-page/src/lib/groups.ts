@@ -2,6 +2,7 @@
 // has none a room belongs to the coordinator its unit hangs on, which in a house with a coordinator a floor is the
 // floor. The rooms no group holds, or with no unit yet, come last.
 
+import { onDuty } from './format.ts';
 import type { Layout } from './layout.ts';
 import type { Zone } from './messages.ts';
 import { hops, parent, zonesInOrder } from './tree.ts';
@@ -37,8 +38,9 @@ function byLayout(zones: ReadonlyMap<number, Zone>, layout: Layout): Group[] {
   return groups.filter((group) => group.zones.length > 0);
 }
 
-/** The coordinator a zone's unit hangs on, `null` with no unit. */
+/** The coordinator a zone's unit hangs on, or the one with its loops where it runs a duty cycle; `null` with neither. */
 function coordinatorOf(zone: Zone): string | null {
+  if (onDuty(zone)) return zone.board;
   return zone.unit === null ? null : parent(zone.unit);
 }
 
@@ -72,7 +74,7 @@ function byCoordinator(zones: ReadonlyMap<number, Zone>): Group[] {
 
 /** A coordinator's heading, as the tools name it. */
 function coordinatorTitle(coordinator: string | null): string {
-  if (coordinator === null) return 'No room unit yet';
+  if (coordinator === null) return 'Not controlled yet';
   if (coordinator === 'root') return 'Root coordinator';
   return `Coordinator on port ${coordinator.replaceAll('-', '.')}`;
 }

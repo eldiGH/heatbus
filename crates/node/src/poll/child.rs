@@ -225,10 +225,11 @@ pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 pub const PAGE_LEN: usize = (co::ZONE_CHANNELS_NO.addr + 1 - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
 /// The most a [`Job`] writes: the settings, the guard's limit, the manual
-/// setpoint, the unit, the name, the grid, the actuators and their lengths.
-pub const JOB_WORDS: usize = 241;
+/// setpoint, the unit, the name, the grid, the actuators and their lengths,
+/// what opens and closes the loops.
+pub const JOB_WORDS: usize = 243;
 /// The most runs a [`Job`] writes: one each, the grid in two.
-const JOB_RUNS: usize = 9;
+const JOB_RUNS: usize = 10;
 
 /// Writes to one zone's page on a child, each run in one request, the
 /// zone selected first.

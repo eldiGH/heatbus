@@ -47,10 +47,29 @@ export function heating(zone: Zone): boolean {
   return zone.open;
 }
 
-/** How many of the zones with a room unit heat, in words; `null` with none to count. A zone with no unit yet has
- * no loop to open. */
+/** Whether a zone's loops go by the clock alone: it is meant to have no room unit (owner, 24.12.2026). */
+export function onDuty(zone: Zone): boolean {
+  return zone.unit === null && zone.control === 'duty_cycle';
+}
+
+/** A share of the time, in %, as a reader sees it. */
+export function percent(share: number): string {
+  return `${Math.round(share)} %`;
+}
+
+/** What the loops of a zone on a duty cycle do, and until when; `null` for any other zone. */
+export function dutyWords(zone: Zone): string | null {
+  if (!onDuty(zone)) return null;
+  if (zone.channels === 0) return 'No loop is set to it yet';
+  if (zone.regulation === null) return 'The coordinator with its loops has not told yet';
+  if (zone.switchMinutes === 0) return zone.open ? 'Open all the time' : 'Closed all the time';
+  return zone.open ? `Open now, closes in ${zone.switchMinutes} min` : `Closed now, opens in ${zone.switchMinutes} min`;
+}
+
+/** How many of the zones with a room unit or on a duty cycle heat, in words; `null` with none to count. A zone with
+ * neither is not controlled yet. */
 export function heatingWords(zones: readonly Zone[]): string | null {
-  const regulated = zones.filter((zone) => zone.unit !== null);
+  const regulated = zones.filter((zone) => zone.unit !== null || onDuty(zone));
   if (regulated.length === 0) return null;
   const on = regulated.filter(heating).length;
   return on === 0 ? 'None heating' : `${on} of ${regulated.length} heating`;

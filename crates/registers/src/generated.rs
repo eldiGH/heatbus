@@ -1522,6 +1522,61 @@ pub mod enums {
         }
     }
 
+    /// What opens and closes a zone's loops (§10.2; owner, 24.12.2026): `zone_control`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum ZoneControl {
+        /// Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's.
+        RoomUnit = 0,
+        /// The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, nothing measured. Counts while the zone has no unit; one with a unit goes by it.
+        DutyCycle = 1,
+    }
+
+    impl ZoneControl {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "ZoneControl",
+            #[cfg(feature = "docs")]
+            doc: "What opens and closes a zone's loops (§10.2; owner, 24.12.2026): `zone_control`.",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "room_unit", value: 0, #[cfg(feature = "docs")] doc: "Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's." },
+                crate::EnumValue { name: "duty_cycle", value: 1, #[cfg(feature = "docs")] doc: "The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, nothing measured. Counts while the zone has no unit; one with a unit goes by it." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::RoomUnit),
+                1 => Some(Self::DutyCycle),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::RoomUnit => "room_unit",
+                Self::DutyCycle => "duty_cycle",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for ZoneControl {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -1590,6 +1645,8 @@ pub mod enums {
         Hold = 2,
         /// Auto without valid time (§8.1, §10.4 level 4): the manual setpoint.
         NoClock = 3,
+        /// None: the zone has no room unit and runs a duty cycle (`zone_control`), with no target and no temperature.
+        DutyCycle = 4,
     }
 
     impl SetpointSource {
@@ -1604,6 +1661,7 @@ pub mod enums {
                 crate::EnumValue { name: "schedule", value: 1, #[cfg(feature = "docs")] doc: "The grid's current cell." },
                 crate::EnumValue { name: "hold", value: 2, #[cfg(feature = "docs")] doc: "A hold on the room unit, of a length or ∞." },
                 crate::EnumValue { name: "no_clock", value: 3, #[cfg(feature = "docs")] doc: "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
+                crate::EnumValue { name: "duty_cycle", value: 4, #[cfg(feature = "docs")] doc: "None: the zone has no room unit and runs a duty cycle (`zone_control`), with no target and no temperature." },
             ],
         };
 
@@ -1614,6 +1672,7 @@ pub mod enums {
                 1 => Some(Self::Schedule),
                 2 => Some(Self::Hold),
                 3 => Some(Self::NoClock),
+                4 => Some(Self::DutyCycle),
                 _ => None,
             }
         }
@@ -1630,6 +1689,7 @@ pub mod enums {
                 Self::Schedule => "schedule",
                 Self::Hold => "hold",
                 Self::NoClock => "no_clock",
+                Self::DutyCycle => "duty_cycle",
             }
         }
     }
@@ -2131,6 +2191,12 @@ pub mod bits {
         pub const NO_CLOCK: u16 = 0x0080; // bit 7
         /// The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong.
         pub const CONDENSATION_CAPPED: u16 = 0x0100; // bit 8
+        /// In a zone on a duty cycle (its `SetpointSource` is `duty_cycle`): 16 min of the whole minutes until its loop opens or closes next, whose lower ones are the four `open_minutes` bits, 1 to 127 together; all 0 where it stays as it is. 0 in any other zone (24.12.2026).
+        pub const SWITCH_MINUTES_16: u16 = 0x0200; // bit 9
+        /// 32 min of them.
+        pub const SWITCH_MINUTES_32: u16 = 0x0400; // bit 10
+        /// 64 min of them.
+        pub const SWITCH_MINUTES_64: u16 = 0x0800; // bit 11
         /// Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026).
         pub const OPEN_MINUTES_1: u16 = 0x1000; // bit 12
         /// 2 min of them.
@@ -2156,6 +2222,9 @@ pub mod bits {
                 crate::Bit { name: "clamped", bit: 6, #[cfg(feature = "docs")] doc: "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
                 crate::Bit { name: "no_clock", bit: 7, #[cfg(feature = "docs")] doc: "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
                 crate::Bit { name: "condensation_capped", bit: 8, #[cfg(feature = "docs")] doc: "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+                crate::Bit { name: "switch_minutes_16", bit: 9, #[cfg(feature = "docs")] doc: "In a zone on a duty cycle (its `SetpointSource` is `duty_cycle`): 16 min of the whole minutes until its loop opens or closes next, whose lower ones are the four `open_minutes` bits, 1 to 127 together; all 0 where it stays as it is. 0 in any other zone (24.12.2026)." },
+                crate::Bit { name: "switch_minutes_32", bit: 10, #[cfg(feature = "docs")] doc: "32 min of them." },
+                crate::Bit { name: "switch_minutes_64", bit: 11, #[cfg(feature = "docs")] doc: "64 min of them." },
                 crate::Bit { name: "open_minutes_1", bit: 12, #[cfg(feature = "docs")] doc: "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
                 crate::Bit { name: "open_minutes_2", bit: 13, #[cfg(feature = "docs")] doc: "2 min of them." },
                 crate::Bit { name: "open_minutes_4", bit: 14, #[cfg(feature = "docs")] doc: "4 min of them." },
@@ -2253,6 +2322,10 @@ pub mod bits {
         pub const CONDENSATION_MAX: u16 = 0x0100; // bit 8
         /// `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it.
         pub const ZONE_UNIT: u16 = 0x0200; // bit 9
+        /// `zone_control`.
+        pub const ZONE_CONTROL: u16 = 0x1000; // bit 12
+        /// `zone_duty`.
+        pub const ZONE_DUTY: u16 = 0x2000; // bit 13
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2271,6 +2344,8 @@ pub mod bits {
                 crate::Bit { name: "manual_setpoint", bit: 7, #[cfg(feature = "docs")] doc: "`manual_setpoint`." },
                 crate::Bit { name: "condensation_max", bit: 8, #[cfg(feature = "docs")] doc: "`condensation_max`." },
                 crate::Bit { name: "zone_unit", bit: 9, #[cfg(feature = "docs")] doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
+                crate::Bit { name: "zone_control", bit: 12, #[cfg(feature = "docs")] doc: "`zone_control`." },
+                crate::Bit { name: "zone_duty", bit: 13, #[cfg(feature = "docs")] doc: "`zone_duty`." },
             ],
         };
     }
@@ -6739,9 +6814,53 @@ pub mod coordinator {
         doc: "How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone.",
     };
 
+    /// `0x010d` `zone_control`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// What opens and closes the selected zone's loops (§10.2; owner, 24.12.2026): `room_unit`, the default, or `duty_cycle`, for a room meant to have no unit. The coordinator with the zone's actuators (`zone_board`) runs the duty cycle, from its own flash. Reads the value in effect; writing the "not available" value resets it (§12.8). A parent keeps it on every child that holds the zone.
+    pub const ZONE_CONTROL: crate::Reg = crate::Reg {
+        name: "zone_control",
+        addr: 0x010d,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: None,
+        na: Some(0xffff),
+        kind: crate::Kind::Enum(&crate::enums::ZoneControl::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "What opens and closes the selected zone's loops (§10.2; owner, 24.12.2026): `room_unit`, the default, or `duty_cycle`, for a room meant to have no unit. The coordinator with the zone's actuators (`zone_board`) runs the duty cycle, from its own flash. Reads the value in effect; writing the \"not available\" value resets it (§12.8). A parent keeps it on every child that holds the zone.",
+    };
+
+    /// `0x010e` `zone_duty`: u16, R/W, %, since protocol 1.1, provisional.
+    ///
+    /// How much of the time the selected zone's loops are open on a duty cycle (`zone_control`): 0 closed, 100 always open, 30 by default, as the failsafe's (§10.4). A loop opens and closes for 6 min at least, so 1 to 4 run as 5, and 96 to 99 as 100. Kept while the zone goes by a unit. Reads the value in effect; writing the "not available" value resets it (§12.8).
+    pub const ZONE_DUTY: crate::Reg = crate::Reg {
+        name: "zone_duty",
+        addr: 0x010e,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "%",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 100)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How much of the time the selected zone's loops are open on a duty cycle (`zone_control`): 0 closed, 100 always open, 30 by default, as the failsafe's (§10.4). A loop opens and closes for 6 min at least, so 1 to 4 run as 5, and 96 to 99 as 100. Kept while the zone goes by a unit. Reads the value in effect; writing the \"not available\" value resets it (§12.8).",
+    };
+
     /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
+    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010F–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
     pub const ZONE_SET: crate::Reg = crate::Reg {
         name: "zone_set",
         addr: 0x011e,
@@ -6758,7 +6877,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
+        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010F–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
     };
 
     /// `0x0120` `zone_board`: u32, R/W, since protocol 1.1, provisional.
@@ -8774,6 +8893,8 @@ pub mod coordinator {
         SCHEDULE_VERSION,
         ZONE_UNIT,
         CONDENSATION_MAX,
+        ZONE_CONTROL,
+        ZONE_DUTY,
         ZONE_SET,
         ZONE_BOARD,
         ZONE_CHANNELS,

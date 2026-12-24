@@ -32,6 +32,8 @@ pub enum Shape {
     Rule,
     /// A length in the register's tenths of a metre: `42.5 m`.
     Metres,
+    /// A share: `30 %`.
+    Percent,
 }
 
 /// A setting a person changes.
@@ -47,9 +49,10 @@ pub struct Setting {
     pub about: &'static str,
 }
 
-/// A zone's settings, the n-th at bit n of `zone_set`: in the order of its
-/// page (0x0101–0x0108), then the guard's limit (0x010C).
-pub const ZONE: [Setting; 9] = [
+/// A zone's settings: in the order of its page (0x0101–0x0108), then the
+/// guard's limit (0x010C) and what opens and closes its loops
+/// (0x010D–0x010E).
+pub const ZONE: [Setting; 11] = [
     Setting { key: "min", reg: &co::SETPOINT_MIN, shape: Shape::Temperature, about: "the lowest setpoint" },
     Setting { key: "max", reg: &co::SETPOINT_MAX, shape: Shape::Temperature, about: "the highest setpoint" },
     Setting {
@@ -93,6 +96,18 @@ pub const ZONE: [Setting; 9] = [
         reg: &co::CONDENSATION_MAX,
         shape: Shape::Temperature,
         about: "how warm the guard may keep the room by itself; `max` is the hard limit and wins where lower",
+    },
+    Setting {
+        key: "control",
+        reg: &co::ZONE_CONTROL,
+        shape: Shape::Choice,
+        about: "what opens and closes the loops, for a zone with no room unit",
+    },
+    Setting {
+        key: "share",
+        reg: &co::ZONE_DUTY,
+        shape: Shape::Percent,
+        about: "how much of the time they are open on a duty cycle",
     },
 ];
 
@@ -152,8 +167,8 @@ pub const MIN_OPEN: Setting = Setting {
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
-    // All but the last, the guard's limit.
-    while i < ZONE.len() - 1 {
+    // Up to the guard's limit, which has a place of its own.
+    while i < 8 {
         assert!(ZONE[i].reg.addr == co::SETPOINT_MIN.addr + i as u16, "the zone's settings in page order");
         i += 1;
     }
@@ -221,6 +236,7 @@ impl Setting {
             Shape::Temperature => vec![range("°C")],
             Shape::Difference => vec![range("K")],
             Shape::Metres => vec![range("m")],
+            Shape::Percent => one("0 (closed) to 100 (always open), %"),
             Shape::Duration => one("forever, or a length: 30m, 2h, 1h30m"),
             Shape::Switch => one("on, off"),
             Shape::Choice => match self.reg.kind {
@@ -265,6 +281,7 @@ impl Setting {
             Shape::Minutes => format!("{raw} min"),
             Shape::Rule => rule(raw),
             Shape::Metres => format!("{} m", tenths(raw)),
+            Shape::Percent => format!("{raw} %"),
         }
     }
 
@@ -319,6 +336,7 @@ impl Setting {
             Shape::TimeOfDay => Ok(clock(text).map_err(|e| anyhow!("{}: {e}", self.key))?),
             Shape::Minutes => plain(text.trim_end_matches("min").trim()),
             Shape::Metres => plain(&text.trim_end_matches(['m', ' ']).replace(',', ".")),
+            Shape::Percent => plain(text.trim_end_matches(['%', ' '])),
             Shape::Rule => {
                 let parts: Vec<_> = text.trim_start_matches('M').split('.').collect();
                 let [month, week, day] = parts[..] else { bail!("{}: a rule is M<month>.<week>.<weekday>", self.key) };
@@ -509,6 +527,8 @@ mod tests {
         round_trip(&ZONE, "hold", "forever", "forever");
         round_trip(&ZONE, "forever", "yes", "on");
         round_trip(&ZONE, "mode", "manual", "manual");
+        round_trip(&ZONE, "control", "duty-cycle", "duty_cycle");
+        round_trip(&ZONE, "share", "30%", "30 %");
         round_trip(&HOUSE, "language", "english", "english");
         round_trip(&HOUSE, "utc-offset", "-03:30", "-03:30");
         round_trip(&HOUSE, "utc-offset", "+01:00", "+01:00");

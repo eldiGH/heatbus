@@ -2,7 +2,7 @@
 // zone, whether its loop is open and why, and whether its actuators are powered. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
-import { degrees, failsafeWords, minimumWords } from './format.ts';
+import { degrees, dutyWords, failsafeWords, minimumWords, onDuty, percent } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 import { countdown } from './time.ts';
 
@@ -37,6 +37,7 @@ function reason(zone: Zone | undefined, open: boolean): string | null {
     case 'ok':
       break;
   }
+  if (onDuty(zone)) return `Its room has no unit: open ${percent(zone.share)} of the time. ${dutyWords(zone) ?? ''}`;
   if (zone.target === null) return null;
   // The guard's floor lies above what the room is set to.
   const guard = zone.setpoint !== null && zone.target > zone.setpoint ? ', the condensation guard’s floor' : '';

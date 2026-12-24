@@ -16,6 +16,13 @@ function house(zones: Zone[], devices: Device[]): House {
 
 const CLOCK = { utc: 1000, at: 1000 };
 
+test('a room on a duty cycle lacks no unit, only a loop', () => {
+  const hallway = zone({ unit: null, control: 'duty_cycle', channels: 1 });
+  assert.equal(zoneTrouble(hallway), null);
+  assert.match(zoneTrouble({ ...hallway, channels: 0 })?.text ?? '', /No loop yet/);
+  assert.match(zoneTrouble({ ...hallway, control: 'room_unit' })?.text ?? '', /Not controlled yet/);
+});
+
 // Review, 20.12.2026: a zone whose unit is silent runs the failsafe's duty, and its trouble names it.
 test('a zone’s trouble names a silent unit with the failsafe’s level', () => {
   const silent = zone({ stale: true, regulation: 'lost', duty: 0.3, current: null });

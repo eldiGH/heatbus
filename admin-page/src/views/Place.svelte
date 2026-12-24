@@ -1,17 +1,20 @@
-<!-- Where a room is, on its page: its room unit (`lib/place.ts`), a draft until saved (`lib/draft.ts`), what it takes
+<!-- What controls a room, on its page: its room unit, or a duty cycle where it is meant to have none (`lib/place.ts`), a draft until saved (`lib/draft.ts`), what it takes
      from another room said first, and how that unit is, which leads to its own page; and where its loops are, which
      is set on that coordinator's page (`Manifold.svelte`). -->
 <script lang="ts">
   import { health } from '../lib/attention.ts';
   import type { Drafts } from '../lib/drafts.ts';
+  import { SHARE_STEP } from '../lib/control.ts';
+  import { onDuty, percent } from '../lib/format.ts';
   import type { Device, Zone } from '../lib/messages.ts';
   import { loopsOf, loopsState } from '../lib/manifold.ts';
-  import { unitChoices, unitError, unitLoss } from '../lib/place.ts';
+  import { DUTY, unitChoices, unitError, unitLoss } from '../lib/place.ts';
   import { href } from '../lib/route.ts';
   import type { House } from '../lib/tree.ts';
   import { unitWords } from '../lib/unit.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
+  import Stepper from './Stepper.svelte';
   import { fold } from './moves.ts';
 
   let {
@@ -38,6 +41,10 @@
   let locked = $derived(!live || $draft.saving);
   let noUnit = $derived(form && unitError(house, zone, form.unit));
   let lost = $derived(form && $draft.changed ? unitLoss(house, zone, form) : null);
+  /** How it is controlled now, under the choice's name. */
+  let state = $derived(
+    zone.unit !== null ? 'Not found on its port' : onDuty(zone) ? 'By the clock alone' : 'Nothing yet',
+  );
   let loops = $derived(loopsOf(house, zone));
   let flow = $derived(loopsState(house, zone));
 </script>
@@ -45,29 +52,29 @@
 {#if form}
   <section class="card">
     <div class="card-top">
-      <div class="label">Room unit and loops</div>
+      <div class="label">Control and loops</div>
       <Said sign={$draft.said} />
     </div>
 
-    <!-- One row for the room's unit: how it is, which leads to its page, and the choice of which one it is. -->
+    <!-- One row for what controls it: how its unit is, which leads to its page, and the choice of what it is. -->
     <div class="unit">
       {#if unit}
         <a class="row-link" href={href({ view: 'device', path: unit.path })}>
           <span class="dot {health(unit)}" aria-hidden="true"></span>
           <span class="what">
-            <span class="name">Room unit</span>
-            <span class="sub">{unitWords(unit, null)}</span>
+            <span class="name">Controlled by</span>
+            <span class="sub">Its room unit: {unitWords(unit, null)}</span>
           </span>
         </a>
       {:else}
         <span class="what">
-          <span class="name">Room unit</span>
-          <span class="sub">{zone.unit === null ? 'None yet' : 'Not found on its port'}</span>
+          <span class="name">Controlled by</span>
+          <span class="sub">{state}</span>
         </span>
       {/if}
       <select
         class="input"
-        aria-label="Which room unit"
+        aria-label="Controlled by"
         disabled={locked}
         value={form.unit}
         onchange={(event) => {
@@ -77,6 +84,28 @@
         {#each unitChoices(house, zone, form.unit) as [path, words] (path)}<option value={path}>{words}</option>{/each}
       </select>
     </div>
+    <!-- Once it runs, its share is set at the page's top. -->
+    {#if form.unit === DUTY && !onDuty(zone)}
+      <div class="setting" transition:fold>
+        <span>
+          Open for this share of the time
+          <span class="hint">With no thermometer in the room, its loops open and close by the clock.</span>
+        </span>
+        <Stepper
+          small
+          label="Share of the time open"
+          value={form.share}
+          min={0}
+          max={100}
+          step={SHARE_STEP}
+          words={percent}
+          disabled={locked}
+          onchange={(share: number) => {
+            draft.edit({ share });
+          }}
+        />
+      </div>
+    {/if}
     {#if noUnit}
       <p class="wrong" transition:fold role="alert">{noUnit}</p>
     {/if}
@@ -86,7 +115,7 @@
     {/if}
     {#if $draft.changed}
       <DraftBar
-        what="The room unit was"
+        what="What controls the room was"
         overtaken={$draft.overtaken}
         error={$draft.error}
         saving={$draft.saving}
@@ -143,6 +172,9 @@
   }
   .flow.open {
     color: var(--warm);
+  }
+  .setting .hint {
+    display: block;
   }
   .wrong {
     margin: 0 0 8px;

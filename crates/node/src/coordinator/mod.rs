@@ -58,6 +58,7 @@ use crate::network::nearby::Nearby;
 use crate::network::trial::Trial;
 use crate::network::{self, Network, Wifi};
 use heatbus_control::schedule::{self, Ahead, Grid};
+use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_protocol::slave::RegisterBank;
@@ -81,7 +82,7 @@ use crate::name::{NAME_REGISTERS, Name};
 use crate::outputs::{Outputs, Valves};
 use crate::poll::Port;
 use crate::poll::writes::Group;
-use crate::regulate::{self, Reading, Regulator};
+use crate::regulate::{self, Drive, Reading, Regulator};
 use crate::request;
 use crate::update::rollout;
 use crate::uplink::Uplink;
@@ -1084,7 +1085,7 @@ impl Coordinator {
         let uptime_s = u32::try_from(now_ms / 1_000).unwrap_or(u32::MAX);
         self.uptime_s = uptime_s;
         let local = self.clock.local(now_ms, &self.config.house.time_zone());
-        let mut readings = [None; ZONES];
+        let mut drives = [None; ZONES];
         let mut zones = 0;
         // Settings of boards below: to the child each path leads through, but
         // for those it has no room for yet. A path that leads through none
@@ -1152,16 +1153,10 @@ impl Coordinator {
             if changed {
                 zones |= 1 << k;
             }
-            readings[k] = Some(Reading::of(unit, now_ms, &base));
+            drives[k] = Some(Drive::Unit(Reading::of(unit, now_ms, &base)));
         }
-        // A zone whose unit is to be on a port of this board that reads no
-        // room unit (its mode is another, or its number past the board's)
-        // has lost its unit: it must not stay shut, so it goes down the
-        // failsafe ladder too (§10.4).
-        for (zone, reading) in self.config.zones.iter().zip(&mut readings) {
-            if reading.is_none() && zone.unit.len() == 1 {
-                *reading = Some(Reading::lost(&Base::of(zone, local)));
-            }
+        for (zone, drive) in self.config.zones.iter().zip(&mut drives) {
+            *drive = drive.or_else(|| unread(zone, local));
         }
         if zones != 0 {
             self.config_version = self.config_version.wrapping_add(1);
@@ -1173,7 +1168,7 @@ impl Coordinator {
         let cycle_done = ports
             .iter()
             .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
-        self.regulator.step(uptime_s, cycle_done, &readings);
+        self.regulator.step(uptime_s, cycle_done, &drives);
         self.drive(uptime_s, now_ms, ports);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
             let now = match port {
@@ -1638,6 +1633,20 @@ impl RegisterBank for Bank<'_> {
         }
         Ok(())
     }
+}
+
+/// What `zone` is regulated on here where no port reads its room unit.
+fn unread(zone: &Zone, local: Option<LocalTime>) -> Option<Drive> {
+    // Its unit is to be on a port of this board that reads none (its mode is
+    // another, or its number past the board's): it has lost its unit, and
+    // must not stay shut, so it goes down the failsafe ladder too (§10.4).
+    if zone.unit.len() == 1 {
+        return Some(Drive::Unit(Reading::lost(&Base::of(zone, local))));
+    }
+    // Meant to have no unit: its duty cycle, on the board with its actuators
+    // alone.
+    let here = zone.actuators.board.is_here() && !zone.actuators.is_none();
+    zone.duty_cycle().filter(|_| here).map(Drive::DutyCycle)
 }
 
 /// Whether zone `k`'s room unit is where a setpoint command can reach it:
@@ -3903,6 +3912,44 @@ pub(crate) mod tests {
         assert!(took < 2_000, "within the next hot block and zone state read: {took} ms");
         let (now, ports) = (t.now, core::mem::take(&mut t.ports[0]));
         assert_eq!(valve_of(&mut t.k[0], &ports, now, 0), Valve::Open);
+    }
+
+    // Owner, 24.12.2026: a hallway with a loop and no room unit.
+    #[test]
+    fn a_duty_cycle_goes_down_to_the_board_with_the_loops_which_runs_it_alone() {
+        use heatbus_registers::enums::{Valve, ZoneControl};
+        // Zone 5 has no unit, and its loops are on K2's channel 2.
+        let mut t = Tree::new();
+        let board = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 0b100, ..Actuators::NONE };
+        t.k[0].config.zones[5].set_actuators(board);
+        t.until(|t| t.k[1].config().channel_zone(2) == Some(5));
+        t.run(1_000);
+        assert_eq!(t.k[1].outputs().valve(2), Valve::Open, "nothing regulates it: open");
+        let write_root = |t: &mut Tree, words: &[u16]| {
+            let (now, k1, ports) = (t.now, &mut t.k[0], &t.ports[0]);
+            let mut bank = k1.bank(ports, now);
+            write(&mut bank, co::ZONE.addr, &[5]).unwrap();
+            write(&mut bank, co::ZONE_CONTROL.addr, words)
+        };
+        write_root(&mut t, &[ZoneControl::DutyCycle.raw(), 0]).unwrap();
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Closed);
+        assert_eq!(t.k[1].config().zones[5].duty_cycle(), Some(0));
+        assert_eq!(t.k[0].regulator().zone(5).unwrap().flags, 0, "K1 has none of its loops");
+        // K1 shows what K2 does.
+        write_root(&mut t, &[ZoneControl::DutyCycle.raw(), 100]).unwrap();
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
+        let shown = |t: &Tree| t.k[0].zone_entry(&t.ports[0], 5).map(|[flags, .., duty, source]| (flags, duty, source));
+        t.until(|t| shown(t).is_some_and(|(_, duty, _)| duty == 100));
+        let (flags, _, source) = shown(&t).unwrap();
+        assert_eq!((flags, source), (zone_flags::REGULATED | zone_flags::OPEN, SetpointSource::DutyCycle.raw()));
+
+        assert_eq!(exception(write_root(&mut t, &[2])), Exception::IllegalDataValue);
+        assert_eq!(exception(write_root(&mut t, &[1, 101])), Exception::IllegalDataValue);
+        // Reset at the root: K2 resets it, and nothing regulates the zone.
+        write_root(&mut t, &[na::U16, na::U16]).unwrap();
+        t.until(|t| t.k[1].config().zones[5].set == t.k[0].config().zones[5].set);
+        assert_eq!(t.k[1].config().zones[5].duty_cycle(), None);
+        t.until(|t| t.k[1].regulator().zone(5).unwrap().flags == 0);
     }
 
     #[test]

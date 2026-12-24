@@ -9,6 +9,7 @@ test('a value reads as the tool writes it, and back', () => {
     ['temperature', 16, '16.0 °C'],
     ['difference', 5, '5.0 K'],
     ['metres', 0, '0.0 m'],
+    ['percent', 30, '30 %'],
     ['duration', 0, 'forever'],
     ['duration', 5400, '1h30m'],
     ['duration', 7205, '2h5s'],

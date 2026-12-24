@@ -1,19 +1,23 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
      its unit reads it, each with when it last changed (`lib/fresh.ts`), and its control (`lib/control.ts`): what it heats to now, a hold, its
      normal temperature, its mode; under them its week (`Week.svelte`) and its
-     settings (`RoomSettings.svelte`), its room unit and its loops (`Place.svelte`), and its removal (`RemoveRoom.svelte`). -->
+     settings (`RoomSettings.svelte`), its room unit and its loops (`Place.svelte`), and its removal (`RemoveRoom.svelte`).
+     A room on a duty cycle has no temperature: its share of the time stands there, and what is about a temperature is left out. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
   import { zoneTrouble } from '../lib/attention.ts';
-  import { Act, type Command, HOLDS, type Outcome, Wish, after, wishSign } from '../lib/control.ts';
+  import { Act, type Command, HOLDS, type Outcome, SHARE_STEP, Wish, after, wishSign } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
     NONE,
     degrees,
+    dutyWords,
     hectopascals,
     heating as heats,
     minimumWords,
+    onDuty,
+    percent,
     sourceWords,
     whole,
     zoneName,
@@ -24,6 +28,7 @@
   import { spark } from '../lib/spark.ts';
   import { span } from '../lib/time.ts';
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
+  import { placeSettings } from '../lib/place.ts';
   import Place from './Place.svelte';
   import RemoveRoom from './RemoveRoom.svelte';
   import RoomSettings from './RoomSettings.svelte';
@@ -70,16 +75,19 @@
   const setpoint = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'setpoint', zone, value })) });
   const normal = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'normal', zone, value })) });
   const mode = new Wish<Zone['mode']>({ after, send: (mode) => asks((zone) => ({ type: 'mode', zone, mode })) }, 0);
+  const share = new Wish<number>({ after, send: (share) => asks((zone) => placeSettings(zone, { share })) });
   $effect(() => {
     setpoint.actual(zone?.setpoint ?? null);
     normal.actual(zone?.normal ?? null);
     mode.actual(zone?.mode ?? null);
+    share.actual(zone?.share ?? null);
   });
   // Leaving the page within a press's rest still sends it.
   onDestroy(() => {
     setpoint.flush();
     normal.flush();
     mode.flush();
+    share.flush();
     holding.drop();
   });
 
@@ -132,6 +140,7 @@
     pointed = Math.min(1, Math.max(0, (event.clientX - left) / width));
   }
 
+  let duty = $derived(zone !== undefined && onDuty(zone));
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
   /** What its tile among the rooms shares with this page. */
   let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
@@ -156,25 +165,27 @@
 {#if zone}
   <div class="heading">
     <h1 class="page-title" data-shared="{item}/name">{zoneName(zone)}</h1>
-    <div class="mode" role="group" aria-label="Mode">
-      {#each [['auto', 'Auto'], ['manual', 'Manual']] as const as [value, name] (value)}
-        <button
-          type="button"
-          aria-pressed={($mode.wanted ?? zone.mode) === value}
-          disabled={!live}
-          onclick={() => {
-            mode.set(value);
-          }}
-        >
-          {#if $mode.wanted === value}
-            <span class="spinner" aria-hidden="true"></span>
-          {:else if $mode.came && zone.mode === value}
-            <span class="came" aria-hidden="true" in:appear>✓</span>
-          {/if}
-          {name}
-        </button>
-      {/each}
-    </div>
+    {#if !duty}
+      <div class="mode" role="group" aria-label="Mode">
+        {#each [['auto', 'Auto'], ['manual', 'Manual']] as const as [value, name] (value)}
+          <button
+            type="button"
+            aria-pressed={($mode.wanted ?? zone.mode) === value}
+            disabled={!live}
+            onclick={() => {
+              mode.set(value);
+            }}
+          >
+            {#if $mode.wanted === value}
+              <span class="spinner" aria-hidden="true"></span>
+            {:else if $mode.came && zone.mode === value}
+              <span class="came" aria-hidden="true" in:appear>✓</span>
+            {/if}
+            {name}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
   {#if $mode.error}
     <p class="failed" transition:fold role="alert">{$mode.error}</p>
@@ -184,185 +195,225 @@
     <p class="trouble {trouble.severity}" role="status" transition:fold>{trouble.text}</p>
   {/if}
 
-  <div class="columns">
+  {#if duty}
     <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
       <div class="reading">
-        <div class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></div>
+        <div class="temp figures" data-shared="{item}/temperature">{percent(zone.share)}</div>
         <div class="beside">
           <div class={{ state: true, on: heating }}>
             <span class="pulse" aria-hidden="true"></span>
             {heating ? 'Heating' : 'Idle'}
           </div>
-          <div class="target">
-            {#if zone.target !== null}
-              to <strong class="figures">{degrees(zone.target)}</strong>
-              {sourceWords(zone.source) ?? ''}
-            {:else}
-              Normally {degrees(zone.normal)}
-            {/if}
-          </div>
-          {#if minimum}<div class="measured" transition:fold>{minimum}</div>{/if}
-          {#if measured}<div class="measured">Temperature {measured}</div>{/if}
+          <div class="target">of the time, on a duty cycle</div>
         </div>
       </div>
-
-      {#if zone.unit !== null && set !== null}
-        <div class="control" transition:fold>
-          <div class="set">
-            <span class="what-set">
-              <span class="label">Heat to</span>
-              <Said plain sign={wishSign($setpoint)} way="Setting…" there="Set" />
-            </span>
-            <Stepper
-              label="Temperature"
-              value={set}
-              min={zone.min}
-              max={zone.max}
-              pending={$setpoint.wanted !== null}
-              disabled={!live}
-              onchange={(value: number) => {
-                setpoint.set(value);
-              }}
-            />
-          </div>
-          <div class="hold">
-            {#if zone.hold}
-              <span class="held">
-                Held until {clock.format(zone.hold.until)}{zone.hold.then === null
-                  ? ''
-                  : `, then ${degrees(zone.hold.then)}`}
-              </span>
-              <button type="button" disabled={!live || $holding.busy !== null} onclick={endHold}>
-                {#if $holding.busy === 0}<span class="spinner" aria-hidden="true"></span>{/if}
-                End hold
-              </button>
-            {:else}
-              <span class="label">Hold it for</span>
-            {/if}
-            <span class="lengths">
-              {#each HOLDS as minutes (minutes)}
-                <button
-                  type="button"
-                  disabled={!live || $holding.busy !== null}
-                  aria-label="Hold for {minutes / 60} hours"
-                  onclick={() => holdFor(minutes)}
-                >
-                  {#if $holding.busy === minutes}<span class="spinner" aria-hidden="true"></span>{/if}
-                  {minutes / 60} h
-                </button>
-              {/each}
-            </span>
-          </div>
-          {#if failed}
-            <p class="failed" transition:fold role="alert">{failed}</p>
-          {/if}
+      <div class="control">
+        <div class="set">
+          <span class="what-set">
+            <span class="label">Open</span>
+            <Said plain sign={wishSign($share)} way="Setting…" there="Set" />
+          </span>
+          <Stepper
+            label="Share of the time open"
+            value={$share.wanted ?? zone.share}
+            min={0}
+            max={100}
+            step={SHARE_STEP}
+            words={percent}
+            pending={$share.wanted !== null}
+            disabled={!live}
+            onchange={(value: number) => {
+              share.set(value);
+            }}
+          />
         </div>
-      {/if}
-
-      {#if graph && since !== null}
-        <div class="graph figures" transition:fold>
-          {#each graph.ticks as tick (tick.value)}
-            <span class="tick" style:top="{(tick.y / H) * 100}%">{degrees(tick.value)}</span>
-          {/each}
-          <!-- Reading a point is for the eye; the caption says the range in words. -->
-          <div
-            class="plot"
-            aria-hidden="true"
-            onpointerdown={point}
-            onpointermove={point}
-            onpointerleave={() => (pointed = null)}
-            onpointercancel={() => (pointed = null)}
-          >
-            <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
-              {#each graph.ticks as tick (tick.value)}
-                <line class="grid" x1="0" x2={W} y1={tick.y} y2={tick.y} />
-              {/each}
-              {#if graph.target !== null}
-                <line class="goal" x1="0" x2={W} y1={graph.target} y2={graph.target} />
-              {/if}
-              <path class="area" d={graph.area} />
-              <path class="line" d={graph.line} />
-            </svg>
-            {#if pointed !== null && read}
-              <span class="cursor" style:left="{pointed * 100}%"></span>
-              <span class="point" style:left="{pointed * 100}%" style:top="{(read.y / H) * 100}%"></span>
-              <span class="read" style:left="{pointed * 100}%" style:translate="{-pointed * 100}% 0">
-                <strong>{degrees(read.value)}</strong> at {seconds.format(read.at)}
-              </span>
-            {/if}
-          </div>
-        </div>
-        <div class="caption figures">
-          <span>The last {span(since)}, since this page opened</span>
-          <span>{degrees(low)} to {degrees(high)}</span>
-        </div>
-      {/if}
+        {#if $share.error}
+          <p class="failed" transition:fold role="alert">{$share.error}</p>
+        {/if}
+        <p class="sub">{dutyWords(zone)}</p>
+      </div>
     </section>
+  {:else}
+    <div class="columns">
+      <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
+        <div class="reading">
+          <div class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></div>
+          <div class="beside">
+            <div class={{ state: true, on: heating }}>
+              <span class="pulse" aria-hidden="true"></span>
+              {heating ? 'Heating' : 'Idle'}
+            </div>
+            <div class="target">
+              {#if zone.target !== null}
+                to <strong class="figures">{degrees(zone.target)}</strong>
+                {sourceWords(zone.source) ?? ''}
+              {:else}
+                Normally {degrees(zone.normal)}
+              {/if}
+            </div>
+            {#if minimum}<div class="measured" transition:fold>{minimum}</div>{/if}
+            {#if measured}<div class="measured">Temperature {measured}</div>{/if}
+          </div>
+        </div>
 
-    <div class="side">
-      <section class="card">
-        <div class="label">Heating</div>
-        <dl class="facts">
-          <div class={{ wide: !setsNormal }}>
-            <dt>Normally</dt>
-            {#if setsNormal}
-              <dd class="figures">{degrees(zone.normal)}</dd>
-            {:else}
-              <dd>
-                <Stepper
-                  small
-                  label="Normal temperature"
-                  value={$normal.wanted ?? zone.normal}
-                  min={zone.min}
-                  max={zone.max}
-                  pending={$normal.wanted !== null}
-                  disabled={!live}
-                  onchange={(value: number) => {
-                    normal.set(value);
-                  }}
-                />
-                <Said plain sign={wishSign($normal)} way="Setting…" there="Set" />
-                {#if $normal.error}
-                  <p class="failed" transition:fold role="alert">{$normal.error}</p>
-                {/if}
-              </dd>
+        {#if zone.unit !== null && set !== null}
+          <div class="control" transition:fold>
+            <div class="set">
+              <span class="what-set">
+                <span class="label">Heat to</span>
+                <Said plain sign={wishSign($setpoint)} way="Setting…" there="Set" />
+              </span>
+              <Stepper
+                label="Temperature"
+                value={set}
+                min={zone.min}
+                max={zone.max}
+                pending={$setpoint.wanted !== null}
+                disabled={!live}
+                onchange={(value: number) => {
+                  setpoint.set(value);
+                }}
+              />
+            </div>
+            <div class="hold">
+              {#if zone.hold}
+                <span class="held">
+                  Held until {clock.format(zone.hold.until)}{zone.hold.then === null
+                    ? ''
+                    : `, then ${degrees(zone.hold.then)}`}
+                </span>
+                <button type="button" disabled={!live || $holding.busy !== null} onclick={endHold}>
+                  {#if $holding.busy === 0}<span class="spinner" aria-hidden="true"></span>{/if}
+                  End hold
+                </button>
+              {:else}
+                <span class="label">Hold it for</span>
+              {/if}
+              <span class="lengths">
+                {#each HOLDS as minutes (minutes)}
+                  <button
+                    type="button"
+                    disabled={!live || $holding.busy !== null}
+                    aria-label="Hold for {minutes / 60} hours"
+                    onclick={() => holdFor(minutes)}
+                  >
+                    {#if $holding.busy === minutes}<span class="spinner" aria-hidden="true"></span>{/if}
+                    {minutes / 60} h
+                  </button>
+                {/each}
+              </span>
+            </div>
+            {#if failed}
+              <p class="failed" transition:fold role="alert">{failed}</p>
             {/if}
           </div>
-          <div>
-            <dt>Share of time open</dt>
-            <dd class="figures">{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</dd>
+        {/if}
+
+        {#if graph && since !== null}
+          <div class="graph figures" transition:fold>
+            {#each graph.ticks as tick (tick.value)}
+              <span class="tick" style:top="{(tick.y / H) * 100}%">{degrees(tick.value)}</span>
+            {/each}
+            <!-- Reading a point is for the eye; the caption says the range in words. -->
+            <div
+              class="plot"
+              aria-hidden="true"
+              onpointerdown={point}
+              onpointermove={point}
+              onpointerleave={() => (pointed = null)}
+              onpointercancel={() => (pointed = null)}
+            >
+              <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
+                {#each graph.ticks as tick (tick.value)}
+                  <line class="grid" x1="0" x2={W} y1={tick.y} y2={tick.y} />
+                {/each}
+                {#if graph.target !== null}
+                  <line class="goal" x1="0" x2={W} y1={graph.target} y2={graph.target} />
+                {/if}
+                <path class="area" d={graph.area} />
+                <path class="line" d={graph.line} />
+              </svg>
+              {#if pointed !== null && read}
+                <span class="cursor" style:left="{pointed * 100}%"></span>
+                <span class="point" style:left="{pointed * 100}%" style:top="{(read.y / H) * 100}%"></span>
+                <span class="read" style:left="{pointed * 100}%" style:translate="{-pointed * 100}% 0">
+                  <strong>{degrees(read.value)}</strong> at {seconds.format(read.at)}
+                </span>
+              {/if}
+            </div>
           </div>
-          {#if zone.next && !zone.hold}
-            <div class="wide" transition:fold>
-              <dt>Next change</dt>
-              <dd>{degrees(zone.next.setpoint)} at {clock.format(zone.next.at)}</dd>
-            </div>
-          {/if}
-          {#if zone.condensationFloor !== null}
-            <div class="wide" transition:fold>
-              <dt>Condensation guard</dt>
-              <dd>not below {degrees(zone.condensationFloor)}</dd>
-            </div>
-          {/if}
-        </dl>
+          <div class="caption figures">
+            <span>The last {span(since)}, since this page opened</span>
+            <span>{degrees(low)} to {degrees(high)}</span>
+          </div>
+        {/if}
       </section>
 
-      <section class="card">
-        <div class="label">Air</div>
-        <dl class="facts">
-          {@render reading('Humidity', whole(zone.humidity, '%'), marks?.humidity)}
-          {@render reading('CO₂', whole(unit?.readings?.co2 ?? null, 'ppm'), unitMarks?.co2)}
-          {@render reading('VOC index', whole(unit?.readings?.voc ?? null, ''), unitMarks?.voc)}
-          {@render reading('NOx index', whole(unit?.readings?.nox ?? null, ''), unitMarks?.nox)}
-          {@render reading('Pressure', hectopascals(unit?.readings?.pressure ?? null), unitMarks?.pressure)}
-          {@render reading('Light', whole(unit?.readings?.lux ?? null, 'lx'), unitMarks?.lux)}
-        </dl>
-        {#if unit && zone.humidity !== null}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
-      </section>
+      <div class="side">
+        <section class="card">
+          <div class="label">Heating</div>
+          <dl class="facts">
+            <div class={{ wide: !setsNormal }}>
+              <dt>Normally</dt>
+              {#if setsNormal}
+                <dd class="figures">{degrees(zone.normal)}</dd>
+              {:else}
+                <dd>
+                  <Stepper
+                    small
+                    label="Normal temperature"
+                    value={$normal.wanted ?? zone.normal}
+                    min={zone.min}
+                    max={zone.max}
+                    pending={$normal.wanted !== null}
+                    disabled={!live}
+                    onchange={(value: number) => {
+                      normal.set(value);
+                    }}
+                  />
+                  <Said plain sign={wishSign($normal)} way="Setting…" there="Set" />
+                  {#if $normal.error}
+                    <p class="failed" transition:fold role="alert">{$normal.error}</p>
+                  {/if}
+                </dd>
+              {/if}
+            </div>
+            <div>
+              <dt>Share of time open</dt>
+              <dd class="figures">{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</dd>
+            </div>
+            {#if zone.next && !zone.hold}
+              <div class="wide" transition:fold>
+                <dt>Next change</dt>
+                <dd>{degrees(zone.next.setpoint)} at {clock.format(zone.next.at)}</dd>
+              </div>
+            {/if}
+            {#if zone.condensationFloor !== null}
+              <div class="wide" transition:fold>
+                <dt>Condensation guard</dt>
+                <dd>not below {degrees(zone.condensationFloor)}</dd>
+              </div>
+            {/if}
+          </dl>
+        </section>
+
+        <section class="card">
+          <div class="label">Air</div>
+          <dl class="facts">
+            {@render reading('Humidity', whole(zone.humidity, '%'), marks?.humidity)}
+            {@render reading('CO₂', whole(unit?.readings?.co2 ?? null, 'ppm'), unitMarks?.co2)}
+            {@render reading('VOC index', whole(unit?.readings?.voc ?? null, ''), unitMarks?.voc)}
+            {@render reading('NOx index', whole(unit?.readings?.nox ?? null, ''), unitMarks?.nox)}
+            {@render reading('Pressure', hectopascals(unit?.readings?.pressure ?? null), unitMarks?.pressure)}
+            {@render reading('Light', whole(unit?.readings?.lux ?? null, 'lx'), unitMarks?.lux)}
+          </dl>
+          {#if unit && zone.humidity !== null}<p class="sub measured">{measuredWords(unit.path)}</p>{/if}
+        </section>
+      </div>
     </div>
-  </div>
 
-  <Week {zone} {live} {drafts} />
+    <Week {zone} {live} {drafts} />
+  {/if}
   <!-- What is set once: the room's own settings, and beside them which room unit it has and where its loops are. -->
   <div class="columns">
     <RoomSettings {zone} {live} {drafts} />

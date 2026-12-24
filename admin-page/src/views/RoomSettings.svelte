@@ -1,7 +1,8 @@
 <!-- A room's settings on its page (`lib/settings.ts`): its name, how low and how high it can be set, what a
-     change at its wall does, and its condensation guard. Changes are a draft until saved (`lib/draft.ts`). -->
+     change at its wall does, and its condensation guard; on a duty cycle its name alone, as the rest is about its temperature. Changes are a draft until saved (`lib/draft.ts`). -->
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
+  import { onDuty } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import { roomNameError, wallChoices } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
@@ -83,67 +84,69 @@
       <p class="wrong" transition:fold role="alert">{wrong}</p>
     {/if}
 
-    {@render temperature('Lowest setpoint', 'min', form.min, LOWEST, form.max)}
-    {@render temperature('Highest setpoint', 'max', form.max, form.min, HIGHEST)}
+    {#if !onDuty(zone)}
+      {@render temperature('Lowest setpoint', 'min', form.min, LOWEST, form.max)}
+      {@render temperature('Highest setpoint', 'max', form.max, form.min, HIGHEST)}
 
-    <label class="setting">
-      <span>A change at the wall</span>
-      <select
-        class="input"
-        disabled={locked}
-        value={form.wallHold}
-        onchange={(event) => {
-          draft.edit({ wallHold: Number(event.currentTarget.value) });
-        }}
-      >
-        {#each wallChoices(form.wallHold) as [seconds, words] (seconds)}
-          <option value={seconds}>{words}</option>
-        {/each}
-      </select>
-    </label>
-    {#if form.wallHold > 0}
-      <div class="more" transition:fold>
-        <label class="setting">
-          <span>
-            Can also be kept for good
-            <span class="hint">Offers ∞ after the longest hold, at the wall.</span>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            disabled={locked}
-            checked={form.wallForever}
-            onchange={(event) => {
-              draft.edit({ wallForever: event.currentTarget.checked });
-            }}
-          />
-        </label>
-      </div>
-    {/if}
+      <label class="setting">
+        <span>A change at the wall</span>
+        <select
+          class="input"
+          disabled={locked}
+          value={form.wallHold}
+          onchange={(event) => {
+            draft.edit({ wallHold: Number(event.currentTarget.value) });
+          }}
+        >
+          {#each wallChoices(form.wallHold) as [seconds, words] (seconds)}
+            <option value={seconds}>{words}</option>
+          {/each}
+        </select>
+      </label>
+      {#if form.wallHold > 0}
+        <div class="more" transition:fold>
+          <label class="setting">
+            <span>
+              Can also be kept for good
+              <span class="hint">Offers ∞ after the longest hold, at the wall.</span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              disabled={locked}
+              checked={form.wallForever}
+              onchange={(event) => {
+                draft.edit({ wallForever: event.currentTarget.checked });
+              }}
+            />
+          </label>
+        </div>
+      {/if}
 
-    <label class="setting">
-      <span>
-        Condensation guard
-        <span class="hint">Heats the room when its air is so damp that water could settle on cold surfaces.</span>
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        disabled={locked}
-        checked={form.guard}
-        onchange={(event) => {
-          draft.edit({ guard: event.currentTarget.checked });
-        }}
-      />
-    </label>
-    {#if form.guard}
-      <div class="more" transition:fold>
-        {@render temperature('Above the dew point by', 'guardMargin', form.guardMargin, 0, MOST_MARGIN)}
-        {@render temperature('Heat for this up to', 'guardMax', form.guardMax, LOWEST, HIGHEST)}
-        {#if form.guardMax > form.max}
-          <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
-        {/if}
-      </div>
+      <label class="setting">
+        <span>
+          Condensation guard
+          <span class="hint">Heats the room when its air is so damp that water could settle on cold surfaces.</span>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          disabled={locked}
+          checked={form.guard}
+          onchange={(event) => {
+            draft.edit({ guard: event.currentTarget.checked });
+          }}
+        />
+      </label>
+      {#if form.guard}
+        <div class="more" transition:fold>
+          {@render temperature('Above the dew point by', 'guardMargin', form.guardMargin, 0, MOST_MARGIN)}
+          {@render temperature('Heat for this up to', 'guardMax', form.guardMax, LOWEST, HIGHEST)}
+          {#if form.guardMax > form.max}
+            <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     {#if $draft.changed}

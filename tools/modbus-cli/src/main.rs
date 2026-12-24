@@ -535,6 +535,7 @@ fn print_zones(master: &mut Master) -> Result<()> {
             Some(SetpointSource::Schedule) => "schedule",
             Some(SetpointSource::Hold) => "hold",
             Some(SetpointSource::NoClock) => "manual (no clock)",
+            Some(SetpointSource::DutyCycle) => "duty cycle",
             None => "?",
         };
         let name = read_name(master, u16::try_from(k)?)?;

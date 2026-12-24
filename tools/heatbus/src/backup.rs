@@ -401,7 +401,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
         }
         backup.zones.push(ZoneBackup {
             number: page.number,
-            unit: page.unit_set().then(|| unit_text(page.unit)),
+            unit: page.unit_set.then(|| unit_text(page.unit)),
             actuators: page.actuators_given().then(|| ActuatorsBackup::of(&page.actuators)),
             name: page.name,
             week: if grid == Grid::EMPTY { String::new() } else { week::format(&grid) },
@@ -611,8 +611,8 @@ fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'
     }
     // A unit another zone held moves to this one.
     match from_file.and_then(|z| z.unit) {
-        Some(unit) if !page.unit_set() || page.unit != unit => net.set_unit(k, unit)?,
-        None if page.unit_set() => net.reset_unit(k)?,
+        Some(unit) if !page.unit_set || page.unit != unit => net.set_unit(k, unit)?,
+        None if page.unit_set => net.reset_unit(k)?,
         _ => {}
     }
     match from_file.and_then(|z| z.actuators) {

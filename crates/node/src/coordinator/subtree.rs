@@ -60,7 +60,7 @@ use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::crc32::checksum;
 
 use super::{GRID, GRID_LEN, NAME};
-use crate::config::{Actuators, CHANNELS, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
@@ -215,10 +215,21 @@ fn compare(
         sync.grid_sent = Some(crc);
     }
 
-    // Last: a child of a build before them refuses them, and what stands
-    // after them in the job with them.
+    // Last, the newest at the end: a child of a build before them refuses
+    // them, and what stands after them in the job with them.
     if let Some(rest) = rest {
         job.push(co::ZONE_LENGTH_0.addr, &rest);
+    }
+    let drive = zone.drive_words();
+    let differs = |i: usize| {
+        let set = zone.set.contains(DRIVE + i);
+        set != theirs.contains(DRIVE + i) || (set && word(Zone::DRIVE[i]) != drive[i])
+    };
+    if (0..drive.len()).any(differs) {
+        let values: [u16; Zone::DRIVE.len()] = core::array::from_fn(|i| {
+            if zone.set.contains(DRIVE + i) { drive[i] } else { reset(Zone::DRIVE[i]).unwrap_or(drive[i]) }
+        });
+        job.push(co::ZONE_CONTROL.addr, &values);
     }
 
     if job.is_empty() {
@@ -323,14 +334,19 @@ fn actuators(
 /// Setting `i`'s value to write: `word` where the parent set it, else its
 /// "not available" value, which resets it on the child.
 fn setting(zone: &Zone, i: usize, word: u16) -> u16 {
-    let reset = Zone::SETTINGS[i].na.and_then(|na| u16::try_from(na).ok());
-    if zone.set.contains(i) { word } else { reset.unwrap_or(word) }
+    if zone.set.contains(i) { word } else { reset(Zone::SETTINGS[i]).unwrap_or(word) }
+}
+
+/// The "not available" value of `reg`, one word, which resets it.
+fn reset(reg: &Reg) -> Option<u16> {
+    reg.na.and_then(|na| u16::try_from(na).ok())
 }
 
 /// A checksum of what the parent wants of a zone: settings, what is set,
-/// its unit, actuators with their types and lengths, name and grid.
+/// what opens and closes its loops, its unit, actuators with their types and
+/// lengths, name and grid.
 fn digest(zone: &Zone) -> u32 {
-    const HEAD: usize = Zone::SETTINGS.len() + 2 + 2 + 6 + CHANNELS + 2;
+    const HEAD: usize = Zone::SETTINGS.len() + 2 + Zone::DRIVE.len() + 2 + 6 + CHANNELS + 2;
     let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
     let words = zone.words();
     let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();
@@ -339,6 +355,7 @@ fn digest(zone: &Zone) -> u32 {
         .iter()
         .copied()
         .chain([set_hi, set_lo])
+        .chain(zone.drive_words())
         .chain(zone.unit.to_words())
         .chain(zone.actuators.words())
         .chain(zone.actuators.rest());

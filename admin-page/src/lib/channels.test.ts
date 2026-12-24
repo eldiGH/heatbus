@@ -33,6 +33,14 @@ test('an open channel says what its room heats to, a closed one that it is warm 
   assert.equal(minimum.why, 'Warm enough: stays open 6 min more, as a loop opens for at least 15');
 });
 
+test('a duty cycle’s channel says its share and its next switch', () => {
+  const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, switchMinutes: 12 });
+  assert.equal(
+    channelWords(channel(), hallway).why,
+    'Its room has no unit: open 30 % of the time. Open now, closes in 12 min',
+  );
+});
+
 test('the failsafe, the minimum length and a zone nobody regulates are each said', () => {
   assert.equal(
     channelWords(channel(), zone({ regulation: 'lost', duty: 0.3 })).why,

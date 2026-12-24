@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use heatbus_control::condensation::Guard;
 use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
 use heatbus_node::clock::UNIX_2000_S;
-use heatbus_node::config::{Actuators, Config};
+use heatbus_node::config::{Actuators, Config, DRIVE};
 use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::name::Name;
 use heatbus_node::poll::{Failure, Port};
@@ -42,7 +42,9 @@ use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_flags::OPEN;
-use heatbus_registers::enums::{Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneMode};
+use heatbus_registers::enums::{
+    Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneControl, ZoneMode,
+};
 
 use crate::broker;
 use crate::sim::{FW_VERSION, Sim};
@@ -118,6 +120,9 @@ struct Room {
     channels: u32,
     /// The length of the loop on each of them, 0.1 m, the lowest first.
     lengths_dm: &'static [u16],
+    /// The share of the time its loops are open where it is meant to have no
+    /// unit, %.
+    duty_pct: Option<u16>,
 }
 
 /// The zone whose actuators are of the other type than the house's.
@@ -131,8 +136,9 @@ const CHILD_MIN_OPEN_DM: u16 = 200;
 const SETBACK: i16 = 20;
 
 /// The zones: the ground floor's on the root's ports, the upper floor's
-/// on the child's, and one with no unit yet.
-const ROOMS: [Room; 10] = [
+/// on the child's, one with no unit yet, and one meant to have none,
+/// on a duty cycle.
+const ROOMS: [Room; 11] = [
     Room {
         name: "Living room",
         unit: &[1],
@@ -142,6 +148,7 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b11,
         lengths_dm: &[650, 550],
+        duty_pct: None,
     },
     Room {
         name: "Kitchen",
@@ -152,6 +159,7 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b100,
         lengths_dm: &[700],
+        duty_pct: None,
     },
     Room {
         name: "Hall",
@@ -162,6 +170,7 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b1000,
         lengths_dm: &[400],
+        duty_pct: None,
     },
     Room {
         name: "Bathroom",
@@ -172,6 +181,7 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b1_0000,
         lengths_dm: &[350],
+        duty_pct: None,
     },
     Room {
         name: "Bedroom",
@@ -182,6 +192,7 @@ const ROOMS: [Room; 10] = [
         on_root: false,
         channels: 0b1,
         lengths_dm: &[800],
+        duty_pct: None,
     },
     Room {
         name: "Study",
@@ -192,6 +203,7 @@ const ROOMS: [Room; 10] = [
         on_root: false,
         channels: 0b10,
         lengths_dm: &[600],
+        duty_pct: None,
     },
     Room {
         name: "Children's room",
@@ -202,6 +214,7 @@ const ROOMS: [Room; 10] = [
         on_root: false,
         channels: 0b100,
         lengths_dm: &[750],
+        duty_pct: None,
     },
     Room {
         name: "Guest room",
@@ -212,6 +225,7 @@ const ROOMS: [Room; 10] = [
         on_root: false,
         channels: 0b1000,
         lengths_dm: &[650],
+        duty_pct: None,
     },
     Room {
         name: "Upper bathroom",
@@ -222,6 +236,7 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b10_0000,
         lengths_dm: &[300],
+        duty_pct: None,
     },
     Room {
         name: "Garage",
@@ -232,6 +247,18 @@ const ROOMS: [Room; 10] = [
         on_root: true,
         channels: 0b100_0000,
         lengths_dm: &[500],
+        duty_pct: None,
+    },
+    Room {
+        name: "Landing",
+        unit: &[],
+        setpoint: 180,
+        week: Week::Empty,
+        start: 0.0,
+        on_root: false,
+        channels: 0b1_0000,
+        lengths_dm: &[450],
+        duty_pct: Some(30),
     },
 ];
 
@@ -409,6 +436,9 @@ impl House {
             zone.name = Text::of(room.name).expect("a short name");
             if !room.unit.is_empty() {
                 zone.set_unit(Path::from_hops(room.unit).expect("a short path"));
+            }
+            if let Some(pct) = room.duty_pct {
+                zone.take_drive([ZoneControl::DutyCycle.raw(), pct], Set::NONE.with(DRIVE).with(DRIVE + 1));
             }
             zone.set_mode(if room.week == Week::Manual { ZoneMode::Manual } else { ZoneMode::Auto });
             if matches!(room.week, Week::Night | Week::Day) {
@@ -1027,7 +1057,7 @@ mod tests {
         let house = run(House::at(1, wednesday(11)), 40_000);
         // The upper floor's zones went down to the child with their channels.
         let zones: Vec<_> = (0..5).map(|ch| house.child.config().channel_zone(ch)).collect();
-        assert_eq!(zones, [Some(4), Some(5), Some(6), Some(7), None]);
+        assert_eq!(zones, [Some(4), Some(5), Some(6), Some(7), Some(10)]);
         let theirs = house.child.outputs().summary();
         assert_ne!(theirs.open, 0, "a room upstairs heats");
         let mirror = tree::at(&house.root_ports, Path::from_hops(&[CHILD_PORT]).unwrap()).unwrap();
@@ -1038,6 +1068,10 @@ mod tests {
             *w = word(addr);
         }
         assert_eq!(Summary::from_words(words), theirs, "as the root's mirror of the child holds them");
+        // The landing runs on its share of the time, with no unit.
+        let landing = house.root.config().zones[10];
+        assert_eq!(landing.duty_cycle(), Some(30));
+        assert_ne!(house.child.regulator().zone(10).unwrap().flags, 0, "the child runs it");
         // The root's own: the garage, regulated nowhere, is open.
         assert_ne!(house.root.outputs().summary().open & ROOMS[9].channels, 0);
     }

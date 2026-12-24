@@ -10,7 +10,17 @@ export type Values = Readonly<Record<string, Value>>;
 
 /** How a setting reads in a file. */
 type Shape =
-  'temperature' | 'difference' | 'duration' | 'switch' | 'choice' | 'offset' | 'clock' | 'minutes' | 'rule' | 'metres';
+  | 'temperature'
+  | 'difference'
+  | 'duration'
+  | 'switch'
+  | 'choice'
+  | 'offset'
+  | 'clock'
+  | 'minutes'
+  | 'rule'
+  | 'metres'
+  | 'percent';
 
 /** A setting in a file. */
 export interface Setting {
@@ -37,6 +47,8 @@ export const ZONE: readonly Setting[] = [
   { key: 'mode', register: 'zone_mode', member: 'mode', shape: 'choice' },
   { key: 'setpoint', register: 'manual_setpoint', member: 'normal', shape: 'temperature' },
   { key: 'guard-max', register: 'condensation_max', member: 'guard_max', shape: 'temperature' },
+  { key: 'control', register: 'zone_control', member: 'control', shape: 'choice' },
+  { key: 'share', register: 'zone_duty', member: 'share', shape: 'percent' },
 ];
 
 /** The house's (`setting::HOUSE`). */
@@ -102,6 +114,8 @@ export function show(shape: Shape, value: Value): string {
       return `${value} min`;
     case 'rule':
       return `M${Math.floor(value / 100)}.${Math.floor(value / 10) % 10}.${value % 10}`;
+    case 'percent':
+      return `${value} %`;
     case 'choice':
       return String(value);
   }
@@ -135,6 +149,7 @@ const FORMS: Readonly<Record<Shape, string>> = {
   temperature: 'a temperature like 21.5 °C',
   difference: 'a difference like 5.0 K',
   metres: 'a length like 42.5 m',
+  percent: 'a share like 30 %',
   duration: 'a length like 1h30m, or forever',
   switch: 'on or off',
   choice: 'a name',
@@ -152,6 +167,10 @@ function parse(shape: Shape, text: string): Value | null {
       return tenths(text.replace(/[CK° ]+$/, ''));
     case 'metres':
       return tenths(text.replace(/[m ]+$/, ''));
+    case 'percent': {
+      const n = text.replace(/[% ]+$/, '');
+      return /^\d+$/.test(n) ? Number(n) : null;
+    }
     case 'duration': {
       if (text === 'forever' || text === 'for good' || text === '0') return 0;
       const s = seconds(text);

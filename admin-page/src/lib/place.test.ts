@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { encode } from './control.ts';
 import type { Channel, Device, Zone } from './messages.ts';
 import {
+  DUTY,
   ZONES,
   freeZone,
   placeForm,
@@ -48,25 +49,54 @@ const HOUSE = house(
 );
 
 test('a room’s unit, and the message that sets it', () => {
-  assert.deepEqual([placeForm(HALL), placeForm(ATTIC)], [{ unit: '1' }, { unit: '' }]);
-  assert.equal(encode(4, placeSettings(3, { unit: '5-1' })), '{"type":"zone_settings","zone":3,"unit":"5-1","id":4}');
-  assert.deepEqual(placeSettings(3, { unit: '' }), { type: 'zone_settings', zone: 3, unit: null });
+  assert.deepEqual(
+    [placeForm(HALL), placeForm(ATTIC)],
+    [
+      { unit: '1', share: 30 },
+      { unit: '', share: 30 },
+    ],
+  );
+  assert.equal(
+    encode(4, placeSettings(3, { unit: '5-1' })),
+    '{"type":"zone_settings","zone":3,"unit":"5-1","control":"room_unit","id":4}',
+  );
+  assert.deepEqual(placeSettings(3, { unit: '' }), {
+    type: 'zone_settings',
+    zone: 3,
+    unit: null,
+    control: 'room_unit',
+  });
+});
+
+test('a duty cycle takes the unit away and sets its share', () => {
+  const hallway = { ...ATTIC, control: 'duty_cycle' as const, share: 45 };
+  assert.deepEqual(placeForm(hallway), { unit: DUTY, share: 45 });
+  assert.equal(placeForm({ ...hallway, unit: '1' }).unit, '1', 'a unit wins');
+  assert.deepEqual(placeSettings(3, { unit: DUTY, share: 45 }), {
+    type: 'zone_settings',
+    zone: 3,
+    unit: null,
+    control: 'duty_cycle',
+    share: 45,
+  });
+  assert.match(unitError(HOUSE, { ...HALL, name: null }, DUTY) ?? '', /needs a name/);
 });
 
 test('the units to choose from say whose they are', () => {
   assert.deepEqual(unitChoices(HOUSE, HALL, '1'), [
-    ['', 'None'],
     ['1', 'Port 1'],
     ['5-1', 'Port 5.1, in no room'],
     ['5-2', 'Port 5.2, Study’s'],
+    [DUTY, 'Duty cycle'],
+    ['', 'Not chosen yet'],
   ]);
-  assert.deepEqual(unitChoices(HOUSE, HALL, '3').at(-1), ['3', 'Port 3, not found there']);
+  assert.deepEqual(unitChoices(HOUSE, HALL, '3').at(-3), ['3', 'Port 3, not found there']);
 });
 
 test('what another room loses is said before it is saved', () => {
   assert.equal(unitLoss(HOUSE, HALL, placeForm(HALL)), null);
   assert.equal(unitLoss(HOUSE, ATTIC, placeForm(ATTIC)), null, 'no unit is nobody’s');
-  assert.equal(unitLoss(HOUSE, ATTIC, { unit: '5-2' }), 'Study is left without a room unit.');
+  assert.equal(unitLoss(HOUSE, ATTIC, { unit: '5-2', share: 30 }), 'Study is left without a room unit.');
 });
 
 test('no room is left with neither a unit nor a name', () => {
@@ -84,6 +114,9 @@ test('no room is left with neither a unit nor a name', () => {
 
 test('a unit in no room goes to a room without one, or to a new one', () => {
   assert.deepEqual(roomsWithoutUnit(HOUSE), [{ zone: ATTIC, lost: false }]);
+  const hallway = zone({ zone: 1, name: 'Hallway', unit: null, control: 'duty_cycle' });
+  const both = roomsWithoutUnit(house([hallway, ATTIC], []));
+  assert.deepEqual(both.map(vacancyWords), ['Attic', 'Hallway, now on a duty cycle']);
   assert.equal(freeZone(HOUSE), 3);
   const served = house([HALL], [device('root', { kind: 'coordinator', channels: channels(1, 0) })]);
   assert.equal(freeZone(served), 2, 'a zone some channel serves is none to give');
@@ -119,8 +152,8 @@ test('a room removed leaves nothing for the next room of its number', () => {
   });
   assert.ok(gone?.type === 'zone_settings');
   assert.deepEqual(
-    [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.mode],
-    [1, null, '5', 0, '', 'default', 'default'],
+    [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.mode, gone.control, gone.share],
+    [1, null, '5', 0, '', 'default', 'default', 'default', 'default'],
   );
   assert.equal(atob(gone.name ?? 'x'), '\0'.repeat(24), 'no name');
   assert.deepEqual(

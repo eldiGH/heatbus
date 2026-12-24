@@ -8,13 +8,13 @@ use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
     ClockStatus, DeviceType, HttpsState, MqttState, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource,
-    UpdateError, WifiState, ZoneMode,
+    UpdateError, WifiState, ZoneControl, ZoneMode,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
 use heatbus_node::config::Actuators;
-use heatbus_node::regulate::open_minutes;
+use heatbus_node::regulate::{open_minutes, switch_minutes};
 
 /// `major << 8 | minor` as `major.minor`.
 pub fn version(v: u16) -> String {
@@ -42,13 +42,24 @@ pub fn age(s: u64) -> String {
 pub fn zone_state(entry: &ZoneEntry) -> String {
     let mut out = String::from(if entry.flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
     let room = entry.temperature.map_or_else(|| "–".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 100.0));
+    if entry.source == Some(SetpointSource::DutyCycle) {
+        let _ = write!(out, ", open {} % of the time, not measured", entry.duty_pct);
+        match switch_minutes(entry.flags, entry.source) {
+            0 => {}
+            left => {
+                let next = if entry.flags & zone_flags::OPEN != 0 { "closes" } else { "opens" };
+                let _ = write!(out, "; {next} in {left} min");
+            }
+        }
+        return out;
+    }
     let _ = write!(out, ", room {room}, target {}", tenths(entry.target));
     let source = match entry.source {
         Some(SetpointSource::Manual) => "manual setpoint",
         Some(SetpointSource::Schedule) => "the week",
         Some(SetpointSource::Hold) => "a hold",
         Some(SetpointSource::NoClock) => "manual setpoint, no clock",
-        None => "?",
+        Some(SetpointSource::DutyCycle) | None => "?",
     };
     let _ = write!(out, " from {source}");
     let notes = [
@@ -65,7 +76,7 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
             let _ = write!(out, "; {note}");
         }
     }
-    match open_minutes(entry.flags) {
+    match open_minutes(entry.flags, entry.source) {
         0 => {}
         left => {
             let _ = write!(out, "; warm enough: open {left} min more, as a loop opens for at least 15");
@@ -85,6 +96,9 @@ pub fn zone_line(page: &ZonePage, state: Option<&ZoneEntry>) -> String {
         None => "?",
     };
     let setpoint = setting::find(&setting::ZONE, "setpoint").expect("a zone setting").show(page.word("setpoint"));
+    // On a duty cycle its share says what a mode and a setpoint do else.
+    let on_duty = page.unit.is_here() && page.word("control") == ZoneControl::DutyCycle.raw();
+    let (mode, setpoint) = if on_duty { ("duty", format!("{} %", page.word("share"))) } else { (mode, setpoint) };
     let place = place(page);
     let state = state.map_or_else(|| "not regulated".to_owned(), zone_state);
     format!("{:>2}  {:<20} {mode:<6} {setpoint:<8} {place:<12} {state}", page.number, page.label())
@@ -358,7 +372,7 @@ const fn trial_failure(error: UpdateError) -> &'static str {
 /// A zone's page in full.
 pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
     let mut out = format!("zone {}: {}\n", page.number, if page.name.is_empty() { "(no name)" } else { &page.name });
-    let learnt = if page.unit_set() { "" } else { " (default: taken from below)" };
+    let learnt = if page.unit_set { "" } else { " (default: taken from below)" };
     let _ = writeln!(out, "  room unit         {}{learnt}", place(page));
     if let Some(state) = state {
         let _ = writeln!(out, "  now               {}", zone_state(state));

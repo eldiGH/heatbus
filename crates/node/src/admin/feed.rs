@@ -29,7 +29,9 @@
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
 //!   `guard_max` in °C, what a change at its wall does (§9.4): `wall_hold`,
 //!   for how many seconds it is held, 0 for good, and `wall_forever`,
-//!   whether it may be kept for good where it is held; its `name`, its 24 bytes, padded with 0 bytes,
+//!   whether it may be kept for good where it is held; what opens and
+//!   closes its loops, `control` (`"room_unit"` or `"duty_cycle"`), and the
+//!   `share` of the time they are open without a unit, in %; its `name`, its 24 bytes, padded with 0 bytes,
 //!   in base64 ([`NAME_CHARS`] characters), as a name may hold what this
 //!   flat JSON cannot; and where it is (§10.2): `unit`, its room unit's
 //!   path from the root (`"2-1"`), `null` for none, which leaves any other
@@ -164,7 +166,7 @@ use heatbus_registers::{Kind, Reg, coordinator as co, na, room_unit as ru};
 use crate::baseline::ZoneCommand;
 use crate::board::{self, BoardSetting};
 use crate::clock::UNIX_2000_S;
-use crate::config::{Actuators, CHANNELS, House, Ports, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, DRIVE, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
@@ -190,7 +192,7 @@ use super::websocket::{Close, Frame, Opcode};
 /// a next change and a loop on each of a board's channels is the longest (`watch`'s
 /// `the_longest_zone_and_device_fit`), then a coordinator with every
 /// channel a board can have, every error flag and the longest path.
-pub const MAX_MESSAGE: usize = 960;
+pub const MAX_MESSAGE: usize = 1024;
 
 /// The longest message the page sends: the owner's root certificate for the
 /// MQTT broker, its base64 and what is around it. The platform's buffer
@@ -221,7 +223,7 @@ type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`; the others, which are no plain number, are
 /// [`places_in`]'s.
-const ZONE_SETTINGS: [Setting; 12] = [
+const ZONE_SETTINGS: [Setting; 14] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
@@ -231,6 +233,8 @@ const ZONE_SETTINGS: [Setting; 12] = [
     ("wall_forever", &co::OVERRIDE_PERMANENT),
     ("mode", &co::ZONE_MODE),
     ("normal", &co::MANUAL_SETPOINT),
+    ("control", &co::ZONE_CONTROL),
+    ("share", &co::ZONE_DUTY),
     ("channels", &co::ZONE_CHANNELS),
     ("channels_nc", &co::ZONE_CHANNELS_NC),
     ("channels_no", &co::ZONE_CHANNELS_NO),
@@ -768,6 +772,8 @@ fn zone_set(json: &mut Json<'_>, k: usize, zone: &Zone) -> Option<()> {
     json.key("zone").int(i64::try_from(k).ok()?).key("name").string(zone.name.as_str());
     json.key("week").bool(zone.grid != Grid::EMPTY).key("set").open();
     what_was_set(json, &ZONE_SETTINGS, &Zone::SETTINGS, &zone.words(), zone.set);
+    let drive_set = Set::from_bits(zone.set.bits() >> DRIVE);
+    what_was_set(json, &ZONE_SETTINGS, &Zone::DRIVE, &zone.drive_words(), drive_set);
     if zone.unit_set() {
         json.key("unit");
         if zone.unit.is_here() {
@@ -1423,6 +1429,9 @@ mod tests {
         assert_eq!((zone.condensation_guard, zone.policy.max), (true, DeciCelsius(235)));
         let done = answer(&mut c, r#""zone":2,"wall_hold":7200,"wall_forever":true"#);
         assert_eq!(done["error"], serde_json::Value::Null);
+        let done = answer(&mut c, r#""zone":2,"control":"duty_cycle","share":45,"unit":null"#);
+        assert_eq!(done["error"], serde_json::Value::Null);
+        assert_eq!(c.config().zones[2].duty_cycle(), Some(45));
         let zone = c.config().zones[2];
         assert_eq!((zone.policy.override_duration_s, zone.policy.override_permanent), (7200, true));
         // One wrong member, and none is taken.
@@ -1438,6 +1447,8 @@ mod tests {
             r#""wall_hold":65535"#,
             r#""wall_hold":-1"#,
             r#""wall_forever":2"#,
+            r#""control":"clock""#,
+            r#""share":101"#,
             r#""name":"Kuchnia""#,
             r#""name":null"#,
         ] {

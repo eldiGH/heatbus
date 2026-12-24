@@ -109,13 +109,14 @@ use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
 use crate::outputs::Summary;
 use crate::poll::Port;
+use crate::regulate;
 use crate::update::Standing;
 use crate::update::rollout;
 
 use super::feed;
 use heatbus_protocol::path::Path;
 use heatbus_registers::coordinator as co;
-use heatbus_registers::enums::{ActuatorType, ErrorCode, PortMode, UpdateError, UpdateState};
+use heatbus_registers::enums::{ActuatorType, ErrorCode, PortMode, SetpointSource, UpdateError, UpdateState};
 use heatbus_registers::{na, room_unit as ru};
 
 /// How many devices the watcher follows: the root's inventory holds 63.
@@ -346,8 +347,12 @@ impl Watcher {
         j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
         j.key("wall_hold").int(zone.policy.override_duration_s.into());
         j.key("wall_forever").bool(zone.policy.override_permanent);
+        j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
         j.key("week").int(v.c.schedule_version(k).into());
+        let [flags, .., source] = v.c.zone_entry(v.ports, k).unwrap_or_default();
+        let switches = regulate::switch_minutes(flags, SetpointSource::from_raw(source));
+        j.key("switch_minutes").int(switches.into());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)
@@ -1037,7 +1042,9 @@ mod tests {
     /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
     /// longest, `65534` for `0`, four more; the paths of its unit and its
     /// loops' board at theirs for `1` and `root`, the board's channels, three
-    /// masks of ten digits for `0`, and the length of the loop on each, `999.9`; and a
+    /// masks of ten digits for `0`, and the length of the loop on each, `999.9`;
+    /// `duty_cycle` for `room_unit`, its share and the minutes to its switch
+    /// a digit and two more; and a
     /// device with every error flag raised, each name quoted with a comma
     /// (review, 20.12.2026: a message that does not fit is never sent).
     #[test]
@@ -1059,7 +1066,11 @@ mod tests {
         }
         let path = "15-15-15-15-15-15-15-15".len();
         let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
-        assert!(longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + loops <= MAX_MESSAGE, "a zone of {} bytes", longest.0);
+        assert!(
+            longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + 4 + loops <= MAX_MESSAGE,
+            "a zone of {} bytes",
+            longest.0
+        );
         let flags: usize = heatbus_registers::bits::error_flags::DEF.bits.iter().map(|b| b.name.len() + 3).sum();
         // Its sensors' masks at two digits more, its link's count and its
         // offsets at their longest: `-327.68` for `0.00`, `-32768` for `0`.

@@ -23,14 +23,16 @@ test('rooms are grouped by the coordinator their unit hangs on, the root’s fir
       zone({ zone: 3, unit: '5-1' }),
       zone({ zone: 4, unit: '2-3-1' }),
       zone({ zone: 5, unit: '4' }),
+      // On a duty cycle: with the coordinator that has its loops.
+      zone({ zone: 6, unit: null, control: 'duty_cycle', board: '5' }),
     ),
     [],
   );
   assert.deepEqual(shown(groups), [
     ['Root coordinator', [2, 5]],
     ['Coordinator on port 2.3', [4]],
-    ['Coordinator on port 5', [1, 3]],
-    ['No room unit yet', [0]],
+    ['Coordinator on port 5', [1, 3, 6]],
+    ['Not controlled yet', [0]],
   ]);
 });
 
@@ -48,7 +50,7 @@ test('the house’s own groups come in their order, each room at its place, the 
   ]);
   assert.deepEqual(shown(grouped(house, null)), [
     ['Root coordinator', [0, 1, 2]],
-    ['No room unit yet', [3]],
+    ['Not controlled yet', [3]],
   ]);
 });
 

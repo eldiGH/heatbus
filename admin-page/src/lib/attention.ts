@@ -4,7 +4,7 @@
 // that shows more.
 
 import { certificateTrouble } from './certificate.ts';
-import { errorWords, deviceName, failsafeWords, pathWords, zoneName } from './format.ts';
+import { errorWords, deviceName, failsafeWords, onDuty, pathWords, zoneName } from './format.ts';
 import type { Device, Zone } from './messages.ts';
 import { mqttTrouble } from './mqtt.ts';
 import { type Route, type Section, sectionOf } from './route.ts';
@@ -37,7 +37,10 @@ function level(zone: Zone): Trouble | null {
 
 /** What is wrong with a zone's regulation, if anything; the worst first, a silent unit with its level. */
 export function zoneTrouble(zone: Zone): Trouble | null {
-  if (zone.unit === null) return { severity: 'wait', text: 'No room unit yet: choose one' };
+  if (onDuty(zone)) {
+    return zone.channels === 0 ? { severity: 'wait', text: 'No loop yet: give it a channel' } : null;
+  }
+  if (zone.unit === null) return { severity: 'wait', text: 'Not controlled yet: choose a room unit or a duty cycle' };
   const failsafe = level(zone);
   if (zone.stale) {
     const text = failsafe ? `Its room unit does not answer. ${failsafe.text}` : 'Its room unit does not answer';

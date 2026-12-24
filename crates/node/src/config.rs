@@ -35,7 +35,7 @@ use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{ActuatorType, PortMode, ZoneMode};
+use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
@@ -497,6 +497,11 @@ pub struct Zone {
     pub unit: Path,
     /// Where its actuators are, a setting, bit [`ACTUATORS`] in `set`.
     pub actuators: Actuators,
+    /// What opens and closes its loops, one of [`Zone::DRIVE`].
+    pub control: ZoneControl,
+    /// How much of the time they are open without a unit, %, one of
+    /// [`Zone::DRIVE`]; kept while the zone goes by a unit.
+    pub duty_pct: u16,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -508,6 +513,16 @@ pub const UNIT: usize = (co::ZONE_UNIT.addr - co::ZONE.addr - 1) as usize;
 const _: () = assert!(
     UNIT >= ZONE_SETTINGS && 1 << UNIT == heatbus_registers::bits::zone_set::ZONE_UNIT,
     "the unit's bit follows the settings' in zone_set"
+);
+
+/// The bit in [`Zone::set`] of the first of [`Zone::DRIVE`], the next one's
+/// after it: past the unit's, so not among [`Zone::SETTINGS`].
+pub const DRIVE: usize = (co::ZONE_CONTROL.addr - co::ZONE.addr - 1) as usize;
+const _: () = assert!(
+    1 << DRIVE == heatbus_registers::bits::zone_set::ZONE_CONTROL
+        && 1 << (DRIVE + 1) == heatbus_registers::bits::zone_set::ZONE_DUTY
+        && co::ZONE_DUTY.addr == co::ZONE_CONTROL.addr + 1,
+    "zone_set's bits, one after the other"
 );
 
 /// The actuators' bit in [`Zone::set`], past `zone_set`'s 16:
@@ -704,6 +719,8 @@ impl Zone {
         name: Name::EMPTY,
         unit: Path::HERE,
         actuators: Actuators::NONE,
+        control: ZoneControl::RoomUnit,
+        duty_pct: 30,
         set: Set::NONE,
     };
 
@@ -722,6 +739,37 @@ impl Zone {
         &co::MANUAL_SETPOINT,
         &co::CONDENSATION_MAX,
     ];
+
+    /// The registers of what opens and closes the zone's loops, the n-th at
+    /// bit [`DRIVE`] + n of `set`.
+    pub const DRIVE: [&Reg; 2] = [&co::ZONE_CONTROL, &co::ZONE_DUTY];
+    /// Their tags.
+    const DRIVE_TAGS: [u16; 2] = [stored::ZONE_CONTROL, stored::ZONE_DUTY];
+
+    /// Their words, as [`Zone::DRIVE`] show them.
+    pub const fn drive_words(&self) -> [u16; 2] {
+        [self.control.raw(), self.duty_pct]
+    }
+
+    /// Take the `words` of [`Zone::DRIVE`], each one its register takes, and
+    /// which of them `set` says were set.
+    pub fn take_drive(&mut self, [control, duty_pct]: [u16; 2], set: Set) {
+        self.control = ZoneControl::from_raw(control).unwrap_or(Zone::DEFAULT.control);
+        self.duty_pct = duty_pct;
+        for bit in DRIVE..DRIVE + Zone::DRIVE.len() {
+            let one = Set::NONE.with(bit);
+            self.set = if set.contains(bit) { self.set.union(one) } else { self.set.without(one) };
+        }
+    }
+
+    /// The share of the time its loops are open, %, where it runs a duty
+    /// cycle: set to, and with no unit to go by (owner, 24.12.2026).
+    pub const fn duty_cycle(&self) -> Option<u16> {
+        match self.control {
+            ZoneControl::DutyCycle if self.unit.is_here() => Some(self.duty_pct),
+            _ => None,
+        }
+    }
 
     /// The settings with tags of their own: their places in
     /// [`Zone::SETTINGS`], and their tags.
@@ -759,6 +807,8 @@ impl Zone {
             name,
             unit: Path::HERE,
             actuators: Actuators::NONE,
+            control: Zone::DEFAULT.control,
+            duty_pct: Zone::DEFAULT.duty_pct,
             set,
         })
     }
@@ -840,6 +890,11 @@ impl Settings for Zone {
         stored::put_registers(w, ROOM_UNIT, &POLICY, &words[..POLICY.len()], self.set)?;
         let items = Zone::ITEMS.into_iter().filter(|&(i, _)| self.set.contains(i));
         items.into_iter().try_for_each(|(i, tag)| w.put(tag, &words[i].to_be_bytes()))?;
+        for (i, (tag, word)) in Zone::DRIVE_TAGS.into_iter().zip(self.drive_words()).enumerate() {
+            if self.set.contains(DRIVE + i) {
+                w.put(tag, &word.to_be_bytes())?;
+            }
+        }
         if !self.grid.is_empty() {
             w.put(stored::GRID, &self.grid.0)?;
         }
@@ -878,6 +933,13 @@ impl Settings for Zone {
             let set = set.without(Set::first(POLICY.len()));
             Zone::from_words(words, set, grid, name).expect("the default policy is valid")
         });
+        let (mut drive, mut drive_set) = (Zone::DEFAULT.drive_words(), Set::NONE);
+        for (i, tag) in Zone::DRIVE_TAGS.into_iter().enumerate() {
+            if let Some(word) = entries.get(tag).and_then(|value| item(Zone::DRIVE[i], value)) {
+                (drive[i], drive_set) = (word, drive_set.with(DRIVE + i));
+            }
+        }
+        zone.take_drive(drive, drive_set);
         if let Some(unit) = unit {
             zone.set_unit(unit);
         }
@@ -895,6 +957,7 @@ impl Settings for Zone {
     fn takes(tag: u16, value: &[u8]) -> bool {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
+            || Zone::DRIVE.iter().zip(Zone::DRIVE_TAGS).any(|(reg, t)| t == tag && item(reg, value).is_some())
             || (tag == stored::GRID && grid(value).is_some())
             || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
             || (tag == stored::ZONE_UNIT && unit(value).is_some())
@@ -1120,6 +1183,14 @@ mod tests {
     }
 
     #[test]
+    fn a_duty_cycle_counts_only_without_a_unit() {
+        let mut zone = Zone { control: ZoneControl::DutyCycle, duty_pct: 45, ..Zone::DEFAULT };
+        assert_eq!((zone.duty_cycle(), Zone::DEFAULT.duty_cycle()), (Some(45), None));
+        zone.set_unit(Path::from_hops(&[2]).unwrap());
+        assert_eq!(zone.duty_cycle(), None, "it goes by its unit");
+    }
+
+    #[test]
     fn the_house_and_a_zone_are_read_back_as_stored() {
         let limits = Zone {
             policy: Policy::new(DeciCelsius(160), DeciCelsius(240), 7_200).unwrap(),
@@ -1134,7 +1205,9 @@ mod tests {
             assert_eq!(House::from_payload(&payload(|w| house.encode(w))), house);
         }
         assert_eq!(tags(&payload(|w| sydney().encode(w))), [0x1043, 0x1047, 0x0045, 0x0047, 0x0049]);
-        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere] {
+        let mut duty = Zone { control: ZoneControl::DutyCycle, duty_pct: 45, ..limits };
+        duty.set = duty.set.with(DRIVE).with(DRIVE + 1);
+        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }
@@ -1175,7 +1248,14 @@ mod tests {
             assert_eq!(House::takes(tag, &valid(tag)), house, "0x{tag:04X}");
             // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of
             // range. A retired tag is taken at any value, to be dropped.
-            let items = [CONDENSATION_GUARD, CONDENSATION_MARGIN, stored::ZONE_MODE, stored::RETIRED_ZONE_LOOP_LENGTH];
+            let items = [
+                CONDENSATION_GUARD,
+                CONDENSATION_MARGIN,
+                stored::ZONE_MODE,
+                stored::ZONE_CONTROL,
+                stored::ZONE_DUTY,
+                stored::RETIRED_ZONE_LOOP_LENGTH,
+            ];
             let zone = policy.contains(&tag) || items.contains(&tag);
             assert_eq!(Zone::takes(tag, &valid(tag)), zone, "0x{tag:04X}");
         }

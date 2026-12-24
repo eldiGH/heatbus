@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::schedule::Grid;
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
 use heatbus_node::board::BoardSetting;
-use heatbus_node::config::{Actuators, UNIT, ZONES};
+use heatbus_node::config::{Actuators, ZONES};
 use heatbus_node::coordinator;
 use heatbus_node::layout::{self, Layout};
 use heatbus_node::name::{NAME_REGISTERS, Name};
@@ -22,7 +22,7 @@ use heatbus_node::network::ca::{self, CA_BYTES, Ca};
 use heatbus_protocol::Exception;
 use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
-use heatbus_registers::bits::{network_set, zone_actuators_set};
+use heatbus_registers::bits::{network_set, zone_actuators_set, zone_set};
 use heatbus_registers::enums::{
     ActuatorType, DeviceType, Feed, HttpsState, MqttState, NtpSource, PortMode, SelectorStatus, SetpointCommand, Valve,
     WifiState,
@@ -45,9 +45,11 @@ pub struct ZonePage {
     pub name: String,
     /// Each of [`setting::ZONE`]'s words, in effect.
     pub words: [u16; setting::ZONE.len()],
-    /// Which of them were set (`zone_set`), bit n for the n-th, and
-    /// [`UNIT`] for the unit.
+    /// Which of them were set, bit n for the n-th.
     pub set: u16,
+    /// Whether where its unit is was set, rather than left to be taken from
+    /// below.
+    pub unit_set: bool,
     /// Where its room unit is, from the coordinator at the port;
     /// [`Path::HERE`] for none.
     pub unit: Path,
@@ -62,19 +64,13 @@ pub struct ZonePage {
 impl ZonePage {
     /// Whether anything about the zone was set: a setting or a name.
     pub const fn is_used(&self) -> bool {
-        self.set != 0 || self.actuators_set != 0 || !self.name.is_empty()
+        self.set != 0 || self.unit_set || self.actuators_set != 0 || !self.name.is_empty()
     }
 
     /// Whether where its actuators are was set, rather than left to be
     /// taken from below.
     pub const fn actuators_given(&self) -> bool {
         self.actuators_set & zone_actuators_set::ACTUATORS != 0
-    }
-
-    /// Whether where its unit is was set, rather than left to be taken
-    /// from below.
-    pub const fn unit_set(&self) -> bool {
-        self.set & 1 << UNIT != 0
     }
 
     /// Its name, or `zone N` without one.
@@ -208,7 +204,8 @@ impl Network {
             number: k,
             name: name.as_str().to_owned(),
             words: setting::ZONE.map(|s| at(s.reg.addr)),
-            set: at(co::ZONE_SET.addr),
+            set: which_set(at(co::ZONE_SET.addr)),
+            unit_set: at(co::ZONE_SET.addr) & zone_set::ZONE_UNIT != 0,
             unit: Path::from_raw(u32::from(at(co::ZONE_UNIT.addr)) << 16 | u32::from(at(co::ZONE_UNIT.addr + 1)))?,
             schedule_version: at(co::SCHEDULE_VERSION.addr),
             actuators: Actuators::of(
@@ -878,6 +875,13 @@ fn runs<'a>(settings: &[Setting], changes: &'a [(usize, u16)]) -> Vec<&'a [(usiz
     out
 }
 
+/// Which of [`setting::ZONE`] `zone_set` says were set, bit n for the n-th:
+/// a setting's own bit is the one of its register's name.
+fn which_set(zone_set: u16) -> u16 {
+    let was_set = |s: &Setting| zone_set::DEF.bits.iter().any(|b| b.name == s.reg.name && zone_set & 1 << b.bit != 0);
+    setting::ZONE.iter().enumerate().filter(|(_, s)| was_set(s)).fold(0, |set, (i, _)| set | 1 << i)
+}
+
 /// What a write of `run` was, for its error.
 fn describe(settings: &[Setting], run: &[(usize, u16)]) -> String {
     let parts: Vec<_> = run.iter().map(|&(i, w)| format!("{}={}", settings[i].key, settings[i].show(w))).collect();
@@ -887,6 +891,13 @@ fn describe(settings: &[Setting], run: &[(usize, u16)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_zone_setting_has_its_bit_of_zone_set() {
+        assert_eq!(which_set(u16::MAX), (1 << setting::ZONE.len()) - 1);
+        assert_eq!(which_set(zone_set::ZONE_UNIT), 0, "the unit is none of them");
+        assert_eq!(which_set(zone_set::ZONE_DUTY | zone_set::SETPOINT_MIN), 1 << 10 | 1);
+    }
 
     #[test]
     fn writes_go_in_runs_of_adjacent_registers() {
@@ -903,6 +914,7 @@ mod tests {
             name: name.to_owned(),
             words: [0; setting::ZONE.len()],
             set: 0,
+            unit_set: false,
             unit: Path::HERE,
             schedule_version: 0,
             actuators: Actuators::NONE,

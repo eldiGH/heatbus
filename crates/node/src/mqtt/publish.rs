@@ -773,8 +773,9 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("setpoint").fixed_or_null(shown.setpoint, ru::SETPOINT_EFFECTIVE.decimals);
     let target = (regulated && target != na::I16.cast_unsigned()).then(|| i64::from(target.cast_signed()));
     j.key("target").fixed_or_null(target, 1);
+    let source = SetpointSource::from_raw(source).filter(|_| regulated);
     j.key("source");
-    match SetpointSource::from_raw(source).filter(|_| regulated) {
+    match source {
         Some(source) => j.string(source.name()),
         None => j.null(),
     };
@@ -809,7 +810,7 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("duty").fixed(i64::from(duty), 2);
     j.key("open").bool(flags & zone_flags::OPEN != 0);
     j.key("action").string(if flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
-    j.key("open_minutes").int(regulate::open_minutes(flags).into());
+    j.key("open_minutes").int(regulate::open_minutes(flags, source).into());
     j.key("regulation");
     if !regulated {
         j.null();

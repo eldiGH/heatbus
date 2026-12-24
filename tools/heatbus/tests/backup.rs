@@ -188,7 +188,17 @@ fn configure(net: &mut Network) {
     net.set_house(changes(&setting::HOUSE, &[("language", "english"), ("utc-offset", "-03:30")])).unwrap();
     net.set_zone(
         0,
-        changes(&setting::ZONE, &[("min", "16"), ("max", "24"), ("setpoint", "21.5"), ("guard-max", "23")]),
+        changes(
+            &setting::ZONE,
+            &[
+                ("min", "16"),
+                ("max", "24"),
+                ("setpoint", "21.5"),
+                ("guard-max", "23"),
+                ("control", "duty-cycle"),
+                ("share", "45"),
+            ],
+        ),
     )
     .unwrap();
     net.name_zone(0, "Living room").unwrap();

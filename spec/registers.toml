@@ -368,6 +368,9 @@ bits = [
   { name = "clamped", bit = 6, doc = "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
   { name = "no_clock", bit = 7, doc = "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
   { name = "condensation_capped", bit = 8, doc = "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
+  { name = "switch_minutes_16", bit = 9, doc = "In a zone on a duty cycle (its `SetpointSource` is `duty_cycle`): 16 min of the whole minutes until its loop opens or closes next, whose lower ones are the four `open_minutes` bits, 1 to 127 together; all 0 where it stays as it is. 0 in any other zone (24.12.2026)." },
+  { name = "switch_minutes_32", bit = 10, doc = "32 min of them." },
+  { name = "switch_minutes_64", bit = 11, doc = "64 min of them." },
   { name = "open_minutes_1", bit = 12, doc = "Its room is warm enough, and its loop stays open only as one opens for at least 15 min (§10.3): the whole minutes left, 1 to 15, are the sum of the four `open_minutes` bits set, this one being 1 (owner, 22.12.2026)." },
   { name = "open_minutes_2", bit = 13, doc = "2 min of them." },
   { name = "open_minutes_4", bit = 14, doc = "4 min of them." },
@@ -414,6 +417,17 @@ bits = [
   { name = "manual_setpoint", bit = 7, doc = "`manual_setpoint`." },
   { name = "condensation_max", bit = 8, doc = "`condensation_max`." },
   { name = "zone_unit", bit = 9, doc = "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
+  { name = "zone_control", bit = 12, doc = "`zone_control`." },
+  { name = "zone_duty", bit = 13, doc = "`zone_duty`." },
+]
+
+[[enum]]
+name = "ZoneControl"
+doc = "What opens and closes a zone's loops (§10.2; owner, 24.12.2026): `zone_control`."
+provisional = true
+values = [
+  { name = "room_unit", value = 0, doc = "Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's." },
+  { name = "duty_cycle", value = 1, doc = "The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, nothing measured. Counts while the zone has no unit; one with a unit goes by it." },
 ]
 
 [[enum]]
@@ -434,6 +448,7 @@ values = [
   { name = "schedule", value = 1, doc = "The grid's current cell." },
   { name = "hold", value = 2, doc = "A hold on the room unit, of a length or ∞." },
   { name = "no_clock", value = 3, doc = "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
+  { name = "duty_cycle", value = 4, doc = "None: the zone has no room unit and runs a duty cycle (`zone_control`), with no target and no temperature." },
 ]
 
 [[enum]]
@@ -2263,7 +2278,7 @@ access = "r"
 bitfield = "ZoneSet"
 since_minor = 1
 provisional = true
-doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010C–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name."
+doc = "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010F–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name."
 
 [[block.register]]
 addr = 0x0101
@@ -2394,6 +2409,30 @@ na = 0x8000
 since_minor = 1
 provisional = true
 doc = "How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone."
+
+[[block.register]]
+addr = 0x010D
+name = "zone_control"
+type = "u16"
+access = "rw"
+enum = "ZoneControl"
+default = 0
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "What opens and closes the selected zone's loops (§10.2; owner, 24.12.2026): `room_unit`, the default, or `duty_cycle`, for a room meant to have no unit. The coordinator with the zone's actuators (`zone_board`) runs the duty cycle, from its own flash. Reads the value in effect; writing the \"not available\" value resets it (§12.8). A parent keeps it on every child that holds the zone."
+
+[[block.register]]
+addr = 0x010E
+name = "zone_duty"
+type = "u16"
+access = "rw"
+unit = "%"
+range = [0, 100]
+na = 0xFFFF
+since_minor = 1
+provisional = true
+doc = "How much of the time the selected zone's loops are open on a duty cycle (`zone_control`): 0 closed, 100 always open, 30 by default, as the failsafe's (§10.4). A loop opens and closes for 6 min at least, so 1 to 4 run as 5, and 96 to 99 as 100. Kept while the zone goes by a unit. Reads the value in effect; writing the \"not available\" value resets it (§12.8)."
 
 [[block.register]]
 addr = 0x0120

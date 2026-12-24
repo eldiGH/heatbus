@@ -49,6 +49,12 @@ export interface Zone {
   /** For how long a change at its wall is held, s, 0 for good (§9.4); and whether it may be kept for good all the same. */
   wallHold: number;
   wallForever: boolean;
+  /** What opens and closes its loops where it has no unit (`onDuty` in `lib/format.ts`): nothing yet, or the clock
+   * alone; and the share of the time they are open then, %. */
+  control: 'room_unit' | 'duty_cycle';
+  share: number;
+  /** In how many minutes its loop opens or closes next on that duty cycle; 0 where it stays as it is. */
+  switchMinutes: number;
   /** Where its loops are (§10.2): the coordinator whose actuator channels they are on, those channels, bit c for
    * channel c, 0 for none, and those of them whose actuators are normally closed
    * or normally open whatever the house's are. */
@@ -481,6 +487,9 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
   const { wall_hold: wallHold, wall_forever: wallForever } = m;
   if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
+  const { control, share, switch_minutes: switchMinutes } = m;
+  if (control !== 'room_unit' && control !== 'duty_cycle') return null;
+  if (typeof share !== 'number' || typeof switchMinutes !== 'number') return null;
   const { board, channels, channels_nc: nc, channels_no: no } = m;
   if (typeof board !== 'string' || !isMask(channels) || !isMask(nc) || !isMask(no)) return null;
   const lengths = lengthsOf(channels, m.lengths);
@@ -517,6 +526,9 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     guardMax,
     wallHold,
     wallForever,
+    control,
+    share,
+    switchMinutes,
     board,
     channels,
     nc,

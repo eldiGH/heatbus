@@ -2,7 +2,7 @@
      The rest is on the room's own page, which the tile leads to. -->
 <script lang="ts">
   import { zoneTrouble } from '../lib/attention.ts';
-  import { degrees, heating as heats, zoneName } from '../lib/format.ts';
+  import { degrees, dutyWords, heating as heats, onDuty, percent, zoneName } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import Temperature from './Temperature.svelte';
@@ -11,11 +11,12 @@
 
   let item = $derived(itemOf({ view: 'room', zone: zone.zone }));
   let heating = $derived(heats(zone));
+  let duty = $derived(onDuty(zone));
   let trouble = $derived(zoneTrouble(zone));
 </script>
 
 <a
-  class={{ tile: true, heating, quiet: zone.unit === null || zone.stale }}
+  class={{ tile: true, heating, quiet: !duty && (zone.unit === null || zone.stale) }}
   href={href({ view: 'room', zone: zone.zone })}
   data-shared="{item}/card"
 >
@@ -25,14 +26,16 @@
       <span class="dot {trouble.severity}" title={trouble.text}></span>
     {/if}
   </span>
-  {#if zone.unit === null}
-    <span class="lacks">No room unit</span>
+  {#if duty}
+    <span class="temp figures" title={dutyWords(zone)} data-shared="{item}/temperature">{percent(zone.share)}</span>
+  {:else if zone.unit === null}
+    <span class="lacks">Not controlled yet</span>
   {:else}
     <span class="temp" data-shared="{item}/temperature"><Temperature value={zone.current} /></span>
   {/if}
   <span class="bottom">
     <span class="target">
-      {#if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
+      {#if duty}duty cycle{:else if zone.target !== null}to <strong class="figures">{degrees(zone.target)}</strong>{/if}
     </span>
     <span class={{ state: true, on: heating }}>
       <span class="pulse" aria-hidden="true"></span>

@@ -71,6 +71,10 @@ export type Outcome =
   /** No answer: the feed is not open, or ended or stayed silent before the result came. */
   | { kind: 'lost' };
 
+/** The step of a duty cycle's buttons, %: its loop opens and closes for a twentieth of the cycle at least
+ * (`heatbus_node::regulate::DUTY_CYCLE`). */
+export const SHARE_STEP = 5;
+
 /** The step of a setpoint's buttons, °C: the wall's detent. */
 export const STEP = 0.5;
 /** The lengths a hold is offered for, in minutes. */
@@ -87,10 +91,10 @@ export function encode(id: number, command: Command, dry = false): string {
   return JSON.stringify({ ...command, ...value, ...(dry ? { dry } : {}), id });
 }
 
-/** `value` moved by `steps` of `STEP` onto the half degree, within `min` to `max`. */
-export function stepped(value: number, steps: number, min: number, max: number): number {
-  const moved = steps > 0 ? Math.floor(value / STEP + 1e-6) + steps : Math.ceil(value / STEP - 1e-6) + steps;
-  return Math.min(max, Math.max(min, tenth(moved * STEP)));
+/** `value` moved by `steps` of `step`, a setpoint's half degree, onto a whole one, within `min` to `max`. */
+export function stepped(value: number, steps: number, min: number, max: number, step = STEP): number {
+  const moved = steps > 0 ? Math.floor(value / step + 1e-6) + steps : Math.ceil(value / step - 1e-6) + steps;
+  return Math.min(max, Math.max(min, tenth(moved * step)));
 }
 
 /** Why an ask was not done, in words. */

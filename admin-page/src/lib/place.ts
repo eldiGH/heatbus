@@ -4,7 +4,7 @@
 // loses it before it is saved. The room's loops are set on their coordinator's page (`lib/manifold.ts`).
 
 import type { Command } from './control.ts';
-import { pathWords, zoneName } from './format.ts';
+import { onDuty, pathWords, zoneName } from './format.ts';
 import { encodeLayout, only } from './layout.ts';
 import type { Zone } from './messages.ts';
 import { type ZoneSettings, zoneSettings } from './settings.ts';
@@ -14,15 +14,20 @@ import { BLANK, encodeWeek } from './week.ts';
 /** How many zones a house can have (`heatbus_node::config::ZONES`). */
 export const ZONES = 48;
 
-/** Where a room is, as its form holds it. */
+/** The choice of no unit on purpose, in the place of a unit's path: a duty cycle opens and closes the loops. */
+export const DUTY = 'duty';
+
+/** What controls a room, as its form holds it. */
 export interface PlaceForm {
-  /** Its room unit's path; empty for none. */
+  /** Its room unit's path, `DUTY`, or empty where nothing was chosen yet. */
   unit: string;
+  /** The share of the time its loops are open on a duty cycle, %. */
+  share: number;
 }
 
-/** Where `zone` is. */
-export function placeForm({ unit }: Zone): PlaceForm {
-  return { unit: unit ?? '' };
+/** What controls `zone`. */
+export function placeForm(zone: Zone): PlaceForm {
+  return { unit: onDuty(zone) ? DUTY : (zone.unit ?? ''), share: zone.share };
 }
 
 /** The other room that has `unit` now. */
@@ -33,7 +38,8 @@ function holderOf(house: House, zone: Zone, unit: string): Zone | undefined {
 /** Why `zone` cannot have `unit`; `null` where it can. A room left with neither a unit nor a name, this one or the one
  * that has the unit now, would be gone from the page, its week and limits waiting for the next of its number. */
 export function unitError(house: House, zone: Zone, unit: string): string | null {
-  if (unit === '' && zone.name === null) return 'A room without a unit needs a name: give it one first.';
+  if ((unit === '' || unit === DUTY) && zone.name === null)
+    return 'A room without a unit needs a name: give it one first.';
   const holder = holderOf(house, zone, unit);
   return holder?.name === null
     ? `${zoneName(holder)} would be left with neither a unit nor a name: give it a name first.`
@@ -41,15 +47,23 @@ export function unitError(house: House, zone: Zone, unit: string): string | null
 }
 
 /** The message that sets the fields of `change` for the zone numbered `zone`. */
-export function placeSettings(zone: number, { unit }: Partial<PlaceForm>): ZoneSettings {
-  return { type: 'zone_settings', zone, ...(unit === undefined ? {} : { unit: unit === '' ? null : unit }) };
+export function placeSettings(zone: number, { unit, share }: Partial<PlaceForm>): ZoneSettings {
+  const duty = unit === DUTY;
+  return {
+    type: 'zone_settings',
+    zone,
+    ...(unit === undefined
+      ? {}
+      : { unit: duty || unit === '' ? null : unit, control: duty ? 'duty_cycle' : 'room_unit' }),
+    ...(share === undefined ? {} : { share }),
+  };
 }
 
 /** A choice of a select: its value, and its words. */
 export type Choice = readonly [value: string, words: string];
 
-/** The room units `zone` can have, in the tree's order, each with the other room it is in; `chosen` among them, whether the
- * root holds it or not. */
+/** What can control `zone`: the room units, in the tree's order, each with the other room it is in; `chosen` among
+ * them, whether the root holds it or not; a duty cycle; or nothing yet. */
 export function unitChoices(house: House, zone: Zone, chosen: string): Choice[] {
   const units = ordered(house.devices).flatMap(({ device }) => (device.kind === 'room_unit' ? [device.path] : []));
   const choices = units.map((path): Choice => {
@@ -57,8 +71,9 @@ export function unitChoices(house: House, zone: Zone, chosen: string): Choice[] 
     if (room?.zone === zone.zone) return [path, place(path)];
     return [path, `${place(path)}, ${room === undefined ? 'in no room' : `${zoneName(room)}’s`}`];
   });
-  if (chosen !== '' && !units.includes(chosen)) choices.push([chosen, `${place(chosen)}, not found there`]);
-  return [['', 'None'], ...choices];
+  if (chosen !== '' && chosen !== DUTY && !units.includes(chosen))
+    choices.push([chosen, `${place(chosen)}, not found there`]);
+  return [...choices, [DUTY, 'Duty cycle'], ['', 'Not chosen yet']];
 }
 
 /** `path` in words that begin a line. */
@@ -90,12 +105,14 @@ export interface Vacancy {
 export function roomsWithoutUnit(house: House): Vacancy[] {
   const zones = zonesInOrder(house.zones);
   const lost = zones.filter((zone) => zone.unit !== null && !house.devices.has(zone.unit));
-  const none = zones.filter((zone) => zone.unit === null);
+  // One meant to have none comes last.
+  const none = zones.filter((zone) => zone.unit === null).sort((a, b) => Number(onDuty(a)) - Number(onDuty(b)));
   return [...lost.map((zone) => ({ zone, lost: true })), ...none.map((zone) => ({ zone, lost: false }))];
 }
 
 /** A room to give a unit to, as a choice says it. */
 export function vacancyWords({ zone, lost }: Vacancy): string {
+  if (onDuty(zone)) return `${zoneName(zone)}, now on a duty cycle`;
   return lost ? `${zoneName(zone)}, whose unit is not found` : zoneName(zone);
 }
 
@@ -117,6 +134,8 @@ function outOfUse(zone: Zone): ZoneSettings {
     wall_forever: 'default',
     mode: 'default',
     normal: 'default',
+    control: 'default',
+    share: 'default',
   };
 }
 

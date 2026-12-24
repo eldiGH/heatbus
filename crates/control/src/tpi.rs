@@ -52,6 +52,14 @@ pub fn output(cfg: &TpiConfig, duty: f32, now_s: u32) -> bool {
     t < on_time_s(cfg, duty)
 }
 
+/// How long the zone still stays as [`output`] says at `now_s`, for a
+/// constant `duty`; `None` where it never switches.
+pub fn left_s(cfg: &TpiConfig, duty: f32, now_s: u32) -> Option<u32> {
+    let t = (now_s.wrapping_add(cfg.phase_s)) % cfg.cycle_s;
+    let on = on_time_s(cfg, duty);
+    (on > 0 && on < cfg.cycle_s).then(|| if t < on { on - t } else { cfg.cycle_s - t })
+}
+
 /// Per-zone PWM state: the duty is sampled once, at the start of each of
 /// the zone's (phase-shifted) cycles, so the valve opens at most once and
 /// closes at most once per cycle.
@@ -112,6 +120,14 @@ mod tests {
         assert!(output(&a, 0.25, 0));
         assert!(!output(&b, 0.25, 0));
         assert!(output(&b, 0.25, 900));
+    }
+
+    #[test]
+    fn what_is_left_runs_down_to_each_switch() {
+        assert_eq!(left_s(&CFG, 0.25, 0), Some(450), "closes in 450 s");
+        assert_eq!(left_s(&CFG, 0.25, 449), Some(1));
+        assert_eq!(left_s(&CFG, 0.25, 450), Some(1350), "opens in 1350 s");
+        assert_eq!([left_s(&CFG, 0.0, 0), left_s(&CFG, 1.0, 0)], [None, None]);
     }
 
     #[test]

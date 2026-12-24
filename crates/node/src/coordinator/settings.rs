@@ -19,7 +19,7 @@ use heatbus_registers::{Reg, coordinator as co, na};
 
 use super::{Board, Changes};
 use crate::config::{
-    ACTUATORS, Actuators, CHANNELS, Config, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone, length_channel,
+    ACTUATORS, Actuators, CHANNELS, Config, DRIVE, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone, length_channel,
 };
 use crate::request;
 use crate::stored::Set;
@@ -65,6 +65,9 @@ pub(super) fn word(config: &Config, k: usize, ch: usize, addr: u16) -> Option<u1
     }
     if let Some(i) = setting(&Zone::SETTINGS, addr) {
         return config.zones.get(k).map(|z| z.words()[i]);
+    }
+    if let Some(i) = setting(&Zone::DRIVE, addr) {
+        return config.zones.get(k).map(|z| z.drive_words()[i]);
     }
     None
 }
@@ -113,6 +116,10 @@ pub(super) struct Staged {
     /// The selected zone's settings, staged once the request first writes
     /// one: after `zone`, which lies below them.
     zone: Option<([u16; Zone::SETTINGS.len()], Set)>,
+    /// What opens and closes the selected zone's loops, once the request
+    /// writes it: the words, as the zone holds those not written, and each
+    /// one's bit, from bit 0.
+    drive: Option<([u16; Zone::DRIVE.len()], Set)>,
     /// The selected zone's actuators, as written.
     actuators: Option<ActuatorsWrite>,
     /// The zone chosen.
@@ -131,6 +138,7 @@ impl Staged {
             manifold: (config.manifold.words(), config.manifold.set),
             unit: None,
             zone: None,
+            drive: None,
             actuators: None,
             k,
             ch,
@@ -181,6 +189,11 @@ impl Staged {
             let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
             let staged = self.zone.get_or_insert_with(|| (held.words(), held.set));
             stage(staged, i, reg, word, Zone::DEFAULT.words());
+        } else if let Some(i) = setting(&Zone::DRIVE, reg.addr) {
+            let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
+            let staged =
+                self.drive.get_or_insert_with(|| (held.drive_words(), Set::from_bits(held.set.bits() >> DRIVE)));
+            stage(staged, i, reg, word, Zone::DEFAULT.drive_words());
         } else if reg.addr == co::ZONE.addr {
             // Inside `zone`'s range, which is ZONES long.
             self.k = usize::from(word);
@@ -201,7 +214,7 @@ impl Staged {
         let house = House::from_words(self.house.0, self.house.1).ok_or(invalid)?;
         let ports = Ports::from_words(self.ports.0, self.ports.1).ok_or(invalid)?;
         let manifold = Manifold::from_words(self.manifold.0, self.manifold.1).ok_or(invalid)?;
-        if self.zone.is_none() && self.unit.is_none() && self.actuators.is_none() {
+        if self.zone.is_none() && self.unit.is_none() && self.drive.is_none() && self.actuators.is_none() {
             return Ok(Checked { house, ports, manifold, zone: None, moved: 0, k: self.k, ch: self.ch });
         }
         let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
@@ -211,11 +224,16 @@ impl Staged {
                 Zone {
                     unit: held.unit,
                     actuators: held.actuators,
+                    control: held.control,
+                    duty_pct: held.duty_pct,
                     ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)?
                 }
             }
             None => *held,
         };
+        if let Some((words, set)) = self.drive {
+            zone.take_drive(words, Set::from_bits(set.bits() << DRIVE));
+        }
         let mut moved = 0;
         match self.unit {
             Some(UnitWrite::Set(unit)) => {
