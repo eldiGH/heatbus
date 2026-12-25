@@ -358,7 +358,8 @@ impl Network {
     pub fn set_channel_test(&mut self, coordinator: Path, test: Option<ChannelTest>) -> Result<()> {
         let raw = ChannelTest::raw(test);
         if coordinator.is_here() {
-            write_words(&mut self.master, co::CHANNEL_TEST.addr, &[raw]).context("the channel: this board must have it")
+            write_words(&mut self.master, co::CHANNEL_TEST.addr, &[raw])
+                .context("this board's firmware must have `channel_test`, and the board the channel")
         } else {
             self.set_board(coordinator, &co::CHANNEL_TEST, raw)
         }
