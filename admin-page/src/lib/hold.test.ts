@@ -31,6 +31,11 @@ test('the next minute is a minute away today, however far the running one has go
   assert.deepEqual(until('20:01', at(20, 0, 59)), { kind: 'ok', minutes: 1, at: at(20, 1), tomorrow: false });
 });
 
+test('a hold ends at its hour or within the minute after, never the minute before', () => {
+  // The root takes whole minutes: 134 of them from 20:00:40 would end at 22:14:40, which reads 22:14.
+  assert.deepEqual(until('22:15', at(20, 0, 40)), { kind: 'ok', minutes: 135, at: at(22, 15), tomorrow: false });
+});
+
 test('an hour beyond the longest hold is said to be too far', () => {
   assert.equal(MOST_MIN, 18 * 60 + 12);
   assert.equal(until('14:12', at(20, 0))?.kind, 'ok');
