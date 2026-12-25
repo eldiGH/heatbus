@@ -79,7 +79,7 @@ use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::layout::Layout;
 use crate::name::{NAME_REGISTERS, Name};
-use crate::outputs::{Outputs, Valves};
+use crate::outputs::{ChannelTest, Outputs, Valves};
 use crate::poll::Port;
 use crate::poll::writes::Group;
 use crate::regulate::{self, Drive, Reading, Regulator};
@@ -792,8 +792,9 @@ impl Coordinator {
         Ok(())
     }
 
-    /// Carry out `setting` ([`crate::board`]): this board's own at once, a
-    /// restart after the reply ([`Coordinator::take_command`]), another
+    /// Carry out `setting` ([`crate::board`]): this board's own at once, the
+    /// test of a channel too, a restart after the reply
+    /// ([`Coordinator::take_command`]), another
     /// board's passed down with `ports`. `uplink` is the port that answers
     /// the parent it came from, 0 for none, as from the admin page. 03 for
     /// what the board cannot take, 0A where none answers there, 06 where
@@ -807,9 +808,22 @@ impl Coordinator {
             self.command = Some(request::command(setting.value(), self.board.commands)?);
             return Ok(());
         }
+        if let Some(test) = setting.tests() {
+            return self.test_channel(test);
+        }
         let allowed = self.board_shown().allows(&setting, uplink);
         let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
         self.configure(self.zone, None, [Ok((reg, setting.value().into()))])
+    }
+
+    /// Open or close one of this board's channels by hand, or end that
+    /// ([`Outputs::set_test`]); 03 for a channel the board does not have.
+    fn test_channel(&mut self, test: Option<ChannelTest>) -> Result<(), Exception> {
+        if test.is_some_and(|test| test.channel() >= self.board.channels) {
+            return Err(Exception::IllegalDataValue);
+        }
+        self.outputs.set_test(test);
+        Ok(())
     }
 
     /// Call the coordinator at `board` from here `name`, none where empty
@@ -1688,6 +1702,9 @@ fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
     if !coordinator {
         return Ok(());
     }
+    if setting.tests().flatten().is_some_and(|test| test.channel() >= word(co::CHANNELS_COUNT.addr).into()) {
+        return Err(Exception::IllegalDataValue);
+    }
     let shown = Shown::from_words(core::array::from_fn(|i| {
         word(Shown::FIRST + u16::try_from(i).expect("a handful of registers"))
     }));
@@ -1787,11 +1804,17 @@ impl Bank<'_> {
         }
     }
 
-    /// A write of a board's own setting ([`BoardSetting::registers`]);
-    /// `None` for any other request. It is one request with nothing beside
-    /// it, and a setting the board can take (else 03), of this board or of
-    /// one below that answers (else 0A), with room for it (else 06).
+    /// A write of a board's own setting ([`BoardSetting::registers`]), or of
+    /// `channel_test`, which is never written with another, both beside it
+    /// being read-only; `None` for any other request. The first is one
+    /// request with nothing beside it, and a setting the board can take
+    /// (else 03), of this board or of one below that answers (else 0A), with
+    /// room for it (else 06).
     fn write_board(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        if let (&[value], true) = (values, start == co::CHANNEL_TEST.addr) {
+            let setting = BoardSetting::of(Path::HERE, start, value).ok_or(Exception::IllegalDataValue);
+            return Some(setting.and_then(|setting| self.board_command(setting)));
+        }
         let end = usize::from(start) + values.len();
         let command = usize::from(co::BOARD_PATH.addr)..usize::from(co::BOARD_PATH.addr) + BoardSetting::WORDS;
         (usize::from(start) < command.end && end > command.start).then(|| {
@@ -3217,6 +3240,49 @@ pub(crate) mod tests {
         let own = [Ok((&ru::CAL_TEMP_OFFSET, 10))];
         assert_eq!(t.k[0].set_board(&t.ports[0], Path::HERE, own.into_iter()), Err(value));
         assert_eq!(t.k[0].down_pending(&t.ports[0], t.now), 0, "nothing left on its way");
+    }
+
+    #[test]
+    fn a_channel_is_tested_from_the_root_on_the_board_that_has_it() {
+        use heatbus_registers::enums::Valve;
+        let mut t = Tree::new();
+        t.run(20_000);
+        let last = BOARD.channels - 1;
+        let k2 = Path::from_hops(&[1]).unwrap();
+        // Even where every other reply is lost on the way.
+        t.lose = 2;
+        let open = BoardSetting::test(k2, ChannelTest::of(last, true));
+        t.k[0].board_command(&t.ports[0], open, 0).unwrap();
+        let took = t.until(|t| t.k[1].outputs().valve(last) == Valve::Open);
+        assert!(took <= 5_000, "{took} ms");
+        assert_eq!(t.k[0].outputs().test(), None, "K2's channel, not the root's");
+        let shown = |t: &Tree| tree::at(&t.ports[0], k2).and_then(|k| k.word(co::CHANNEL_TEST.addr));
+        t.lose = 0;
+        let took = t.until(|t| shown(t) == Some(open.value()));
+        assert!(took <= 3_000, "the root sees it with the child's next cycle: {took} ms");
+        t.k[0].board_command(&t.ports[0], BoardSetting::test(k2, None), 0).unwrap();
+        t.until(|t| t.k[1].outputs().valve(last) == Valve::Closed);
+        t.until(|t| shown(t) == Some(0));
+
+        // The board's own, by the command or by its register; none it lacks.
+        let own = BoardSetting::test(Path::HERE, ChannelTest::of(0, true));
+        t.k[0].board_command(&t.ports[0], own, 0).unwrap();
+        assert_eq!(t.k[0].outputs().test().map(|(test, _)| test), ChannelTest::of(0, true));
+        let mut bank = t.k[0].bank(&t.ports[0], t.now);
+        write(&mut bank, co::CHANNEL_TEST.addr, &[0x0002]).unwrap();
+        assert_eq!(read(&mut bank, co::CHANNEL_TEST.addr, 2).unwrap(), [0x0002, 600]);
+        let past = u16::try_from(BOARD.channels).unwrap() + 1;
+        for raw in [past, 0x0100] {
+            assert_eq!(exception(write(&mut bank, co::CHANNEL_TEST.addr, &[raw])), Exception::IllegalDataValue);
+        }
+        for board in [Path::HERE, k2] {
+            let missing = BoardSetting::test(board, ChannelTest::of(BOARD.channels, true));
+            assert_eq!(t.k[0].board_command(&t.ports[0], missing, 0), Err(Exception::IllegalDataValue));
+        }
+        write(&mut t.k[0].bank(&t.ports[0], t.now), co::CHANNEL_TEST.addr, &[0]).unwrap();
+        assert_eq!(t.k[0].outputs().test(), None);
+        let unit = BoardSetting::test(Path::from_hops(&[1, 1]).unwrap(), ChannelTest::of(0, true));
+        assert_eq!(t.k[0].board_command(&t.ports[0], unit, 0), Err(Exception::IllegalDataValue));
     }
 
     #[test]

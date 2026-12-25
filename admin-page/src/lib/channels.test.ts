@@ -12,6 +12,7 @@ const channel = (change: Partial<Channel> = {}): Channel => ({
   valve: 'open',
   feed: 'off',
   turn: null,
+  test: null,
   ...change,
 });
 const channelWords = (told: Channel, its: Zone | undefined) => wordsAt(told, its, null);
@@ -96,6 +97,20 @@ test('a channel waiting for power moves its valve only once it comes', () => {
     '2 waiting for power: channels start one at a time, 30 s apart',
   );
   assert.equal(waitingWords([channel()]), null);
+});
+
+test('a channel opened or closed by hand says so and for how long, one in no zone too', () => {
+  const until = 600_000;
+  const opened = wordsAt(channel({ test: { until } }), zone({ regulation: 'ok' }), 20_500);
+  assert.deepEqual([opened.flow, opened.valve, opened.why], ['open', 'Valve open', 'By hand for 9:40 more']);
+  const unused = channel({ zone: null, valve: 'closed', feed: 'waiting', turn: 30_000, test: { until } });
+  const words = wordsAt(unused, undefined, 20_000);
+  assert.deepEqual(
+    [words.flow, words.valve, words.power],
+    ['closed', 'Valve about to close in 10 s', 'waiting for power'],
+  );
+  assert.equal(waitingWords([unused]), '1 waiting for power: channels start one at a time, 30 s apart');
+  assert.equal(channelWords(channel({ test: { until: null } }), zone()).why, 'By hand, for 10 minutes at most');
 });
 
 test('a channel that waits counts down to its turn, where that is known', () => {

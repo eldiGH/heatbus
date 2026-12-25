@@ -28,7 +28,7 @@ import { EMPTY, type House } from './tree.ts';
 
 /** Channels, each in the zone given. */
 function channels(...zones: (number | null)[]): Channel[] {
-  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off', turn: null }));
+  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off', turn: null, test: null }));
 }
 
 const HALL = zone({
@@ -248,7 +248,7 @@ test('a room’s page says whether its loops are open', () => {
   const with_ = (...valves: Channel['valve'][]) => {
     const root = device('root', {
       kind: 'coordinator',
-      channels: valves.map((valve) => ({ zone: 0, nc: false, valve, feed: 'off', turn: null })),
+      channels: valves.map((valve) => ({ zone: 0, nc: false, valve, feed: 'off', turn: null, test: null })),
     });
     return loopsState({ ...HOUSE, devices: new Map([['root', root]]) }, HALL);
   };

@@ -22,6 +22,10 @@
 //! (`crate::poll::own`). And it restarts either kind of device, `cmd` with
 //! `reboot` ([`BoardSetting::is_restart`]): passed on once, never again where
 //! a reply was lost, so that nothing restarts twice.
+//!
+//! And it tests one of a coordinator's actuator channels by hand
+//! ([`BoardSetting::test`], `channel_test`; 25.12.2026, a proposal), which is
+//! not stored and ends by itself on the board ([`crate::outputs`]).
 
 use heatbus_protocol::path::Path;
 use heatbus_registers::Reg;
@@ -30,6 +34,7 @@ use heatbus_registers::enums::{Command, PortMode};
 use heatbus_registers::room_unit as ru;
 
 use crate::config::{Manifold, PORTS, Ports};
+use crate::outputs::ChannelTest;
 
 /// How many settings a board has of its own.
 pub const SETTINGS: usize = PORTS + Manifold::SETTINGS.len();
@@ -51,7 +56,8 @@ const _: () = assert!(co::CMD.addr == ru::CMD.addr, "a restart is the same write
 pub const UNIT_SETTINGS: [&Reg; 4] =
     [&ru::CAL_TEMP_OFFSET, &ru::CAL_RH_OFFSET, &ru::CAL_CO2_OFFSET, &ru::CAL_PRESSURE_OFFSET];
 
-/// One setting of one board, to be set, or its restart.
+/// One setting of one board, to be set, its restart, or a test of one of its
+/// channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BoardSetting {
@@ -74,6 +80,8 @@ impl BoardSetting {
         let setting = BoardSetting { board, addr, value };
         let valid = if addr == co::CMD.addr {
             value == Command::Reboot.raw()
+        } else if addr == co::CHANNEL_TEST.addr {
+            ChannelTest::from_raw(value).is_some()
         } else {
             setting.reg().or_else(|| setting.unit_reg()).is_some_and(|reg| reg.accepts(value.into()))
         };
@@ -83,6 +91,11 @@ impl BoardSetting {
     /// The restart of `board`.
     pub const fn restart(board: Path) -> BoardSetting {
         BoardSetting { board, addr: co::CMD.addr, value: Command::Reboot.raw() }
+    }
+
+    /// The test of a channel of the coordinator at `board`, or its end.
+    pub fn test(board: Path, test: Option<ChannelTest>) -> BoardSetting {
+        BoardSetting { board, addr: co::CHANNEL_TEST.addr, value: ChannelTest::raw(test) }
     }
 
     /// Its register, where it is a coordinator's own setting.
@@ -100,10 +113,17 @@ impl BoardSetting {
         self.addr == co::CMD.addr
     }
 
-    /// Whether a board of that kind takes it: a coordinator its ports and
-    /// its manifold, a room unit its calibration, either a restart.
+    /// Where it tests a channel, or ends that, which; `None` for any other.
+    pub fn tests(&self) -> Option<Option<ChannelTest>> {
+        ChannelTest::from_raw(self.value).filter(|_| self.addr == co::CHANNEL_TEST.addr)
+    }
+
+    /// Whether a board of that kind takes it: a coordinator its ports, its
+    /// manifold and a channel's test, a room unit its calibration, either a
+    /// restart.
     pub fn fits(&self, coordinator: bool) -> bool {
-        self.is_restart() || if coordinator { self.reg().is_some() } else { self.unit_reg().is_some() }
+        let own = self.reg().is_some() || self.tests().is_some();
+        self.is_restart() || if coordinator { own } else { self.unit_reg().is_some() }
     }
 
     /// Its register's address on the board.
@@ -316,6 +336,12 @@ mod tests {
         assert_eq!(restart, BoardSetting::restart(Path::HERE));
         assert!(restart.is_restart() && restart.fits(true) && restart.fits(false));
         assert_eq!(restart.reg(), None, "nothing to store");
+        let test = BoardSetting::test(Path::HERE, ChannelTest::of(2, true));
+        assert_eq!((of(co::CHANNEL_TEST.addr, 0x0103), test.tests()), (Some(test), Some(ChannelTest::of(2, true))));
+        assert!(test.fits(true) && !test.fits(false));
+        assert_eq!((test.reg(), restart.tests()), (None, None), "nothing to store either");
+        assert_eq!(BoardSetting::test(Path::HERE, None).tests(), Some(None), "its end");
+        assert_eq!(of(co::CHANNEL_TEST.addr, 0x0100), None);
     }
 
     #[test]

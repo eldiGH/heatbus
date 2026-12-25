@@ -5903,6 +5903,50 @@ pub mod coordinator {
         doc: "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0.",
     };
 
+    /// `0x005c` `channel_test`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`.
+    pub const CHANNEL_TEST: crate::Reg = crate::Reg {
+        name: "channel_test",
+        addr: 0x005c,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 288)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`.",
+    };
+
+    /// `0x005d` `channel_test_left`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move.
+    pub const CHANNEL_TEST_LEFT: crate::Reg = crate::Reg {
+        name: "channel_test_left",
+        addr: 0x005d,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move.",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -6103,7 +6147,7 @@ pub mod coordinator {
 
     /// `0x006f` `channels_next_on`: u16, R, s, since protocol 1.1, provisional.
     ///
-    /// In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).
+    /// In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).
     pub const CHANNELS_NEXT_ON: crate::Reg = crate::Reg {
         name: "channels_next_on",
         addr: 0x006f,
@@ -6120,7 +6164,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
+        doc: "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
     };
 
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
@@ -8843,6 +8887,8 @@ pub mod coordinator {
         FAILED_POLLS_11_12,
         FAILED_POLLS_13_14,
         FAILED_POLLS_15,
+        CHANNEL_TEST,
+        CHANNEL_TEST_LEFT,
         CMD,
         CHANNELS_VERSION,
         CHANNELS_COUNT,
@@ -8975,13 +9021,13 @@ pub mod coordinator {
         ADMIN_LOGOUT,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
         #[cfg(feature = "docs")]
-        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
+        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5).

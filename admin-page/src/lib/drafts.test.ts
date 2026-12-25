@@ -165,7 +165,7 @@ test('logged out, nothing is kept', () => {
 
 /** A house whose root has a channel for the Hall and one for the Study, by their masks. */
 function wired(hall: number, study: number): House {
-  const channel = { zone: null, nc: false, valve: 'closed', feed: 'off', turn: null } as const;
+  const channel = { zone: null, nc: false, valve: 'closed', feed: 'off', turn: null, test: null } as const;
   return house({
     actuators: 'normally_open',
     zones: new Map([

@@ -13,6 +13,7 @@ use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
 use heatbus_node::config::{Actuators, House, PORTS, Ports, Zone};
 use heatbus_node::network as node_network;
+use heatbus_node::outputs::ChannelTest;
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{ActuatorType, Feed, PortMode, RolloutState, SetpointCommand, Valve};
@@ -97,6 +98,11 @@ enum Command {
         /// zones first; 0 for none, `default` to reset.
         #[arg(long, value_name = "METRES")]
         min_open: Option<String>,
+        /// Open or close one channel for 10 minutes, whatever its zone
+        /// needs, to see which valve it moves: `3=open`, `3=closed`, or
+        /// `end`. One at a time; it ends by itself.
+        #[arg(long, value_name = "CHANNEL=open|closed", value_parser = channel_test)]
+        test: Option<Test>,
     },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
@@ -264,8 +270,8 @@ fn main() -> Result<()> {
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
-        Command::Channels { coordinator, min_open } => {
-            channels(&mut net, coordinator.unwrap_or(Path::HERE), min_open.as_deref())
+        Command::Channels { coordinator, min_open, test } => {
+            channels(&mut net, coordinator.unwrap_or(Path::HERE), min_open.as_deref(), test)
         }
         Command::Ports { coordinator, set } => {
             let coordinator = coordinator.unwrap_or(Path::HERE);
@@ -647,6 +653,25 @@ fn wait_held(net: &mut Network, coordinator: Path, held: impl Fn(&mut Network) -
     Ok(())
 }
 
+/// What `--test` asks: a channel tested, or none any more.
+#[derive(Clone, Copy, Debug)]
+struct Test(Option<ChannelTest>);
+
+/// A channel and whether it is to be open, from `3=open`; none from `end`.
+fn channel_test(text: &str) -> Result<Test> {
+    if text.trim() == "end" {
+        return Ok(Test(None));
+    }
+    let (channel, way) = text.split_once('=').context("a channel and `open` or `closed`, such as 3=open, or `end`")?;
+    let open = match way.trim() {
+        "open" => true,
+        "closed" => false,
+        _ => bail!("a channel is tested `open` or `closed`"),
+    };
+    let channel = channel.trim().parse().ok().and_then(|channel| ChannelTest::of(channel, open));
+    Ok(Test(Some(channel.context("a channel is 0 to 31")?)))
+}
+
 /// A port and its mode, from `2=room_unit`.
 fn port_mode(text: &str) -> Result<(u16, PortMode)> {
     let (port, mode) = text.split_once('=').context("a port and its mode, such as 2=room_unit")?;
@@ -922,8 +947,15 @@ fn actuator_change(held: Actuators, changes: &[String]) -> Result<Change<Actuato
 }
 
 /// What each actuator channel of the coordinator at `coordinator` drives,
-/// with the minimum open pipe length set to `min_open` first.
-fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Result<()> {
+/// with the minimum open pipe length set to `min_open` first, and one tested
+/// by hand as `test` asks.
+fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>, test: Option<Test>) -> Result<()> {
+    if let Some(Test(test)) = test {
+        net.set_channel_test(coordinator, test)?;
+        if !coordinator.is_here() {
+            wait_held(net, coordinator, |net| Ok(net.channel_test(coordinator)?.0 == test))?;
+        }
+    }
     if let Some(text) = min_open {
         let word = setting::MIN_OPEN.parse(text)?;
         if coordinator.is_here() {
@@ -934,6 +966,14 @@ fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>) -> Res
             let wanted = if word == setting::NA_U16 { 0 } else { word };
             wait_held(net, coordinator, |net| Ok(net.min_open_length_of(coordinator)? == wanted))?;
         }
+    }
+    match net.channel_test(coordinator) {
+        Ok((Some(test), left)) => {
+            let way = if test.is_open() { "open" } else { "closed" };
+            println!("channel {} held {way} by hand for {}:{:02} more", test.channel(), left / 60, left % 60);
+        }
+        Ok((None, _)) => {}
+        Err(why) => println!("a channel tested by hand: {why:#}"),
     }
     let shown = |min_open| if min_open == 0 { "none".to_owned() } else { setting::MIN_OPEN.show(min_open) };
     if coordinator.is_here() {

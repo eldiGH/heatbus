@@ -17,6 +17,13 @@
 //! - **Switching on is staggered** ([`SwitchOnLimiter`], one channel every
 //!   [`SWITCH_ON_INTERVAL_S`], lowest first): an actuator's inrush lasts up
 //!   to two minutes (§6.2). Switching off is never delayed.
+//! - **One channel may be tested by hand** ([`ChannelTest`], `channel_test`;
+//!   agreed with the owner, 24.12.2026): opened or closed for [`TEST_S`],
+//!   whatever its zone needs, a channel in no zone too, and switched on
+//!   before any other that waits. It ends by itself, here on the board, so
+//!   neither a lost line nor a closed page leaves a valve forced, and a
+//!   restart ends it. A loop it closes counts as closed for the minimum open
+//!   pipe length; one it opens is not counted, which holds rather more open.
 //!
 //! The caller's contract: call [`Outputs::step`] once a second, after the
 //! regulator's step, with the seconds since boot; then drive the board's
@@ -34,6 +41,58 @@ use crate::config::{CHANNELS, Config, ZONES};
 /// The shortest time between two channels switched on (§10.4 level 5:
 /// "one zone every ~30 s").
 pub const SWITCH_ON_INTERVAL_S: u32 = 30;
+
+/// How long a channel is tested before it goes back by itself.
+pub const TEST_S: u32 = 600;
+
+/// A channel opened or closed by hand (`channel_test`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ChannelTest {
+    /// The channel, numbered from 0; below [`CHANNELS`].
+    channel: u8,
+    /// Whether it is opened; else closed.
+    open: bool,
+}
+
+const _: () = assert!(CHANNELS < u8::MAX as usize, "a channel's number plus 1 is a byte of `channel_test`");
+
+impl ChannelTest {
+    /// The test that opens, or closes, `channel`; `None` for one no board
+    /// has.
+    pub fn of(channel: usize, open: bool) -> Option<ChannelTest> {
+        let channel = u8::try_from(channel).ok().filter(|&ch| usize::from(ch) < CHANNELS)?;
+        Some(ChannelTest { channel, open })
+    }
+
+    /// The channel it tests.
+    pub fn channel(self) -> usize {
+        self.channel.into()
+    }
+
+    /// Whether it opens the channel; else it closes it.
+    pub const fn is_open(self) -> bool {
+        self.open
+    }
+
+    /// What `channel_test` shows of `test`.
+    pub fn raw(test: Option<ChannelTest>) -> u16 {
+        test.map_or(0, |test| u16::from_be_bytes([test.open.into(), test.channel + 1]))
+    }
+
+    /// The test `channel_test` holding `raw` says, or none; `None` where it
+    /// says neither.
+    pub fn from_raw(raw: u16) -> Option<Option<ChannelTest>> {
+        let open = match raw.to_be_bytes() {
+            [0, 0] => return Some(None),
+            [0, _] => false,
+            [1, _] => true,
+            _ => return None,
+        };
+        let [_, number] = raw.to_be_bytes();
+        ChannelTest::of(usize::from(number).checked_sub(1)?, open).map(Some)
+    }
+}
 
 /// What each zone's loops are to do, as the coordinator knows it: open or
 /// closed, `None` where nobody it hears from regulates the zone.
@@ -62,6 +121,8 @@ pub struct Outputs {
     version: u16,
     /// When the last step was.
     now_s: u32,
+    /// The channel tested by hand, and since when.
+    test: Option<(ChannelTest, u32)>,
 }
 
 /// What every channel does now, bit c for channel c (`channels_open` to
@@ -118,7 +179,33 @@ impl Outputs {
             fed: [false; CHANNELS],
             version: 0,
             now_s: 0,
+            test: None,
         }
+    }
+
+    /// Test a channel by hand from now, in place of the one tested before,
+    /// or, for `None`, end that. It shows on the channels at the next step.
+    /// The caller has checked that the board has the channel.
+    pub const fn set_test(&mut self, test: Option<ChannelTest>) {
+        if test.is_some() || self.test.is_some() {
+            self.version = self.version.wrapping_add(1);
+        }
+        self.test = match test {
+            Some(test) => Some((test, self.now_s)),
+            None => None,
+        };
+    }
+
+    /// The channel tested by hand, and in how many seconds that ends by
+    /// itself.
+    pub fn test(&self) -> Option<(ChannelTest, u32)> {
+        self.test.map(|(test, since)| (test, TEST_S.saturating_sub(self.now_s.wrapping_sub(since))))
+    }
+
+    /// When the test of a channel ends by itself, in seconds since boot;
+    /// `None` with none.
+    pub fn test_ends_s(&self) -> Option<u32> {
+        self.test.map(|(_, since)| since.wrapping_add(TEST_S))
     }
 
     /// One second's step at `now_s`, for a board of `channels` channels
@@ -127,19 +214,26 @@ impl Outputs {
     pub fn step(&mut self, now_s: u32, channels: usize, config: &Config, zones: &Valves) {
         let before = self.summary();
         self.now_s = now_s;
-        let held = kept_open(channels, config, zones);
+        if self.test().is_some_and(|(_, left)| left == 0) {
+            self.set_test(None);
+        }
+        let test = self.test.map(|(test, _)| test).filter(|test| test.channel() < channels);
+        let held = kept_open(channels, config, zones, test);
         for ch in 0..CHANNELS {
             let zone = if ch < channels { config.channel_zone(ch) } else { None };
-            self.valves[ch] = match zone {
-                None => Valve::Closed,
-                Some(k) if held & 1 << k != 0 => Valve::KeptOpen,
-                Some(k) if zones.get(k).copied().flatten() == Some(Valve::Closed) => Valve::Closed,
-                Some(_) => Valve::Open,
+            let tested = test.filter(|test| test.channel() == ch);
+            self.valves[ch] = match (tested, zone) {
+                (Some(test), _) if test.is_open() => Valve::Open,
+                (Some(_), _) | (None, None) => Valve::Closed,
+                (None, Some(k)) if held & 1 << k != 0 => Valve::KeptOpen,
+                (None, Some(k)) if zones.get(k).copied().flatten() == Some(Valve::Closed) => Valve::Closed,
+                (None, Some(_)) => Valve::Open,
             };
             let open = self.valves[ch] != Valve::Closed;
-            self.wanted[ch] = zone.is_some() && actuator::energise(open, actuator_type(config.channel_type(ch)));
+            let used = zone.is_some() || tested.is_some();
+            self.wanted[ch] = used && actuator::energise(open, actuator_type(config.channel_type(ch)));
         }
-        self.limiter.apply(now_s, &self.wanted, &mut self.fed);
+        self.limiter.apply(now_s, &self.wanted, &mut self.fed, test.map(ChannelTest::channel));
         if self.summary() != before {
             self.version = self.version.wrapping_add(1);
         }
@@ -167,8 +261,9 @@ impl Outputs {
     }
 
     /// Register `addr` of what every channel does at once
-    /// (`channels_version` to `channels_waiting`, `channels_next_on`), on a board of `channels`
-    /// channels; `None` for any other register.
+    /// (`channels_version` to `channels_waiting`, `channels_next_on`), or of
+    /// the one tested by hand (`channel_test`, `channel_test_left`), on a
+    /// board of `channels` channels; `None` for any other register.
     pub fn word(&self, addr: u16, channels: usize) -> Option<u16> {
         match addr {
             a if a == co::CHANNELS_VERSION.addr => Some(self.version),
@@ -177,11 +272,15 @@ impl Outputs {
                 let left = self.next_on_s().map_or(0, |at| at.wrapping_sub(self.now_s));
                 Some(u16::try_from(left).unwrap_or(u16::MAX))
             }
+            a if a == co::CHANNEL_TEST.addr => Some(ChannelTest::raw(self.test().map(|(test, _)| test))),
+            a if a == co::CHANNEL_TEST_LEFT.addr => {
+                Some(self.test().map_or(0, |(_, left)| u16::try_from(left).unwrap_or(u16::MAX)))
+            }
             a => self.summary().words().get(usize::from(a.checked_sub(Summary::FIRST)?)).copied(),
         }
     }
 
-    /// When the lowest channel that waits for its turn is switched on, in
+    /// When the next channel that waits for its turn is switched on, in
     /// seconds since boot; `None` with none waiting.
     pub fn next_on_s(&self) -> Option<u32> {
         let waits = (0..CHANNELS).any(|ch| self.feed(ch) == Feed::Waiting);
@@ -215,8 +314,9 @@ impl Outputs {
 }
 
 /// The zones on the board's first `channels` channels that the minimum
-/// open pipe length holds open (§10.6), bit k for zone k.
-fn kept_open(channels: usize, config: &Config, zones: &Valves) -> u64 {
+/// open pipe length holds open (§10.6), bit k for zone k; a loop that `test`
+/// closes counts for nothing.
+fn kept_open(channels: usize, config: &Config, zones: &Valves, test: Option<ChannelTest>) -> u64 {
     // The board's zones, each once, in channel order: at most a zone a
     // channel.
     let mut board = [0usize; CHANNELS];
@@ -231,7 +331,12 @@ fn kept_open(channels: usize, config: &Config, zones: &Valves) -> u64 {
     let mut lengths = [0u16; CHANNELS];
     for (i, &k) in board[..n].iter().enumerate() {
         open[i] = zones.get(k).copied().flatten() != Some(Valve::Closed);
-        lengths[i] = config.zones.get(k).map_or(0, |z| z.actuators.length_dm());
+        lengths[i] = config.zones.get(k).map_or(0, |z| {
+            let on = |ch: &usize| z.actuators.channels & 1 << ch != 0;
+            let closed = test.filter(|test| !test.is_open()).map(ChannelTest::channel).filter(on);
+            let shut = closed.map_or(0, |ch| z.actuators.lengths_dm[ch]);
+            z.actuators.length_dm().saturating_sub(shut)
+        });
     }
     // The longest first, a tie to the lower zone; none of unknown length.
     let mut priority = [0usize; CHANNELS];
@@ -382,6 +487,96 @@ mod tests {
         let mut o = Outputs::new();
         o.step(0, 2, &c, &z);
         assert_eq!(valves(&o), [Valve::KeptOpen, Valve::KeptOpen, Valve::Closed, Valve::Closed]);
+    }
+
+    #[test]
+    fn a_channel_tested_by_hand_goes_against_its_zone_for_ten_minutes() {
+        let (c, z) = (config(), zones());
+        let mut o = Outputs::new();
+        for s in 0..=60 {
+            o.step(s, 8, &c, &z);
+        }
+        assert_eq!((o.valve(0), o.fed()), (Valve::Closed, 0b101));
+        let version = o.version();
+        o.set_test(ChannelTest::of(0, true));
+        assert_ne!(o.version(), version);
+        o.step(61, 8, &c, &z);
+        assert_eq!((o.valve(0), o.fed()), (Valve::Open, 0b100), "NO: opened unfed, the others as they were");
+        let words = |o: &Outputs| [co::CHANNEL_TEST, co::CHANNEL_TEST_LEFT].map(|reg| o.word(reg.addr, 8).unwrap());
+        assert_eq!(words(&o), [0x0101, 599]);
+        let version = o.version();
+        o.step(659, 8, &c, &z);
+        assert_eq!((o.valve(0), words(&o)), (Valve::Open, [0x0101, 1]));
+        assert_eq!(o.version(), version, "it counts down and moves nothing");
+        o.step(660, 8, &c, &z);
+        assert_eq!((o.valve(0), words(&o)), (Valve::Closed, [0, 0]), "back to what its zone needs");
+        assert_ne!(o.version(), version);
+        // Another takes its place, and the test can be ended.
+        o.set_test(ChannelTest::of(0, true));
+        o.set_test(ChannelTest::of(1, false));
+        o.step(661, 8, &c, &z);
+        assert_eq!((o.valve(0), o.valve(1)), (Valve::Closed, Valve::Closed));
+        o.set_test(None);
+        o.step(662, 8, &c, &z);
+        assert_eq!((o.valve(1), o.test()), (Valve::Open, None));
+    }
+
+    #[test]
+    fn a_channel_in_no_zone_is_tested_as_the_houses_type_and_before_those_that_wait() {
+        // Every zone's channel is NC and open: 0 to 3 are to be fed.
+        let mut c = config();
+        c.zones[0].actuators.nc = 0b1;
+        c.zones[1].actuators.nc = 0b110;
+        c.zones[2].actuators.nc = 0b1000;
+        let z = [Some(Valve::Open); ZONES];
+        let mut o = Outputs::new();
+        o.step(0, 8, &c, &z);
+        assert_eq!((o.fed(), o.feed(4)), (0b1, Feed::Off));
+        o.set_test(ChannelTest::of(4, false));
+        o.step(1, 8, &c, &z);
+        assert_eq!((o.valve(4), o.feed(4)), (Valve::Closed, Feed::Waiting), "NO, as the house: fed to close");
+        o.step(30, 8, &c, &z);
+        assert_eq!(o.fed(), 0b1_0001, "before channels 1 to 3");
+        o.set_test(None);
+        o.step(31, 8, &c, &z);
+        assert_eq!(o.fed(), 0b1, "in no zone: unfed at once");
+        o.set_test(ChannelTest::of(5, false));
+        let mut small = o;
+        small.step(60, 4, &c, &z);
+        assert_eq!(small.valve(5), Valve::Closed);
+        assert_eq!(small.fed(), 0b11, "past the board: it neither runs nor takes a turn");
+    }
+
+    #[test]
+    fn a_loop_closed_by_hand_does_not_count_for_the_minimum_open_length() {
+        // Zone 0's 28.4 m are open and enough for 25.0 m.
+        let (c, mut z) = manifold(250);
+        z[0] = Some(Valve::Open);
+        let mut o = Outputs::new();
+        o.step(0, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::Open, Valve::Closed, Valve::Closed, Valve::Closed]);
+        o.set_test(ChannelTest::of(0, false));
+        o.step(1, 8, &c, &z);
+        assert_eq!(
+            valves(&o),
+            [Valve::Closed, Valve::KeptOpen, Valve::KeptOpen, Valve::KeptOpen],
+            "18.5 m, all it can"
+        );
+        o.set_test(ChannelTest::of(1, true));
+        o.step(2, 8, &c, &z);
+        assert_eq!(valves(&o), [Valve::Open, Valve::Open, Valve::Closed, Valve::Closed]);
+    }
+
+    #[test]
+    fn a_test_is_a_channel_and_a_way_in_its_register() {
+        for test in [None, ChannelTest::of(0, false), ChannelTest::of(31, true)] {
+            assert_eq!(ChannelTest::from_raw(ChannelTest::raw(test)), Some(test));
+        }
+        assert_eq!(ChannelTest::raw(ChannelTest::of(31, true)), 0x0120);
+        for raw in [0x0100, 0x0021, 0x0121, 0x0201, 0xFFFF] {
+            assert_eq!(ChannelTest::from_raw(raw), None, "{raw:#06x}");
+        }
+        assert_eq!(ChannelTest::of(CHANNELS, true), None);
     }
 
     #[test]

@@ -1,9 +1,13 @@
 <!-- A coordinator's manifold (`lib/manifold.ts`): its actuator channels, each with its room, whether its loop is open
      and why, its actuators (`lib/channels.ts`) and how long its loop is, the least length kept open, and what each room
      has together. All of it is set here, after "Edit", a line a channel: a draft until saved (`lib/draft.ts`), and what
-     it takes from a room is said first. -->
+     it takes from a room is said first. "Try valves" gives each channel "Open" and "Close", by hand for 10 minutes
+     (`lib/valvetest.ts`). -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+
   import { channelWords, openWords, waitingWords } from '../lib/channels.ts';
+  import { type Command, type Outcome, after } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
     channelsOf,
@@ -25,6 +29,7 @@
   import type { Channel } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
   import type { House } from '../lib/tree.ts';
+  import { ValveTest, testOf } from '../lib/valvetest.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import { appear, fold } from './moves.ts';
@@ -36,6 +41,7 @@
     stale,
     rootTime,
     live,
+    ask,
     drafts,
   }: {
     /** The coordinator's path. */
@@ -48,12 +54,27 @@
     rootTime: number | null;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
     /** The page's drafts, kept above the views. */
     drafts: Drafts;
   } = $props();
 
   // svelte-ignore state_referenced_locally
   const draft = drafts.manifold(path);
+
+  // svelte-ignore state_referenced_locally
+  const valves = new ValveTest(path, { ask: (command) => ask(command), after });
+  $effect(() => {
+    valves.feed(channels);
+  });
+  onDestroy(() => {
+    valves.drop();
+  });
+  /** Whether the rows have "Open" and "Close". */
+  let trying = $state(false);
+  let tested = $derived(testOf(channels));
+  let asking = $derived($valves.asked);
 
   let opened = $state(false);
   let form = $derived($draft.shown);
@@ -133,7 +154,19 @@
     </div>
     <div class="right">
       <Said sign={$draft.said} />
-      {#if form && channels.length > 0 && !$draft.changed}
+      {#if channels.length > 0 && !editing}
+        <button
+          type="button"
+          class="button"
+          disabled={!trying && (!live || stale)}
+          onclick={() => {
+            trying = !trying;
+          }}
+        >
+          {trying ? 'Done' : 'Try valves'}
+        </button>
+      {/if}
+      {#if form && channels.length > 0 && !$draft.changed && !trying}
         <button
           type="button"
           class="button"
@@ -255,18 +288,25 @@
     </div>
   {:else}
     <div class="part" in:appear>
+      {#if trying}
+        <p class="hint" transition:fold>
+          Opens or closes one valve for 10 minutes, to see which one it is at the manifold. A valve takes some minutes
+          to move. It goes back to what its room needs by itself, or as you try another.
+        </p>
+      {/if}
+      {#if $valves.error}<p class="wrong" role="alert" transition:fold>{$valves.error}</p>{/if}
       <ul class="rows">
         {#each rows as { number, zone, name, words, length, relies } (number)}
-          <li>
+          <li class={{ tried: trying }}>
             <svelte:element
-              this={zone ? 'a' : 'div'}
-              class={{ 'row-link': true, plain: !zone, unused: words.flow === 'unused' }}
-              href={zone ? href({ view: 'room', zone: zone.zone }) : undefined}
+              this={zone && !trying ? 'a' : 'div'}
+              class={{ 'row-link': true, plain: !zone || trying, unused: name === null }}
+              href={zone && !trying ? href({ view: 'room', zone: zone.zone }) : undefined}
             >
               <span class="number figures" aria-label="Channel {number + 1}">{number + 1}</span>
               <span class="what">
-                <span class="name">{name ?? words.valve}</span>
-                {#if name !== null}
+                <span class="name">{name ?? 'Not in use'}</span>
+                {#if words.flow !== 'unused'}
                   <!-- Not at the row's end: "Open" beside the chevron reads as a button (owner, 22.12.2026). -->
                   <span class="sub figures">
                     <span class="valve {words.flow}">{words.valve}</span>{words.why ? ` · ${words.why}` : ''}
@@ -277,8 +317,38 @@
                 {/if}
                 {#if relies}<span class="sub">{relies}: open while the line to it is down</span>{/if}
               </span>
-              {#if zone}<span class="chevron" aria-hidden="true">›</span>{/if}
+              {#if zone && !trying}<span class="chevron" aria-hidden="true">›</span>{/if}
             </svelte:element>
+            {#if trying}
+              <span class="tries" role="group" aria-label="Channel {number + 1} by hand">
+                {#each [true, false] as open (open)}
+                  {const on = $derived(tested?.channel === number && tested.open === open)}
+                  <button
+                    type="button"
+                    class={{ button: true, on }}
+                    aria-pressed={on}
+                    disabled={!live || stale || asking !== undefined}
+                    onclick={() => valves.want({ channel: number, open })}
+                  >
+                    {#if asking?.channel === number && asking.open === open}
+                      <span class="spinner" aria-hidden="true"></span>
+                    {/if}
+                    {open ? 'Open' : 'Close'}
+                  </button>
+                {/each}
+                {#if tested?.channel === number}
+                  <button
+                    type="button"
+                    class="button"
+                    disabled={!live || stale || asking !== undefined}
+                    onclick={() => valves.want(null)}
+                  >
+                    {#if asking === null}<span class="spinner" aria-hidden="true"></span>{/if}
+                    End
+                  </button>
+                {/if}
+              </span>
+            {/if}
           </li>
         {:else}
           <li><p class="empty">This board has no actuator channels.</p></li>
@@ -378,6 +448,28 @@
     .heads {
       display: none;
     }
+    .tries {
+      padding-bottom: 10px;
+    }
+  }
+  .tried {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px 12px;
+  }
+  .tried > .row-link {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+  .tries {
+    display: flex;
+    gap: 6px;
+  }
+  .tries .on {
+    color: var(--warm);
+    border-color: var(--warm);
   }
   .plain:hover {
     background: none;

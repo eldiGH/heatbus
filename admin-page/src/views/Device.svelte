@@ -174,6 +174,7 @@
             stale={device.stale}
             {rootTime}
             {live}
+            {ask}
             {drafts}
           />
         {/if}

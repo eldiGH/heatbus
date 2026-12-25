@@ -554,6 +554,16 @@ What it does is in [`regulation.md`](regulation.md), "A duty cycle in a room uni
 - **On the feed** a zone has `control` (`room_unit`, `duty_cycle`), `share` (%) and `switch_at`, when its loops switch next (UTC, or `null`); `zone_settings` takes the first two. The page sends `control` with every choice of a unit. `feed::MAX_MESSAGE` went from 960 to 1040 bytes for it, and the firmware's buffer of a connection with it. A backup holds both (`control`, `share`), under the `heatbus` tool's names.
 - **Tried 24.12.2026** in Chrome against node-sim's house, at the desktop's width and 390 px: the landing's share raised by two presses, the garage put on a duty cycle at 35 %, both seen on Rooms and on the root's page of channels; no console error.
 
+## A channel tried by hand, as built (25.12.2026; agreed with the owner 24.12.2026, the details are proposals)
+
+What it does is in [`tree.md`](tree.md), "One channel opened or closed by hand".
+
+- **"Try valves" at the head of a coordinator's Manifold card** (`views/Manifold.svelte`, `lib/valvetest.ts`), beside "Edit" and never with it, gives each channel's row "Open" and "Close", and the one under test "End". Behind a button, as the rows are links that are read far more often, and a stray press on a phone should not move a valve. No question first: it ends by itself.
+- **The row says what it does,** in the looking view too: "Valve open · By hand for 9:40 more", or "about to close in 9 s" while it waits for power; a channel in no zone the same, under "Not in use". Leaving the page or pressing "Done" does not end it.
+- **A press waits for the board to show it,** a spinner in its button and the others off, 40 s at most.
+- **On the feed** a coordinator's `channels` have `test`: `channel`, `open` and `until` by the root's clock, or `null`. `next` is the turn of the one under test first, then of the lowest. `{"type":"channel_test","path":"5","channel":2,"open":true}` asks for it, `"open":null` with no `channel` ends it.
+- **Tried 25.12.2026** in the owner's Chrome against node-sim's house, at the desktop's width and 390 px: a child's channel shown 0.7 s after the press, another in no room 1.5 s after, the first back to its room's need; "End" 0.9 s; the root's own; no console error.
+
 ## The page as an app on the phone (PWA) (24.12.2026; decided with the owner, built the same day)
 
 The owner wants the page installed on the phone, opening from the home screen in a window of its own, with a proper page when the root cannot be reached. Decided 24.12.2026: a manifest, **the full icon set**, and a service worker for the offline page alone; no notifications (they need a push service on the internet, and Home Assistant does that better). The owner's root on the bench is behind a proxy with a certificate browsers trust, reachable from the owner's network only, so what stood in the way is out of it: a browser installs no page behind a certificate warning and refuses it a service worker. Under the root's self-signed certificate the page stays as it is today.

@@ -23,7 +23,7 @@ import { BLANK, encodeWeek } from './week.ts';
 
 /** Channels, each in the zone given. */
 function channels(...zones: (number | null)[]): Channel[] {
-  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off', turn: null }));
+  return zones.map((k) => ({ zone: k, nc: false, valve: 'open', feed: 'off', turn: null, test: null }));
 }
 
 function house(zones: Zone[], devices: Device[]): House {

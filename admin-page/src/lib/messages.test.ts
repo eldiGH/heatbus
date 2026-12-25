@@ -228,23 +228,42 @@ test('a coordinator’s channels are told one by one, and a silent device since 
   assert.equal(k?.type, 'device');
   assert.equal(k.since, Date.parse('2026-12-21T10:00:00Z'));
   assert.deepEqual(k.channels, [
-    { zone: 4, nc: true, valve: 'open', feed: 'on', turn: null },
-    { zone: 5, nc: false, valve: 'kept_open', feed: 'off', turn: null },
-    { zone: 47, nc: false, valve: 'closed', feed: 'waiting', turn: Date.parse('2026-12-21T10:00:07Z') },
-    { zone: null, nc: false, valve: 'closed', feed: 'off', turn: null },
-    { zone: 6, nc: false, valve: 'closed', feed: 'waiting', turn: Date.parse('2026-12-21T10:00:37Z') },
+    { zone: 4, nc: true, valve: 'open', feed: 'on', turn: null, test: null },
+    { zone: 5, nc: false, valve: 'kept_open', feed: 'off', turn: null, test: null },
+    { zone: 47, nc: false, valve: 'closed', feed: 'waiting', turn: Date.parse('2026-12-21T10:00:07Z'), test: null },
+    { zone: null, nc: false, valve: 'closed', feed: 'off', turn: null, test: null },
+    { zone: 6, nc: false, valve: 'closed', feed: 'waiting', turn: Date.parse('2026-12-21T10:00:37Z'), test: null },
   ]);
+  // Channel 4 closed by hand takes its turn before channel 2.
+  const tested = parse(
+    '{"type":"device","path":"5","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],"channels":' +
+      '{"zones":[4,5,47,null,6],"nc":1,"open":3,"kept":2,"fed":1,"waiting":20,"next":"2026-12-21T10:00:07Z",' +
+      '"test":{"channel":4,"open":false,"until":"2026-12-21T10:09:00Z"}}}',
+  );
+  assert.equal(tested?.type, 'device');
+  assert.deepEqual(
+    tested.channels?.map(({ turn, test: by }) => [turn, by]),
+    [
+      [null, null],
+      [null, null],
+      [Date.parse('2026-12-21T10:00:37Z'), null],
+      [null, null],
+      [Date.parse('2026-12-21T10:00:07Z'), { until: Date.parse('2026-12-21T10:09:00Z') }],
+    ],
+  );
   // The last channel a board can have: bit 31.
   const wide = parse(
     '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +
       `"channels":{"zones":[${'null,'.repeat(31)}3],"nc":0,"open":2147483648,"kept":0,"fed":4294967295,"waiting":0,"next":null}}`,
   );
   assert.equal(wide?.type, 'device');
-  assert.deepEqual(wide.channels?.[31], { zone: 3, nc: false, valve: 'open', feed: 'on', turn: null });
+  assert.deepEqual(wide.channels?.[31], { zone: 3, nc: false, valve: 'open', feed: 'on', turn: null, test: null });
   assert.equal(wide.since, null, 'the root’s own tells none');
   for (const bad of [
     '{"zones":[1.5],"nc":0,"open":0,"kept":0,"fed":0,"waiting":0,"next":null}',
     '{"zones":[],"nc":0}',
+    '{"zones":[1],"nc":0,"open":0,"kept":0,"fed":0,"waiting":0,"next":null,"test":7}',
+    '{"zones":[1],"nc":0,"open":0,"kept":0,"fed":0,"waiting":0,"next":null,"test":{"channel":0,"until":"then"}}',
     '7',
   ]) {
     const text = `{"type":"device","path":"5","stale":false,"kind":"coordinator","fw_version":null,"errors":[],"channels":${bad}}`;

@@ -45,6 +45,10 @@ export type Command =
   | BoardSettings
   /** Restart the device at `path`; the root itself by `root`. */
   | { type: 'restart'; path: string }
+  /** Open or close one actuator channel, from 0, of the coordinator at `path` for 10 minutes, or end that
+   * (`lib/valvetest.ts`). */
+  | { type: 'channel_test'; path: string; channel: number; open: boolean }
+  | { type: 'channel_test'; path: string; open: null }
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }

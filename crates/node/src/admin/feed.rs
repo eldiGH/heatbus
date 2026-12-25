@@ -69,7 +69,11 @@
 //! `cal_pressure` in Pa; the watcher's `device` message tells them once the
 //! unit has them. `restart`, with a device's `path`, restarts it: the root
 //! once the result is out, another by a command passed down once, so a
-//! device that never got it is not restarted later.
+//! device that never got it is not restarted later. `channel_test`, with a
+//! coordinator's `path`, opens or closes one of its actuator channels by hand
+//! for 10 minutes ([`crate::outputs`]): `channel`, from 0, and `open`, `true`
+//! or `false`; `null`, with no `channel`, ends that. The watcher's `device`
+//! message tells it in `channels`.
 //!
 //! Of the root's network (`crate::network`), told by the watcher's
 //! `network` message ([`network`]):
@@ -180,6 +184,7 @@ use crate::network::{
     FRAME_BYTES, MQTT_BYTES, MqttChange, NTP_BYTES, Network, PASSWORD_BYTES, PREFIX_BYTES, SSID_BYTES, Status, Switch,
     Wifi,
 };
+use crate::outputs::ChannelTest;
 use crate::poll::Port;
 use crate::stored::Set;
 use crate::text::Text;
@@ -504,6 +509,8 @@ pub enum Asked {
     BoardSettings,
     /// The device at the message's `path` restarted.
     Restart,
+    /// A channel of the coordinator at the message's `path` tested by hand.
+    ChannelTest,
     /// The NTP server set to the message's `server`.
     Ntp,
     /// The MQTT broker's settings set to those the message has.
@@ -945,6 +952,23 @@ fn restart(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Re
     c.board_command(ports, BoardSetting::restart(path), 0).map_err(refusal)
 }
 
+/// Open or close the `channel` of the coordinator at `message`'s `path` by
+/// hand, as its `open` says, or end that where it is `null`, through `c`
+/// ([`crate::outputs`]).
+fn test_channel(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Refused> {
+    let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?.trim();
+    let path = field(text, "path").and_then(path_of).ok_or(Refused::Payload)?;
+    let channel = field(text, "channel").map(str::parse::<usize>);
+    let asked = match (field(text, "open"), channel) {
+        (Some("null"), None) => None,
+        (Some(open @ ("true" | "false")), Some(Ok(channel))) => {
+            Some(ChannelTest::of(channel, open == "true").ok_or(Refused::Payload)?)
+        }
+        _ => return Err(Refused::Payload),
+    };
+    c.board_command(ports, BoardSetting::test(path, asked), 0).map_err(refusal)
+}
+
 /// Why a board's command was not taken, as the page is told.
 const fn refusal(why: Exception) -> Refused {
     match why {
@@ -985,6 +1009,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "house_settings" => return Ok(Asked::HouseSettings),
         "board_settings" => return Ok(Asked::BoardSettings),
         "restart" => return Ok(Asked::Restart),
+        "channel_test" => return Ok(Asked::ChannelTest),
         "ntp" => return Ok(Asked::Ntp),
         "mqtt_settings" => return Ok(Asked::MqttSettings),
         "mqtt_ca" => return Ok(Asked::MqttCa),
@@ -1079,6 +1104,7 @@ pub fn carry_out<'a>(
         Asked::ZoneSettings(k) => done(set_zone(c, k, message, false).is_some(), Refused::Payload),
         Asked::BoardSettings => set_board(c, ports, message, false).map(|()| Answer::Done),
         Asked::Restart => restart(c, ports, message).map(|()| Answer::Done),
+        Asked::ChannelTest => test_channel(c, ports, message).map(|()| Answer::Done),
         Asked::HouseSettings => done(set_house(c, message, false).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
@@ -2002,6 +2028,37 @@ mod tests {
         assert_eq!(c.take_command(), None, "the unit's, not the root's");
         assert_eq!(ask_with(&mut c, &ports, r#"{"type":"restart","path":"root","id":1}"#), Value::Null);
         assert_eq!(c.take_command(), Some(Command::Reboot));
+    }
+
+    #[test]
+    fn a_channel_is_tested_by_its_boards_path() {
+        use crate::config::Config;
+        use serde_json::Value;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let mut ask_with = |text: &str| -> (Value, Option<ChannelTest>) {
+            let mut out = [0; MAX_MESSAGE];
+            let text = format!(r#"{{"type":"channel_test",{text},"id":1}}"#);
+            let ask = ask(&text).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), 0, &mut out).unwrap();
+            let error = serde_json::from_slice::<Value>(result).unwrap()["error"].clone();
+            (error, c.outputs().test().map(|(test, _)| test))
+        };
+        let opened = ChannelTest::of(2, true);
+        assert_eq!(ask_with(r#""path":"root","channel":2,"open":true"#), (Value::Null, opened));
+        for (text, why) in [
+            (r#""path":"root","channel":31,"open":true"#, "invalid_payload"),
+            (r#""path":"root","channel":32,"open":true"#, "invalid_payload"),
+            (r#""path":"root","channel":-1,"open":true"#, "invalid_payload"),
+            (r#""path":"root","channel":2"#, "invalid_payload"),
+            (r#""path":"root","open":false"#, "invalid_payload"),
+            (r#""channel":2,"open":false"#, "invalid_payload"),
+            (r#""path":"root","channel":2,"open":false,"dry":true"#, "invalid_payload"),
+            (r#""path":"1","channel":2,"open":false"#, "unreachable"),
+        ] {
+            assert_eq!(ask_with(text), (why.into(), opened), "{text}");
+        }
+        assert_eq!(ask_with(r#""path":"root","channel":0,"open":false"#), (Value::Null, ChannelTest::of(0, false)));
+        assert_eq!(ask_with(r#""path":"root","open":null"#), (Value::Null, None));
     }
 
     #[test]

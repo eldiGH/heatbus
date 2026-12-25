@@ -34,9 +34,12 @@
 //!   configuration has it, `null` for none; then masks, bit c for
 //!   channel c: `nc`, those whose actuators are normally closed, `open`,
 //!   `kept` (held open by the minimum open pipe length alone), `fed` and
-//!   `waiting` (to be fed, waiting for its turn); and `next`, when the
-//!   lowest of those waiting is fed, one more every 30 s after it (`null`
-//!   with none, or while the root's clock is not set).
+//!   `waiting` (to be fed, waiting for its turn); `next`, when the
+//!   next of those waiting is fed, the one tested by hand first, then the
+//!   lowest, one more every 30 s after it (`null` with none, or while the
+//!   root's clock is not set); and `test`, the channel opened or closed by
+//!   hand ([`crate::outputs`]), `null` for none: its `channel`, whether it
+//!   is `open`, and `until` when (`null` while the root's clock is not set).
 //! - `zone`: its number `zone`, its room unit's path `unit` (`null` for
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
 //!   within, its condensation guard (§10.5): `guard`, whether it runs,
@@ -107,7 +110,7 @@ use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
-use crate::outputs::Summary;
+use crate::outputs::{ChannelTest, Summary};
 use crate::poll::Port;
 use crate::regulate;
 use crate::update::Standing;
@@ -249,8 +252,11 @@ impl Watcher {
         publish::root_fields(&mut j, v)?;
         let [_, _, code, age] = v.c.errors().words();
         history(&mut j, v, Some(0), Some(v.c.uptime_s()), [Some(code), Some(age)]);
-        let next = v.c.outputs().next_on_s().and_then(|at| (v.utc_ms()? + u64::from(at) * 1000).checked_sub(v.now_ms));
-        channels(&mut j, v, Path::HERE, v.c.board().channels, v.c.outputs().summary(), next);
+        let outputs = v.c.outputs();
+        let next = outputs.next_on_s().and_then(|at| (v.utc_ms()? + u64::from(at) * 1000).checked_sub(v.now_ms));
+        let ends = outputs.test_ends_s().and_then(|at| (v.utc_ms()? + u64::from(at) * 1000).checked_sub(v.now_ms));
+        let test = outputs.test().map(|(test, _)| (test, ends));
+        channels(&mut j, v, Path::HERE, v.c.board().channels, outputs.summary(), next, test);
         j.close();
         changed(&mut self.root, j.finish()?)
     }
@@ -386,9 +392,14 @@ impl Watcher {
             }
             let summary = Summary::from_words(words);
             // From when the copy was read: the same until it is read again.
-            let left = Some(word(co::CHANNELS_NEXT_ON.addr)).filter(|&s| s > 0 && !device.stale);
-            let next = left.and_then(|s| (v.utc_ms()? + u64::from(s) * 1000).checked_sub(node?.age_ms(v.now_ms)?));
-            channels(&mut j, v, device.path, usize::from(word(co::CHANNELS_COUNT.addr)), summary, next);
+            let when = |reg: &heatbus_registers::Reg| {
+                let left = Some(word(reg.addr)).filter(|&s| s > 0 && !device.stale)?;
+                (v.utc_ms()? + u64::from(left) * 1000).checked_sub(node?.age_ms(v.now_ms)?)
+            };
+            let test = ChannelTest::from_raw(word(co::CHANNEL_TEST.addr)).flatten();
+            let test = test.map(|test| (test, when(&co::CHANNEL_TEST_LEFT)));
+            let count = usize::from(word(co::CHANNELS_COUNT.addr));
+            channels(&mut j, v, device.path, count, summary, when(&co::CHANNELS_NEXT_ON), test);
         } else {
             publish::measurement_fields(&mut j, node);
             let [fitted, healthy] = word(ru::SENSOR_FLAGS.addr).unwrap_or(0).to_le_bytes();
@@ -457,8 +468,17 @@ const _: () = assert!(
 /// What the `count` actuator channels of the coordinator at `board` do, as
 /// the member `channels` of an object open in `j`: each one's zone and
 /// type from this coordinator's configuration, the rest from `summary`, and
-/// when the `next` is switched on.
-fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: Summary, next: Option<u64>) {
+/// when the `next` is switched on; and the one tested by hand, with when that
+/// ends.
+fn channels(
+    j: &mut Json<'_>,
+    v: &View<'_>,
+    board: Path,
+    count: usize,
+    summary: Summary,
+    next: Option<u64>,
+    test: Option<(ChannelTest, Option<u64>)>,
+) {
     let config = v.c.config();
     let on_board = |z: &&crate::config::Zone| z.actuators.board == board;
     let (held, closed, opened) = config
@@ -481,7 +501,15 @@ fn channels(j: &mut Json<'_>, v: &View<'_>, board: Path, count: usize, summary: 
     j.close_array();
     j.key("nc").int(nc.into()).key("open").int(summary.open.into()).key("kept").int(summary.kept_open.into());
     j.key("fed").int(summary.fed.into()).key("waiting").int(summary.waiting.into());
-    j.key("next").time_or_null(next).close();
+    j.key("next").time_or_null(next).key("test");
+    match test {
+        Some((test, until)) => {
+            j.open().key("channel").int(i64::try_from(test.channel()).unwrap_or(i64::MAX));
+            j.key("open").bool(test.is_open()).key("until").time_or_null(until).close()
+        }
+        None => j.null(),
+    };
+    j.close();
 }
 
 /// The `board` message of the coordinator at `path`, written into `out`: its
@@ -842,6 +870,35 @@ mod tests {
         assert!(!again.iter().any(|m| m["type"] == "device"), "it counts down unsaid: {again:?}");
     }
 
+    #[test]
+    fn a_channel_tested_by_hand_is_said_with_when_that_ends() {
+        use crate::board::BoardSetting;
+        let (mut child, mut k2, mut k2_ports) = crate::poll::child::tests::online();
+        let opened = BoardSetting::test(Path::HERE, ChannelTest::of(3, true));
+        k2.board_command(&k2_ports, opened, 0).unwrap();
+        k2.advance(3_000, &mut k2_ports);
+        crate::poll::child::tests::run(&mut child, &mut k2, &k2_ports, (3_000, 5_000), |_| false);
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        c.clock_mut().set(0, 1_000);
+        let mut ports = vec![Port::Coordinator(child)];
+        c.advance(5_000, &mut ports);
+        c.board_command(&ports, BoardSetting::test(Path::HERE, ChannelTest::of(0, false)), 0).unwrap();
+        c.advance(6_000, &mut ports);
+        let mut w = Watcher::NEW;
+        let sent = pass(&mut w, &c, &ports, 6_000);
+        let of = |path: &str| &sent.iter().find(|m| m["path"] == path && m["type"] == "device").unwrap()["channels"];
+        // 2000-01-01 00:16:40 was at 0 ms; the root's began at 5 s.
+        let until = "2000-01-01T00:26:45Z";
+        assert_eq!(of("root")["test"], serde_json::json!({"channel": 0, "open": false, "until": until}));
+        let theirs = &of("1")["test"];
+        assert_eq!((&theirs["channel"], &theirs["open"]), (&3.into(), &true.into()));
+        assert!(theirs["until"].is_string());
+        assert_eq!(of("1")["open"], 0b1000);
+        c.advance(6_900, &mut ports);
+        let again = pass(&mut w, &c, &ports, 6_900);
+        assert!(!again.iter().any(|m| m["type"] == "device"), "it counts down unsaid: {again:?}");
+    }
+
     fn view(state: RolloutState, port: u8, progress_pct: Option<u16>) -> rollout::View {
         let device = Path::from_hops(&[port]).unwrap();
         rollout::View { state, version: 0x007D, device, progress_pct, ..rollout::View::NONE }
@@ -1122,7 +1179,8 @@ mod tests {
         // A name of 24 bytes, each a quote, which JSON writes as two.
         let name = 2 * crate::name::NAME_BYTES;
         let rest = (path + since + count + failed).max(own);
-        let longest = root.len() + masks + next + flags + history_room() + name + rest;
+        let test = r#"{"channel":31,"open":false,"until":"2000-01-01T00:00:00Z"}"#.len() - "null".len();
+        let longest = root.len() + masks + next + test + flags + history_room() + name + rest;
         assert!(longest <= MAX_MESSAGE, "a coordinator of {longest} bytes: {} here, {flags} of flags", root.len());
     }
 }

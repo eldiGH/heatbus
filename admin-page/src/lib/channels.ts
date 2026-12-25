@@ -52,12 +52,29 @@ function aboutTo(move: 'open' | 'close', turn: number | null, now: number | null
   return `Valve about to ${move}${left > 0 ? ` in ${countdown(left)}` : ''}`;
 }
 
+const POWER = { on: 'powered', off: 'no power', waiting: 'waiting for power' } as const;
+
+/** What a channel opened or closed by hand `until` then does, whatever its zone needs. */
+function testedWords(channel: Channel, until: number | null, type: string, now: number | null): ChannelWords {
+  const open = channel.valve !== 'closed';
+  const left = until === null || now === null ? 0 : Math.ceil((until - now) / 1000);
+  const move = open ? 'open' : 'close';
+  return {
+    flow: open ? 'open' : 'closed',
+    valve: channel.feed === 'waiting' ? aboutTo(move, channel.turn, now) : `Valve ${open ? 'open' : 'closed'}`,
+    why: left > 0 ? `By hand for ${countdown(left)} more` : 'By hand, for 10 minutes at most',
+    type,
+    power: POWER[channel.feed],
+  };
+}
+
 /** What `channel` does, with its zone as the feed tells it (`undefined` where it tells none), at `now` by the root's
  * clock (`null` while that is not known, or the channel is only as it was last told). */
 export function channelWords(channel: Channel, zone: Zone | undefined, now: number | null): ChannelWords {
   const type = channel.nc ? 'Normally closed' : 'Normally open';
+  if (channel.test) return testedWords(channel, channel.test.until, type, now);
   if (channel.zone === null) return { flow: 'unused', valve: 'Not in use', why: null, type, power: 'no power' };
-  const power = { on: 'powered', off: 'no power', waiting: 'waiting for power' }[channel.feed];
+  const power = POWER[channel.feed];
   // Power opens a normally closed actuator and closes a normally open one: until it comes, the valve is as it was.
   const waits = channel.feed === 'waiting';
   switch (channel.valve) {
@@ -91,7 +108,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined, now: numb
 /** Why channels wait for power, said once for all that do (§10.4: an actuator's inrush lasts up to two minutes); `null`
  * with none waiting. */
 export function waitingWords(channels: readonly Channel[]): string | null {
-  const count = channels.filter((channel) => channel.zone !== null && channel.feed === 'waiting').length;
+  const count = channels.filter((channel) => channel.feed === 'waiting').length;
   if (count === 0) return null;
   return `${count} waiting for power: channels start one at a time, 30 s apart`;
 }

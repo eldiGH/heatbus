@@ -2047,6 +2047,26 @@ provisional = true
 doc = "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0."
 
 [[block.register]]
+addr = 0x005C
+name = "channel_test"
+type = "u16"
+access = "rw"
+range = [0, 0x0120]
+since_minor = 1
+provisional = true
+doc = "One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`."
+
+[[block.register]]
+addr = 0x005D
+name = "channel_test_left"
+type = "u16"
+access = "r"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move."
+
+[[block.register]]
 addr = 0x0060
 name = "cmd"
 type = "u16"
@@ -2135,7 +2155,7 @@ access = "r"
 unit = "s"
 since_minor = 1
 provisional = true
-doc = "In how many seconds the lowest of `channels_waiting` is switched on (§10.4: one every 30 s, the lowest first), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when)."
+doc = "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when)."
 
 [[block.register]]
 addr = 0x0070
@@ -3323,7 +3343,7 @@ doc = "1: over TLS, take any broker that holds the key of the certificate it sen
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
+doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
 
 [[block.range]]
 first = 0x0100

@@ -173,6 +173,9 @@ export interface Channel {
   /** When one that waits gets its turn, in ms since the Unix epoch by the root's clock; `null` where it does not wait, or
    * that is not known. */
   turn: number | null;
+  /** Until when it is opened or closed by hand, as `valve` says (`lib/valvetest.ts`), by the root's clock: `until` is
+   * `null` where that is not known; `null` for one that does what its room needs. */
+  test: { until: number | null } | null;
 }
 
 /** A room unit's readings. */
@@ -593,21 +596,31 @@ function channels(value: unknown): Channel[] | null {
   if (!masks.every(isMask)) return null;
   // A mask has 32 bits, so `>>>`, not a division.
   const has = (mask: unknown, channel: number) => (((mask as number) >>> channel) & 1) === 1;
-  // The lowest of those waiting is next, and one more every 30 s after it.
+  // One tested by hand; a root of an earlier build tells none.
+  const told = m.test === undefined || m.test === null ? null : members(m.test);
+  if (told === null && m.test !== undefined && m.test !== null) return null;
+  const until = told === null || told.until === null ? null : time(told.until);
+  if (told !== null && (!isMask(told.channel) || (told.until !== null && until === null))) return null;
+  const tested = told?.channel;
+  // The one tested is next of those waiting, then the lowest, one more every 30 s after it.
   let turn = m.next === null ? null : time(m.next);
   if (m.next !== null && turn === null) return null;
+  const waitsFor = (channel: number) => !has(fed, channel) && has(waiting, channel);
+  const testTurn = typeof tested === 'number' && waitsFor(tested) ? turn : null;
+  if (testTurn !== null && turn !== null) turn += TURN_MS;
   const list: Channel[] = [];
   for (const [channel, zone] of (m.zones as unknown[]).entries()) {
     if (zone !== null && !(typeof zone === 'number' && Number.isInteger(zone) && zone >= 0)) return null;
-    const waits = !has(fed, channel) && has(waiting, channel);
+    const waits = waitsFor(channel);
     list.push({
       zone,
       nc: has(nc, channel),
       valve: has(kept, channel) ? 'kept_open' : has(open, channel) ? 'open' : 'closed',
       feed: has(fed, channel) ? 'on' : waits ? 'waiting' : 'off',
-      turn: waits ? turn : null,
+      turn: !waits ? null : channel === tested ? testTurn : turn,
+      test: channel === tested ? { until } : null,
     });
-    if (waits && turn !== null) turn += TURN_MS;
+    if (waits && channel !== tested && turn !== null) turn += TURN_MS;
   }
   return list;
 }

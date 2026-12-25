@@ -19,6 +19,7 @@ use heatbus_node::layout::{self, Layout};
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_node::network::ca::{self, CA_BYTES, Ca};
+use heatbus_node::outputs::ChannelTest;
 use heatbus_protocol::Exception;
 use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
@@ -338,6 +339,29 @@ impl Network {
             ensure!(takes.iter().any(|&ports| ports != 0), build);
             Ok(read(m, base + co::OWN_MIN_OPEN_LENGTH.addr, 1)?[0])
         })
+    }
+
+    /// The channel tested by hand on the board of the coordinator at
+    /// `coordinator`, and for how many seconds more, as this one last read
+    /// it.
+    pub fn channel_test(&mut self, coordinator: Path) -> Result<(Option<ChannelTest>, u16)> {
+        let words = if coordinator.is_here() {
+            read(&mut self.master, co::CHANNEL_TEST.addr, 2)?
+        } else {
+            self.of_coordinator(coordinator, |m, base| read(m, base + co::CHANNEL_TEST.addr, 2))?
+        };
+        Ok((ChannelTest::from_raw(words[0]).flatten(), words[1]))
+    }
+
+    /// Open or close a channel of the coordinator at `coordinator` by hand
+    /// for 10 minutes, or end that.
+    pub fn set_channel_test(&mut self, coordinator: Path, test: Option<ChannelTest>) -> Result<()> {
+        let raw = ChannelTest::raw(test);
+        if coordinator.is_here() {
+            write_words(&mut self.master, co::CHANNEL_TEST.addr, &[raw]).context("the channel: this board must have it")
+        } else {
+            self.set_board(coordinator, &co::CHANNEL_TEST, raw)
+        }
     }
 
     /// Set `reg`, a setting of a board's own, to `word` on the coordinator at
