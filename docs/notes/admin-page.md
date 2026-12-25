@@ -563,7 +563,7 @@ What it does is in [`tree.md`](tree.md), "One channel opened or closed by hand".
 - **A press waits for the board to show it,** a spinner in its button and the others off, 40 s at most.
 - **On the feed** a coordinator's `channels` have `test`: `channel`, `open` and `until` by the root's clock, or `null`. `next` is the turn of the one under test first, then of the lowest. `{"type":"channel_test","path":"5","channel":2,"open":true}` asks for it, `"open":null` with no `channel` ends it.
 - **Tried 25.12.2026** in the owner's Chrome against node-sim's house, at the desktop's width and 390 px: a child's channel shown 0.7 s after the press, another in no room 1.5 s after, the first back to its room's need; "End" 0.9 s; the root's own; no console error.
-- **On the bench (25.12.2026, release 0.210),** from K1's page: K2's channel 1 opened (0.9 s), then channel 2 closed (1.1 s), which ended the first, and ended (1.5 s); no console error. It showed a mistake: `channels.nc` left out a channel in no zone where the house's type is normally closed, so an open one read "Normally open · powered". Now `nc` tells the house's type for those too.
+- **On the bench (25.12.2026, release 0.210),** from K1's page: K2's channel 1 opened (0.9 s), then channel 2 closed (1.1 s), which ended the first, and ended (1.5 s); no console error. It showed a mistake: `channels.nc` left out a channel in no zone where the house's type is normally closed, so an open one read "Normally open · powered". Now `nc` tells the house's type for those too (release 0.211: "Normally closed · powered" open, "no power" closed).
 
 ## The page as an app on the phone (PWA) (24.12.2026; decided with the owner, built the same day)
 
