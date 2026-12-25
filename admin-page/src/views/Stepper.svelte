@@ -1,12 +1,14 @@
 <!-- A temperature, or a share of the time, set by its two buttons, a half degree or a `step` a press, within its limits. `pending` marks a value asked
      for and not yet the room's. With `typing`, a press on the value makes it a field: a number typed there, to a tenth,
      is taken at Enter or as the field is left, and Escape leaves it as it was; nothing is taken once it is `disabled`.
-     Left by a key, the field gives the keyboard's focus back to the value. -->
+     Left by a key, the field gives the keyboard's focus back to the value. As `what` changes, the value is another
+     thing than it was and fades in anew, its buttons staying as they are. -->
 <script lang="ts">
   import { tick } from 'svelte';
 
   import { STEP, stepped, typed } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
+  import { appear } from './moves.ts';
 
   let {
     value,
@@ -19,6 +21,7 @@
     disabled = false,
     small = false,
     typing = false,
+    what = null,
     onchange,
   }: {
     value: number;
@@ -35,6 +38,8 @@
     small?: boolean;
     /** Whether the value can also be typed. */
     typing?: boolean;
+    /** Which of several things the value is, where its meaning changes in place. */
+    what?: unknown;
     onchange: (value: number) => void;
   } = $props();
 
@@ -111,10 +116,14 @@
         text = String(value);
       }}
     >
-      <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
+      {#key what}
+        <output class={{ figures: true, pending }} aria-live="polite" in:appear>{words(value)}</output>
+      {/key}
     </button>
   {:else}
-    <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
+    {#key what}
+      <output class={{ figures: true, pending }} aria-live="polite" in:appear>{words(value)}</output>
+    {/key}
   {/if}
   <button
     type="button"

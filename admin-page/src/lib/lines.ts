@@ -57,7 +57,7 @@ export const TAKEN_MS = 60_000;
 /**
  * What a room's normal temperature was before it was changed here a moment ago. One who sets 23° and then presses
  * "2 h" means 23° for two hours, not for good: a hold started within `TAKEN_MS` of such a change puts the normal
- * temperature back (`back`).
+ * temperature back (`back`), once the root took it (`forget`).
  */
 export class Before {
   private was: number | null = null;
@@ -69,14 +69,16 @@ export class Before {
     this.at = now;
   }
 
-  /** A hold at `value` starts at `now`: the normal temperature to put back, `null` where there is none to. */
+  /**
+   * A hold at `value` is asked for at `now`: the normal temperature to put back once it is taken, `null` where
+   * there is none to. It is kept until `forget`, so a hold the root did not take can be asked again.
+   */
   back(value: number, now: number): number | null {
     const was = this.was;
-    this.was = null;
     return was !== null && now - this.at <= TAKEN_MS && was !== value ? was : null;
   }
 
-  /** The room was changed by other means: nothing is put back. */
+  /** The hold was taken, or the room was changed by other means: nothing more is put back. */
   forget(): void {
     this.was = null;
   }

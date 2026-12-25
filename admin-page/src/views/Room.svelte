@@ -8,7 +8,7 @@
 
   import { zoneTrouble } from '../lib/attention.ts';
   import { dial, leftWords, openWords } from '../lib/cycle.ts';
-  import { Act, type Command, type Outcome, SHARE_STEP, Wish, after, wishSign } from '../lib/control.ts';
+  import { Act, type Command, type Outcome, SHARE_STEP, Wish, after, outcomeWords, wishSign } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
     NONE,
@@ -113,6 +113,7 @@
   /** The large buttons or the slider chose `value`. */
   function heatTo(value: number) {
     if (zone && said?.main === 'normal') before.changed(zone.normal, Date.now());
+    notBack = null;
     setpoint.set(value);
   }
 
@@ -137,7 +138,7 @@
     if (set === null) return;
     const value = set;
     const back = said?.main === 'normal' ? before.back(value, Date.now()) : null;
-    before.forget();
+    notBack = null;
     // At the temperature the room has, the feed has nothing to show of it.
     const changed = $setpoint.wanted !== null || value !== zone?.setpoint;
     if (changed) setpoint.asked(value);
@@ -148,13 +149,21 @@
       () => (zone?.hold ? (zone.hold.until === end ? 'maybe' : 'yes') : 'no'),
     );
     if (!taken && changed) setpoint.drop();
-    if (!taken || back === null) return;
-    // Not as a wish of its own, which goes by the feed and may not have seen the change this undoes.
-    normal.asked(back);
+    if (!taken) return;
+    before.forget();
+    if (back === null) return;
+    // Not as a wish of its own, which goes by the feed and may not have seen the change this undoes. Where the feed
+    // has it at that temperature, the change never got there or is yet to be told: there is nothing to wait for.
+    const waits = zone?.normal !== back;
+    if (waits) normal.asked(back);
     const outcome = await asks((zone) => ({ type: 'normal', zone, value: back }));
-    if (outcome.kind !== 'done') normal.drop();
+    if (outcome.kind === 'done') return;
+    if (waits) normal.drop();
+    notBack = `The temperature after the hold was not put back to ${degrees(back)}. ${outcomeWords(outcome)}`;
   }
-  let failed = $derived($setpoint.error ?? $holding.error ?? (zone?.unit ? $normal.error : null));
+  /** Why the normal temperature was not put back after a hold took its change, until the next press. */
+  let notBack = $state<string | null>(null);
+  let failed = $derived($setpoint.error ?? $holding.error ?? notBack ?? (zone?.unit ? $normal.error : null));
 
   /** Whether the hour a hold ends at is being chosen, and that hour as its field has it. */
   let choosing = $state(false);
@@ -331,22 +340,20 @@
                 {#if said.note}<span class="note figures">{said.note}</span>{/if}
                 <Said plain sign={wishSign($setpoint)} way="Setting…" there="Set" />
               </span>
-              <!-- Another temperature than it was: it comes anew, as the one it was goes to its line, or comes from it. -->
+              <!-- Its value comes anew where it turns into another temperature, the normal one or not, as that one
+                   goes to its line or comes from it; the buttons stay, with the focus they have. -->
               <div bind:this={large}>
-                {#key said.main}
-                  <div in:appear>
-                    <Stepper
-                      label="Temperature"
-                      value={dragged ?? set}
-                      min={zone.min}
-                      max={zone.max}
-                      pending={dragged !== null || $setpoint.wanted !== null}
-                      disabled={!live}
-                      typing
-                      onchange={heatTo}
-                    />
-                  </div>
-                {/key}
+                <Stepper
+                  label="Temperature"
+                  value={dragged ?? set}
+                  min={zone.min}
+                  max={zone.max}
+                  pending={dragged !== null || $setpoint.wanted !== null}
+                  disabled={!live}
+                  typing
+                  what={said.main === 'normal'}
+                  onchange={heatTo}
+                />
               </div>
             </div>
             <Slider

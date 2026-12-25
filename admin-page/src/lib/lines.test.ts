@@ -36,7 +36,15 @@ test('a hold just after a change for good puts the normal temperature back', () 
   before.changed(21, 1000);
   before.changed(21.5, 1400);
   assert.equal(before.back(23, 30_000), 21);
+  before.forget();
   assert.equal(before.back(23, 30_001), null, 'once only');
+});
+
+test('a hold the root did not take leaves the memory for the next try', () => {
+  const before = new Before();
+  before.changed(21, 0);
+  assert.equal(before.back(23, 5000), 21);
+  assert.equal(before.back(23, 9000), 21);
 });
 
 test('nothing is put back long after the change, at the same temperature, or once forgotten', () => {
