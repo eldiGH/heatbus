@@ -224,7 +224,10 @@
             <span class="pulse" aria-hidden="true"></span>
             {stateWords}
           </div>
-          {#if turn === null || rootTime === null}
+          <!-- By hand, its loops do not follow the cycle: the line above says until when. -->
+          {#if hand !== null}
+            <div class="measured">{openWords(zone.share)}</div>
+          {:else if turn === null || rootTime === null}
             <div class="turn">{dutyWords(zone, rootTime)}</div>
           {:else}
             <div class="turn figures">{zone.open ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
@@ -276,7 +279,7 @@
                 Normally {degrees(zone.normal)}
               {/if}
             </div>
-            {#if switches}<div class="measured" transition:fold>{switches}</div>{/if}
+            {#if switches && hand === null}<div class="measured" transition:fold>{switches}</div>{/if}
             {#if measured}<div class="measured">Temperature {measured}</div>{/if}
           </div>
         </div>
