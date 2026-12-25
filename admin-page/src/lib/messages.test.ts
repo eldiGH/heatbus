@@ -120,13 +120,13 @@ test('a zone, a device and what went', () => {
   const zone = parse(
     '{"type":"zone","zone":3,"unit":null,"min":5,"max":24.5,"guard":false,"guard_margin":3.5,"guard_max":21,"wall_hold":7200,"wall_forever":true,"control":"duty_cycle","share":45,"switch_at":"2026-12-24T22:34:00Z","board":"5","channels":2147483653,"channels_nc":4,"channels_no":1,"lengths":[82.5,null,7],"week":3,"name":"Hall","mode":"auto","normal":18,"setpoint":null,"target":null,' +
       '"source":null,"hold":{"until":"2026-12-20T18:00:00Z","then":20},"next":{"at":"2026-12-21T06:00:00Z",' +
-      '"setpoint":21},"current":null,"humidity":null,"duty":0,"open":false,"action":"idle","open_minutes":7,"regulation":null,' +
+      '"setpoint":21},"current":null,"humidity":null,"duty":0,"open":false,"action":"idle","regulation":null,' +
       '"condensation_floor":null,"condensation_capped":false,"clamped":false,"stale":true}',
   );
   assert.equal(zone?.type, 'zone');
   assert.equal(zone.name, 'Hall');
   assert.equal(zone.unit, null);
-  assert.deepEqual([zone.min, zone.max, zone.week, zone.openMinutes], [5, 24.5, 3, 7]);
+  assert.deepEqual([zone.min, zone.max, zone.week], [5, 24.5, 3]);
   assert.deepEqual([zone.guard, zone.guardMargin, zone.guardMax], [false, 3.5, 21]);
   assert.deepEqual([zone.wallHold, zone.wallForever], [7200, true]);
   assert.deepEqual([zone.control, zone.share, zone.switchAt], ['duty_cycle', 45, Date.parse('2026-12-24T22:34:00Z')]);

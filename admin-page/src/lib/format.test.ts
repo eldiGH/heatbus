@@ -12,6 +12,7 @@ import {
   hectopascals,
   pathWords,
   sourceWords,
+  switchWords,
   whole,
   zoneName,
 } from './format.ts';
@@ -81,15 +82,30 @@ test('the rooms heating are counted among those with a unit', () => {
 test('a duty cycle says what its loops do and until when', () => {
   const at = Date.parse('2026-12-24T22:34:00Z');
   const hallway = zone({ unit: null, control: 'duty_cycle', share: 30, channels: 1, open: true, switchAt: at });
-  assert.equal(dutyWords(hallway), `Open now, closes at ${clock(at)}`);
-  assert.equal(dutyWords({ ...hallway, open: false }), `Closed now, opens at ${clock(at)}`);
-  assert.equal(dutyWords({ ...hallway, share: 100, switchAt: null }), 'Open all the time');
-  assert.equal(dutyWords({ ...hallway, open: false, share: 0, switchAt: null }), 'Closed all the time');
-  assert.match(dutyWords({ ...hallway, switchAt: null }) ?? '', /^Open now; the hour is not known/);
-  assert.equal(dutyWords({ ...hallway, regulation: null }), 'The coordinator with its loops has not told yet');
-  assert.equal(dutyWords({ ...hallway, channels: 0 }), 'No loop is set to it yet');
-  assert.equal(dutyWords({ ...hallway, unit: '1' }), null, 'a unit wins');
+  assert.equal(dutyWords(hallway, null), `Open now, closes at ${clock(at)}`);
+  assert.equal(dutyWords({ ...hallway, open: false }, null), `Closed now, opens at ${clock(at)}`);
+  assert.equal(dutyWords({ ...hallway, share: 100, switchAt: null }, null), 'Open all the time');
+  assert.equal(dutyWords({ ...hallway, open: false, share: 0, switchAt: null }, null), 'Closed all the time');
+  assert.match(dutyWords({ ...hallway, switchAt: null }, null) ?? '', /^Open now; the hour is not known/);
+  assert.equal(dutyWords({ ...hallway, regulation: null }, null), 'The coordinator with its loops has not told yet');
+  assert.equal(dutyWords({ ...hallway, channels: 0 }, null), 'No loop is set to it yet');
+  assert.equal(dutyWords({ ...hallway, unit: '1' }, null), null, 'a unit wins');
+  assert.equal(dutyWords(hallway, at - 12 * 60_000), `Open now, closes at ${clock(at)}, in 12 min`);
   assert.equal(heatingWords([hallway]), '1 of 1 heating');
+});
+
+test('a loop that time alone switches says when, and one that the temperature switches does not', () => {
+  const at = Date.parse('2026-12-24T22:34:00Z');
+  const now = at - 6 * 60_000;
+  const warm = zone({ open: true, switchAt: at });
+  assert.equal(
+    switchWords(warm, now),
+    `Warm enough: closes at ${clock(at)}, in 6 min, as a loop opens for at least 15 min`,
+  );
+  const blind = zone({ regulation: 'lost', open: false, switchAt: at });
+  assert.equal(switchWords(blind, now), `Opens at ${clock(at)}, in 6 min`);
+  assert.equal(switchWords({ ...blind, open: true }, null), `Closes at ${clock(at)}`);
+  assert.equal(switchWords(zone(), now), null);
 });
 
 test('a zone with no name goes by its number, from 1', () => {

@@ -112,7 +112,6 @@ use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
 use crate::outputs::{ChannelTest, Summary};
 use crate::poll::Port;
-use crate::regulate;
 use crate::update::Standing;
 use crate::update::rollout;
 
@@ -356,8 +355,6 @@ impl Watcher {
         j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
         j.key("week").int(v.c.schedule_version(k).into());
-        let entry = v.c.zone_entry(v.ports, k).unwrap_or_default();
-        j.key("switch_at").time_or_null(v.utc_ms().and_then(|now| regulate::switch_ms(&entry, now)));
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)

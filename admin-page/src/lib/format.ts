@@ -1,7 +1,7 @@
 // How the page writes the house's figures: one decimal for temperatures, as the
 // room unit's glass shows them, whole numbers for the rest; a dash for none.
 
-import { CYCLE_MIN, openMinutesOf } from './cycle.ts';
+import { CYCLE_MIN, leftWords, openMinutesOf } from './cycle.ts';
 import type { Device, Zone } from './messages.ts';
 import { clock } from './time.ts';
 
@@ -59,8 +59,13 @@ export function percent(share: number): string {
   return `${Math.round(share)} %`;
 }
 
-/** What the loops of a zone on a duty cycle do, and until when; `null` for any other zone. */
-export function dutyWords(zone: Zone): string | null {
+/** A moment ahead, by its hour and how far it is from `now` (`null` while that is not known): "14:30, in 12 min". */
+export function whenWords(at: number, now: number | null): string {
+  return now === null ? clock(at) : `${clock(at)}, ${leftWords(at, now)}`;
+}
+
+/** What the loops of a zone on a duty cycle do, and until when, at `now`; `null` for any other zone. */
+export function dutyWords(zone: Zone, now: number | null): string | null {
   if (!onDuty(zone)) return null;
   if (zone.channels === 0) return 'No loop is set to it yet';
   if (zone.regulation === null) return 'The coordinator with its loops has not told yet';
@@ -70,7 +75,7 @@ export function dutyWords(zone: Zone): string | null {
   const [state, next] = zone.open ? ['Open now', 'closes'] : ['Closed now', 'opens'];
   return zone.switchAt === null
     ? `${state}; the hour is not known while the clock is not set`
-    : `${state}, ${next} at ${clock(zone.switchAt)}`;
+    : `${state}, ${next} at ${whenWords(zone.switchAt, now)}`;
 }
 
 /** How many of the zones with a room unit or on a duty cycle heat, in words; `null` with none to count. A zone with
@@ -117,11 +122,13 @@ export function errorWords(errors: readonly string[]): string {
   return errors.map((name) => ERRORS[name] ?? name.replaceAll('_', ' ')).join('. ');
 }
 
-/** Why the loop of a room that is warm enough is still open; `null` where it is not that. */
-export function minimumWords(zone: Zone): string | null {
-  return zone.openMinutes === 0
-    ? null
-    : `Warm enough: stays open ${zone.openMinutes} min more, as a loop opens for at least 15`;
+/** When time alone opens or closes the loop of a zone with a room unit, and why that is; `null` where its room's
+ * temperature does. */
+export function switchWords(zone: Zone, now: number | null): string | null {
+  if (onDuty(zone) || zone.switchAt === null) return null;
+  const when = whenWords(zone.switchAt, now);
+  if (zone.regulation === 'lost') return `${zone.open ? 'Closes' : 'Opens'} at ${when}`;
+  return zone.open ? `Warm enough: closes at ${when}, as a loop opens for at least 15 min` : null;
 }
 
 /** What the failsafe does with a zone that has no reading to regulate on (§10.5); `null` where it regulates. */

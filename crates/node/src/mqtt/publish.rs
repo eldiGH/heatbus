@@ -18,7 +18,7 @@ use core::fmt::Write;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{error_flags, zone_flags};
-use heatbus_registers::enums::{SetpointSource, ZoneMode};
+use heatbus_registers::enums::ZoneMode;
 use heatbus_registers::room_unit as ru;
 use heatbus_registers::{Reg, na};
 
@@ -132,7 +132,7 @@ pub(crate) struct Shown {
     mode: ZoneMode,
     normal: DeciCelsius,
     setpoint: Option<i64>,
-    entry: [u16; regulate::ENTRY_LEN as usize],
+    entry: regulate::Entry,
     hold_until_ms: Option<u64>,
     next: Option<(u64, DeciCelsius)>,
     humidity: Option<i64>,
@@ -143,8 +143,10 @@ pub(crate) struct Shown {
 impl Shown {
     /// Whether `self` differs from `last` by more than the deadbands.
     fn differs(&self, last: &Shown) -> bool {
-        let [flags, target, temperature, duty, source] = self.entry;
-        let [l_flags, l_target, l_temperature, l_duty, l_source] = last.entry;
+        let [flags, target, temperature, _, switch] = self.entry;
+        let [l_flags, l_target, l_temperature, _, l_switch] = last.entry;
+        let (source, l_source) = (regulate::source(&self.entry), regulate::source(&last.entry));
+        let (duty, l_duty) = (regulate::duty_pct(&self.entry), regulate::duty_pct(&last.entry));
         let past = |a: Option<i64>, b: Option<i64>, band: i64| match (a, b) {
             (Some(a), Some(b)) => (a - b).abs() >= band,
             (a, b) => a.is_some() != b.is_some(),
@@ -156,7 +158,7 @@ impl Shown {
         };
         (self.name, self.mode, self.normal, self.setpoint, self.next, self.floor, self.stale)
             != (last.name, last.mode, last.normal, last.setpoint, last.next, last.floor, last.stale)
-            || (flags, target, source) != (l_flags, l_target, l_source)
+            || (flags, target, source, switch) != (l_flags, l_target, l_source, l_switch)
             || duty.abs_diff(l_duty) >= DUTY_BAND
             || past(celsius(temperature), celsius(l_temperature), TEMPERATURE_BAND)
             || past(self.humidity, last.humidity, HUMIDITY_BAND)
@@ -760,7 +762,7 @@ fn zone_payload(v: &View<'_>, k: usize, shown: &Shown, payload: &mut [u8]) -> Op
 /// topic carries them, and the admin page's feed (`crate::admin::watch`).
 pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Shown) -> Option<()> {
     let zone = v.zone(k)?;
-    let [flags, _, temperature, duty, source] = shown.entry;
+    let [flags, _, temperature, ..] = shown.entry;
     let regulated = flags & zone_flags::REGULATED != 0;
     j.key("name");
     if zone.name.is_empty() {
@@ -773,7 +775,7 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("setpoint").fixed_or_null(shown.setpoint, ru::SETPOINT_EFFECTIVE.decimals);
     let target = regulate::target(&shown.entry).filter(|_| regulated).map(|t| i64::from(t.0));
     j.key("target").fixed_or_null(target, 1);
-    let source = SetpointSource::from_raw(source).filter(|_| regulated);
+    let source = regulate::source(&shown.entry).filter(|_| regulated);
     j.key("source");
     match source {
         Some(source) => j.string(source.name()),
@@ -807,10 +809,10 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     let current = (regulated && temperature != na::I16.cast_unsigned()).then(|| i64::from(temperature.cast_signed()));
     j.key("current").fixed_or_null(current, 2);
     j.key("humidity").fixed_or_null(shown.humidity, ru::HUMIDITY.decimals);
-    j.key("duty").fixed(i64::from(duty), 2);
+    j.key("duty").fixed(regulate::duty_pct(&shown.entry).into(), 2);
     j.key("open").bool(flags & zone_flags::OPEN != 0);
     j.key("action").string(if flags & zone_flags::OPEN != 0 { "heating" } else { "idle" });
-    j.key("open_minutes").int(regulate::open_minutes(flags).into());
+    j.key("switch_at").time_or_null(v.utc_ms().and_then(|now| regulate::switch_ms(&shown.entry, now)));
     j.key("regulation");
     if !regulated {
         j.null();

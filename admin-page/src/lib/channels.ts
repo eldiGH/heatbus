@@ -2,7 +2,7 @@
 // zone, whether its loop is open and why, and whether its actuators are powered. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
-import { degrees, dutyWords, failsafeWords, minimumWords, onDuty, percent } from './format.ts';
+import { degrees, dutyWords, failsafeWords, onDuty, percent, switchWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 import { countdown } from './time.ts';
 
@@ -23,26 +23,26 @@ export interface ChannelWords {
   power: string;
 }
 
-/** Why a zone's loop is open or closed, from its regulation. */
-function reason(zone: Zone | undefined, open: boolean): string | null {
+/** Why a zone's loop is open or closed, from its regulation, and until when where time alone switches it. */
+function reason(zone: Zone | undefined, open: boolean, now: number | null): string | null {
   // A zone the feed tells nothing of has no unit and no name.
   if (!zone || zone.regulation === null) return open ? 'Nothing regulates its room: open, as a failsafe' : null;
   switch (zone.regulation) {
     case 'lost':
     case 'holding':
-      return failsafeWords(zone);
+      return [failsafeWords(zone), switchWords(zone, now)].filter((words) => words !== null).join('. ');
     case 'boot':
       // One closed all the same is driven from another board, which has not heard of the zone's start yet.
       return open ? failsafeWords(zone) : null;
     case 'ok':
       break;
   }
-  if (onDuty(zone)) return `Its room has no unit: open ${percent(zone.share)} of the time. ${dutyWords(zone) ?? ''}`;
+  if (onDuty(zone))
+    return `Its room has no unit: open ${percent(zone.share)} of the time. ${dutyWords(zone, now) ?? ''}`;
   if (zone.target === null) return null;
   // The guard's floor lies above what the room is set to.
   const guard = zone.setpoint !== null && zone.target > zone.setpoint ? ', the condensation guard’s floor' : '';
-  if (open && zone.openMinutes > 0) return minimumWords(zone);
-  if (open) return `Its room heats to ${degrees(zone.target)}${guard}`;
+  if (open) return switchWords(zone, now) ?? `Its room heats to ${degrees(zone.target)}${guard}`;
   return `Its room is warm enough: ${degrees(zone.current)}, to ${degrees(zone.target)}${guard}`;
 }
 
@@ -90,7 +90,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined, now: numb
       return {
         flow: 'open',
         valve: waits ? aboutTo('open', channel.turn, now) : 'Valve open',
-        why: reason(zone, true),
+        why: reason(zone, true, now),
         type,
         power,
       };
@@ -98,7 +98,7 @@ export function channelWords(channel: Channel, zone: Zone | undefined, now: numb
       return {
         flow: 'closed',
         valve: waits ? aboutTo('close', channel.turn, now) : 'Valve closed',
-        why: reason(zone, false),
+        why: reason(zone, false, now),
         type,
         power,
       };

@@ -582,7 +582,7 @@ impl Coordinator {
     /// Zone `k`'s entry in the zone state (§10.3), with `ports`: its own
     /// where it regulates the zone, else the first child's below which it
     /// is regulated; `None` where nobody does.
-    pub fn zone_entry(&self, ports: &[Port], k: usize) -> Option<[u16; regulate::ENTRY_LEN as usize]> {
+    pub fn zone_entry(&self, ports: &[Port], k: usize) -> Option<regulate::Entry> {
         if let Some(zone) = self.regulator.zone(k).filter(|z| z.flags != 0) {
             return Some(zone.words());
         }
@@ -2082,10 +2082,10 @@ pub(crate) mod tests {
         c.advance(1_500, &mut ports);
         let mut bank = c.bank(&ports, 1_500);
         let entry = read(&mut bank, regulate::ENTRIES, 5).unwrap();
-        let no_clock = SetpointSource::NoClock.raw();
+        let no_clock = SetpointSource::NoClock.raw() << 8;
         assert_eq!(
             entry,
-            [zone_flags::REGULATED | zone_flags::NO_CLOCK, 200, 2137, 0, no_clock],
+            [zone_flags::REGULATED | zone_flags::NO_CLOCK, 200, 2137, no_clock, na::I16.cast_unsigned()],
             "21.37 °C against 20.0 °C: closed"
         );
         let hot = read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap();
@@ -4016,10 +4016,11 @@ pub(crate) mod tests {
         // K1 shows what K2 does.
         write_root(&mut t, &[ZoneControl::DutyCycle.raw(), 100]).unwrap();
         t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
-        let shown = |t: &Tree| t.k[0].zone_entry(&t.ports[0], 5).map(|[flags, .., duty, source]| (flags, duty, source));
-        t.until(|t| shown(t).is_some_and(|(_, duty, _)| duty == 100));
-        let (flags, _, source) = shown(&t).unwrap();
-        assert_eq!((flags, source), (zone_flags::REGULATED | zone_flags::OPEN, SetpointSource::DutyCycle.raw()));
+        let shown = |t: &Tree| t.k[0].zone_entry(&t.ports[0], 5);
+        t.until(|t| shown(t).is_some_and(|entry| regulate::duty_pct(&entry) == 100));
+        let entry = shown(&t).unwrap();
+        let expected = (zone_flags::REGULATED | zone_flags::OPEN, Some(SetpointSource::DutyCycle));
+        assert_eq!((entry[0], regulate::source(&entry)), expected);
 
         assert_eq!(exception(write_root(&mut t, &[2])), Exception::IllegalDataValue);
         assert_eq!(exception(write_root(&mut t, &[1, 101])), Exception::IllegalDataValue);
@@ -4181,7 +4182,7 @@ pub(crate) mod tests {
         let source = |c: &mut Coordinator, b: &mut Bench<RoomUnit>, now| {
             with_port(b, |ports| {
                 c.advance(now, ports);
-                read(&mut c.bank(ports, now), regulate::ENTRIES + 4, 1).unwrap()[0]
+                read(&mut c.bank(ports, now), regulate::ENTRIES + 3, 1).unwrap()[0] >> 8
             })
         };
         assert_eq!(source(&mut c, &mut b, 4_000), SetpointSource::Schedule.raw());

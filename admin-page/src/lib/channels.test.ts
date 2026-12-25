@@ -15,7 +15,7 @@ const channel = (change: Partial<Channel> = {}): Channel => ({
   test: null,
   ...change,
 });
-const channelWords = (told: Channel, its: Zone | undefined) => wordsAt(told, its, null);
+const channelWords = (told: Channel, its: Zone | undefined, now: number | null = null) => wordsAt(told, its, now);
 
 test('an open channel says what its room heats to, a closed one that it is warm enough', () => {
   const heats = channelWords(channel(), zone({ target: 21.5, setpoint: 21.5 }));
@@ -31,8 +31,14 @@ test('an open channel says what its room heats to, a closed one that it is warm 
   assert.deepEqual([warm.type, warm.power], ['Normally open', 'powered']);
   const guarded = channelWords(channel(), zone({ target: 19, setpoint: 18 }));
   assert.equal(guarded.why, 'Its room heats to 19.0°, the condensation guard’s floor');
-  const minimum = channelWords(channel(), zone({ current: 21.6, target: 16, openMinutes: 6 }));
-  assert.equal(minimum.why, 'Warm enough: stays open 6 min more, as a loop opens for at least 15');
+  const at = Date.parse('2026-12-24T22:34:00Z');
+  const minimum = channelWords(channel(), zone({ current: 21.6, target: 16, switchAt: at }), at - 360_000);
+  assert.equal(minimum.why, `Warm enough: closes at ${clock(at)}, in 6 min, as a loop opens for at least 15 min`);
+  const blind = channelWords(channel(), zone({ regulation: 'lost', duty: 0.3, switchAt: at }), at - 360_000);
+  assert.equal(
+    blind.why,
+    `No temperature to go by: heating blind, on 30 % of the time. Closes at ${clock(at)}, in 6 min`,
+  );
 });
 
 test('a duty cycle’s channel says its share and its next switch', () => {

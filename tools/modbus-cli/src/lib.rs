@@ -389,13 +389,13 @@ pub fn zones(master: &mut Master) -> Result<(u16, Vec<(usize, ZoneEntry)>)> {
         .filter(|(_, e)| e[0] != 0)
         .map(|(k, e)| {
             let na = |w: u16| (w != heatbus_registers::na::I16.cast_unsigned()).then_some(w.cast_signed());
-            let source = SetpointSource::from_raw(e[4]);
             let words = [e[0], e[1], e[2], e[3], e[4]];
+            let (source, duty_pct) = (regulate::source(&words), regulate::duty_pct(&words));
             let switch_in_s = u64::try_from(now_ms)
                 .ok()
                 .and_then(|now| Some(regulate::switch_ms(&words, now)?.saturating_sub(now).div_ceil(1000)));
             let target = regulate::target(&words).map(|t| t.0);
-            (k, ZoneEntry { flags: e[0], target, temperature: na(e[2]), duty_pct: e[3], source, switch_in_s })
+            (k, ZoneEntry { flags: e[0], target, temperature: na(e[2]), duty_pct, source, switch_in_s })
         })
         .collect();
     Ok((version, entries))
@@ -414,8 +414,9 @@ pub struct ZoneEntry {
     pub duty_pct: u16,
     /// What sets its setpoint, if a value this build knows.
     pub source: Option<SetpointSource>,
-    /// On a duty cycle, in how many seconds its loop opens or closes next by
-    /// the PC's clock, 0 once that is due; `None` where that is not told.
+    /// In how many seconds time alone opens or closes its loop next, by the
+    /// PC's clock, 0 once that is due; `None` where it does not, or that is
+    /// not told.
     pub switch_in_s: Option<u64>,
 }
 

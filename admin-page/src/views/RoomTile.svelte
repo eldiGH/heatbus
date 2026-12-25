@@ -37,7 +37,7 @@
     {/if}
   </span>
   {#if duty}
-    <span class="cycle" title={dutyWords(zone)}>
+    <span class="cycle" title={dutyWords(zone, rootTime)}>
       <span class="temp figures" data-shared="{item}/temperature">{percent(zone.share)}</span>
       <span class="ring" data-shared="{item}/dial"><Dial small {...dial(zone, rootTime)} {heating} /></span>
     </span>

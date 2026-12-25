@@ -16,7 +16,7 @@
     dutyWords,
     hectopascals,
     heating as heats,
-    minimumWords,
+    switchWords,
     onDuty,
     percent,
     sourceWords,
@@ -150,7 +150,8 @@
   /** What its tile among the rooms shares with this page. */
   let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
   let heating = $derived(zone !== undefined && heats(zone));
-  let minimum = $derived(zone === undefined ? null : minimumWords(zone));
+  /** When time alone switches its loops, where its temperature does not. */
+  let switches = $derived(zone === undefined ? null : switchWords(zone, rootTime));
   let since = $derived(history[0] ? Math.min(now - history[0].at, HISTORY_MS) : null);
   let low = $derived(history.length > 0 ? Math.min(...history.map((s) => s.value)) : null);
   let high = $derived(history.length > 0 ? Math.max(...history.map((s) => s.value)) : null);
@@ -213,7 +214,7 @@
             {heating ? 'Heating' : 'Idle'}
           </div>
           {#if turn === null || rootTime === null}
-            <div class="turn">{dutyWords(zone)}</div>
+            <div class="turn">{dutyWords(zone, rootTime)}</div>
           {:else}
             <div class="turn figures">{heating ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
             <div class="target figures">{leftWords(turn, rootTime)}</div>
@@ -264,7 +265,7 @@
                 Normally {degrees(zone.normal)}
               {/if}
             </div>
-            {#if minimum}<div class="measured" transition:fold>{minimum}</div>{/if}
+            {#if switches}<div class="measured" transition:fold>{switches}</div>{/if}
             {#if measured}<div class="measured">Temperature {measured}</div>{/if}
           </div>
         </div>

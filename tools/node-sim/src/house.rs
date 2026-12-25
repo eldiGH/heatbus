@@ -694,6 +694,7 @@ mod tests {
     use heatbus_control::time::{DAYS_1970_TO_2000, days_from_civil};
     use heatbus_node::coordinator::tree;
     use heatbus_node::poll::child::CLOCK_LEAD_MS;
+    use heatbus_node::regulate;
     use heatbus_node::update::Receiver;
     use heatbus_registers::bits::zone_flags::REGULATED;
     use heatbus_registers::enums::SetpointSource;
@@ -942,8 +943,9 @@ mod tests {
             ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"auto"}}"#));
             let set = ask(&mut house, format!(r#"{{"type":"week","id":2,"zone":{k},"cells":"{cells}"}}"#));
             assert_eq!(set, r#"{"type":"result","id":2,"error":null}"#, "zone {k}");
-            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
-            assert_eq!((heats_to, source), (240, SetpointSource::Schedule.raw()), "zone {k}");
+            let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
+            let (heats_to, source) = (entry[1], regulate::source(&entry));
+            assert_eq!((heats_to, source), (240, Some(SetpointSource::Schedule)), "zone {k}");
             let read = ask(&mut house, format!(r#"{{"type":"read_week","id":3,"zone":{k}}}"#));
             assert_eq!(read, format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}"}}"#), "zone {k}");
         }
@@ -985,8 +987,9 @@ mod tests {
             ask(&mut house, format!(r#"{{"type":"setpoint","id":2,"zone":{k},"value":21}}"#), 500);
             ask(&mut house, format!(r#"{{"type":"hold","id":3,"zone":{k},"value":17,"minutes":90}}"#), 1);
             ask(&mut house, format!(r#"{{"type":"setpoint","id":4,"zone":{k},"value":17.5}}"#), 500);
-            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
-            assert_eq!((heats_to, source), (175, SetpointSource::Hold.raw()), "zone {k}: the hold at the new value");
+            let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
+            let (heats_to, source) = (entry[1], regulate::source(&entry));
+            assert_eq!((heats_to, source), (175, Some(SetpointSource::Hold)), "zone {k}: the hold at the new value");
             assert_eq!(
                 house.root.config().zones[k].manual_setpoint,
                 DeciCelsius(210),
@@ -994,8 +997,9 @@ mod tests {
             );
             ask(&mut house, format!(r#"{{"type":"end_hold","id":5,"zone":{k}}}"#), 1);
             ask(&mut house, format!(r#"{{"type":"setpoint","id":6,"zone":{k},"value":22}}"#), 500);
-            let [_, heats_to, _, _, source] = house.root.zone_entry(&house.root_ports, k).unwrap();
-            assert_eq!((heats_to, source), (220, SetpointSource::Manual.raw()), "zone {k}: for good, no hold");
+            let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
+            let (heats_to, source) = (entry[1], regulate::source(&entry));
+            assert_eq!((heats_to, source), (220, Some(SetpointSource::Manual)), "zone {k}: for good, no hold");
             assert_eq!(house.root.config().zones[k].manual_setpoint, DeciCelsius(220), "zone {k}");
         }
     }
