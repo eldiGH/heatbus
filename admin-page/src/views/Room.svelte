@@ -8,7 +8,7 @@
 
   import { zoneTrouble } from '../lib/attention.ts';
   import { dial, leftWords, openWords } from '../lib/cycle.ts';
-  import { Act, type Command, HOLDS, type Outcome, SHARE_STEP, Wish, after, wishSign } from '../lib/control.ts';
+  import { Act, type Command, type Outcome, SHARE_STEP, Wish, after, wishSign } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import {
     NONE,
@@ -24,6 +24,7 @@
     zoneName,
   } from '../lib/format.ts';
   import { type Marks, ageWords, measuredWords } from '../lib/fresh.ts';
+  import { HOLDS, until, untilWords } from '../lib/hold.ts';
   import type { Device, Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
@@ -36,6 +37,7 @@
   import RemoveRoom from './RemoveRoom.svelte';
   import RoomSettings from './RoomSettings.svelte';
   import Said from './Said.svelte';
+  import Slider from './Slider.svelte';
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
@@ -99,6 +101,8 @@
 
   /** What the room is set to heat to: as asked for, else as its unit applies it. */
   let set = $derived($setpoint.wanted ?? zone?.setpoint ?? zone?.normal ?? null);
+  /** The temperature under the hand while the slider is dragged: shown, and set only as the hand lets go. */
+  let dragged = $state<number | null>(null);
   /** Where the buttons above set the normal temperature itself, so it needs none of its own. */
   let setsNormal = $derived(zone !== undefined && zone.unit !== null && zone.source === 'manual');
 
@@ -130,6 +134,17 @@
     if (!taken && changed) setpoint.drop();
   }
   let failed = $derived($setpoint.error ?? $holding.error);
+
+  /** Whether the hour a hold ends at is being chosen, and that hour as its field has it. */
+  let choosing = $state(false);
+  let hour = $state('');
+  /** The hold until that hour, by the root's clock where it is known: the root counts it from when it is asked. */
+  let untilHour = $derived(until(hour, rootTime ?? now));
+  async function holdUntil() {
+    if (untilHour?.kind !== 'ok') return;
+    choosing = false;
+    await holdFor(untilHour.minutes);
+  }
 
   const W = 600;
   const H = 150;
@@ -293,16 +308,32 @@
               </span>
               <Stepper
                 label="Temperature"
-                value={set}
+                value={dragged ?? set}
                 min={zone.min}
                 max={zone.max}
-                pending={$setpoint.wanted !== null}
+                pending={dragged !== null || $setpoint.wanted !== null}
                 disabled={!live}
+                typing
                 onchange={(value: number) => {
                   setpoint.set(value);
                 }}
               />
             </div>
+            <Slider
+              label="Temperature"
+              value={set}
+              min={zone.min}
+              max={zone.max}
+              mark={zone.current}
+              pending={$setpoint.wanted !== null}
+              disabled={!live}
+              onmove={(value: number | null) => {
+                dragged = value;
+              }}
+              onchange={(value: number) => {
+                setpoint.set(value);
+              }}
+            />
             <div class="hold">
               {#if zone.hold}
                 <span class="held">
@@ -329,8 +360,44 @@
                     {minutes / 60} h
                   </button>
                 {/each}
+                <button
+                  type="button"
+                  aria-expanded={choosing}
+                  disabled={!live || $holding.busy !== null}
+                  onclick={() => {
+                    choosing = !choosing;
+                  }}
+                >
+                  {#if $holding.busy !== null && $holding.busy !== 0 && !HOLDS.some((m) => m === $holding.busy)}
+                    <span class="spinner" aria-hidden="true"></span>
+                  {/if}
+                  Until…
+                </button>
               </span>
             </div>
+            {#if choosing}
+              <form
+                class="until"
+                transition:fold
+                onsubmit={(event) => {
+                  event.preventDefault();
+                  void holdUntil();
+                }}
+              >
+                <label>
+                  <span class="label">Hold it until</span>
+                  <input class="input figures" type="time" required bind:value={hour} />
+                </label>
+                <button
+                  type="submit"
+                  class="button primary"
+                  disabled={!live || $holding.busy !== null || untilHour?.kind !== 'ok'}
+                >
+                  Hold
+                </button>
+                <span class={{ sub: true, far: untilHour?.kind === 'far' }} role="status">{untilWords(untilHour)}</span>
+              </form>
+            {/if}
             {#if failed}
               <p class="failed" transition:fold role="alert">{failed}</p>
             {/if}
@@ -381,14 +448,14 @@
         <section class="card">
           <div class="label">Heating</div>
           <dl class="facts">
-            <div class={{ wide: !setsNormal }}>
-              <dt>Normally</dt>
-              {#if setsNormal}
-                <dd class="figures">{degrees(zone.normal)}</dd>
-              {:else}
+            <!-- Where the room heats to its normal temperature, that is said and set above, and not again here. -->
+            {#if !setsNormal}
+              <div class="wide" transition:fold>
+                <dt>Normally</dt>
                 <dd>
                   <Stepper
                     small
+                    typing
                     label="Normal temperature"
                     value={$normal.wanted ?? zone.normal}
                     min={zone.min}
@@ -404,11 +471,16 @@
                     <p class="failed" transition:fold role="alert">{$normal.error}</p>
                   {/if}
                 </dd>
-              {/if}
-            </div>
-            <div>
+              </div>
+            {/if}
+            <div class="wide">
               <dt>Share of time open</dt>
-              <dd class="figures">{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</dd>
+              <dd class="open figures">
+                <span>{zone.unit === null ? NONE : whole(zone.duty * 100, '%')}</span>
+                {#if zone.unit !== null}
+                  <span class="bar" aria-hidden="true"><span style:width="{Math.round(zone.duty * 100)}%"></span></span>
+                {/if}
+              </dd>
             </div>
             {#if zone.next && !zone.hold}
               <div class="wide" transition:fold>
@@ -532,6 +604,45 @@
   }
   .held {
     font-weight: 550;
+  }
+  .until {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .until label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .until .sub {
+    flex-basis: 100%;
+  }
+  .until .far {
+    color: var(--wait);
+  }
+  .open {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .open span:first-child {
+    min-width: 3em;
+  }
+  .bar {
+    flex: 1;
+    height: 6px;
+    background: var(--line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: var(--warm);
+    border-radius: 999px;
+    transition: width var(--slow) var(--ease);
   }
   .lengths {
     display: flex;

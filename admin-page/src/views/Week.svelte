@@ -258,6 +258,7 @@
                     </span>
                     <Stepper
                       small
+                      typing
                       label="Temperature"
                       value={period.value}
                       min={zone.min}

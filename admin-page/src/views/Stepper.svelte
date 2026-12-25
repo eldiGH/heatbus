@@ -1,7 +1,8 @@
 <!-- A temperature, or a share of the time, set by its two buttons, a half degree or a `step` a press, within its limits. `pending` marks a value asked
-     for and not yet the room's. -->
+     for and not yet the room's. With `typing`, a press on the value makes it a field: a number typed there, to a tenth,
+     is taken at Enter or as the field is left, and Escape leaves it as it was. -->
 <script lang="ts">
-  import { STEP, stepped } from '../lib/control.ts';
+  import { STEP, stepped, typed } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
 
   let {
@@ -14,6 +15,7 @@
     pending = false,
     disabled = false,
     small = false,
+    typing = false,
     onchange,
   }: {
     value: number;
@@ -28,12 +30,32 @@
     pending?: boolean;
     disabled?: boolean;
     small?: boolean;
+    /** Whether the value can also be typed. */
+    typing?: boolean;
     onchange: (value: number) => void;
   } = $props();
 
   function step(steps: number) {
     const next = stepped(value, steps, min, max, by);
     if (next !== value) onchange(next);
+  }
+
+  /** What is typed in the value's place; `null` while it is not a field. */
+  let text = $state<string | null>(null);
+  let wrong = $derived(text !== null && text.trim() !== '' && typed(text, min, max) === null);
+
+  /** Take what was typed, where it is a value; what is none stays for another try, or is dropped with `leave`. */
+  function take(leave: boolean) {
+    if (text === null) return;
+    const next = typed(text, min, max);
+    if (next === null && !leave && text.trim() !== '') return;
+    text = null;
+    if (next !== null && next !== value) onchange(next);
+  }
+
+  function focused(field: HTMLInputElement) {
+    field.focus();
+    field.select();
   }
 </script>
 
@@ -48,7 +70,38 @@
   >
     −
   </button>
-  <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
+  {#if text !== null}
+    <input
+      class="figures"
+      type="text"
+      inputmode="decimal"
+      autocomplete="off"
+      aria-label="{label}, {words(min)} to {words(max)}"
+      aria-invalid={wrong}
+      bind:value={text}
+      {@attach focused}
+      onblur={() => {
+        take(true);
+      }}
+      onkeydown={(event) => {
+        if (event.key === 'Enter') take(false);
+        else if (event.key === 'Escape') text = null;
+      }}
+    />
+  {:else if typing && !disabled}
+    <button
+      type="button"
+      class="value"
+      aria-label="{words(value)}, type a value"
+      onclick={() => {
+        text = String(value);
+      }}
+    >
+      <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
+    </button>
+  {:else}
+    <output class={{ figures: true, pending }} aria-live="polite">{words(value)}</output>
+  {/if}
   <button
     type="button"
     aria-label="Raise"
@@ -67,7 +120,7 @@
     align-items: center;
     gap: 10px;
   }
-  button {
+  button:not(.value) {
     width: 44px;
     height: 44px;
     display: grid;
@@ -83,13 +136,46 @@
       border-color var(--quick) var(--ease),
       transform var(--quick) var(--ease);
   }
-  button:hover:not(:disabled) {
+  .value {
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    background: none;
+    border: 0;
+    border-bottom: 1px dashed var(--faint);
+    border-radius: 0;
+    cursor: text;
+  }
+  /* As wide as where it is no button, so that typing moves nothing. */
+  .value output {
+    display: inline-block;
+  }
+  input {
+    box-sizing: border-box;
+    width: 3.4em;
+    padding: 0;
+    text-align: center;
+    font: inherit;
+    font-size: 26px;
+    font-weight: 550;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-bottom: 1px solid var(--warm);
+    outline: none;
+  }
+  input[aria-invalid='true'] {
+    border-bottom-color: var(--bad);
+    color: var(--bad);
+  }
+  button:not(.value):hover:not(:disabled) {
     border-color: var(--faint);
   }
-  button:active:not(:disabled) {
+  button:not(.value):active:not(:disabled) {
     transform: scale(0.94);
   }
-  button:disabled {
+  button:not(.value):disabled {
     opacity: 0.4;
     cursor: default;
   }
@@ -107,10 +193,15 @@
   .small {
     gap: 6px;
   }
-  .small button {
+  .small button:not(.value) {
     width: 32px;
     height: 32px;
     font-size: 17px;
+  }
+  .small input {
+    width: 3.2em;
+    font-size: inherit;
+    letter-spacing: 0;
   }
   .small output {
     min-width: 3.2em;

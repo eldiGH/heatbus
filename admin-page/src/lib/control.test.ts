@@ -14,6 +14,7 @@ import {
   outcomeWords,
   SHARE_STEP,
   stepped,
+  typed,
   wishSign,
 } from './control.ts';
 import { SAID_MS } from './said.ts';
@@ -49,6 +50,16 @@ test('a step lands on the half degree and stays within the limits', () => {
   assert.equal(stepped(30, 1, 5, 30), 30);
   assert.equal(stepped(18, -1, 18, 24), 18);
   assert.equal(stepped(16, 1, 18, 24), 18);
+});
+
+test('a value typed by hand is a number within the limits, to a tenth', () => {
+  assert.equal(typed('21', 5, 30), 21);
+  assert.equal(typed(' 21,5 ', 5, 30), 21.5);
+  assert.equal(typed('21.26', 5, 30), 21.3);
+  assert.equal(typed('21.', 5, 30), 21);
+  assert.equal(typed('21.5°', 5, 30), 21.5);
+  assert.equal(typed('30', 5, 30), 30);
+  for (const text of ['', '4.9', '30.1', 'warm', '-20', '2e1', '21.5.5']) assert.equal(typed(text, 5, 30), null);
 });
 
 test('why an ask was not done is said in words', () => {

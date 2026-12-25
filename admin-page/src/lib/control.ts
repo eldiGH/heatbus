@@ -82,8 +82,6 @@ export const SHARE_STEP = 5;
 
 /** The step of a setpoint's buttons, °C: the wall's detent. */
 export const STEP = 0.5;
-/** The lengths a hold is offered for, in minutes. */
-export const HOLDS = [60, 120, 240, 480] as const;
 
 /** `value` rounded to 0.1 °C, the root's resolution. */
 function tenth(value: number): number {
@@ -100,6 +98,16 @@ export function encode(id: number, command: Command, dry = false): string {
 export function stepped(value: number, steps: number, min: number, max: number, step = STEP): number {
   const moved = steps > 0 ? Math.floor(value / step + 1e-6) + steps : Math.ceil(value / step - 1e-6) + steps;
   return Math.min(max, Math.max(min, tenth(moved * step)));
+}
+
+/**
+ * The value `text` says, typed by hand: a number with a point or a comma, rounded to a tenth, within `min` to `max`;
+ * `null` for anything else.
+ */
+export function typed(text: string, min: number, max: number): number | null {
+  if (!/^\s*\d{1,3}([.,]\d*)?\s*(°C?)?\s*$/.test(text)) return null;
+  const value = tenth(parseFloat(text.replace(',', '.')));
+  return value >= min && value <= max ? value : null;
 }
 
 /** Why an ask was not done, in words. */
