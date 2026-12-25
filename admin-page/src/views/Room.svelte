@@ -140,9 +140,12 @@
   let hour = $state('');
   /** The hold until that hour, by the root's clock where it is known: the root counts it from when it is asked. */
   let untilHour = $derived(until(hour, rootTime ?? now));
+  /** Whether the hold being started was asked by its hour, and not by one of the lengths: which button waits. */
+  let byHour = $state(false);
   async function holdUntil() {
     if (untilHour?.kind !== 'ok') return;
     choosing = false;
+    byHour = true;
     await holdFor(untilHour.minutes);
   }
 
@@ -354,9 +357,12 @@
                     type="button"
                     disabled={!live || $holding.busy !== null}
                     aria-label="Hold for {minutes / 60} hours"
-                    onclick={() => holdFor(minutes)}
+                    onclick={() => {
+                      byHour = false;
+                      void holdFor(minutes);
+                    }}
                   >
-                    {#if $holding.busy === minutes}<span class="spinner" aria-hidden="true"></span>{/if}
+                    {#if $holding.busy === minutes && !byHour}<span class="spinner" aria-hidden="true"></span>{/if}
                     {minutes / 60} h
                   </button>
                 {/each}
@@ -368,7 +374,7 @@
                     choosing = !choosing;
                   }}
                 >
-                  {#if $holding.busy !== null && $holding.busy !== 0 && !HOLDS.some((m) => m === $holding.busy)}
+                  {#if byHour && $holding.busy !== null && $holding.busy !== 0}
                     <span class="spinner" aria-hidden="true"></span>
                   {/if}
                   Until…

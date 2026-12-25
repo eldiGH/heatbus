@@ -1,7 +1,8 @@
 <!-- A value set by dragging along a track (`lib/slider.ts`): a large change in one move, with a mouse or a finger. While
      it is dragged the value is only shown (`onmove`); it is set as the hand lets go (`onchange`), or by a key. A mouse
-     may also press anywhere on the track; a finger must take the thumb, so that one scrolling the page past it sets
-     nothing. `mark` is a tick on the track: where the room is now. -->
+     may also press anywhere on the track, or just above or below it, but not on the limits written under it; a finger
+     must take the thumb, so that one scrolling the page past it sets nothing. A drag that ends once it is `disabled`
+     sets nothing. `mark` is a tick on the track: where the room is now. -->
 <script lang="ts">
   import { STEP } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
@@ -69,7 +70,7 @@
     const to = dragged;
     dragged = null;
     onmove(null);
-    if (set && to !== value) onchange(to);
+    if (set && !disabled && to !== value) onchange(to);
   }
 
   function key(event: KeyboardEvent) {
@@ -83,41 +84,42 @@
 
 <!-- The thumb is the slider, and takes the keys; the track only takes a mouse's press. A drag's moves and its end
      come here from either. -->
-<div
-  class={{ slider: true, disabled, dragging: dragged !== null }}
-  style:--at="{fractionOf(shown, min, max) * 100}%"
-  role="presentation"
-  onpointerdown={(event) => {
-    start(event, false);
-  }}
-  onpointermove={move}
-  onpointerup={() => {
-    end(true);
-  }}
-  onpointercancel={() => {
-    end(false);
-  }}
->
-  <div class="track" bind:this={track}>
-    <div class="filled"></div>
-    {#if mark !== null && mark >= min && mark <= max}
-      <span class="mark" style:left="{fractionOf(mark, min, max) * 100}%"></span>
-    {/if}
-    <div
-      class={{ thumb: true, pending }}
-      role="slider"
-      tabindex={disabled ? -1 : 0}
-      aria-label={label}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={shown}
-      aria-valuetext={words(shown)}
-      aria-disabled={disabled}
-      onpointerdown={(event) => {
-        start(event, true);
-      }}
-      onkeydown={key}
-    ></div>
+<div class={{ slider: true, disabled, dragging: dragged !== null }} style:--at="{fractionOf(shown, min, max) * 100}%">
+  <div
+    class="press"
+    role="presentation"
+    onpointerdown={(event) => {
+      start(event, false);
+    }}
+    onpointermove={move}
+    onpointerup={() => {
+      end(true);
+    }}
+    onpointercancel={() => {
+      end(false);
+    }}
+  >
+    <div class="track" bind:this={track}>
+      <div class="filled"></div>
+      {#if mark !== null && mark >= min && mark <= max}
+        <span class="mark" style:left="{fractionOf(mark, min, max) * 100}%"></span>
+      {/if}
+      <div
+        class={{ thumb: true, pending }}
+        role="slider"
+        tabindex={disabled ? -1 : 0}
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={shown}
+        aria-valuetext={words(shown)}
+        aria-disabled={disabled}
+        onpointerdown={(event) => {
+          start(event, true);
+        }}
+        onkeydown={key}
+      ></div>
+    </div>
   </div>
   <div class="ends figures" aria-hidden="true"><span>{words(min)}</span><span>{words(max)}</span></div>
 </div>
@@ -126,17 +128,22 @@
   .slider {
     /* The thumb's half: the track ends where the thumb's middle can go. */
     padding: 0 11px;
-    cursor: pointer;
     user-select: none;
   }
   .slider.disabled {
     opacity: 0.5;
+  }
+  /* What a mouse may press: the track with the room above and below it. */
+  .press {
+    padding: 13px 0;
+    cursor: pointer;
+  }
+  .disabled .press {
     cursor: default;
   }
   .track {
     position: relative;
     height: 6px;
-    margin: 13px 0;
     background: var(--line);
     border-radius: 999px;
   }

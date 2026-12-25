@@ -1,7 +1,10 @@
 <!-- A temperature, or a share of the time, set by its two buttons, a half degree or a `step` a press, within its limits. `pending` marks a value asked
      for and not yet the room's. With `typing`, a press on the value makes it a field: a number typed there, to a tenth,
-     is taken at Enter or as the field is left, and Escape leaves it as it was. -->
+     is taken at Enter or as the field is left, and Escape leaves it as it was; nothing is taken once it is `disabled`.
+     Left by a key, the field gives the keyboard's focus back to the value. -->
 <script lang="ts">
+  import { tick } from 'svelte';
+
   import { STEP, stepped, typed } from '../lib/control.ts';
   import { degrees } from '../lib/format.ts';
 
@@ -50,7 +53,20 @@
     const next = typed(text, min, max);
     if (next === null && !leave && text.trim() !== '') return;
     text = null;
-    if (next !== null && next !== value) onchange(next);
+    if (!disabled && next !== null && next !== value) onchange(next);
+  }
+
+  /** The value's button, which takes the focus the field had where a key left it. */
+  let button = $state<HTMLButtonElement>();
+  async function key(event: KeyboardEvent) {
+    if (event.key === 'Enter') take(false);
+    else if (event.key === 'Escape') text = null;
+    else return;
+    // The key is the field's alone: Enter would press the button that takes the focus next.
+    event.preventDefault();
+    if (text !== null) return;
+    await tick();
+    button?.focus();
   }
 
   function focused(field: HTMLInputElement) {
@@ -83,16 +99,14 @@
       onblur={() => {
         take(true);
       }}
-      onkeydown={(event) => {
-        if (event.key === 'Enter') take(false);
-        else if (event.key === 'Escape') text = null;
-      }}
+      onkeydown={key}
     />
   {:else if typing && !disabled}
     <button
       type="button"
       class="value"
       aria-label="{words(value)}, type a value"
+      bind:this={button}
       onclick={() => {
         text = String(value);
       }}

@@ -28,10 +28,10 @@ export function until(text: string, now: number): Until | null {
   const today = new Date(now);
   const end = new Date(now);
   end.setHours(hour, minute, 0, 0);
-  // The minute that runs now is tomorrow's: a hold of no length is none.
-  const minutesOf = () => Math.round((end.getTime() - now) / 60_000);
-  if (minutesOf() < 1) end.setDate(end.getDate() + 1);
-  const minutes = minutesOf();
+  // The minute that runs now is tomorrow's: a hold of no length is none. The next one is a minute away, however
+  // little is left of this one: the root takes whole minutes.
+  if (end.getTime() <= now) end.setDate(end.getDate() + 1);
+  const minutes = Math.max(1, Math.round((end.getTime() - now) / 60_000));
   if (minutes > MOST_MIN) return { kind: 'far' };
   return { kind: 'ok', minutes, at: end.getTime(), tomorrow: end.getDate() !== today.getDate() };
 }
