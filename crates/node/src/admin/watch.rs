@@ -481,15 +481,14 @@ fn channels(
 ) {
     let config = v.c.config();
     let on_board = |z: &&crate::config::Zone| z.actuators.board == board;
-    let (held, closed, opened) = config
-        .zones
-        .iter()
-        .filter(on_board)
-        .fold((0, 0, 0), |(c, nc, no), z| (c | z.actuators.channels, nc | z.actuators.nc, no | z.actuators.no));
-    // The channel's own type, or the house's.
+    let (closed, opened) =
+        config.zones.iter().filter(on_board).fold((0, 0), |(nc, no), z| (nc | z.actuators.nc, no | z.actuators.no));
+    let all = (0..count.min(CHANNELS)).fold(0, |all, ch| all | 1u32 << ch);
+    // The channel's own type, or the house's: a channel in no zone too, which
+    // can be tested by hand.
     let nc = match config.house.actuator_type() {
         ActuatorType::NormallyOpen => closed,
-        ActuatorType::NormallyClosed => held & !opened,
+        ActuatorType::NormallyClosed => all & !opened,
     };
     j.key("channels").open().key("zones").open_array();
     for bit in (0..count.min(CHANNELS)).map(|ch| 1u32 << ch) {
@@ -897,6 +896,26 @@ mod tests {
         c.advance(6_900, &mut ports);
         let again = pass(&mut w, &c, &ports, 6_900);
         assert!(!again.iter().any(|m| m["type"] == "device"), "it counts down unsaid: {again:?}");
+    }
+
+    #[test]
+    fn a_channel_in_no_zone_is_of_the_houses_type() {
+        use crate::config::{Actuators, House};
+        use crate::stored::Set;
+        let mut words = House::DEFAULT.words();
+        *words.last_mut().unwrap() = ActuatorType::NormallyClosed.raw();
+        let mut config = Config::DEFAULT;
+        config.house = House::from_words(words, Set::NONE).unwrap();
+        config.zones[7].set_actuators(Actuators { channels: 0b11, no: 0b10, ..Actuators::NONE });
+        let mut c = Coordinator::new(&BOARD, config);
+        c.board_command(&[], crate::board::BoardSetting::test(Path::HERE, ChannelTest::of(3, true)), 0).unwrap();
+        c.advance(1_000, &mut []);
+        let mut w = Watcher::NEW;
+        let sent = pass(&mut w, &c, &[], 1_000);
+        let root = &sent.iter().find(|m| m["path"] == "root").unwrap()["channels"];
+        assert_eq!(root["test"]["channel"], 3);
+        // All 8 but zone 7's channel 1, normally open.
+        assert_eq!(root["nc"], 0b1111_1101);
     }
 
     fn view(state: RolloutState, port: u8, progress_pct: Option<u16>) -> rollout::View {
