@@ -19,7 +19,7 @@ use heatbus_node::layout::{self, Layout};
 use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_node::network::ca::{self, CA_BYTES, Ca};
-use heatbus_node::outputs::ChannelTest;
+use heatbus_node::outputs::ValveTest;
 use heatbus_protocol::Exception;
 use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
@@ -341,28 +341,34 @@ impl Network {
         })
     }
 
-    /// The channel tested by hand on the board of the coordinator at
-    /// `coordinator`, and for how many seconds more, as this one last read
-    /// it.
-    pub fn channel_test(&mut self, coordinator: Path) -> Result<(Option<ChannelTest>, u16)> {
+    /// What is opened or closed by hand on the coordinator at `coordinator`,
+    /// as this one last read it.
+    pub fn valve_test(&mut self, coordinator: Path) -> Result<Option<ValveTest>> {
         let words = if coordinator.is_here() {
-            read(&mut self.master, co::CHANNEL_TEST.addr, 2)?
+            read(&mut self.master, co::VALVE_TEST.addr, 2)?
         } else {
-            self.of_coordinator(coordinator, |m, base| read(m, base + co::CHANNEL_TEST.addr, 2))?
+            self.of_coordinator(coordinator, |m, base| read(m, base + co::VALVE_TEST.addr, 2))?
         };
-        Ok((ChannelTest::from_raw(words[0]).flatten(), words[1]))
+        Ok(ValveTest::from_words([words[0], words[1]]).flatten())
     }
 
-    /// Open or close a channel of the coordinator at `coordinator` by hand
-    /// for 10 minutes, or end that.
-    pub fn set_channel_test(&mut self, coordinator: Path, test: Option<ChannelTest>) -> Result<()> {
-        let raw = ChannelTest::raw(test);
-        if coordinator.is_here() {
-            write_words(&mut self.master, co::CHANNEL_TEST.addr, &[raw])
-                .context("this board's firmware must have `channel_test`, and the board the channel")
-        } else {
-            self.set_board(coordinator, &co::CHANNEL_TEST, raw)
-        }
+    /// Open or close valves of the coordinator at `coordinator` by hand, or
+    /// end that, passed down to it (`valve_test_path`).
+    pub fn set_valve_test(&mut self, coordinator: Path, test: Option<ValveTest>) -> Result<()> {
+        let command = BoardSetting::test(coordinator, test);
+        write_words(&mut self.master, command.start(), &command.registers()).with_context(|| {
+            format!(
+                "valves by hand on {coordinator}: it must be a coordinator that answers, with firmware that has \
+                 `valve_test`, that channel or loops of that zone, and its clock set"
+            )
+        })
+    }
+
+    /// The clock of the coordinator at the port, s since 2000-01-01 00:00
+    /// UTC; `None` while it is not set.
+    pub fn utc_s(&mut self) -> Result<Option<u32>> {
+        let words = read(&mut self.master, co::UTC_TIME.addr, 2)?;
+        Ok(Some(u32::from(words[0]) << 16 | u32::from(words[1])).filter(|&s| s != heatbus_registers::na::U32))
     }
 
     /// Set `reg`, a setting of a board's own, to `word` on the coordinator at

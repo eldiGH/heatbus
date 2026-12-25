@@ -2,7 +2,7 @@
 // zone, whether its loop is open and why, and whether its actuators are powered. The why is the zone's own state, as
 // the feed tells it: the channel only follows.
 
-import { degrees, dutyWords, failsafeWords, onDuty, percent, switchWords } from './format.ts';
+import { degrees, dutyWords, failsafeWords, onDuty, percent, switchWords, whenWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 import { countdown } from './time.ts';
 
@@ -54,15 +54,25 @@ function aboutTo(move: 'open' | 'close', turn: number | null, now: number | null
 
 const POWER = { on: 'powered', off: 'no power', waiting: 'waiting for power' } as const;
 
-/** What a channel opened or closed by hand `until` then does, whatever its zone needs. */
-function testedWords(channel: Channel, until: number | null, type: string, now: number | null): ChannelWords {
+/** Who opened or closed it, and until when: "By hand until 14:30, in 12 min", "With its whole room, by hand". */
+export function byHandWords({ until, room }: NonNullable<Channel['test']>, now: number | null): string {
+  const when = until === null ? '' : ` until ${whenWords(until, now)}`;
+  return `${room ? 'With its whole room, by hand' : 'By hand'}${when}`;
+}
+
+/** What a channel opened or closed by hand does, whatever its zone needs. */
+function testedWords(
+  channel: Channel,
+  test: NonNullable<Channel['test']>,
+  type: string,
+  now: number | null,
+): ChannelWords {
   const open = channel.valve !== 'closed';
-  const left = until === null || now === null ? 0 : Math.ceil((until - now) / 1000);
   const move = open ? 'open' : 'close';
   return {
     flow: open ? 'open' : 'closed',
     valve: channel.feed === 'waiting' ? aboutTo(move, channel.turn, now) : `Valve ${open ? 'open' : 'closed'}`,
-    why: left > 0 ? `By hand for ${countdown(left)} more` : 'By hand, for 10 minutes at most',
+    why: byHandWords(test, now),
     type,
     power: POWER[channel.feed],
   };
@@ -72,7 +82,7 @@ function testedWords(channel: Channel, until: number | null, type: string, now: 
  * clock (`null` while that is not known, or the channel is only as it was last told). */
 export function channelWords(channel: Channel, zone: Zone | undefined, now: number | null): ChannelWords {
   const type = channel.nc ? 'Normally closed' : 'Normally open';
-  if (channel.test) return testedWords(channel, channel.test.until, type, now);
+  if (channel.test) return testedWords(channel, channel.test, type, now);
   if (channel.zone === null) return { flow: 'unused', valve: 'Not in use', why: null, type, power: 'no power' };
   const power = POWER[channel.feed];
   // Power opens a normally closed actuator and closes a normally open one: until it comes, the valve is as it was.

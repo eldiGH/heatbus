@@ -172,8 +172,9 @@ export interface Channel {
    * that is not known. */
   turn: number | null;
   /** Until when it is opened or closed by hand, as `valve` says (`lib/valvetest.ts`), by the root's clock: `until` is
-   * `null` where that is not known; `null` for one that does what its room needs. */
-  test: { until: number | null } | null;
+   * `null` where that is not known, `room` is whether every loop of its room is; `null` for one that does what its room
+   * needs. */
+  test: { until: number | null; room: boolean } | null;
 }
 
 /** A room unit's readings. */
@@ -580,32 +581,32 @@ function channels(value: unknown): Channel[] | null {
   if (!masks.every(isMask)) return null;
   // A mask has 32 bits, so `>>>`, not a division.
   const has = (mask: unknown, channel: number) => (((mask as number) >>> channel) & 1) === 1;
-  // One tested by hand; a root of an earlier build tells none.
+  // What is tested by hand: a channel, or every one of a room's.
   const told = m.test === undefined || m.test === null ? null : members(m.test);
   if (told === null && m.test !== undefined && m.test !== null) return null;
   const until = told === null || told.until === null ? null : time(told.until);
-  if (told !== null && (!isMask(told.channel) || (told.until !== null && until === null))) return null;
-  const tested = told?.channel;
-  // The one tested is next of those waiting, then the lowest, one more every 30 s after it.
-  let turn = m.next === null ? null : time(m.next);
-  if (m.next !== null && turn === null) return null;
-  const waitsFor = (channel: number) => !has(fed, channel) && has(waiting, channel);
-  const testTurn = typeof tested === 'number' && waitsFor(tested) ? turn : null;
-  if (testTurn !== null && turn !== null) turn += TURN_MS;
+  if (told !== null && told.until !== null && until === null) return null;
+  const [one, room] = [told?.channel ?? null, told?.zone ?? null];
+  if (told !== null && !(one === null ? isMask(room) : isMask(one) && room === null)) return null;
+  const next = m.next === null ? null : time(m.next);
+  if (m.next !== null && next === null) return null;
   const list: Channel[] = [];
   for (const [channel, zone] of (m.zones as unknown[]).entries()) {
     if (zone !== null && !(typeof zone === 'number' && Number.isInteger(zone) && zone >= 0)) return null;
-    const waits = waitsFor(channel);
+    const tested = channel === one || (zone !== null && zone === room);
     list.push({
       zone,
       nc: has(nc, channel),
       valve: has(kept, channel) ? 'kept_open' : has(open, channel) ? 'open' : 'closed',
-      feed: has(fed, channel) ? 'on' : waits ? 'waiting' : 'off',
-      turn: !waits ? null : channel === tested ? testTurn : turn,
-      test: channel === tested ? { until } : null,
+      feed: has(fed, channel) ? 'on' : has(waiting, channel) ? 'waiting' : 'off',
+      turn: null,
+      test: tested ? { until, room: one === null } : null,
     });
-    if (waits && channel !== tested && turn !== null) turn += TURN_MS;
   }
+  // Those tested get their turn first, then the lowest, one more every 30 s.
+  const waits = list.filter((channel) => channel.feed === 'waiting');
+  const order = [...waits.filter((channel) => channel.test), ...waits.filter((channel) => !channel.test)];
+  for (const [turn, channel] of order.entries()) channel.turn = next === null ? null : next + turn * TURN_MS;
   return list;
 }
 

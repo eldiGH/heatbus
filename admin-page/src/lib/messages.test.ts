@@ -238,7 +238,7 @@ test('a coordinator’s channels are told one by one, and a silent device since 
   const tested = parse(
     '{"type":"device","path":"5","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],"channels":' +
       '{"zones":[4,5,47,null,6],"nc":1,"open":3,"kept":2,"fed":1,"waiting":20,"next":"2026-12-21T10:00:07Z",' +
-      '"test":{"channel":4,"open":false,"until":"2026-12-21T10:09:00Z"}}}',
+      '"test":{"channel":4,"zone":null,"open":false,"until":"2026-12-21T10:09:00Z"}}}',
   );
   assert.equal(tested?.type, 'device');
   assert.deepEqual(
@@ -248,9 +248,30 @@ test('a coordinator’s channels are told one by one, and a silent device since 
       [null, null],
       [Date.parse('2026-12-21T10:00:37Z'), null],
       [null, null],
-      [Date.parse('2026-12-21T10:00:07Z'), { until: Date.parse('2026-12-21T10:09:00Z') }],
+      [Date.parse('2026-12-21T10:00:07Z'), { until: Date.parse('2026-12-21T10:09:00Z'), room: false }],
     ],
   );
+  // Every loop of zone 47, which is channels 2 and 3 here.
+  const room = (test: string) =>
+    parse(
+      '{"type":"device","path":"5","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],"channels":' +
+        `{"zones":[4,5,47,47,6],"nc":0,"open":0,"kept":0,"fed":0,"waiting":31,"next":"2026-12-21T10:00:00Z","test":${test}}}`,
+    );
+  const whole = room('{"channel":null,"zone":47,"open":false,"until":null}');
+  assert.equal(whole?.type, 'device');
+  assert.deepEqual(
+    whole.channels?.map(({ turn, test: by }) => [new Date(turn ?? 0).toISOString().slice(14, 19), by?.room]),
+    [
+      ['01:00', undefined],
+      ['01:30', undefined],
+      ['00:00', true],
+      ['00:30', true],
+      ['02:00', undefined],
+    ],
+  );
+  for (const bad of ['{"channel":1,"zone":2,"open":true,"until":null}', '{"open":true,"until":null}', '3']) {
+    assert.equal(room(bad), null, bad);
+  }
   // The last channel a board can have: bit 31.
   const wide = parse(
     '{"type":"device","path":"root","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],' +

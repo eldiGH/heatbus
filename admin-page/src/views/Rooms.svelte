@@ -9,6 +9,7 @@
   import type { View } from '../lib/link.ts';
   import { rootNow } from '../lib/time.ts';
   import { zonesInOrder } from '../lib/tree.ts';
+  import { handState } from '../lib/manifold.ts';
   import AddRoom from './AddRoom.svelte';
   import Attention from './Attention.svelte';
   import RoomTile from './RoomTile.svelte';
@@ -51,7 +52,7 @@
     <div class="grid" data-pieces>
       {#each group.zones as zone (zone.zone)}
         <div animate:glide transition:appear>
-          <RoomTile {zone} {rootTime} />
+          <RoomTile {zone} hand={handState(view.house, zone)} {rootTime} />
         </div>
       {/each}
     </div>

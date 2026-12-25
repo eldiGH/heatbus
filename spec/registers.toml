@@ -2044,23 +2044,21 @@ doc = "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 
 
 [[block.register]]
 addr = 0x005C
-name = "channel_test"
+name = "valve_test"
 type = "u16"
-access = "rw"
-range = [0, 0x0120]
+access = "r"
 since_minor = 1
 provisional = true
-doc = "One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`."
+doc = "What of this board is opened or closed by hand, whatever the rooms need, to see at the manifold which valve or loop it is (agreed with the owner, 24.12.2026; a room, and any length of time, 25.12.2026; the registers a proposal): 0 for nothing; else bit 8 set to open and clear to close, bit 9 set for a zone, all of whose channels on this board it is, and clear for one channel, and in the low byte that zone's or channel's number plus 1. A channel in no zone can be tested too, its actuators taken for the house's `actuator_type`. One test a board, so at most one room goes against its need. The channels under test are switched on before any other that waits; a loop closed by hand counts as closed for `min_open_length`. Set by the command from `valve_test_path`; not stored: a restart ends it."
 
 [[block.register]]
 addr = 0x005D
-name = "channel_test_left"
+name = "valve_test_until"
 type = "u16"
 access = "r"
-unit = "s"
 since_minor = 1
 provisional = true
-doc = "In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move."
+doc = "When `valve_test` ends by itself, on this board: in seconds since 2000-01-01 00:00 UTC, modulo 32768, as a zone's next switch in the zone state; 0x8000 with none. The time, not what is left (owner, 24.12.2026), so it stays the same while the test runs."
 
 [[block.register]]
 addr = 0x0060
@@ -2151,7 +2149,7 @@ access = "r"
 unit = "s"
 since_minor = 1
 provisional = true
-doc = "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when)."
+doc = "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, those under `valve_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when)."
 
 [[block.register]]
 addr = 0x0070
@@ -3098,6 +3096,33 @@ provisional = true
 doc = "How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing."
 
 [[block.register]]
+addr = 0x0520
+name = "valve_test_path"
+type = "u32"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "The coordinator whose valves are to be opened or closed by hand, or no more: its path from this one, 0 this one (25.12.2026, a proposal). Written in one request with `valve_test_set` and `valve_test_set_until` (else 03), and passed on hop by hop as `board_path`'s command is: a path to no coordinator that answers gets 0A, one more than there is room for 06, and it is not kept for one that goes silent before it has it. Written again, as where a reply was lost, it changes nothing. Reads 0."
+
+[[block.register]]
+addr = 0x0522
+name = "valve_test_set"
+type = "u16"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "What to test there, as `valve_test` shows it, in place of what was tested; 0 ends that. A channel the board does not have, or a zone with none on it, gets 03. Reads 0."
+
+[[block.register]]
+addr = 0x0523
+name = "valve_test_set_until"
+type = "u16"
+access = "w"
+since_minor = 1
+provisional = true
+doc = "When it is to end, as `valve_test_until` shows it: up to 8 h ahead by the board's own clock (else 03); a board whose clock is not set takes no test (04). Of no matter with 0 in `valve_test_set`. Reads 0."
+
+[[block.register]]
 addr = 0x0700
 name = "inventory_count"
 type = "u16"
@@ -3357,7 +3382,7 @@ doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version`
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523."
 
 [[block.range]]
 first = 0x0600

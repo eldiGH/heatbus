@@ -11,9 +11,10 @@ use heatbus::net::{Network, split_unit};
 use heatbus::setting;
 use heatbus::show;
 use heatbus_modbus_cli::{Master, clock_offset, set_clock, week};
+use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, House, PORTS, Ports, Zone};
 use heatbus_node::network as node_network;
-use heatbus_node::outputs::ChannelTest;
+use heatbus_node::outputs::{TEST_MAX_S, Tested, ValveTest};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{ActuatorType, Feed, PortMode, RolloutState, SetpointCommand, Valve};
@@ -98,11 +99,17 @@ enum Command {
         /// zones first; 0 for none, `default` to reset.
         #[arg(long, value_name = "METRES")]
         min_open: Option<String>,
-        /// Open or close one channel for 10 minutes, whatever its zone
-        /// needs, to see which valve it moves: `3=open`, `3=closed`, or
-        /// `end`. One at a time; it ends by itself.
-        #[arg(long, value_name = "CHANNEL=open|closed", value_parser = channel_test)]
+        /// Open or close valves by hand, whatever their rooms need, to see
+        /// which they are: one channel (`3=open`, `3=closed`), or all the
+        /// loops of a zone by its name (`Bathroom=open`), on whichever
+        /// coordinator they are; `end` ends it. One test a coordinator, and
+        /// it ends by itself.
+        #[arg(long, value_name = "CHANNEL|ZONE=open|closed", value_parser = valve_test)]
         test: Option<Test>,
+        /// For how many minutes, up to 8 h.
+        #[arg(long = "for", value_name = "MINUTES", default_value_t = 10, requires = "test",
+              value_parser = clap::value_parser!(u32).range(1..=i64::from(TEST_MAX_S / 60)))]
+        minutes: u32,
     },
     /// A coordinator's ports: what each does, its zone, what is on it. The
     /// one at the port, or the one at COORDINATOR below it (2, or 2,1).
@@ -270,8 +277,8 @@ fn main() -> Result<()> {
             print!("{}", show::house(&net.house()?));
             Ok(())
         }
-        Command::Channels { coordinator, min_open, test } => {
-            channels(&mut net, coordinator.unwrap_or(Path::HERE), min_open.as_deref(), test)
+        Command::Channels { coordinator, min_open, test, minutes } => {
+            channels(&mut net, coordinator, min_open.as_deref(), test.map(|test| (test, minutes)))
         }
         Command::Ports { coordinator, set } => {
             let coordinator = coordinator.unwrap_or(Path::HERE);
@@ -528,7 +535,7 @@ fn status(net: &mut Network) -> Result<()> {
     let own = net.own()?;
     let local = match own.clock.0 {
         heatbus_registers::na::U32 => String::new(),
-        utc => jiff::Timestamp::from_second(i64::from(utc) + 946_684_800)?
+        utc => jiff::Timestamp::from_second(i64::from(utc) + UNIX_2000_S)?
             .to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("%Y-%m-%d %H:%M:%S")
             .to_string(),
@@ -653,23 +660,76 @@ fn wait_held(net: &mut Network, coordinator: Path, held: impl Fn(&mut Network) -
     Ok(())
 }
 
-/// What `--test` asks: a channel tested, or none any more.
-#[derive(Clone, Copy, Debug)]
-struct Test(Option<ChannelTest>);
+/// What `--test` asks.
+#[derive(Clone, Debug)]
+enum Test {
+    /// The channel of this number, or the zone of this name, opened or else
+    /// closed.
+    Start(String, bool),
+    /// None any more.
+    End,
+}
 
-/// A channel and whether it is to be open, from `3=open`; none from `end`.
-fn channel_test(text: &str) -> Result<Test> {
+/// What to test and whether it is to be open, from `3=open`; none from `end`.
+fn valve_test(text: &str) -> Result<Test> {
     if text.trim() == "end" {
-        return Ok(Test(None));
+        return Ok(Test::End);
     }
-    let (channel, way) = text.split_once('=').context("a channel and `open` or `closed`, such as 3=open, or `end`")?;
-    let open = match way.trim() {
+    let way = text.rsplit_once('=').context("a channel or a zone and `open` or `closed`, as 3=open, or `end`")?;
+    let open = match way.1.trim() {
         "open" => true,
         "closed" => false,
-        _ => bail!("a channel is tested `open` or `closed`"),
+        _ => bail!("valves are tested `open` or `closed`"),
     };
-    let channel = channel.trim().parse().ok().and_then(|channel| ChannelTest::of(channel, open));
-    Ok(Test(Some(channel.context("a channel is 0 to 31")?)))
+    Ok(Test::Start(way.0.trim().to_owned(), open))
+}
+
+/// Start or end a test of valves by hand for `minutes`, as `test` asks, on the
+/// coordinator at `coordinator`, or on the one with the loops of the zone it
+/// names, and wait until it holds it. Returns that coordinator.
+fn test_valves(net: &mut Network, coordinator: Option<Path>, test: &Test, minutes: u32) -> Result<Path> {
+    let here = coordinator.unwrap_or(Path::HERE);
+    let (board, test) = match test {
+        Test::End => (here, None),
+        Test::Start(what, open) => {
+            let (board, tested) = if let Ok(channel) = what.parse() {
+                (here, Tested::Channel(channel))
+            } else {
+                let zone = net.find_zone(what)?;
+                let board = zone.actuators.board;
+                ensure!(zone.actuators.channels != 0, "no loop is set to zone {}", zone.number);
+                ensure!(coordinator.is_none_or(|c| c == board), "zone {}'s loops are on {board}", zone.number);
+                (board, Tested::Zone(zone.number.into()))
+            };
+            let now = net.utc_s()?.context("the coordinator's clock is not set: a test runs until a time")?;
+            let test = ValveTest::new(tested, *open, u64::from(now) + u64::from(minutes) * 60);
+            (board, Some(test.context("a channel is 0 to 31")?))
+        }
+    };
+    net.set_valve_test(board, test)?;
+    if !board.is_here() {
+        wait_held(net, board, |net| Ok(net.valve_test(board)? == test))?;
+    }
+    Ok(board)
+}
+
+/// What is held by hand on a coordinator, and until when by the clock `utc_s`
+/// of the one at the port.
+fn tested_line(test: ValveTest, utc_s: Option<u32>) -> String {
+    let what = match test.tested() {
+        Tested::Channel(ch) => format!("channel {ch}"),
+        Tested::Zone(k) => format!("every loop of zone {k}"),
+    };
+    let way = if test.is_open() { "open" } else { "closed" };
+    let now_ms = utc_s.map(|now| u64::from(now) * 1000);
+    let Some((now, ends)) = now_ms.and_then(|now| Some((now, test.ends_ms(now)?))) else {
+        return format!("{what} held {way} by hand");
+    };
+    let at = i64::try_from(ends / 1000).ok().and_then(|s| jiff::Timestamp::from_second(s + UNIX_2000_S).ok());
+    let at = at.map_or_else(String::new, |at| {
+        format!(" until {}", at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M:%S"))
+    });
+    format!("{what} held {way} by hand{at}, {} more", show::age(ends.saturating_sub(now) / 1000))
 }
 
 /// A port and its mode, from `2=room_unit`.
@@ -947,15 +1007,16 @@ fn actuator_change(held: Actuators, changes: &[String]) -> Result<Change<Actuato
 }
 
 /// What each actuator channel of the coordinator at `coordinator` drives,
-/// with the minimum open pipe length set to `min_open` first, and one tested
-/// by hand as `test` asks.
-fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>, test: Option<Test>) -> Result<()> {
-    if let Some(Test(test)) = test {
-        net.set_channel_test(coordinator, test)?;
-        if !coordinator.is_here() {
-            wait_held(net, coordinator, |net| Ok(net.channel_test(coordinator)?.0 == test))?;
-        }
-    }
+/// with valves tested by hand for some minutes, as `test` asks, and the
+/// minimum open pipe length set to `min_open` first.
+fn channels(
+    net: &mut Network,
+    coordinator: Option<Path>,
+    min_open: Option<&str>,
+    test: Option<(Test, u32)>,
+) -> Result<()> {
+    let tested = test.map(|(test, minutes)| test_valves(net, coordinator, &test, minutes)).transpose()?;
+    let coordinator = tested.or(coordinator).unwrap_or(Path::HERE);
     if let Some(text) = min_open {
         let word = setting::MIN_OPEN.parse(text)?;
         if coordinator.is_here() {
@@ -967,13 +1028,10 @@ fn channels(net: &mut Network, coordinator: Path, min_open: Option<&str>, test: 
             wait_held(net, coordinator, |net| Ok(net.min_open_length_of(coordinator)? == wanted))?;
         }
     }
-    match net.channel_test(coordinator) {
-        Ok((Some(test), left)) => {
-            let way = if test.is_open() { "open" } else { "closed" };
-            println!("channel {} held {way} by hand for {}:{:02} more", test.channel(), left / 60, left % 60);
-        }
-        Ok((None, _)) => {}
-        Err(why) => println!("a channel tested by hand: {why:#}"),
+    match net.valve_test(coordinator) {
+        Ok(Some(test)) => println!("{}", tested_line(test, net.utc_s()?)),
+        Ok(None) => {}
+        Err(why) => println!("valves by hand: {why:#}"),
     }
     let shown = |min_open| if min_open == 0 { "none".to_owned() } else { setting::MIN_OPEN.show(min_open) };
     if coordinator.is_here() {

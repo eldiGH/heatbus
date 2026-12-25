@@ -69,11 +69,13 @@
 //! `cal_pressure` in Pa; the watcher's `device` message tells them once the
 //! unit has them. `restart`, with a device's `path`, restarts it: the root
 //! once the result is out, another by a command passed down once, so a
-//! device that never got it is not restarted later. `channel_test`, with a
-//! coordinator's `path`, opens or closes one of its actuator channels by hand
-//! for 10 minutes ([`crate::outputs`]): `channel`, from 0, and `open`, `true`
-//! or `false`; `null`, with no `channel`, ends that. The watcher's `device`
-//! message tells it in `channels`.
+//! device that never got it is not restarted later. `valve_test` opens or
+//! closes valves by hand ([`crate::outputs`]): `open`, `true` or `false`, for
+//! `minutes` from now (1 to 480, up to 8 h), either one `channel`, from 0, of
+//! the coordinator at `path`, or all the loops of the room `zone`; `open`
+//! `null`, with a `path` alone, ends what is tested there. `no_clock` while
+//! the root's clock is not set. The watcher's `device` message tells it in
+//! `channels`.
 //!
 //! Of the root's network (`crate::network`), told by the watcher's
 //! `network` message ([`network`]):
@@ -184,7 +186,7 @@ use crate::network::{
     FRAME_BYTES, MQTT_BYTES, MqttChange, NTP_BYTES, Network, PASSWORD_BYTES, PREFIX_BYTES, SSID_BYTES, Status, Switch,
     Wifi,
 };
-use crate::outputs::ChannelTest;
+use crate::outputs::{TEST_MAX_S, Tested, ValveTest};
 use crate::poll::Port;
 use crate::stored::Set;
 use crate::text::Text;
@@ -509,8 +511,8 @@ pub enum Asked {
     BoardSettings,
     /// The device at the message's `path` restarted.
     Restart,
-    /// A channel of the coordinator at the message's `path` tested by hand.
-    ChannelTest,
+    /// Valves tested by hand: a channel's, or a room's.
+    ValveTest,
     /// The NTP server set to the message's `server`.
     Ntp,
     /// The MQTT broker's settings set to those the message has.
@@ -952,21 +954,33 @@ fn restart(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Re
     c.board_command(ports, BoardSetting::restart(path), 0).map_err(refusal)
 }
 
-/// Open or close the `channel` of the coordinator at `message`'s `path` by
-/// hand, as its `open` says, or end that where it is `null`, through `c`
-/// ([`crate::outputs`]).
-fn test_channel(c: &mut Coordinator, ports: &[Port], message: &[u8]) -> Result<(), Refused> {
+/// Open or close by hand, through `c`, the valves `message` names, for as long
+/// as it says, or end that ([`crate::outputs`]).
+fn test_valves(c: &mut Coordinator, ports: &[Port], message: &[u8], now_ms: u64) -> Result<(), Refused> {
     let text = core::str::from_utf8(message).map_err(|_| Refused::Payload)?.trim();
-    let path = field(text, "path").and_then(path_of).ok_or(Refused::Payload)?;
-    let channel = field(text, "channel").map(str::parse::<usize>);
-    let asked = match (field(text, "open"), channel) {
-        (Some("null"), None) => None,
-        (Some(open @ ("true" | "false")), Some(Ok(channel))) => {
-            Some(ChannelTest::of(channel, open == "true").ok_or(Refused::Payload)?)
+    let path = field(text, "path").map(|path| path_of(path).ok_or(Refused::Payload)).transpose()?;
+    let number = |key| field(text, key).map(|n| n.parse::<usize>().map_err(|_| Refused::Payload)).transpose();
+    let (board, tested) = match (path, number("channel")?, number("zone")?) {
+        (Some(path), None, None) => (path, None),
+        (Some(path), Some(channel), None) => (path, Some(Tested::Channel(channel))),
+        (None, None, Some(k)) => {
+            let zone = c.config().zones.get(k).ok_or(Refused::Zone)?;
+            (zone.actuators.board, Some(Tested::Zone(k)))
         }
         _ => return Err(Refused::Payload),
     };
-    c.board_command(ports, BoardSetting::test(path, asked), 0).map_err(refusal)
+    let asked = match (field(text, "open"), tested) {
+        (Some("null"), None) => None,
+        (Some(open @ ("true" | "false")), Some(tested)) => {
+            let minutes = number("minutes")?.and_then(|minutes| u32::try_from(minutes).ok());
+            let minutes = minutes.filter(|minutes| (1..=TEST_MAX_S / 60).contains(minutes)).ok_or(Refused::Payload)?;
+            let utc_s = c.clock().utc_ms(now_ms).ok_or(Refused::NoClock)? / 1000;
+            let until_s = utc_s + u64::from(minutes) * 60;
+            Some(ValveTest::new(tested, open == "true", until_s).ok_or(Refused::Payload)?)
+        }
+        _ => return Err(Refused::Payload),
+    };
+    c.board_command(ports, BoardSetting::test(board, asked), 0).map_err(refusal)
 }
 
 /// Why a board's command was not taken, as the page is told.
@@ -974,6 +988,7 @@ const fn refusal(why: Exception) -> Refused {
     match why {
         Exception::GatewayPathUnavailable => Refused::Unreachable,
         Exception::ServerDeviceBusy => Refused::Busy,
+        Exception::ServerDeviceFailure => Refused::NoClock,
         _ => Refused::Payload,
     }
 }
@@ -1009,7 +1024,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "house_settings" => return Ok(Asked::HouseSettings),
         "board_settings" => return Ok(Asked::BoardSettings),
         "restart" => return Ok(Asked::Restart),
-        "channel_test" => return Ok(Asked::ChannelTest),
+        "valve_test" => return Ok(Asked::ValveTest),
         "ntp" => return Ok(Asked::Ntp),
         "mqtt_settings" => return Ok(Asked::MqttSettings),
         "mqtt_ca" => return Ok(Asked::MqttCa),
@@ -1104,7 +1119,7 @@ pub fn carry_out<'a>(
         Asked::ZoneSettings(k) => done(set_zone(c, k, message, false).is_some(), Refused::Payload),
         Asked::BoardSettings => set_board(c, ports, message, false).map(|()| Answer::Done),
         Asked::Restart => restart(c, ports, message).map(|()| Answer::Done),
-        Asked::ChannelTest => test_channel(c, ports, message).map(|()| Answer::Done),
+        Asked::ValveTest => test_valves(c, ports, message, now_ms).map(|()| Answer::Done),
         Asked::HouseSettings => done(set_house(c, message, false).is_some(), Refused::Payload),
         Asked::Ntp => {
             c.set_ntp_server(text_in(message, "server").ok_or(Refused::Payload)?);
@@ -2031,34 +2046,48 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_is_tested_by_its_boards_path() {
-        use crate::config::Config;
+    fn valves_are_tested_by_a_boards_channel_or_by_a_room() {
+        use crate::config::{Actuators, Config};
         use serde_json::Value;
-        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
-        let mut ask_with = |text: &str| -> (Value, Option<ChannelTest>) {
+        let mut config = Config::DEFAULT;
+        config.zones[5].set_actuators(Actuators { channels: 0b110, ..Actuators::NONE });
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
+        let ask_with = |c: &mut Coordinator, text: &str| -> (Value, Option<ValveTest>) {
             let mut out = [0; MAX_MESSAGE];
-            let text = format!(r#"{{"type":"channel_test",{text},"id":1}}"#);
+            let text = format!(r#"{{"type":"valve_test",{text},"id":1}}"#);
             let ask = ask(&text).unwrap();
-            let result = carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), 0, &mut out).unwrap();
+            let result = carry_out(&ask, text.as_bytes(), c, &[], &mut Receiver::new(), 1_000, &mut out).unwrap();
             let error = serde_json::from_slice::<Value>(result).unwrap()["error"].clone();
-            (error, c.outputs().test().map(|(test, _)| test))
+            (error, c.outputs().test())
         };
-        let opened = ChannelTest::of(2, true);
-        assert_eq!(ask_with(r#""path":"root","channel":2,"open":true"#), (Value::Null, opened));
+        let opened = r#""path":"root","channel":2,"open":true,"minutes":10"#;
+        assert_eq!(ask_with(&mut c, opened), ("no_clock".into(), None));
+        c.clock_mut().set(0, 900_000_000);
+        c.advance(1_000, &mut []);
+        let test = |tested, open, minutes: u64| ValveTest::new(tested, open, 900_000_001 + minutes * 60);
+        let ten = test(Tested::Channel(2), true, 10);
+        assert_eq!(ask_with(&mut c, opened), (Value::Null, ten));
         for (text, why) in [
-            (r#""path":"root","channel":31,"open":true"#, "invalid_payload"),
-            (r#""path":"root","channel":32,"open":true"#, "invalid_payload"),
-            (r#""path":"root","channel":-1,"open":true"#, "invalid_payload"),
-            (r#""path":"root","channel":2"#, "invalid_payload"),
-            (r#""path":"root","open":false"#, "invalid_payload"),
-            (r#""channel":2,"open":false"#, "invalid_payload"),
-            (r#""path":"root","channel":2,"open":false,"dry":true"#, "invalid_payload"),
-            (r#""path":"1","channel":2,"open":false"#, "unreachable"),
+            (r#""path":"root","channel":31,"open":true,"minutes":10"#, "invalid_payload"),
+            (r#""path":"root","channel":32,"open":true,"minutes":10"#, "invalid_payload"),
+            (r#""path":"root","channel":-1,"open":true,"minutes":10"#, "invalid_payload"),
+            (r#""path":"root","channel":2,"open":true"#, "invalid_payload"),
+            (r#""path":"root","channel":2,"open":true,"minutes":0"#, "invalid_payload"),
+            (r#""path":"root","channel":2,"open":true,"minutes":481"#, "invalid_payload"),
+            (r#""path":"root","channel":2,"minutes":10"#, "invalid_payload"),
+            (r#""path":"root","open":false,"minutes":10"#, "invalid_payload"),
+            (r#""channel":2,"open":false,"minutes":10"#, "invalid_payload"),
+            (r#""path":"root","zone":5,"open":false,"minutes":10"#, "invalid_payload"),
+            (r#""zone":6,"open":false,"minutes":10"#, "invalid_payload"),
+            (r#""zone":48,"open":false,"minutes":10"#, "unknown_zone"),
+            (r#""path":"root","channel":2,"open":false,"minutes":10,"dry":true"#, "invalid_payload"),
+            (r#""path":"1","channel":2,"open":false,"minutes":10"#, "unreachable"),
         ] {
-            assert_eq!(ask_with(text), (why.into(), opened), "{text}");
+            assert_eq!(ask_with(&mut c, text), (why.into(), ten), "{text}");
         }
-        assert_eq!(ask_with(r#""path":"root","channel":0,"open":false"#), (Value::Null, ChannelTest::of(0, false)));
-        assert_eq!(ask_with(r#""path":"root","open":null"#), (Value::Null, None));
+        let room = ask_with(&mut c, r#""zone":5,"open":false,"minutes":480"#);
+        assert_eq!(room, (Value::Null, test(Tested::Zone(5), false, 480)));
+        assert_eq!(ask_with(&mut c, r#""path":"root","open":null"#), (Value::Null, None));
     }
 
     #[test]

@@ -79,7 +79,7 @@ use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
 use crate::layout::Layout;
 use crate::name::{NAME_REGISTERS, Name};
-use crate::outputs::{ChannelTest, Outputs, Valves};
+use crate::outputs::{Outputs, TestRefused, Tested, ValveTest, Valves};
 use crate::poll::Port;
 use crate::poll::writes::Group;
 use crate::regulate::{self, Drive, Reading, Regulator};
@@ -612,8 +612,9 @@ impl Coordinator {
     /// cannot know of the zones whose actuators are on it or below it
     /// ([`valves`]).
     fn drive(&mut self, uptime_s: u32, now_ms: u64, ports: &mut [Port]) {
+        let utc_s = self.utc_s(now_ms);
         let valves: Valves = core::array::from_fn(|k| self.valve(ports, k, now_ms, None));
-        self.outputs.step(uptime_s, self.board.channels, &self.config, &valves);
+        self.outputs.step(uptime_s, utc_s, self.board.channels, &self.config, &valves);
         let mut told = [Told::NONE; MAX_PORTS];
         for (i, told) in told.iter_mut().enumerate().take(ports.len()) {
             let hop = u8::try_from(i + 1).ok();
@@ -800,6 +801,12 @@ impl Coordinator {
     /// what the board cannot take, 0A where none answers there, 06 where
     /// there is no room for it yet.
     pub fn board_command(&mut self, ports: &[Port], setting: BoardSetting, uplink: usize) -> Result<(), Exception> {
+        if let Some(Some(test)) = setting.tests()
+            && let Tested::Zone(k) = test.tested()
+            && !self.config.zones.get(k).is_some_and(|zone| zone.has_loops_on(setting.board))
+        {
+            return Err(Exception::IllegalDataValue);
+        }
         if !setting.board.is_here() {
             passes(ports, setting)?;
             return self.pass_board(setting).then_some(()).ok_or(Exception::ServerDeviceBusy);
@@ -809,21 +816,29 @@ impl Coordinator {
             return Ok(());
         }
         if let Some(test) = setting.tests() {
-            return self.test_channel(test);
+            return self.test_valves(test);
         }
         let allowed = self.board_shown().allows(&setting, uplink);
         let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
         self.configure(self.zone, None, [Ok((reg, setting.value().into()))])
     }
 
-    /// Open or close one of this board's channels by hand, or end that
-    /// ([`Outputs::set_test`]); 03 for a channel the board does not have.
-    fn test_channel(&mut self, test: Option<ChannelTest>) -> Result<(), Exception> {
-        if test.is_some_and(|test| test.channel() >= self.board.channels) {
+    /// Open or close some of this board's valves by hand, or end that
+    /// ([`Outputs::set_test`]); 03 for a channel the board does not have or an
+    /// end no test can have, 04 without a clock.
+    fn test_valves(&mut self, test: Option<ValveTest>) -> Result<(), Exception> {
+        if test.is_some_and(|test| matches!(test.tested(), Tested::Channel(ch) if ch >= self.board.channels)) {
             return Err(Exception::IllegalDataValue);
         }
-        self.outputs.set_test(test);
-        Ok(())
+        self.outputs.set_test(test).map_err(|refused| match refused {
+            TestRefused::NoClock => Exception::ServerDeviceFailure,
+            TestRefused::End => Exception::IllegalDataValue,
+        })
+    }
+
+    /// The clock at `now_ms`, s since 2000-01-01 00:00 UTC, where it is set.
+    fn utc_s(&self, now_ms: u64) -> Option<u32> {
+        Some(self.clock.utc_time(now_ms)).filter(|&s| s != na::U32)
     }
 
     /// Call the coordinator at `board` from here `name`, none where empty
@@ -1182,7 +1197,7 @@ impl Coordinator {
         let cycle_done = ports
             .iter()
             .all(|p| p.room_unit().is_none_or(|u| u.mirror().is_some() || p.is_unreachable() || p.is_incompatible()));
-        let utc_s = Some(self.clock.utc_time(now_ms)).filter(|&s| s != na::U32);
+        let utc_s = self.utc_s(now_ms);
         self.regulator.step(uptime_s, utc_s, cycle_done, &drives);
         self.drive(uptime_s, now_ms, ports);
         for (seen, port) in self.below.iter_mut().zip(ports.iter()) {
@@ -1702,7 +1717,8 @@ fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
     if !coordinator {
         return Ok(());
     }
-    if setting.tests().flatten().is_some_and(|test| test.channel() >= word(co::CHANNELS_COUNT.addr).into()) {
+    let channels = usize::from(word(co::CHANNELS_COUNT.addr));
+    if setting.tests().flatten().is_some_and(|test| matches!(test.tested(), Tested::Channel(ch) if ch >= channels)) {
         return Err(Exception::IllegalDataValue);
     }
     let shown = Shown::from_words(core::array::from_fn(|i| {
@@ -1804,22 +1820,16 @@ impl Bank<'_> {
         }
     }
 
-    /// A write of a board's own setting ([`BoardSetting::registers`]), or of
-    /// `channel_test`, which is never written with another, both beside it
-    /// being read-only; `None` for any other request. The first is one
-    /// request with nothing beside it, and a setting the board can take
-    /// (else 03), of this board or of one below that answers (else 0A), with
-    /// room for it (else 06).
+    /// A write of a board's own setting, or of a test of its valves
+    /// ([`BoardSetting::registers`]); `None` for any other request. It is one
+    /// request with nothing beside it, and what the board can take (else 03),
+    /// of this board or of one below that answers (else 0A), with room for it
+    /// (else 06).
     fn write_board(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
-        if let (&[value], true) = (values, start == co::CHANNEL_TEST.addr) {
-            let setting = BoardSetting::of(Path::HERE, start, value).ok_or(Exception::IllegalDataValue);
-            return Some(setting.and_then(|setting| self.board_command(setting)));
-        }
-        let end = usize::from(start) + values.len();
-        let command = usize::from(co::BOARD_PATH.addr)..usize::from(co::BOARD_PATH.addr) + BoardSetting::WORDS;
-        (usize::from(start) < command.end && end > command.start).then(|| {
-            let whole = usize::from(start) == command.start && end == command.end;
-            let setting = BoardSetting::from_registers(values).filter(|_| whole).ok_or(Exception::IllegalDataValue)?;
+        let (first, end) = (usize::from(start), usize::from(start) + values.len());
+        let touches = |command: usize| first < command + BoardSetting::WORDS && end > command;
+        [co::BOARD_PATH.addr, co::VALVE_TEST_PATH.addr].into_iter().any(|command| touches(command.into())).then(|| {
+            let setting = BoardSetting::from_registers(start, values).ok_or(Exception::IllegalDataValue)?;
             self.board_command(setting)
         })
     }
@@ -3243,46 +3253,60 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_channel_is_tested_from_the_root_on_the_board_that_has_it() {
+    fn valves_are_tested_from_the_root_on_the_board_that_has_them() {
         use heatbus_registers::enums::Valve;
         let mut t = Tree::new();
-        t.run(20_000);
-        let last = BOARD.channels - 1;
         let k2 = Path::from_hops(&[1]).unwrap();
+        // Zone 5's loops are on K2's channels 2 and 3.
+        let board = Actuators { board: k2, channels: 0b1100, ..Actuators::NONE };
+        t.k[0].config.zones[5].set_actuators(board);
+        let start_s = 900_000_000;
+        let until = |s: u64| u64::from(start_s) + s;
+        let last = ValveTest::new(Tested::Channel(BOARD.channels - 1), true, until(600));
+        t.run(1_000);
+        let own = BoardSetting::test(Path::HERE, ValveTest::new(Tested::Channel(0), true, until(600)));
+        assert_eq!(t.k[0].board_command(&t.ports[0], own, 0), Err(Exception::ServerDeviceFailure), "no clock");
+        t.k[0].clock_mut().set(t.now, start_s);
+        t.run(20_000);
         // Even where every other reply is lost on the way.
         t.lose = 2;
-        let open = BoardSetting::test(k2, ChannelTest::of(last, true));
-        t.k[0].board_command(&t.ports[0], open, 0).unwrap();
-        let took = t.until(|t| t.k[1].outputs().valve(last) == Valve::Open);
+        t.k[0].board_command(&t.ports[0], BoardSetting::test(k2, last), 0).unwrap();
+        let took = t.until(|t| t.k[1].outputs().valve(BOARD.channels - 1) == Valve::Open);
         assert!(took <= 5_000, "{took} ms");
         assert_eq!(t.k[0].outputs().test(), None, "K2's channel, not the root's");
-        let shown = |t: &Tree| tree::at(&t.ports[0], k2).and_then(|k| k.word(co::CHANNEL_TEST.addr));
+        let shown = |t: &Tree| {
+            let k2 = tree::at(&t.ports[0], k2)?;
+            ValveTest::from_words([k2.word(co::VALVE_TEST.addr)?, k2.word(co::VALVE_TEST_UNTIL.addr)?])?
+        };
         t.lose = 0;
-        let took = t.until(|t| shown(t) == Some(open.value()));
+        let took = t.until(|t| shown(t) == last);
         assert!(took <= 3_000, "the root sees it with the child's next cycle: {took} ms");
+        // A whole zone in its place.
+        let zone = ValveTest::new(Tested::Zone(5), false, until(3600));
+        t.k[0].board_command(&t.ports[0], BoardSetting::test(k2, zone), 0).unwrap();
+        t.until(|t| [2, 3].map(|ch| t.k[1].outputs().valve(ch)) == [Valve::Closed; 2]);
+        t.until(|t| shown(t) == zone);
         t.k[0].board_command(&t.ports[0], BoardSetting::test(k2, None), 0).unwrap();
-        t.until(|t| t.k[1].outputs().valve(last) == Valve::Closed);
-        t.until(|t| shown(t) == Some(0));
+        t.until(|t| t.k[1].outputs().valve(2) == Valve::Open);
+        t.until(|t| shown(t).is_none());
 
-        // The board's own, by the command or by its register; none it lacks.
-        let own = BoardSetting::test(Path::HERE, ChannelTest::of(0, true));
-        t.k[0].board_command(&t.ports[0], own, 0).unwrap();
-        assert_eq!(t.k[0].outputs().test().map(|(test, _)| test), ChannelTest::of(0, true));
+        // The board's own, by the command's registers; none it lacks.
         let mut bank = t.k[0].bank(&t.ports[0], t.now);
-        write(&mut bank, co::CHANNEL_TEST.addr, &[0x0002]).unwrap();
-        assert_eq!(read(&mut bank, co::CHANNEL_TEST.addr, 2).unwrap(), [0x0002, 600]);
-        let past = u16::try_from(BOARD.channels).unwrap() + 1;
-        for raw in [past, 0x0100] {
-            assert_eq!(exception(write(&mut bank, co::CHANNEL_TEST.addr, &[raw])), Exception::IllegalDataValue);
+        write(&mut bank, own.start(), &own.registers()).unwrap();
+        assert_eq!(read(&mut bank, co::VALVE_TEST.addr, 2).unwrap()[0], 0x0101);
+        assert_eq!(exception(write(&mut bank, own.start(), &own.registers()[..3])), Exception::IllegalDataValue);
+        assert!(write(&mut bank, co::VALVE_TEST.addr, &[0x0101]).is_err(), "only by the command");
+        let refused = |t: &mut Tree, board: Path, tested: Tested, s: u64| {
+            let test = BoardSetting::test(board, ValveTest::new(tested, true, until(s)));
+            t.k[0].board_command(&t.ports[0], test, 0)
+        };
+        for board in [Path::HERE, k2, Path::from_hops(&[1, 1]).unwrap()] {
+            let missing = refused(&mut t, board, Tested::Channel(BOARD.channels), 600);
+            assert_eq!(missing, Err(Exception::IllegalDataValue));
         }
-        for board in [Path::HERE, k2] {
-            let missing = BoardSetting::test(board, ChannelTest::of(BOARD.channels, true));
-            assert_eq!(t.k[0].board_command(&t.ports[0], missing, 0), Err(Exception::IllegalDataValue));
-        }
-        write(&mut t.k[0].bank(&t.ports[0], t.now), co::CHANNEL_TEST.addr, &[0]).unwrap();
-        assert_eq!(t.k[0].outputs().test(), None);
-        let unit = BoardSetting::test(Path::from_hops(&[1, 1]).unwrap(), ChannelTest::of(0, true));
-        assert_eq!(t.k[0].board_command(&t.ports[0], unit, 0), Err(Exception::IllegalDataValue));
+        assert_eq!(refused(&mut t, Path::HERE, Tested::Zone(5), 600), Err(Exception::IllegalDataValue), "on K2");
+        assert_eq!(refused(&mut t, k2, Tested::Zone(6), 600), Err(Exception::IllegalDataValue), "no loops");
+        assert_eq!(refused(&mut t, Path::HERE, Tested::Channel(0), 0), Err(Exception::IllegalDataValue), "over");
     }
 
     #[test]

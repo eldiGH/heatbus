@@ -1,13 +1,15 @@
 <!-- What controls a room, on its page: its room unit, or a duty cycle where it is meant to have none (`lib/place.ts`), a draft until saved (`lib/draft.ts`), what it takes
      from another room said first, and how that unit is, which leads to its own page; and where its loops are, which
-     is set on that coordinator's page (`Manifold.svelte`). -->
+     is set on that coordinator's page (`Manifold.svelte`); all of them are opened or closed by hand here
+     (`TryLoops.svelte`). -->
 <script lang="ts">
   import { health } from '../lib/attention.ts';
   import type { Drafts } from '../lib/drafts.ts';
-  import { SHARE_STEP } from '../lib/control.ts';
+  import { type Command, type Outcome, SHARE_STEP } from '../lib/control.ts';
   import { onDuty, percent } from '../lib/format.ts';
   import type { Device, Zone } from '../lib/messages.ts';
-  import { loopsOf, loopsState } from '../lib/manifold.ts';
+  import { byHandWords } from '../lib/channels.ts';
+  import { byHand, loopsOf, loopsState } from '../lib/manifold.ts';
   import { DUTY, unitChoices, unitError, unitLoss } from '../lib/place.ts';
   import { href } from '../lib/route.ts';
   import type { House } from '../lib/tree.ts';
@@ -15,6 +17,7 @@
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
+  import TryLoops from './TryLoops.svelte';
   import { fold } from './moves.ts';
 
   let {
@@ -22,6 +25,8 @@
     unit,
     house,
     live,
+    rootTime,
+    ask,
     drafts,
   }: {
     zone: Zone;
@@ -30,6 +35,10 @@
     house: House;
     /** Whether the feed is open: nothing can be saved while it is not. */
     live: boolean;
+    /** The time by the root's clock; `null` while it is not known. */
+    rootTime: number | null;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
     /** The page's drafts, kept above the views. */
     drafts: Drafts;
   } = $props();
@@ -47,6 +56,7 @@
   );
   let loops = $derived(loopsOf(house, zone));
   let flow = $derived(loopsState(house, zone));
+  let tested = $derived(byHand(house, zone));
 </script>
 
 {#if form}
@@ -132,10 +142,16 @@
         <span class="what">
           <span class="name">{loops.name}</span>
           {#if flow}<span class={{ flow: true, open: flow.open }}>{flow.words}</span>{/if}
+          {#if tested}<span class="sub figures">{byHandWords({ ...tested, room: false }, rootTime)}</span>{/if}
           <span class="sub">{loops.sub}</span>
         </span>
         <span class="chevron" aria-hidden="true">›</span>
       </a>
+      {#if zone.channels !== 0}
+        {#key zone.board}
+          <TryLoops {zone} board={house.devices.get(zone.board)} {live} {ask} />
+        {/key}
+      {/if}
     </div>
   </section>
 {/if}

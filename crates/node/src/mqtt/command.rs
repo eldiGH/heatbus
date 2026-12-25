@@ -68,6 +68,8 @@ pub enum Refused {
     Unreachable,
     /// As much is on its way down already as there is room for.
     Busy,
+    /// The root's clock is not set, so nothing can run until a time.
+    NoClock,
 }
 
 impl Refused {
@@ -83,6 +85,7 @@ impl Refused {
             Refused::SameWifi => "same_wifi",
             Refused::Unreachable => "unreachable",
             Refused::Busy => "busy",
+            Refused::NoClock => "no_clock",
         }
     }
 }
@@ -99,6 +102,7 @@ impl fmt::Display for Refused {
             Refused::SameWifi => "the root is on that Wi-Fi network already",
             Refused::Unreachable => "no coordinator answers there",
             Refused::Busy => "earlier settings are still on their way down",
+            Refused::NoClock => "the coordinator's clock is not set",
         })
     }
 }

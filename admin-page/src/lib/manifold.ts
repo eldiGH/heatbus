@@ -7,9 +7,10 @@
 
 import type { Command } from './control.ts';
 import { coordinatorWords, zoneName } from './format.ts';
-import { type ActuatorType, type Zone, channelsIn } from './messages.ts';
+import { type Channel, type ActuatorType, type Zone, channelsIn } from './messages.ts';
 import { type Choice, has } from './place.ts';
 import type { ZoneSettings } from './settings.ts';
+import { clock } from './time.ts';
 import { type House, parent, zonesInOrder } from './tree.ts';
 
 /** The most a length can be, m (`zone_length_0`, `min_open_length`). */
@@ -258,6 +259,11 @@ export function maskWords(mask: number): string {
   return channelWords(channelsIn(mask));
 }
 
+/** The same, to begin a line with. */
+export function roomChannels(mask: number): string {
+  return capital(maskWords(mask));
+}
+
 function capital(words: string): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
@@ -279,6 +285,39 @@ export function loopsOf(house: House, zone: Zone): { board: string; name: string
     name: 'Floor loops',
     sub: `${capital(maskWords(zone.channels))} on the manifold of ${boardWords(house, zone.board)}, ${length}`,
   };
+}
+
+/** What is opened or closed by hand on the coordinator with `zone`'s loops, as far as it touches them; `null` where
+ * nothing does. */
+export function byHand(house: House, zone: Zone): Channel['test'] {
+  const board = house.devices.get(zone.board);
+  if (!board || board.stale) return null;
+  return channelsIn(zone.channels).reduce<Channel['test']>(
+    (test, ch) => test ?? board.channels?.[ch]?.test ?? null,
+    null,
+  );
+}
+
+/** Which of `zone`'s loops are opened or closed by hand, and until when, in a sentence: "Its loops are closed by hand
+ * until 14:30". `null` where none is. */
+export function handWords(house: House, zone: Zone): string | null {
+  const test = byHand(house, zone);
+  if (test === null) return null;
+  const channels = house.devices.get(zone.board)?.channels ?? [];
+  const all = channelsIn(zone.channels);
+  const tested = all.filter((channel) => channels[channel]?.test);
+  const one = tested.length === 1;
+  const what = tested.length === all.length ? `Its loop${one ? '' : 's'}` : capital(channelWords(tested));
+  const way = tested.some((channel) => channels[channel]?.valve !== 'closed') ? 'opened' : 'closed';
+  return `${what} ${one ? 'is' : 'are'} ${way} by hand${test.until === null ? '' : ` until ${clock(test.until)}`}`;
+}
+
+/** Whether all of `zone`'s loops are opened (`true`) or closed by hand, whatever it needs; `null` where one is not. */
+export function handState(house: House, zone: Zone): boolean | null {
+  if (byHand(house, zone) === null) return null;
+  const board = house.devices.get(zone.board)?.channels ?? [];
+  const loops = channelsIn(zone.channels).map((channel) => board[channel]);
+  return loops.every((loop) => loop?.test) ? loops.some((loop) => loop?.valve !== 'closed') : null;
 }
 
 /** Whether `zone`'s loops are open now, in words, and whether any is; `null` with no loops, or where their board tells

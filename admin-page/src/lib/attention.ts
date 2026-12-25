@@ -9,6 +9,7 @@ import type { Device, Zone } from './messages.ts';
 import { mqttTrouble } from './mqtt.ts';
 import { type Route, type Section, sectionOf } from './route.ts';
 import { drift } from './time.ts';
+import { handWords } from './manifold.ts';
 import { type House, ordered, zoneOf, zonesInOrder } from './tree.ts';
 import { overview, updateTroubles } from './updates.ts';
 
@@ -108,7 +109,10 @@ export function attention(house: House, clock: { utc: number | null; at: number 
   const items: Item[] = [];
   for (const zone of zonesInOrder(house.zones)) {
     const trouble = zoneTrouble(zone);
-    if (trouble) items.push({ ...trouble, about: zoneName(zone), route: { view: 'room', zone: zone.zone } });
+    const room = { about: zoneName(zone), route: { view: 'room', zone: zone.zone } } as const;
+    if (trouble) items.push({ ...trouble, ...room });
+    const text = handWords(house, zone);
+    if (text) items.push({ severity: 'note', text, ...room });
   }
   for (const trouble of updateTroubles(house)) {
     items.push({ ...trouble, about: 'Update', route: { view: 'devices' } });

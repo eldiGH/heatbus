@@ -55,6 +55,7 @@ use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
 
 use crate::baseline::Base;
+use crate::clock::moment;
 use crate::config::ZONES;
 use crate::poll::RoomUnitPoller;
 use crate::poll::writes::Floor;
@@ -85,17 +86,6 @@ const SAFE: TpiConfig = TpiConfig { cycle_s: 30 * 60, min_on_s: 5 * 60, phase_s:
 /// and short beside the hours a floor takes to answer.
 pub const DUTY_CYCLE: TpiConfig = TpiConfig { cycle_s: 2 * 60 * 60, min_on_s: 6 * 60, phase_s: 0, kp: 0.0 };
 
-/// What a zone's next switch is told modulo, s: half of a register's
-/// values, so that it is never the "not available" one, and several cycles.
-const SWITCH_SPAN_S: u64 = 0x8000;
-/// How far past its time, or past a whole cycle ahead, a switch is still
-/// believed: two coordinators' clocks, and a state on its way up.
-const SWITCH_SLACK_S: u64 = 300;
-const _: () = assert!(
-    na::I16.cast_unsigned() as u64 == SWITCH_SPAN_S && DUTY_CYCLE.cycle_s as u64 + 2 * SWITCH_SLACK_S < SWITCH_SPAN_S,
-    "a switch ahead is told from one just past, and from none"
-);
-
 /// How far the time of the same switch may come out each second, as the time
 /// since the start and the clock do not tick at once: it stays as told.
 const SWITCH_TICK_S: u16 = 2;
@@ -112,27 +102,7 @@ pub fn switch_ms(entry: &Entry, utc_ms: u64) -> Option<u64> {
     if flags & zone_flags::REGULATED == 0 {
         return None;
     }
-    moment_ms(at, utc_ms, DUTY_CYCLE.cycle_s)
-}
-
-/// The moment a register tells as seconds since 2000-01-01 00:00 UTC modulo
-/// [`SWITCH_SPAN_S`], in ms since then, for a reader whose clock says
-/// `utc_ms`; `None` where it tells none, or one more than a few minutes past
-/// or further ahead than `most_s`.
-pub fn moment_ms(at: u16, utc_ms: u64, most_s: u32) -> Option<u64> {
-    if u64::from(at) >= SWITCH_SPAN_S {
-        return None;
-    }
-    // From the slack before now on, the first moment that reads so.
-    let from = (utc_ms / 1000).checked_sub(SWITCH_SLACK_S)?;
-    let ahead = (u64::from(at) + SWITCH_SPAN_S - from % SWITCH_SPAN_S) % SWITCH_SPAN_S;
-    (ahead <= u64::from(most_s) + 2 * SWITCH_SLACK_S).then(|| (from + ahead) * 1000)
-}
-
-/// The moment `utc_s`, s since 2000-01-01 00:00 UTC, as a register tells it
-/// ([`moment_ms`]).
-pub fn moment_word(utc_s: u64) -> u16 {
-    u16::try_from(utc_s % SWITCH_SPAN_S).unwrap_or(na::I16.cast_unsigned())
+    moment::ms(at, utc_ms, DUTY_CYCLE.cycle_s)
 }
 
 /// What the zone with this `entry` heats to, 0.1 °C; `None` with none, as
@@ -379,17 +349,13 @@ fn drifted(now: Option<CentiCelsius>, announced: Option<CentiCelsius>) -> bool {
 /// When a loop switches next: as told before (`was`), where `now` is the same
 /// moment but for the clocks' ticks.
 fn steady(was: Option<u16>, now: Option<u16>) -> Option<u16> {
-    let apart = |a: u16, b: u16| {
-        let ahead = u64::from(a.wrapping_sub(b)) % SWITCH_SPAN_S;
-        ahead.min(SWITCH_SPAN_S - ahead)
-    };
-    was.filter(|&was| now.is_some_and(|now| apart(was, now) <= SWITCH_TICK_S.into())).or(now)
+    was.filter(|&was| now.is_some_and(|now| moment::apart_s(was, now) <= SWITCH_TICK_S)).or(now)
 }
 
 /// The moment `left_s` from `utc_s` on as an entry tells it; `None` with no
 /// clock, or nothing to tell.
 fn switch_in(utc_s: Option<u32>, left_s: Option<u32>) -> Option<u16> {
-    Some(moment_word(u64::from(utc_s?) + u64::from(left_s?)))
+    Some(moment::word(u64::from(utc_s?) + u64::from(left_s?)))
 }
 
 /// `cfg` with zone `k`'s phase: a 48th of the cycle a zone.
@@ -715,13 +681,13 @@ mod tests {
     fn a_switch_is_read_back_by_a_clock_a_little_off_and_by_none_far_off() {
         // Across the register's span, 9 h.
         for at_s in [900_000_000_u64, 32_768 * 27_000, 32_768 * 27_000 - 1] {
-            let entry = [1, 200, 2137, 30, moment_word(at_s)];
+            let entry = [1, 200, 2137, 30, moment::word(at_s)];
             for now_s in [at_s - 7200, at_s - 60, at_s, at_s + 60] {
                 assert_eq!(switch_ms(&entry, now_s * 1000), Some(at_s * 1000), "{now_s} for {at_s}");
             }
             assert_eq!(switch_ms(&entry, (at_s + 3600) * 1000), None, "an hour past");
             assert_eq!(switch_ms(&entry, (at_s - 4 * 3600) * 1000), None, "more than a cycle ahead");
-            assert_eq!(switch_ms(&[0, 200, 2137, 30, moment_word(at_s)], at_s * 1000), None, "a zone not regulated");
+            assert_eq!(switch_ms(&[0, 200, 2137, 30, moment::word(at_s)], at_s * 1000), None, "a zone not regulated");
         }
         let entry = [1, 200, 2137, SetpointSource::Hold.raw() << 8 | 0x1E, na::I16.cast_unsigned()];
         assert_eq!(switch_ms(&entry, 900_000_000_000), None);

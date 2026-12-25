@@ -5891,37 +5891,15 @@ pub mod coordinator {
         doc: "As `failed_polls_1_2`, for port 15, in the low byte; the high byte reads 0.",
     };
 
-    /// `0x005c` `channel_test`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x005c` `valve_test`: u16, R, since protocol 1.1, provisional.
     ///
-    /// One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`.
-    pub const CHANNEL_TEST: crate::Reg = crate::Reg {
-        name: "channel_test",
+    /// What of this board is opened or closed by hand, whatever the rooms need, to see at the manifold which valve or loop it is (agreed with the owner, 24.12.2026; a room, and any length of time, 25.12.2026; the registers a proposal): 0 for nothing; else bit 8 set to open and clear to close, bit 9 set for a zone, all of whose channels on this board it is, and clear for one channel, and in the low byte that zone's or channel's number plus 1. A channel in no zone can be tested too, its actuators taken for the house's `actuator_type`. One test a board, so at most one room goes against its need. The channels under test are switched on before any other that waits; a loop closed by hand counts as closed for `min_open_length`. Set by the command from `valve_test_path`; not stored: a restart ends it.
+    pub const VALVE_TEST: crate::Reg = crate::Reg {
+        name: "valve_test",
         addr: 0x005c,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 288)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "One actuator channel of this board opened or closed by hand for 10 minutes, whatever its zone needs, to see at the manifold which valve it moves (agreed with the owner, 24.12.2026; the register a proposal, 25.12.2026). The low byte is the channel's number plus 1, the high byte 1 to open it, 0 to close it; 0, the default, for none, which ends one. A channel the board does not have gets 03. One in no zone can be tested too, its actuators taken for the house's `actuator_type`. A write starts the 10 minutes anew and ends the test of another channel: one at a time, so at most one loop goes against its room. The channel under test is switched on before any other that waits; a loop closed by it does not count for `min_open_length`. Not stored: a restart ends it. From above it is set by `board_register`.",
-    };
-
-    /// `0x005d` `channel_test_left`: u16, R, s, since protocol 1.1, provisional.
-    ///
-    /// In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move.
-    pub const CHANNEL_TEST_LEFT: crate::Reg = crate::Reg {
-        name: "channel_test_left",
-        addr: 0x005d,
-        ty: crate::Type::U16,
         access: crate::Access::Read,
-        unit: "s",
+        unit: "",
         decimals: 0,
         nvm: false,
         default: None,
@@ -5932,7 +5910,29 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "In how many seconds `channel_test` ends by itself, 1 to 600; 0 with none. Counts down without moving `channels_version`, which a test's start and end move.",
+        doc: "What of this board is opened or closed by hand, whatever the rooms need, to see at the manifold which valve or loop it is (agreed with the owner, 24.12.2026; a room, and any length of time, 25.12.2026; the registers a proposal): 0 for nothing; else bit 8 set to open and clear to close, bit 9 set for a zone, all of whose channels on this board it is, and clear for one channel, and in the low byte that zone's or channel's number plus 1. A channel in no zone can be tested too, its actuators taken for the house's `actuator_type`. One test a board, so at most one room goes against its need. The channels under test are switched on before any other that waits; a loop closed by hand counts as closed for `min_open_length`. Set by the command from `valve_test_path`; not stored: a restart ends it.",
+    };
+
+    /// `0x005d` `valve_test_until`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// When `valve_test` ends by itself, on this board: in seconds since 2000-01-01 00:00 UTC, modulo 32768, as a zone's next switch in the zone state; 0x8000 with none. The time, not what is left (owner, 24.12.2026), so it stays the same while the test runs.
+    pub const VALVE_TEST_UNTIL: crate::Reg = crate::Reg {
+        name: "valve_test_until",
+        addr: 0x005d,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "When `valve_test` ends by itself, on this board: in seconds since 2000-01-01 00:00 UTC, modulo 32768, as a zone's next switch in the zone state; 0x8000 with none. The time, not what is left (owner, 24.12.2026), so it stays the same while the test runs.",
     };
 
     /// `0x0060` `cmd`: u16, W.
@@ -6135,7 +6135,7 @@ pub mod coordinator {
 
     /// `0x006f` `channels_next_on`: u16, R, s, since protocol 1.1, provisional.
     ///
-    /// In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).
+    /// In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, those under `valve_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).
     pub const CHANNELS_NEXT_ON: crate::Reg = crate::Reg {
         name: "channels_next_on",
         addr: 0x006f,
@@ -6152,7 +6152,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, the one under `channel_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
+        doc: "In how many seconds the next of `channels_waiting` is switched on (§10.4: one every 30 s, those under `valve_test` first, then the lowest), 1 to 30; 0 with none waiting. Counts down without moving `channels_version`: a reader counts on from when it read it (owner, 22.12.2026: the page shows when).",
     };
 
     /// `0x0070` `hot_config_version`: u16, R, since protocol 1.1, provisional.
@@ -8223,6 +8223,72 @@ pub mod coordinator {
         doc: "How a parent replaces the names a coordinator keeps for the places below it (24.12.2026, a proposal), so that a board moved to another place takes that place's names and keeps none it brought along: `begin`, then the coordinator's own name and every name below it through 0x0510–0x051D, then `end`, on which the coordinator forgets each name below it that was not written since `begin`. Between the two, a name written with no room left takes the place of one not written yet. Reads 0; another value gets 03, and `end` without a `begin` since the boot forgets nothing.",
     };
 
+    /// `0x0520` `valve_test_path`: u32, W, since protocol 1.1, provisional.
+    ///
+    /// The coordinator whose valves are to be opened or closed by hand, or no more: its path from this one, 0 this one (25.12.2026, a proposal). Written in one request with `valve_test_set` and `valve_test_set_until` (else 03), and passed on hop by hop as `board_path`'s command is: a path to no coordinator that answers gets 0A, one more than there is room for 06, and it is not kept for one that goes silent before it has it. Written again, as where a reply was lost, it changes nothing. Reads 0.
+    pub const VALVE_TEST_PATH: crate::Reg = crate::Reg {
+        name: "valve_test_path",
+        addr: 0x0520,
+        ty: crate::Type::U32,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The coordinator whose valves are to be opened or closed by hand, or no more: its path from this one, 0 this one (25.12.2026, a proposal). Written in one request with `valve_test_set` and `valve_test_set_until` (else 03), and passed on hop by hop as `board_path`'s command is: a path to no coordinator that answers gets 0A, one more than there is room for 06, and it is not kept for one that goes silent before it has it. Written again, as where a reply was lost, it changes nothing. Reads 0.",
+    };
+
+    /// `0x0522` `valve_test_set`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// What to test there, as `valve_test` shows it, in place of what was tested; 0 ends that. A channel the board does not have, or a zone with none on it, gets 03. Reads 0.
+    pub const VALVE_TEST_SET: crate::Reg = crate::Reg {
+        name: "valve_test_set",
+        addr: 0x0522,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "What to test there, as `valve_test` shows it, in place of what was tested; 0 ends that. A channel the board does not have, or a zone with none on it, gets 03. Reads 0.",
+    };
+
+    /// `0x0523` `valve_test_set_until`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// When it is to end, as `valve_test_until` shows it: up to 8 h ahead by the board's own clock (else 03); a board whose clock is not set takes no test (04). Of no matter with 0 in `valve_test_set`. Reads 0.
+    pub const VALVE_TEST_SET_UNTIL: crate::Reg = crate::Reg {
+        name: "valve_test_set_until",
+        addr: 0x0523,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "When it is to end, as `valve_test_until` shows it: up to 8 h ahead by the board's own clock (else 03); a board whose clock is not set takes no test (04). Of no matter with 0 in `valve_test_set`. Reads 0.",
+    };
+
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
     ///
     /// How many devices the inventory lists (§4.6), 0–63: every device below this coordinator that `selector` can name, stale ones included, in entries 0 to count − 1.
@@ -8875,8 +8941,8 @@ pub mod coordinator {
         FAILED_POLLS_11_12,
         FAILED_POLLS_13_14,
         FAILED_POLLS_15,
-        CHANNEL_TEST,
-        CHANNEL_TEST_LEFT,
+        VALVE_TEST,
+        VALVE_TEST_UNTIL,
         CMD,
         CHANNELS_VERSION,
         CHANNELS_COUNT,
@@ -8981,6 +9047,9 @@ pub mod coordinator {
         BOARD_VALUE,
         BOARD_NAME_PATH,
         BOARD_NAMES_SYNC,
+        VALVE_TEST_PATH,
+        VALVE_TEST_SET,
+        VALVE_TEST_SET_UNTIL,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
         ROLLOUT_STATE,
@@ -9036,13 +9105,13 @@ pub mod coordinator {
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none, as on a duty cycle), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), what sets its setpoint in the high byte (`SetpointSource`) with the duty it runs in the low one (%, 0–100), and when its loop opens or closes next, where that is a matter of time alone (25.12.2026; a duty cycle's since 24.12.2026): on a duty cycle, on the safe duty of a zone with no reading, or while the room is warm enough and the loop stays open only as one opens for at least 15 min; in seconds since 2000-01-01 00:00 UTC, modulo 32768, 0x8000 where it is not, or this coordinator's clock is not set. `zone_state_version` moves when a zone's flags, target, duty or next switch change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
         #[cfg(feature = "docs")]
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E.",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).

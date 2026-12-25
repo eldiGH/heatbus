@@ -21,6 +21,7 @@
 //! - Local time is [`Clock::wall`], for the units' `local_time`.
 
 pub mod ds3231;
+pub mod moment;
 pub mod sntp;
 
 use heatbus_control::time::{LocalTime, TimeZone};

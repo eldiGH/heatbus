@@ -45,10 +45,11 @@ export type Command =
   | BoardSettings
   /** Restart the device at `path`; the root itself by `root`. */
   | { type: 'restart'; path: string }
-  /** Open or close one actuator channel, from 0, of the coordinator at `path` for 10 minutes, or end that
-   * (`lib/valvetest.ts`). */
-  | { type: 'channel_test'; path: string; channel: number; open: boolean }
-  | { type: 'channel_test'; path: string; open: null }
+  /** Open or close valves by hand for some minutes (`lib/valvetest.ts`): one actuator channel, from 0, of the
+   * coordinator at `path`, or every loop of a room; or end what is tested on that coordinator. */
+  | { type: 'valve_test'; path: string; channel: number; open: boolean; minutes: number }
+  | { type: 'valve_test'; zone: number; open: boolean; minutes: number }
+  | { type: 'valve_test'; path: string; open: null }
   /** Set the root's time server, or have it try another Wi-Fi (`lib/network.ts`); their texts in base64. */
   | { type: 'ntp'; server: string }
   | { type: 'try_wifi'; ssid: string; password: string }
@@ -117,6 +118,8 @@ export function outcomeWords(outcome: Exclude<Outcome, { kind: 'done' }>): strin
       return 'This device does not answer: its settings are its own, and wait for it.';
     case 'busy':
       return 'Earlier settings are still on their way down. Try again in a moment.';
+    case 'no_clock':
+      return 'The coordinator’s clock is not set yet, so it cannot tell when to end this.';
     case 'not_seen':
       return 'Sent, but the device does not show it: it may not be set.';
     case 'unknown_topic':

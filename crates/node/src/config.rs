@@ -762,6 +762,11 @@ impl Zone {
         }
     }
 
+    /// Whether some of its loops are on the coordinator at `board`.
+    pub fn has_loops_on(&self, board: Path) -> bool {
+        self.actuators.channels != 0 && self.actuators.board == board
+    }
+
     /// The share of the time its loops are open, %, where it runs a duty
     /// cycle: set to, and with no unit to go by (owner, 24.12.2026).
     pub const fn duty_cycle(&self) -> Option<u16> {

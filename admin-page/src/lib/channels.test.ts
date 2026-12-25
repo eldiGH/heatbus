@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { channelWords as wordsAt, openWords, waitingWords } from './channels.ts';
+import { byHandWords, channelWords as wordsAt, openWords, waitingWords } from './channels.ts';
+import { whenWords } from './format.ts';
 import type { Channel, Zone } from './messages.ts';
 import { zone } from './testing.ts';
 import { clock } from './time.ts';
@@ -105,18 +106,22 @@ test('a channel waiting for power moves its valve only once it comes', () => {
   assert.equal(waitingWords([channel()]), null);
 });
 
-test('a channel opened or closed by hand says so and for how long, one in no zone too', () => {
+test('a channel opened or closed by hand says so and until when, one in no zone too', () => {
   const until = 600_000;
-  const opened = wordsAt(channel({ test: { until } }), zone({ regulation: 'ok' }), 20_500);
-  assert.deepEqual([opened.flow, opened.valve, opened.why], ['open', 'Valve open', 'By hand for 9:40 more']);
-  const unused = channel({ zone: null, valve: 'closed', feed: 'waiting', turn: 30_000, test: { until } });
+  const opened = wordsAt(channel({ test: { until, room: false } }), zone({ regulation: 'ok' }), 20_500);
+  assert.deepEqual(
+    [opened.flow, opened.valve, opened.why],
+    ['open', 'Valve open', `By hand until ${whenWords(until, 20_500)}`],
+  );
+  const unused = channel({ zone: null, valve: 'closed', feed: 'waiting', turn: 30_000, test: { until, room: false } });
   const words = wordsAt(unused, undefined, 20_000);
   assert.deepEqual(
     [words.flow, words.valve, words.power],
     ['closed', 'Valve about to close in 10 s', 'waiting for power'],
   );
   assert.equal(waitingWords([unused]), '1 waiting for power: channels start one at a time, 30 s apart');
-  assert.equal(channelWords(channel({ test: { until: null } }), zone()).why, 'By hand, for 10 minutes at most');
+  assert.equal(byHandWords({ until: null, room: false }, 0), 'By hand');
+  assert.equal(byHandWords({ until, room: true }, null), `With its whole room, by hand until ${clock(until)}`);
 });
 
 test('a channel that waits counts down to its turn, where that is known', () => {

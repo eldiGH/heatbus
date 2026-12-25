@@ -12,15 +12,18 @@
 
   let {
     zone,
+    hand,
     rootTime,
   }: {
     zone: Zone;
+    /** Whether all its loops are opened (`true`) or closed by hand, whatever it needs; `null` where they are not. */
+    hand: boolean | null;
     /** The time by the root's clock; `null` while it is not known. */
     rootTime: number | null;
   } = $props();
 
   let item = $derived(itemOf({ view: 'room', zone: zone.zone }));
-  let heating = $derived(heats(zone));
+  let heating = $derived(hand ?? heats(zone));
   let duty = $derived(onDuty(zone));
   let trouble = $derived(zoneTrouble(zone));
 </script>
@@ -54,7 +57,7 @@
     </span>
     <span class={{ state: true, on: heating }}>
       <span class="pulse" aria-hidden="true"></span>
-      {heating ? 'Heating' : 'Idle'}
+      {hand !== null ? 'By hand' : heating ? 'Heating' : 'Idle'}
     </span>
   </span>
 </a>

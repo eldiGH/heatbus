@@ -29,6 +29,7 @@
   import { spark } from '../lib/spark.ts';
   import { clock, span } from '../lib/time.ts';
   import { HISTORY_MS, type House, type Sample } from '../lib/tree.ts';
+  import { handState, handWords } from '../lib/manifold.ts';
   import { placeSettings } from '../lib/place.ts';
   import Dial from './Dial.svelte';
   import Place from './Place.svelte';
@@ -149,9 +150,15 @@
   let trouble = $derived(zone ? zoneTrouble(zone) : null);
   /** What its tile among the rooms shares with this page. */
   let item = $derived(zone && itemOf({ view: 'room', zone: zone.zone }));
-  let heating = $derived(zone !== undefined && heats(zone));
+  /** Whether all its loops are opened (`true`) or closed by hand, whatever it needs (`lib/manifold.ts`). */
+  let hand = $derived(zone ? handState(house, zone) : null);
+  let byHand = $derived(zone ? handWords(house, zone) : null);
+  let heating = $derived(hand ?? (zone !== undefined && heats(zone)));
   /** When time alone switches its loops, where its temperature does not. */
   let switches = $derived(zone === undefined ? null : switchWords(zone, rootTime));
+  let stateWords = $derived(
+    hand === null ? (heating ? 'Heating' : 'Idle') : hand ? 'Opened by hand' : 'Closed by hand',
+  );
   let since = $derived(history[0] ? Math.min(now - history[0].at, HISTORY_MS) : null);
   let low = $derived(history.length > 0 ? Math.min(...history.map((s) => s.value)) : null);
   let high = $derived(history.length > 0 ? Math.max(...history.map((s) => s.value)) : null);
@@ -201,6 +208,10 @@
     <p class="trouble {trouble.severity}" role="status" transition:fold>{trouble.text}</p>
   {/if}
 
+  {#if byHand}
+    <p class="trouble note" role="status" transition:fold>{byHand}</p>
+  {/if}
+
   {#if duty}
     <section class={{ card: true, now: true, heating }} data-shared="{item}/card">
       <div class="cycle">
@@ -211,12 +222,12 @@
         <div>
           <div class={{ state: true, on: heating }}>
             <span class="pulse" aria-hidden="true"></span>
-            {heating ? 'Heating' : 'Idle'}
+            {stateWords}
           </div>
           {#if turn === null || rootTime === null}
             <div class="turn">{dutyWords(zone, rootTime)}</div>
           {:else}
-            <div class="turn figures">{heating ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
+            <div class="turn figures">{zone.open ? 'Closes' : 'Opens'} at <strong>{clock(turn)}</strong></div>
             <div class="target figures">{leftWords(turn, rootTime)}</div>
             <div class="measured">{openWords(zone.share)}</div>
           {/if}
@@ -255,7 +266,7 @@
           <div class="beside">
             <div class={{ state: true, on: heating }}>
               <span class="pulse" aria-hidden="true"></span>
-              {heating ? 'Heating' : 'Idle'}
+              {stateWords}
             </div>
             <div class="target">
               {#if zone.target !== null}
@@ -431,7 +442,7 @@
   <!-- What is set once: the room's own settings, and beside them which room unit it has and where its loops are. -->
   <div class="columns">
     <RoomSettings {zone} {live} {drafts} />
-    <Place {zone} {unit} {house} {live} {drafts} />
+    <Place {zone} {unit} {house} {live} {rootTime} {ask} {drafts} />
   </div>
   <RemoveRoom {zone} {house} {live} {ask} />
 {:else}

@@ -1,8 +1,8 @@
 <!-- A coordinator's manifold (`lib/manifold.ts`): its actuator channels, each with its room, whether its loop is open
      and why, its actuators (`lib/channels.ts`) and how long its loop is, the least length kept open, and what each room
      has together. All of it is set here, after "Edit", a line a channel: a draft until saved (`lib/draft.ts`), and what
-     it takes from a room is said first. "Try valves" gives each channel "Open" and "Close", by hand for 10 minutes
-     (`lib/valvetest.ts`). -->
+     it takes from a room is said first. "Try valves" gives each channel, and each room with loops here, "Open" and
+     "Close", by hand for as long as chosen (`lib/valvetest.ts`). -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
@@ -13,11 +13,14 @@
     channelsOf,
     chooseRoom,
     chooseType,
+    handWords,
     lengthError,
     lengthField,
     lengthsWrong,
+    loopsState,
     manifoldLosses,
     reliesOn,
+    roomChannels,
     roomChoices,
     roomField,
     roomLoops,
@@ -28,10 +31,12 @@
   } from '../lib/manifold.ts';
   import type { Channel } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
-  import type { House } from '../lib/tree.ts';
-  import { ValveTest, testOf } from '../lib/valvetest.ts';
+  import { type House, zonesInOrder } from '../lib/tree.ts';
+  import { LENGTHS, ValveTest, testOf } from '../lib/valvetest.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
+  import Tries from './Tries.svelte';
+  import TryLength from './TryLength.svelte';
   import { appear, fold } from './moves.ts';
 
   let {
@@ -74,7 +79,7 @@
   /** Whether the rows have "Open" and "Close". */
   let trying = $state(false);
   let tested = $derived(testOf(channels));
-  let asking = $derived($valves.asked);
+  let minutes = $state<number | null>(LENGTHS[0]);
 
   let opened = $state(false);
   let form = $derived($draft.shown);
@@ -90,6 +95,17 @@
       const relies = zone ? reliesOn(house, zone, path) : null;
       return { number, zone, name, words: channelWords(channel, zone, stale ? null : rootTime), length, relies };
     }),
+  );
+  /** The rooms with loops here, to try whole. */
+  let served = $derived(
+    zonesInOrder(house.zones)
+      .filter((zone) => zone.board === path && zone.channels !== 0)
+      .map((zone) => ({
+        zone: zone.zone,
+        name: roomName(house, zone.zone),
+        loops: roomChannels(zone.channels),
+        flow: handWords(house, zone) ?? loopsState(house, zone)?.words ?? null,
+      })),
   );
   let summary = $derived(openWords(channels));
   let waiting = $derived(waitingWords(channels));
@@ -289,10 +305,13 @@
   {:else}
     <div class="part" in:appear>
       {#if trying}
-        <p class="hint" transition:fold>
-          Opens or closes one valve for 10 minutes, to see which one it is at the manifold. A valve takes some minutes
-          to move. It goes back to what its room needs by itself, or as you try another.
-        </p>
+        <div transition:fold>
+          <p class="hint">
+            Opens or closes a valve, or all of a room’s, to see at the manifold which they are. A valve takes some
+            minutes to move. They go back to what their rooms need by themselves, or as you try another.
+          </p>
+          <TryLength bind:minutes />
+        </div>
       {/if}
       {#if $valves.error}<p class="wrong" role="alert" transition:fold>{$valves.error}</p>{/if}
       <ul class="rows">
@@ -320,40 +339,36 @@
               {#if zone && !trying}<span class="chevron" aria-hidden="true">›</span>{/if}
             </svelte:element>
             {#if trying}
-              <span class="tries" role="group" aria-label="Channel {number + 1} by hand">
-                {#each [true, false] as open (open)}
-                  {const on = $derived(tested?.channel === number && tested.open === open)}
-                  <button
-                    type="button"
-                    class={{ button: true, on }}
-                    aria-pressed={on}
-                    disabled={!live || stale || asking !== undefined}
-                    onclick={() => valves.want({ channel: number, open })}
-                  >
-                    {#if asking?.channel === number && asking.open === open}
-                      <span class="spinner" aria-hidden="true"></span>
-                    {/if}
-                    {open ? 'Open' : 'Close'}
-                  </button>
-                {/each}
-                {#if tested?.channel === number}
-                  <button
-                    type="button"
-                    class="button"
-                    disabled={!live || stale || asking !== undefined}
-                    onclick={() => valves.want(null)}
-                  >
-                    {#if asking === null}<span class="spinner" aria-hidden="true"></span>{/if}
-                    End
-                  </button>
-                {/if}
-              </span>
+              <Tries
+                label="Channel {number + 1}"
+                target={{ channel: number }}
+                {valves}
+                shown={tested}
+                {minutes}
+                locked={!live || stale}
+              />
             {/if}
           </li>
         {:else}
           <li><p class="empty">This board has no actuator channels.</p></li>
         {/each}
       </ul>
+      {#if trying && served.length > 0}
+        <div class="together" transition:fold>
+          <div class="label">Whole rooms</div>
+          <ul class="rows">
+            {#each served as { zone, name, loops: on, flow } (zone)}
+              <li class="tried">
+                <span class="whole">
+                  <span class="name">{name}</span>
+                  <span class="sub">{on}{flow ? ` · ${flow}` : ''}</span>
+                </span>
+                <Tries label={name} target={{ zone }} {valves} shown={tested} {minutes} locked={!live || stale} />
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
       {#if form && (loops.length > 0 || hasLeast)}
         <div class="together">
           <dl class="facts">
@@ -448,7 +463,7 @@
     .heads {
       display: none;
     }
-    .tries {
+    .tried {
       padding-bottom: 10px;
     }
   }
@@ -463,13 +478,12 @@
     flex: 1 1 260px;
     min-width: 0;
   }
-  .tries {
+  .whole {
+    flex: 1 1 200px;
+    min-width: 0;
+    padding: 10px 0;
     display: flex;
-    gap: 6px;
-  }
-  .tries .on {
-    color: var(--warm);
-    border-color: var(--warm);
+    flex-direction: column;
   }
   .plain:hover {
     background: none;

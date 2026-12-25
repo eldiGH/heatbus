@@ -104,9 +104,9 @@ impl SwitchOnLimiter {
     }
 
     /// Move `actual` toward `desired` (energise states per channel). Of the
-    /// channels waiting to switch on, `first` goes before the others, then
-    /// the lowest index.
-    pub fn apply(&mut self, now_s: u32, desired: &[bool], actual: &mut [bool], first: Option<usize>) {
+    /// channels waiting to switch on, those in `first`, bit c for channel c, go
+    /// before the others, the lowest index first.
+    pub fn apply(&mut self, now_s: u32, desired: &[bool], actual: &mut [bool], first: u32) {
         for (a, &d) in actual.iter_mut().zip(desired) {
             if *a && !d {
                 *a = false;
@@ -116,7 +116,7 @@ impl SwitchOnLimiter {
             return;
         }
         let waits = |ch: &usize| desired.get(*ch) == Some(&true) && actual.get(*ch) == Some(&false);
-        if let Some(ch) = first.into_iter().chain(0..actual.len()).find(waits) {
+        if let Some(ch) = (0..actual.len()).filter(waits).min_by_key(|&ch| (ch >= 32 || first & 1 << ch == 0, ch)) {
             actual[ch] = true;
             self.last_on_s = Some(now_s);
         }
@@ -152,16 +152,16 @@ mod tests {
     fn switch_on_is_staggered_switch_off_is_not() {
         let mut l = SwitchOnLimiter::new(30);
         let mut actual = [false; 3];
-        l.apply(0, &[true, true, true], &mut actual, None);
+        l.apply(0, &[true, true, true], &mut actual, 0);
         assert_eq!(actual, [true, false, false]);
         assert_eq!(l.next_on_s(), Some(30));
-        l.apply(29, &[true, true, true], &mut actual, None);
+        l.apply(29, &[true, true, true], &mut actual, 0);
         assert_eq!(actual, [true, false, false]);
-        l.apply(30, &[true, true, true], &mut actual, None);
+        l.apply(30, &[true, true, true], &mut actual, 0);
         assert_eq!(actual, [true, true, false]);
-        l.apply(31, &[false, true, true], &mut actual, None);
+        l.apply(31, &[false, true, true], &mut actual, 0);
         assert_eq!(actual, [false, true, false], "off at once, the next on waits");
-        l.apply(60, &[false, true, true], &mut actual, None);
+        l.apply(60, &[false, true, true], &mut actual, 0);
         assert_eq!(actual, [false, true, true]);
     }
 
@@ -169,13 +169,13 @@ mod tests {
     fn the_channel_asked_first_is_switched_on_before_the_lowest() {
         let mut l = SwitchOnLimiter::new(30);
         let mut actual = [false; 3];
-        l.apply(0, &[true, true, true], &mut actual, Some(2));
+        l.apply(0, &[true, true, true], &mut actual, 0b100);
         assert_eq!(actual, [false, false, true]);
-        l.apply(29, &[true, true, true], &mut actual, Some(1));
+        l.apply(29, &[true, true, true], &mut actual, 0b10);
         assert_eq!(actual, [false, false, true], "it waits its 30 s all the same");
-        l.apply(30, &[true, false, true], &mut actual, Some(1));
+        l.apply(30, &[true, false, true], &mut actual, 0b10);
         assert_eq!(actual, [true, false, true], "one that is not to be on takes no turn");
-        l.apply(60, &[true, true, true], &mut actual, Some(9));
+        l.apply(60, &[true, true, true], &mut actual, 1 << 9);
         assert_eq!(actual, [true, true, true], "no such channel: the lowest");
     }
 }

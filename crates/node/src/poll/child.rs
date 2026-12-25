@@ -1174,7 +1174,8 @@ impl ChildPoller {
             }
             #[expect(clippy::cast_possible_truncation, reason = "four registers")]
             Request::Board => {
-                master::write_multiple_response(adu, self.unit, co::BOARD_PATH.addr, BoardSetting::WORDS as u16)
+                let start = self.sent_board.map_or(co::BOARD_PATH.addr, |setting| setting.start());
+                master::write_multiple_response(adu, self.unit, start, BoardSetting::WORDS as u16)
             }
             _ => return None,
         })
@@ -1700,12 +1701,11 @@ impl ChildPoller {
 
     /// The request that passes on the next setting, being sent from now.
     fn encode_board(&mut self, out: &mut [u8; MAX_ADU]) -> usize {
-        let registers = self.send_board();
+        let (start, registers) = self.send_board();
         if self.restarts_child() {
             master::write_single(self.unit, co::CMD.addr, Command::Reboot.raw(), out)
         } else {
-            master::write_multiple(self.unit, co::BOARD_PATH.addr, &registers, out)
-                .expect("four registers fit any request")
+            master::write_multiple(self.unit, start, &registers, out).expect("four registers fit any request")
         }
     }
 
@@ -1734,10 +1734,12 @@ impl ChildPoller {
         }
     }
 
-    /// The registers that pass on the next setting, being sent from now.
-    fn send_board(&mut self) -> [u16; BoardSetting::WORDS] {
+    /// The registers that pass on the next setting, being sent from now, and
+    /// where they start.
+    fn send_board(&mut self) -> (u16, [u16; BoardSetting::WORDS]) {
         self.sent_board = self.next_board();
-        self.sent_board.map_or([0; BoardSetting::WORDS], |setting| setting.registers())
+        let command = self.sent_board.map(|setting| (setting.start(), setting.registers()));
+        command.unwrap_or((co::BOARD_PATH.addr, [0; BoardSetting::WORDS]))
     }
 
     /// Whether what is being sent restarts the child itself: that is its

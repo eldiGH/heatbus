@@ -23,9 +23,10 @@
 //! `reboot` ([`BoardSetting::is_restart`]): passed on once, never again where
 //! a reply was lost, so that nothing restarts twice.
 //!
-//! And it tests one of a coordinator's actuator channels by hand
-//! ([`BoardSetting::test`], `channel_test`; 25.12.2026, a proposal), which is
-//! not stored and ends by itself on the board ([`crate::outputs`]).
+//! And a test of a coordinator's valves by hand goes the same way
+//! ([`BoardSetting::test`]; 25.12.2026, a proposal), as a command of its own
+//! from `valve_test_path`, since it has an end too. It is not stored, and ends
+//! by itself on the board ([`crate::outputs`]).
 
 use heatbus_protocol::path::Path;
 use heatbus_registers::Reg;
@@ -34,7 +35,7 @@ use heatbus_registers::enums::{Command, PortMode};
 use heatbus_registers::room_unit as ru;
 
 use crate::config::{Manifold, PORTS, Ports};
-use crate::outputs::ChannelTest;
+use crate::outputs::ValveTest;
 
 /// How many settings a board has of its own.
 pub const SETTINGS: usize = PORTS + Manifold::SETTINGS.len();
@@ -49,6 +50,13 @@ const _: () = assert!(
     "a setting is a bit of `own_set`, and a command is one request"
 );
 
+#[expect(clippy::cast_possible_truncation, reason = "four registers")]
+const _: () = assert!(
+    co::VALVE_TEST_SET.addr == co::VALVE_TEST_PATH.addr + 2
+        && co::VALVE_TEST_SET_UNTIL.addr == co::VALVE_TEST_PATH.addr + BoardSetting::WORDS as u16 - 1,
+    "a test is one request too, as long as a setting's"
+);
+
 const _: () = assert!(co::CMD.addr == ru::CMD.addr, "a restart is the same write to either kind of device");
 
 /// A room unit's own settings a command sets: its calibration offsets
@@ -56,8 +64,8 @@ const _: () = assert!(co::CMD.addr == ru::CMD.addr, "a restart is the same write
 pub const UNIT_SETTINGS: [&Reg; 4] =
     [&ru::CAL_TEMP_OFFSET, &ru::CAL_RH_OFFSET, &ru::CAL_CO2_OFFSET, &ru::CAL_PRESSURE_OFFSET];
 
-/// One setting of one board, to be set, its restart, or a test of one of its
-/// channels.
+/// One setting of one board, to be set, its restart, or a test of its
+/// valves by hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BoardSetting {
@@ -67,6 +75,8 @@ pub struct BoardSetting {
     addr: u16,
     /// Its value there, "not available" included.
     value: u16,
+    /// When a test ends; 0 for any other.
+    until: u16,
 }
 
 impl BoardSetting {
@@ -77,11 +87,9 @@ impl BoardSetting {
     /// no setting of a board's own, or no value of it. Which kind of device
     /// takes it is not known here ([`BoardSetting::fits`]).
     pub fn of(board: Path, addr: u16, value: u16) -> Option<BoardSetting> {
-        let setting = BoardSetting { board, addr, value };
+        let setting = BoardSetting { board, addr, value, until: 0 };
         let valid = if addr == co::CMD.addr {
             value == Command::Reboot.raw()
-        } else if addr == co::CHANNEL_TEST.addr {
-            ChannelTest::from_raw(value).is_some()
         } else {
             setting.reg().or_else(|| setting.unit_reg()).is_some_and(|reg| reg.accepts(value.into()))
         };
@@ -90,12 +98,13 @@ impl BoardSetting {
 
     /// The restart of `board`.
     pub const fn restart(board: Path) -> BoardSetting {
-        BoardSetting { board, addr: co::CMD.addr, value: Command::Reboot.raw() }
+        BoardSetting { board, addr: co::CMD.addr, value: Command::Reboot.raw(), until: 0 }
     }
 
-    /// The test of a channel of the coordinator at `board`, or its end.
-    pub fn test(board: Path, test: Option<ChannelTest>) -> BoardSetting {
-        BoardSetting { board, addr: co::CHANNEL_TEST.addr, value: ChannelTest::raw(test) }
+    /// The test of valves of the coordinator at `board`, or its end.
+    pub fn test(board: Path, test: Option<ValveTest>) -> BoardSetting {
+        let [value, until] = ValveTest::words(test);
+        BoardSetting { board, addr: co::VALVE_TEST_SET.addr, value, until }
     }
 
     /// Its register, where it is a coordinator's own setting.
@@ -113,13 +122,14 @@ impl BoardSetting {
         self.addr == co::CMD.addr
     }
 
-    /// Where it tests a channel, or ends that, which; `None` for any other.
-    pub fn tests(&self) -> Option<Option<ChannelTest>> {
-        ChannelTest::from_raw(self.value).filter(|_| self.addr == co::CHANNEL_TEST.addr)
+    /// Where it tests valves by hand, or ends that, which; `None` for any
+    /// other.
+    pub fn tests(&self) -> Option<Option<ValveTest>> {
+        ValveTest::from_words([self.value, self.until]).filter(|_| self.addr == co::VALVE_TEST_SET.addr)
     }
 
     /// Whether a board of that kind takes it: a coordinator its ports, its
-    /// manifold and a channel's test, a room unit its calibration, either a
+    /// manifold and a test of its valves, a room unit its calibration, either a
     /// restart.
     pub fn fits(&self, coordinator: bool) -> bool {
         let own = self.reg().is_some() || self.tests().is_some();
@@ -143,17 +153,32 @@ impl BoardSetting {
         BoardSetting { board: self.board.rest(), ..self }
     }
 
-    /// The command that sets it, from `board_path`.
-    pub const fn registers(&self) -> [u16; BoardSetting::WORDS] {
-        let [high, low] = self.board.to_words();
-        [high, low, self.addr, self.value]
+    /// Where the command that sets it starts: `board_path`, or
+    /// `valve_test_path` for a test.
+    pub const fn start(&self) -> u16 {
+        if self.addr == co::VALVE_TEST_SET.addr { co::VALVE_TEST_PATH.addr } else { co::BOARD_PATH.addr }
     }
 
-    /// The setting the command `registers` sets, from `board_path`; `None`
-    /// where it is not one.
-    pub fn from_registers(registers: &[u16]) -> Option<BoardSetting> {
-        let &[high, low, addr, value] = registers else { return None };
-        BoardSetting::of(Path::from_words([high, low]).ok()?, addr, value)
+    /// The command that sets it, from [`BoardSetting::start`].
+    pub const fn registers(&self) -> [u16; BoardSetting::WORDS] {
+        let [high, low] = self.board.to_words();
+        if self.start() == co::VALVE_TEST_PATH.addr {
+            [high, low, self.value, self.until]
+        } else {
+            [high, low, self.addr, self.value]
+        }
+    }
+
+    /// The setting the command `registers` from `start` sets; `None` where it
+    /// is not one, whole.
+    pub fn from_registers(start: u16, registers: &[u16]) -> Option<BoardSetting> {
+        let &[high, low, a, b] = registers else { return None };
+        let board = Path::from_words([high, low]).ok()?;
+        if start == co::VALVE_TEST_PATH.addr {
+            ValveTest::from_words([a, b]).map(|test| BoardSetting::test(board, test))
+        } else {
+            BoardSetting::of(board, a, b).filter(|_| start == co::BOARD_PATH.addr)
+        }
     }
 
     /// The port whose mode it is, numbered from 1, and the mode; `None` for
@@ -303,6 +328,7 @@ const _: () = assert!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outputs::Tested;
     use crate::stored::Set;
     use heatbus_registers::na;
 
@@ -336,12 +362,16 @@ mod tests {
         assert_eq!(restart, BoardSetting::restart(Path::HERE));
         assert!(restart.is_restart() && restart.fits(true) && restart.fits(false));
         assert_eq!(restart.reg(), None, "nothing to store");
-        let test = BoardSetting::test(Path::HERE, ChannelTest::of(2, true));
-        assert_eq!((of(co::CHANNEL_TEST.addr, 0x0103), test.tests()), (Some(test), Some(ChannelTest::of(2, true))));
+        let opened = ValveTest::new(Tested::Channel(2), true, 77);
+        let test = BoardSetting::test(Path::HERE, opened);
+        assert_eq!((test.start(), test.registers()), (co::VALVE_TEST_PATH.addr, [0, 0, 0x0103, 77]));
+        assert_eq!(BoardSetting::from_registers(test.start(), &test.registers()), Some(test));
+        assert_eq!(BoardSetting::from_registers(test.start(), &[0, 0, 0x0100, 77]), None);
+        assert_eq!(test.tests(), Some(opened));
         assert!(test.fits(true) && !test.fits(false));
         assert_eq!((test.reg(), restart.tests()), (None, None), "nothing to store either");
         assert_eq!(BoardSetting::test(Path::HERE, None).tests(), Some(None), "its end");
-        assert_eq!(of(co::CHANNEL_TEST.addr, 0x0100), None);
+        assert_eq!(of(co::VALVE_TEST_SET.addr, 0x0103), None, "never without its end");
     }
 
     #[test]

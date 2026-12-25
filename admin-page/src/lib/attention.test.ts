@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { alarms, attention, deviceTrouble, health, worst, zoneTrouble } from './attention.ts';
 import type { Board, Device, Zone } from './messages.ts';
 import { BROKER, OWN_CERTIFICATE, device, zone } from './testing.ts';
+import { clock } from './time.ts';
 import { EMPTY, type House } from './tree.ts';
 
 function house(zones: Zone[], devices: Device[]): House {
@@ -197,4 +198,22 @@ test('a coordinator’s other errors stay where its silent port is its room’s'
 
 test('the devices’ tab still marks a silent port that the list says as its room’s', () => {
   assert.equal(alarms(below([LIVING, BEDROOM], [device('1-1')]), CLOCK).devices, 'wait');
+});
+
+test('loops opened or closed by hand are a note of their room, until they go back', () => {
+  const until = 600_000;
+  const root = device('root', {
+    kind: 'coordinator',
+    channels: [{ zone: 0, nc: false, valve: 'closed', feed: 'on', turn: null, test: { until, room: true } }],
+  });
+  const h = house([zone({ zone: 0, name: 'Hall', unit: '1', board: 'root', channels: 1 })], [root]);
+  const notes = attention(h, CLOCK).filter((item) => item.severity === 'note');
+  assert.deepEqual(notes, [
+    {
+      severity: 'note',
+      about: 'Hall',
+      text: `Its loop is closed by hand until ${clock(until)}`,
+      route: { view: 'room', zone: 0 },
+    },
+  ]);
 });

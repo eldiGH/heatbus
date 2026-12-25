@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  byHand,
+  handState,
+  handWords,
   type ManifoldForm,
   chooseRoom,
   chooseType,
@@ -22,6 +25,7 @@ import {
   typeChoices,
   typeLength,
 } from './manifold.ts';
+import { clock } from './time.ts';
 import type { Channel, Zone } from './messages.ts';
 import { device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
@@ -242,6 +246,24 @@ test('a room’s page says where its loops are, and leads to where they are set'
   assert.equal(loopsOf(HOUSE, ATTIC).board, 'root');
   assert.equal(loopsOf(HOUSE, STUDY).sub, 'Channel 2 on the manifold of the coordinator on port 5, length not known');
   assert.equal(maskWords(0x8000_0003), 'channels 1, 2 and 32');
+});
+
+test('a room’s page knows which of its loops are opened or closed by hand, and says until when', () => {
+  const until = 600_000;
+  const at = (tested: readonly number[], mask: number, stale = false, valve: Channel['valve'] = 'closed') => {
+    const test = { until, room: tested.length > 1 };
+    const board = channels(0, 0, 0).map((channel, k) => (tested.includes(k) ? { ...channel, valve, test } : channel));
+    const root = device('root', { kind: 'coordinator', stale, channels: board });
+    const house = { ...HOUSE, devices: new Map([['root', root]]) };
+    const hall = { ...HALL, channels: mask };
+    return [byHand(house, hall)?.until ?? null, handWords(house, hall), handState(house, hall)];
+  };
+  const when = `by hand until ${clock(until)}`;
+  assert.deepEqual(at([1], 0b11), [until, `Channel 2 is closed ${when}`, null]);
+  assert.deepEqual(at([0, 1], 0b11), [until, `Its loops are closed ${when}`, false]);
+  assert.deepEqual(at([1], 0b10, false, 'open'), [until, `Its loop is opened ${when}`, true]);
+  assert.deepEqual(at([1], 0b01), [null, null, null], 'another room’s');
+  assert.deepEqual(at([1], 0b10, true), [null, null, null], 'not known now');
 });
 
 test('a room’s page says whether its loops are open', () => {
