@@ -1,6 +1,6 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
      its unit reads it, each with when it last changed (`lib/fresh.ts`), and its control (`lib/control.ts`): what it heats to now, a hold, its
-     normal temperature, its mode; under them its week (`Week.svelte`) and its
+     normal temperature in a line under that wherever it is another (`lib/lines.ts`), its mode; under them its week (`Week.svelte`) and its
      settings (`RoomSettings.svelte`), its room unit and its loops (`Place.svelte`), and its removal (`RemoveRoom.svelte`).
      A room on a duty cycle has no temperature: its share of the time stands there, and what is about a temperature is left out. -->
 <script lang="ts">
@@ -25,6 +25,7 @@
   } from '../lib/format.ts';
   import { type Marks, ageWords, measuredWords } from '../lib/fresh.ts';
   import { HOLDS, until, untilWords } from '../lib/hold.ts';
+  import { Before, lines } from '../lib/lines.ts';
   import type { Device, Zone } from '../lib/messages.ts';
   import { href, itemOf } from '../lib/route.ts';
   import { spark } from '../lib/spark.ts';
@@ -41,7 +42,7 @@
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
-  import { appear, fold } from './moves.ts';
+  import { appear, carried, fold } from './moves.ts';
 
   let {
     zone,
@@ -103,8 +104,17 @@
   let set = $derived($setpoint.wanted ?? zone?.setpoint ?? zone?.normal ?? null);
   /** The temperature under the hand while the slider is dragged: shown, and set only as the hand lets go. */
   let dragged = $state<number | null>(null);
-  /** Where the buttons above set the normal temperature itself, so it needs none of its own. */
-  let setsNormal = $derived(zone !== undefined && zone.unit !== null && zone.source === 'manual');
+  /** What the control says of its temperatures: the large one, and the lines under it. */
+  let said = $derived(zone ? lines(zone) : null);
+  /** The large value's stepper, which a line's value comes from and goes back to (`carried`). */
+  let large = $state<HTMLElement>();
+  /** What the normal temperature was before the large buttons changed it a moment ago: a hold then puts it back. */
+  const before = new Before();
+  /** The large buttons or the slider chose `value`. */
+  function heatTo(value: number) {
+    if (zone && said?.main === 'normal') before.changed(zone.normal, Date.now());
+    setpoint.set(value);
+  }
 
   /** A hold being started, by its minutes, or ended, 0, until the room shows it. */
   const holding = new Act<number>(after);
@@ -118,22 +128,33 @@
       () => (zone?.hold ? 'no' : 'yes'),
     );
   }
-  /** Hold the temperature shown for `minutes`. The hold carries it, so a press still resting is not sent behind it. */
+  /**
+   * Hold the temperature shown for `minutes`. The hold carries it, so a press still resting is not sent behind it;
+   * and where that temperature was set for good only a moment ago, it was meant for the hold: the normal
+   * temperature is put back as it was.
+   */
   async function holdFor(minutes: number) {
     if (set === null) return;
     const value = set;
+    const back = said?.main === 'normal' ? before.back(value, Date.now()) : null;
+    before.forget();
     // At the temperature the room has, the feed has nothing to show of it.
     const changed = $setpoint.wanted !== null || value !== zone?.setpoint;
     if (changed) setpoint.asked(value);
-    const before = zone?.hold?.until;
+    const end = zone?.hold?.until;
     const taken = await holding.do(
       minutes,
       () => asks((zone) => ({ type: 'hold', zone, value, minutes })),
-      () => (zone?.hold ? (zone.hold.until === before ? 'maybe' : 'yes') : 'no'),
+      () => (zone?.hold ? (zone.hold.until === end ? 'maybe' : 'yes') : 'no'),
     );
     if (!taken && changed) setpoint.drop();
+    if (!taken || back === null) return;
+    // Not as a wish of its own, which goes by the feed and may not have seen the change this undoes.
+    normal.asked(back);
+    const outcome = await asks((zone) => ({ type: 'normal', zone, value: back }));
+    if (outcome.kind !== 'done') normal.drop();
   }
-  let failed = $derived($setpoint.error ?? $holding.error);
+  let failed = $derived($setpoint.error ?? $holding.error ?? (zone?.unit ? $normal.error : null));
 
   /** Whether the hour a hold ends at is being chosen, and that hour as its field has it. */
   let choosing = $state(false);
@@ -294,7 +315,7 @@
                 to <strong class="figures">{degrees(zone.target)}</strong>
                 {sourceWords(zone.source) ?? ''}
               {:else}
-                Normally {degrees(zone.normal)}
+                Normal temperature {degrees(zone.normal)}
               {/if}
             </div>
             {#if switches && hand === null}<div class="measured" transition:fold>{switches}</div>{/if}
@@ -302,25 +323,31 @@
           </div>
         </div>
 
-        {#if zone.unit !== null && set !== null}
+        {#if zone.unit !== null && set !== null && said}
           <div class="control" transition:fold>
             <div class="set">
               <span class="what-set">
-                <span class="label">Heat to</span>
+                <span class="label">{said.label}</span>
+                {#if said.note}<span class="note figures">{said.note}</span>{/if}
                 <Said plain sign={wishSign($setpoint)} way="Setting…" there="Set" />
               </span>
-              <Stepper
-                label="Temperature"
-                value={dragged ?? set}
-                min={zone.min}
-                max={zone.max}
-                pending={dragged !== null || $setpoint.wanted !== null}
-                disabled={!live}
-                typing
-                onchange={(value: number) => {
-                  setpoint.set(value);
-                }}
-              />
+              <!-- Another temperature than it was: it comes anew, as the one it was goes to its line, or comes from it. -->
+              <div bind:this={large}>
+                {#key said.main}
+                  <div in:appear>
+                    <Stepper
+                      label="Temperature"
+                      value={dragged ?? set}
+                      min={zone.min}
+                      max={zone.max}
+                      pending={dragged !== null || $setpoint.wanted !== null}
+                      disabled={!live}
+                      typing
+                      onchange={heatTo}
+                    />
+                  </div>
+                {/key}
+              </div>
             </div>
             <Slider
               label="Temperature"
@@ -333,24 +360,47 @@
               onmove={(value: number | null) => {
                 dragged = value;
               }}
-              onchange={(value: number) => {
-                setpoint.set(value);
-              }}
+              onchange={heatTo}
             />
+            {#each said.under as line (line.kind)}
+              <div
+                class="under"
+                in:carried={{ other: () => large, back: false }}
+                out:carried={{ other: () => large, back: true }}
+              >
+                {#if line.kind === 'normal'}
+                  <span class="what-set">
+                    <span class="label">{line.label}</span>
+                    <Said plain sign={wishSign($normal)} way="Setting…" there="Set" />
+                  </span>
+                  <Stepper
+                    small
+                    typing
+                    label="Normal temperature"
+                    value={$normal.wanted ?? zone.normal}
+                    min={zone.min}
+                    max={zone.max}
+                    pending={$normal.wanted !== null}
+                    disabled={!live}
+                    onchange={(value: number) => {
+                      before.forget();
+                      normal.set(value);
+                    }}
+                  />
+                {:else}
+                  <span class="what-set"><span class="label">{line.label}</span></span>
+                  {#if line.value !== null}<span class="then figures" data-value>{degrees(line.value)}</span>{/if}
+                {/if}
+              </div>
+            {/each}
             <div class="hold">
               {#if zone.hold}
-                <span class="held">
-                  Held until {clock(zone.hold.until)}{zone.hold.then === null
-                    ? ''
-                    : `, then ${degrees(zone.hold.then)}`}
-                </span>
                 <button type="button" disabled={!live || $holding.busy !== null} onclick={endHold}>
                   {#if $holding.busy === 0}<span class="spinner" aria-hidden="true"></span>{/if}
                   End hold
                 </button>
-              {:else}
-                <span class="label">Hold it for</span>
               {/if}
+              <span class="label">{zone.hold ? 'Or from now for' : 'Hold it for'}</span>
               <span class="lengths">
                 {#each HOLDS as minutes (minutes)}
                   <button
@@ -454,10 +504,10 @@
         <section class="card">
           <div class="label">Heating</div>
           <dl class="facts">
-            <!-- Where the room heats to its normal temperature, that is said and set above, and not again here. -->
-            {#if !setsNormal}
+            <!-- A room with a unit has it in its control above; one without has no control but this. -->
+            {#if zone.unit === null}
               <div class="wide" transition:fold>
-                <dt>Normally</dt>
+                <dt>Normal temperature</dt>
                 <dd>
                   <Stepper
                     small
@@ -605,11 +655,31 @@
     flex-wrap: wrap;
     gap: 8px 14px;
   }
-  .set {
+  /* On a narrow screen the words break, and the buttons keep their place at the right. */
+  .set,
+  .under {
     justify-content: space-between;
+    flex-wrap: nowrap;
   }
-  .held {
+  .note {
     font-weight: 550;
+  }
+  .under {
+    display: flex;
+    align-items: center;
+    gap: 4px 14px;
+    color: var(--muted);
+  }
+  .under .what-set {
+    min-height: 32px;
+  }
+  /* Under the value over it, which has a button to its right. */
+  .then {
+    margin-right: 38px;
+    min-width: 3.2em;
+    text-align: center;
+    font-weight: 550;
+    color: var(--text);
   }
   .until {
     display: flex;

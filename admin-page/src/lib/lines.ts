@@ -1,0 +1,83 @@
+// What a room's control says of its temperatures (`views/Room.svelte`): the one under its large buttons, by what
+// it is now, and under it, in lines of their own, what follows a hold and the room's normal temperature where the
+// large one is not that. So the normal temperature needs no name: each line says what it does.
+
+import type { Zone } from './messages.ts';
+import { clock } from './time.ts';
+
+/** A line under the large value. */
+export type Under =
+  /** The normal temperature, with buttons of its own, called by what it does now. */
+  | { kind: 'normal'; label: string }
+  /** What follows the hold, where that is the week's to say and not set here: `value` in °C, `null` where it is not known. */
+  | { kind: 'then'; label: string; value: number | null };
+
+/** The control's words. */
+export interface Lines {
+  /**
+   * What the large value is: a `hold`'s temperature, the room's `normal` one, or what it heats to `now` by its
+   * week, where a change is a hold until the week's next. The value is drawn anew as this changes.
+   */
+  main: 'hold' | 'normal' | 'now';
+  /** The words over the large value. */
+  label: string;
+  /** What is said under those words; `null` for nothing. */
+  note: string | null;
+  /** The lines under it, in their order. */
+  under: readonly Under[];
+}
+
+/** The normal temperature's line in Auto, where the week's blank half hours are it (`lib/week.ts`). */
+const BLANK: Under = { kind: 'normal', label: 'Where its week is blank' };
+
+/**
+ * A room's control in words. By the hold and the mode alone, not by where the setpoint comes from (`source`), which
+ * the feed tells a message after the hold: the lines would change twice.
+ */
+export function lines(zone: Pick<Zone, 'mode' | 'hold'>): Lines {
+  const auto = zone.mode === 'auto';
+  if (zone.hold) {
+    return {
+      main: 'hold',
+      label: 'Hold at',
+      note: `until ${clock(zone.hold.until)}`,
+      under: auto
+        ? [{ kind: 'then', label: 'Then, by its week', value: zone.hold.then }, BLANK]
+        : [{ kind: 'normal', label: 'Then back to' }],
+    };
+  }
+  return auto
+    ? { main: 'now', label: 'Heat to', note: null, under: [BLANK] }
+    : { main: 'normal', label: 'Heat to', note: null, under: [] };
+}
+
+/** For how long after a change for good a hold still takes that change for its own, ms. */
+export const TAKEN_MS = 60_000;
+
+/**
+ * What a room's normal temperature was before it was changed here a moment ago. One who sets 23° and then presses
+ * "2 h" means 23° for two hours, not for good: a hold started within `TAKEN_MS` of such a change puts the normal
+ * temperature back (`back`).
+ */
+export class Before {
+  private was: number | null = null;
+  private at = 0;
+
+  /** The normal temperature is being changed at `now`, and was `normal` until then. */
+  changed(normal: number, now: number): void {
+    if (this.was === null || now - this.at > TAKEN_MS) this.was = normal;
+    this.at = now;
+  }
+
+  /** A hold at `value` starts at `now`: the normal temperature to put back, `null` where there is none to. */
+  back(value: number, now: number): number | null {
+    const was = this.was;
+    this.was = null;
+    return was !== null && now - this.at <= TAKEN_MS && was !== value ? was : null;
+  }
+
+  /** The room was changed by other means: nothing is put back. */
+  forget(): void {
+    this.was = null;
+  }
+}

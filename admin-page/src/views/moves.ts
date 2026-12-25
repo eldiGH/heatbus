@@ -59,3 +59,71 @@ export function glide(_: Element, { from, to }: { from: DOMRect; to: DOMRect }):
     css: (_t, u) => `translate: ${x * u}px ${y * u}px`,
   };
 }
+
+/** What `carried` takes for a line's value: a stepper's, or one marked. */
+const VALUE = 'output, [data-value]';
+
+/**
+ * A copy of `text` goes from where `from` stands to where `to` does, growing or shrinking to its size, and is gone
+ * as it arrives: for a value that changes its place on the page. Nothing where the system asks for less motion.
+ */
+function travel(from: Element, to: Element, text: string): void {
+  const duration = lasting(MOVE_MS * 1.5);
+  if (duration === 0) return;
+  const [a, b] = [from.getBoundingClientRect(), to.getBoundingClientRect()];
+  const [style, end] = [getComputedStyle(from), getComputedStyle(to)];
+  const copy = document.createElement('span');
+  copy.textContent = text;
+  copy.setAttribute('aria-hidden', 'true');
+  Object.assign(copy.style, {
+    position: 'fixed',
+    zIndex: '5',
+    left: `${a.left}px`,
+    top: `${a.top}px`,
+    width: `${a.width}px`,
+    textAlign: 'center',
+    fontFamily: style.fontFamily,
+    fontSize: style.fontSize,
+    fontWeight: style.fontWeight,
+    fontVariantNumeric: style.fontVariantNumeric,
+    letterSpacing: style.letterSpacing,
+    lineHeight: `${a.height}px`,
+    color: style.color,
+    pointerEvents: 'none',
+  });
+  document.body.append(copy);
+  const there = {
+    translate: `${b.left + b.width / 2 - a.left - a.width / 2}px ${b.top + b.height / 2 - a.top - a.height / 2}px`,
+    scale: String(parseFloat(end.fontSize) / parseFloat(style.fontSize)),
+  };
+  const gone = (): void => {
+    copy.remove();
+  };
+  copy
+    .animate(
+      [
+        { translate: '0 0', scale: '1', opacity: 1 },
+        { ...there, opacity: 1, offset: 0.75 },
+        { ...there, opacity: 0 },
+      ],
+      { duration, easing: 'cubic-bezier(0.33, 1, 0.68, 1)' },
+    )
+    .finished.then(gone, gone);
+}
+
+/**
+ * As `fold`, for a line whose value stood, or will stand, in `other`'s place: as the line comes, a copy of its
+ * value goes there from `other`'s, and as it leaves (`back`), back to it. Called before either has moved, so both
+ * are measured where they stand.
+ */
+export function carried(
+  node: Element,
+  { other, back }: { other: () => Element | undefined; back: boolean },
+): TransitionConfig {
+  const [here, there] = [node.querySelector(VALUE), other()?.querySelector(VALUE)];
+  if (here && there) {
+    if (back) travel(here, there, here.textContent);
+    else travel(there, here, here.textContent);
+  }
+  return fold(node);
+}
