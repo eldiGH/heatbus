@@ -150,7 +150,7 @@
           <div transition:fold>
             {@render temperature(
               'Keeps it above the dew point by',
-              'Above the dew point by',
+              'Keeps it above the dew point by',
               'guardMargin',
               form.guardMargin,
               0,
@@ -158,7 +158,7 @@
             )}
             {@render temperature(
               'But heats no higher than',
-              'Heats no higher than',
+              'But heats no higher than',
               'guardMax',
               form.guardMax,
               LOWEST,
