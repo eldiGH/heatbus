@@ -322,34 +322,40 @@
     content: '';
     position: absolute;
     left: 4px;
+    width: 14px;
     border: 0 solid color-mix(in srgb, var(--faint) 60%, transparent);
+    pointer-events: none;
   }
 
+  /* The trunk past a line, and its branch. */
   li::before {
     top: 0;
-    bottom: 0;
+    height: 100%;
     border-left-width: 1.5px;
-  }
-
-  li:last-child::before {
-    bottom: auto;
-    height: calc(var(--row) / 2);
-    border-bottom-left-radius: 6px;
+    transition: height var(--move) var(--ease);
   }
 
   li::after {
     top: calc(var(--row) / 2);
-    width: 14px;
     border-top-width: 1.5px;
   }
 
-  li:last-child::after {
-    display: none;
+  /* At the last line the trunk ends in a bend to it: the last that stays, as one that leaves is still there while it
+     closes up (Svelte marks it `inert`). As lines come and go the trunk grows on past a line that was the last, and
+     draws back to one that becomes it; the bend and the branch change places only where the trunk ends at the line. */
+  li:not(:has(~ li:not(:global([inert]))))::before {
+    height: calc(var(--row) / 2);
+    border-bottom-width: 1.5px;
+    border-bottom-left-radius: 6px;
+    transition:
+      height var(--move) var(--ease),
+      border-bottom-width 0s var(--move),
+      border-bottom-left-radius 0s var(--move);
   }
 
-  li:last-child::before {
-    width: 14px;
-    border-bottom-width: 1.5px;
+  li:not(:has(~ li:not(:global([inert]))))::after {
+    visibility: hidden;
+    transition: visibility 0s var(--move);
   }
 
   /* A coordinator's trunk hangs from its dot. */
