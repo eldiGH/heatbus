@@ -81,9 +81,9 @@ test('what is on the screen comes in piece by piece, on a phone from less far', 
     await nothing();
     return page.pieces.map(({ told }) => told);
   };
-  assert.deepEqual(await told(), [null, '150px after 30', '150px after 52', null]);
+  assert.deepEqual(await told(), [null, '150px after 20', '150px after 35', null]);
   page.window.innerWidth = 400;
-  assert.deepEqual(await told(), [null, '100px after 30', '100px after 52', null]);
+  assert.deepEqual(await told(), [null, '100px after 20', '100px after 35', null]);
 });
 
 test('a page that grows out of its tile does not come in piece by piece', async () => {
