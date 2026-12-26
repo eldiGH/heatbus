@@ -39,6 +39,7 @@ use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl, ZoneMode};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::hold::Hold;
 use crate::layout::Layout;
 use crate::name::Name;
 use crate::names::Names;
@@ -502,6 +503,11 @@ pub struct Zone {
     /// How much of the time they are open without a unit, %, one of
     /// [`Zone::DRIVE`]; kept while the zone goes by a unit.
     pub duty_pct: u16,
+    /// The hold running on its room unit, where the unit is on a port of
+    /// this coordinator, which keeps it for the unit ([`crate::hold`]). No
+    /// setting: nothing shows it but the unit, no parent passes it down,
+    /// and it is in no backup.
+    pub hold: Option<Hold>,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -721,6 +727,7 @@ impl Zone {
         actuators: Actuators::NONE,
         control: ZoneControl::RoomUnit,
         duty_pct: 30,
+        hold: None,
         set: Set::NONE,
     };
 
@@ -814,6 +821,7 @@ impl Zone {
             actuators: Actuators::NONE,
             control: Zone::DEFAULT.control,
             duty_pct: Zone::DEFAULT.duty_pct,
+            hold: None,
             set,
         })
     }
@@ -917,6 +925,9 @@ impl Settings for Zone {
                 w.put(stored::ZONE_CHANNELS_NO, &self.actuators.no.to_be_bytes())?;
             }
         }
+        if let Some(hold) = self.hold {
+            w.put(stored::ZONE_HOLD, &hold.bytes())?;
+        }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
@@ -945,6 +956,7 @@ impl Settings for Zone {
             }
         }
         zone.take_drive(drive, drive_set);
+        zone.hold = entries.get(stored::ZONE_HOLD).and_then(Hold::from_bytes);
         if let Some(unit) = unit {
             zone.set_unit(unit);
         }
@@ -969,6 +981,7 @@ impl Settings for Zone {
             || (tag == stored::ZONE_ACTUATORS && Actuators::from_bytes(value).is_some())
             || (tag == stored::ZONE_LENGTHS && lengths(value).is_some())
             || (tag == stored::ZONE_CHANNELS_NO && channels_no(value).is_some())
+            || (tag == stored::ZONE_HOLD && Hold::from_bytes(value).is_some())
             // Taken, so a save drops it.
             || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
@@ -1212,7 +1225,10 @@ mod tests {
         assert_eq!(tags(&payload(|w| sydney().encode(w))), [0x1043, 0x1047, 0x0045, 0x0047, 0x0049]);
         let mut duty = Zone { control: ZoneControl::DutyCycle, duty_pct: 45, ..limits };
         duty.set = duty.set.with(DRIVE).with(DRIVE + 1);
-        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty] {
+        // The hold running on its unit, kept for it.
+        let held = Zone { hold: Some(Hold { value: DeciCelsius(160), end_utc_s: 851_000_000 }), ..limits };
+        assert!(tags(&payload(|w| held.encode(w))).contains(&stored::ZONE_HOLD));
+        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty, held] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }

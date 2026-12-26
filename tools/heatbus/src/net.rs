@@ -580,10 +580,11 @@ impl Network {
     }
 
     /// Pass a setpoint command to zone `k`'s unit, as HA does (§8.3).
-    pub fn command(&mut self, k: u16, command: SetpointCommand, value: Option<u16>, length: Option<u16>) -> Result<()> {
+    /// A hold's `length` is in seconds, both words of `command_length`.
+    pub fn command(&mut self, k: u16, command: SetpointCommand, value: Option<u16>, length: Option<u32>) -> Result<()> {
         let mut words = vec![k, command.raw()];
         words.extend(value);
-        words.extend(length);
+        words.extend(length.map(heatbus_registers::words_of).into_iter().flatten());
         write_words(&mut self.master, co::COMMAND_ZONE.addr, &words).with_context(|| {
             format!(
                 "zone {k}: its room unit must be reachable from the coordinator at the port, below it or on its ports"

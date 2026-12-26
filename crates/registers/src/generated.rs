@@ -2615,7 +2615,7 @@ pub mod room_unit {
 
     /// `0x000b` `override_remaining`: u16, R/W, s.
     ///
-    /// Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.
+    /// Seconds left of the hold; counts down. It reads 65535 where more is left: `hold_remaining` has all of it (27.12.2026). Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.
     pub const OVERRIDE_REMAINING: crate::Reg = crate::Reg {
         name: "override_remaining",
         addr: 0x000b,
@@ -2632,7 +2632,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.",
+        doc: "Seconds left of the hold; counts down. It reads 65535 where more is left: `hold_remaining` has all of it (27.12.2026). Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s.",
     };
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
@@ -3251,6 +3251,50 @@ pub mod room_unit {
         doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.",
     };
 
+    /// `0x0049` `hold_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.
+    pub const HOLD_VALUE: crate::Reg = crate::Reg {
+        name: "hold_value",
+        addr: 0x0049,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.",
+    };
+
+    /// `0x004a` `hold_remaining`: u32, R/W, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02): its coordinator's hold then waits for the unit's update.
+    pub const HOLD_REMAINING: crate::Reg = crate::Reg {
+        name: "hold_remaining",
+        addr: 0x004a,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02): its coordinator's hold then waits for the unit's update.",
+    };
+
     /// `0x0050` `error_flags`: u16, R.
     ///
     /// Currently active conditions.
@@ -3801,6 +3845,28 @@ pub mod room_unit {
         doc: "Hot block: alias of `override_remaining`.",
     };
 
+    /// `0x0076` `hot_hold_remaining`: u32, R, s, since protocol 1.1, provisional.
+    ///
+    /// Hot block: alias of `hold_remaining`, so the end of a hold of days is known as well as a shorter one's (27.12.2026).
+    pub const HOT_HOLD_REMAINING: crate::Reg = crate::Reg {
+        name: "hot_hold_remaining",
+        addr: 0x0076,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: Some(&HOLD_REMAINING),
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Hot block: alias of `hold_remaining`, so the end of a hold of days is known as well as a shorter one's (27.12.2026).",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -3842,6 +3908,8 @@ pub mod room_unit {
         DATE_FORMAT,
         ACCENT,
         CONDENSATION_FLOOR,
+        HOLD_VALUE,
+        HOLD_REMAINING,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -3867,6 +3935,7 @@ pub mod room_unit {
         HOT_HUMIDITY,
         HOT_ERROR_FLAGS,
         HOT_OVERRIDE_REMAINING,
+        HOT_HOLD_REMAINING,
     ];
 
     /// `0x0061–0x006f`: The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.
@@ -3878,13 +3947,13 @@ pub mod room_unit {
         doc: "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.",
     };
 
-    /// `0x0070–0x0075`: Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.
+    /// `0x0070–0x0077`: Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there.
     pub const RANGE_HOT: crate::RangeDef = crate::RangeDef {
         name: "hot",
         first: 0x0070,
-        last: 0x0075,
+        last: 0x0077,
         #[cfg(feature = "docs")]
-        doc: "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s.",
+        doc: "Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there.",
     };
 
     /// Every named range of the block, by address.
@@ -3988,6 +4057,10 @@ pub mod room_unit {
         pub accent: u16,
         /// The raw value of [`CONDENSATION_FLOOR`].
         pub condensation_floor: i16,
+        /// The raw value of [`HOLD_VALUE`].
+        pub hold_value: i16,
+        /// The raw value of [`HOLD_REMAINING`].
+        pub hold_remaining: u32,
         /// The raw value of [`ERROR_FLAGS`].
         pub error_flags: u16,
         /// The raw value of [`ERROR_COUNT`].
@@ -4072,6 +4145,9 @@ pub mod room_unit {
                 0x0046 => Some(self.date_format),
                 0x0047 => Some(self.accent),
                 0x0048 => Some(self.condensation_floor.cast_unsigned()),
+                0x0049 => Some(self.hold_value.cast_unsigned()),
+                0x004a | 0x0076 => Some(crate::words_of(self.hold_remaining)[0]),
+                0x004b | 0x0077 => Some(crate::words_of(self.hold_remaining)[1]),
                 0x0050 | 0x0074 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -4142,6 +4218,9 @@ pub mod room_unit {
                 0x0046 => self.date_format = word,
                 0x0047 => self.accent = word,
                 0x0048 => self.condensation_floor = word.cast_signed(),
+                0x0049 => self.hold_value = word.cast_signed(),
+                0x004a => self.hold_remaining = (self.hold_remaining & 0x0000_ffff) | (u32::from(word) << 16),
+                0x004b => self.hold_remaining = (self.hold_remaining & 0xffff_0000) | u32::from(word),
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,
@@ -8025,94 +8104,6 @@ pub mod coordinator {
         doc: "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot.",
     };
 
-    /// `0x0508` `command_zone`: u16, W, since protocol 1.1, provisional.
-    ///
-    /// The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.
-    pub const COMMAND_ZONE: crate::Reg = crate::Reg {
-        name: "command_zone",
-        addr: 0x0508,
-        ty: crate::Type::U16,
-        access: crate::Access::Write,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 47)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.",
-    };
-
-    /// `0x0509` `setpoint_command`: u16, W, since protocol 1.1, provisional.
-    ///
-    /// A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.
-    pub const SETPOINT_COMMAND: crate::Reg = crate::Reg {
-        name: "setpoint_command",
-        addr: 0x0509,
-        ty: crate::Type::U16,
-        access: crate::Access::Write,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: None,
-        na: None,
-        kind: crate::Kind::Enum(&crate::enums::SetpointCommand::DEF),
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.",
-    };
-
-    /// `0x050a` `command_value`: i16, W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// The temperature of a `set` or `hold` command. Reads 0.
-    pub const COMMAND_VALUE: crate::Reg = crate::Reg {
-        name: "command_value",
-        addr: 0x050a,
-        ty: crate::Type::I16,
-        access: crate::Access::Write,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "The temperature of a `set` or `hold` command. Reads 0.",
-    };
-
-    /// `0x050b` `command_length`: u16, W, s, since protocol 1.1, provisional.
-    ///
-    /// How long a `hold` command holds. Reads 0.
-    pub const COMMAND_LENGTH: crate::Reg = crate::Reg {
-        name: "command_length",
-        addr: 0x050b,
-        ty: crate::Type::U16,
-        access: crate::Access::Write,
-        unit: "s",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((1, 65535)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "How long a `hold` command holds. Reads 0.",
-    };
-
     /// `0x050c` `board_path`: u32, W, since protocol 1.1, provisional.
     ///
     /// The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.
@@ -8287,6 +8278,94 @@ pub mod coordinator {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "When it is to end, as `valve_test_until` shows it: up to 8 h ahead by the board's own clock (else 03); a board whose clock is not set takes no test (04). Of no matter with 0 in `valve_test_set`. Reads 0.",
+    };
+
+    /// `0x0528` `command_zone`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.
+    pub const COMMAND_ZONE: crate::Reg = crate::Reg {
+        name: "command_zone",
+        addr: 0x0528,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 47)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0.",
+    };
+
+    /// `0x0529` `setpoint_command`: u16, W, since protocol 1.1, provisional.
+    ///
+    /// A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.
+    pub const SETPOINT_COMMAND: crate::Reg = crate::Reg {
+        name: "setpoint_command",
+        addr: 0x0529,
+        ty: crate::Type::U16,
+        access: crate::Access::Write,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::SetpointCommand::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0.",
+    };
+
+    /// `0x052a` `command_value`: i16, W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of a `set` or `hold` command. Reads 0.
+    pub const COMMAND_VALUE: crate::Reg = crate::Reg {
+        name: "command_value",
+        addr: 0x052a,
+        ty: crate::Type::I16,
+        access: crate::Access::Write,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of a `set` or `hold` command. Reads 0.",
+    };
+
+    /// `0x052b` `command_length`: u32, W, s, since protocol 1.1, provisional.
+    ///
+    /// How long a `hold` command holds, at least 1 s (0 gets 03), both words in the request; in 32 bits, so a hold can last days (§8.7; 27.12.2026, when the four moved here from 0x0508–0x050B to make room for it). Reads 0.
+    pub const COMMAND_LENGTH: crate::Reg = crate::Reg {
+        name: "command_length",
+        addr: 0x052b,
+        ty: crate::Type::U32,
+        access: crate::Access::Write,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How long a `hold` command holds, at least 1 s (0 gets 03), both words in the request; in 32 bits, so a hold can last days (§8.7; 27.12.2026, when the four moved here from 0x0508–0x050B to make room for it). Reads 0.",
     };
 
     /// `0x0700` `inventory_count`: u16, R, since protocol 1.1, provisional.
@@ -9038,10 +9117,6 @@ pub mod coordinator {
         REFRESH_NOW,
         PENDING_FLAGS,
         WINDOW_BASE,
-        COMMAND_ZONE,
-        SETPOINT_COMMAND,
-        COMMAND_VALUE,
-        COMMAND_LENGTH,
         BOARD_PATH,
         BOARD_REGISTER,
         BOARD_VALUE,
@@ -9050,6 +9125,10 @@ pub mod coordinator {
         VALVE_TEST_PATH,
         VALVE_TEST_SET,
         VALVE_TEST_SET_UNTIL,
+        COMMAND_ZONE,
+        SETPOINT_COMMAND,
+        COMMAND_VALUE,
+        COMMAND_LENGTH,
         INVENTORY_COUNT,
         INVENTORY_VERSION,
         ROLLOUT_STATE,
@@ -9105,13 +9184,13 @@ pub mod coordinator {
         doc: "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none, as on a duty cycle), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), what sets its setpoint in the high byte (`SetpointSource`) with the duty it runs in the low one (%, 0–100), and when its loop opens or closes next, where that is a matter of time alone (25.12.2026; a duty cycle's since 24.12.2026): on a duty cycle, on the safe duty of a zone with no reading, or while the room is warm enough and the loop stays open only as one opens for at least 15 min; in seconds since 2000-01-01 00:00 UTC, modulo 32768, 0x8000 where it is not, or this coordinator's clock is not set. `zone_state_version` moves when a zone's flags, target, duty or next switch change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state.",
     };
 
-    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523.
+    /// `0x0500–0x05ff`: Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). A setting of one board's own 0x050C–0x050F (0x0508–0x050B held the setpoint commands until 27.12.2026, and are free). The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523. Setpoint commands 0x0528–0x052C.
     pub const RANGE_SELECTION: crate::RangeDef = crate::RangeDef {
         name: "selection",
         first: 0x0500,
         last: 0x05ff,
         #[cfg(feature = "docs")]
-        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523.",
+        doc: "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). A setting of one board's own 0x050C–0x050F (0x0508–0x050B held the setpoint commands until 27.12.2026, and are free). The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523. Setpoint commands 0x0528–0x052C.",
     };
 
     /// `0x0600–0x067c`: Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable).

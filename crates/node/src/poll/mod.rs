@@ -6,7 +6,7 @@
 //! Each cycle, once a second:
 //! - when the device is new, or answers again after it was stale, read its
 //!   header first, then the full block in the same cycle;
-//! - read the hot block (`0x0070–0x0075`: one 6-register read);
+//! - read the hot block (`0x0070–0x0077`: one 8-register read);
 //! - if `change_counter` differs from the last full read, read the full block
 //!   (125 registers) in the same cycle;
 //! - read the full block instead of the hot one when there is no mirror yet,
@@ -149,7 +149,7 @@ const fn hot_sources() -> [u16; HOT_LEN] {
 pub enum Request {
     /// Read the header, 3 registers.
     Header,
-    /// Read the hot block, 6 registers.
+    /// Read the hot block, 8 registers.
     Hot,
     /// Look whether the setpoint changed: `setpoint_version`.
     Look,
@@ -518,10 +518,10 @@ impl RoomUnitPoller {
                     self.writes.outdated = false;
                     return Some((Request::Write(write), self.encode(write, &words, out)));
                 }
-                None => match self.next_command() {
+                None => match self.next_command(now_ms) {
                     Some(command) => {
                         self.step = Step::Sent(Request::Command(command));
-                        return Some((Request::Command(command), self.encode_command(command, out)));
+                        return Some((Request::Command(command), self.encode_command(command, now_ms, out)));
                     }
                     None => match self.next_own() {
                         Some(write) => {
@@ -723,6 +723,19 @@ impl RoomUnitPoller {
         self.have_image.then(|| now_ms.saturating_sub(self.last_ok_ms))
     }
 
+    /// When the block was last read in full, in ms on the platform's
+    /// clock; `None` without a mirror.
+    pub const fn full_read_ms(&self) -> Option<u64> {
+        if self.have_image { Some(self.full_ms) } else { None }
+    }
+
+    /// Whether the mirror is whole: a full read showed every change the hot
+    /// block has told of (§5.4). Between the two, the registers the hot
+    /// block copies are newer than the rest.
+    pub const fn is_whole(&self) -> bool {
+        self.have_image && self.image[CHANGE_COUNTER] == self.seen_counter
+    }
+
     /// Whether [`STALE_AFTER`] polls in a row failed, and no good full read
     /// came since.
     pub const fn is_stale(&self) -> bool {
@@ -777,7 +790,7 @@ impl RoomUnitPoller {
         if self.step == Step::Wait
             && now_ms < self.next_cycle_ms
             && !self.link.is_failing()
-            && (self.next_command().is_some() || self.next_own().is_some() || self.next_write(now_ms).is_some())
+            && (self.next_command(now_ms).is_some() || self.next_own().is_some() || self.next_write(now_ms).is_some())
         {
             self.next_cycle_ms = now_ms;
         }

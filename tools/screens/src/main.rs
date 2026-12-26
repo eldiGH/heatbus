@@ -127,6 +127,12 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
         ("03-home-hold", held),
         ("03-home-hold-no-clock", View { clock_min: None, hold_end_min: None, ..held }),
+        // A hold of days: the time left, as its hour alone would mislead.
+        ("03-home-hold-days", View { hold_remaining_min: 3 * 1_440 - 215, hold_end_min: None, ..held }),
+        (
+            "03-home-hold-days-english",
+            look(english, View { hold_remaining_min: 3 * 1_440, hold_end_min: None, ..held }),
+        ),
         ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
         ("05-humidity", page(Page::Humidity)),
         ("06-co2", page(Page::Co2)),

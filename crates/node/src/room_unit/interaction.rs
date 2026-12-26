@@ -146,9 +146,9 @@ pub const STEP: DeciCelsius = DeciCelsius(5);
 
 /// The hold lengths the ring steps through, in seconds: every 30 minutes
 /// from 30 min to 12 h (owner, 2026-12-10), 23 detents end to end.
-pub const DURATIONS_S: [u16; 24] = {
+pub const DURATIONS_S: [u32; 24] = {
     let mut steps = [0; 24];
-    let mut n: u16 = 0;
+    let mut n: u32 = 0;
     while (n as usize) < steps.len() {
         steps[n as usize] = 1_800 * (n + 1);
         n += 1;
@@ -156,7 +156,7 @@ pub const DURATIONS_S: [u16; 24] = {
     steps
 };
 /// Where DURATION starts in a zone whose default is for good: 2 h.
-pub const HOLD_START_S: u16 = 7_200;
+pub const HOLD_START_S: u32 = 7_200;
 const SHORTEST: Span = Span::For(DURATIONS_S[0]);
 const LONGEST: Span = Span::For(DURATIONS_S[DURATIONS_S.len() - 1]);
 
@@ -246,8 +246,10 @@ impl Page {
 pub enum Span {
     /// End the hold now (TIMER only).
     End,
-    /// Hold for this many seconds.
-    For(u16),
+    /// Hold for this many seconds: a step of the ladder, or what a running
+    /// hold has left, which may be days where it was set from elsewhere
+    /// (§8.7).
+    For(u32),
     /// Keep the value for good: it becomes the baseline. Only where the
     /// policy allows it ([`Policy::override_permanent`]).
     Always,
@@ -404,7 +406,7 @@ impl Interaction {
                 Screen::Duration { value, span } => {
                     let policy = unit.setpoint().policy();
                     let span = match (chosen(span, unit), policy.override_duration_s) {
-                        (Span::Always, seconds) if seconds != 0 => Span::For(seconds),
+                        (Span::Always, seconds) if seconds != 0 => Span::For(seconds.into()),
                         (span, _) => span,
                     };
                     commit(unit, value, span);
@@ -532,15 +534,15 @@ fn offers_always(unit: &RoomUnit) -> bool {
     (policy.override_duration_s == 0 || policy.override_permanent) && until_next(unit).is_none()
 }
 
-/// How long until the next scheduled change (§8.6), where it is within a
-/// hold's reach.
-fn until_next(unit: &RoomUnit) -> Option<u16> {
-    unit.next_change().and_then(|(seconds, _)| u16::try_from(seconds).ok())
+/// How long until the next scheduled change (§8.6), where the unit knows
+/// of one: within the 24 h of its schedule ahead.
+fn until_next(unit: &RoomUnit) -> Option<u32> {
+    unit.next_change().map(|(seconds, _)| seconds)
 }
 
 /// Whether a scheduled change falls within `seconds` from now.
-fn change_within(unit: &RoomUnit, seconds: u16) -> bool {
-    unit.next_change().is_some_and(|(at, _)| at <= u32::from(seconds))
+fn change_within(unit: &RoomUnit, seconds: u32) -> bool {
+    unit.next_change().is_some_and(|(at, _)| at <= seconds)
 }
 
 /// What ADJUST applies outside a hold: the zone's default, where that is
@@ -550,7 +552,7 @@ fn change_within(unit: &RoomUnit, seconds: u16) -> bool {
 fn default_span(unit: &RoomUnit) -> Span {
     match unit.setpoint().policy().override_duration_s {
         0 => until_next(unit).map_or(Span::Always, Span::For),
-        seconds => Span::For(seconds),
+        seconds => Span::For(seconds.into()),
     }
 }
 
@@ -579,7 +581,7 @@ pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
         Screen::Timer { span } => span.or_else(|| time_left(unit))?,
     };
     match span {
-        Span::For(seconds) => Some(u32::from(seconds)),
+        Span::For(seconds) => Some(seconds),
         Span::End => Some(0),
         Span::Always => None,
     }
@@ -587,10 +589,10 @@ pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
 
 /// Where DURATION starts without a hold: at `override_duration`, or
 /// [`HOLD_START_S`] where that is 0 (for good).
-const fn duration_start(policy: Policy) -> Span {
+fn duration_start(policy: Policy) -> Span {
     match policy.override_duration_s {
         0 => Span::For(HOLD_START_S),
-        seconds => Span::For(seconds),
+        seconds => Span::For(seconds.into()),
     }
 }
 
@@ -714,7 +716,7 @@ mod tests {
     }
 
     /// DURATION for `value`, at `seconds`.
-    const fn duration(value: i16, seconds: u16) -> Screen {
+    const fn duration(value: i16, seconds: u32) -> Screen {
         Screen::Duration { value: DeciCelsius(value), span: Some(Span::For(seconds)) }
     }
 
@@ -1389,7 +1391,7 @@ mod tests {
         assert_eq!(Span::For(50_000).step(1, end, always), always);
         assert_eq!(always.step(5, end, always), always);
         assert_eq!(always.step(-1, end, always), LONGEST);
-        assert!(end < Span::For(1) && Span::For(u16::MAX) < always, "ordered shortest to longest");
+        assert!(end < Span::For(1) && Span::For(u32::MAX) < always, "ordered shortest to longest");
     }
 
     #[test]
@@ -1432,7 +1434,7 @@ mod tests {
         assert_eq!(ui.screen(), adjusting(200));
         ui.input(Input::Button, 1_500, &mut u);
         assert!(matches!(ui.screen(), Screen::Duration { .. }), "{:?}", ui.screen());
-        assert_eq!(hold_shown_s(ui.screen(), &u), Some(u32::from(HOLD_START_S)));
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(HOLD_START_S));
         ui.input(Input::Press, 2_000, &mut u);
         assert_eq!((reg(&mut u, ru::SETPOINT_OVERRIDE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 7_200));
 

@@ -727,20 +727,20 @@ pub fn baseline(text: &str) -> Result<Command> {
     Ok(Command::Baseline(temperature(&ru::SETPOINT_BASELINE, text)?))
 }
 
-/// A hold to pass on to the unit, from `TEMP:LENGTH`: `22.5:2h`,
-/// `22.5:90m`, `22.5:600` (seconds).
+/// A hold to pass on to the unit, from `TEMP:LENGTH`: `22.5:3d`,
+/// `22.5:2h`, `22.5:90m`, `22.5:600` (seconds). Its length counts from the
+/// poller's start, where its clock reads 0.
 pub fn hold(text: &str) -> Result<Command> {
     let (value, length) = text.split_once(':').with_context(|| format!("{text:?}: expected TEMP:LENGTH"))?;
     let length = length.trim();
-    let (digits, scale) = match (length.strip_suffix('h'), length.strip_suffix('m')) {
-        (Some(hours), _) => (hours, 3_600),
-        (_, Some(minutes)) => (minutes, 60),
-        _ => (length.strip_suffix('s').unwrap_or(length), 1),
-    };
-    let seconds = digits.trim().parse::<u32>().ok().and_then(|n| n.checked_mul(scale));
-    let seconds = seconds.with_context(|| format!("{length:?}: expected a length such as 2h, 90m or 600"))?;
-    let seconds = u16::try_from(seconds).map_err(|_| anyhow!("{length:?}: at most 65535 s, 18 h 12 min"))?;
-    Ok(Command::Hold { value: temperature(&ru::SETPOINT_OVERRIDE, value)?, seconds })
+    let suffixes = [('d', 86_400), ('h', 3_600), ('m', 60), ('s', 1)];
+    let (digits, scale) = suffixes
+        .into_iter()
+        .find_map(|(suffix, scale)| Some((length.strip_suffix(suffix)?, scale)))
+        .unwrap_or((length, 1));
+    let seconds = digits.trim().parse::<u32>().ok().and_then(|n| n.checked_mul(scale)).filter(|&s| s > 0);
+    let seconds = seconds.with_context(|| format!("{length:?}: expected a length such as 3d, 2h, 90m or 600"))?;
+    Ok(Command::hold_for(temperature(&ru::HOLD_VALUE, value)?, seconds, 0))
 }
 
 /// A setpoint for `reg`, as `read` shows it.
@@ -921,11 +921,13 @@ mod tests {
         assert_eq!(baseline("21.5").unwrap(), Command::Baseline(DeciCelsius(215)));
         assert!(baseline("warm").is_err());
         let hold_of = |s| hold(s).unwrap();
-        assert_eq!(hold_of("22.5:2h"), Command::Hold { value: DeciCelsius(225), seconds: 7_200 });
-        assert_eq!(hold_of("22.5:90m"), Command::Hold { value: DeciCelsius(225), seconds: 5_400 });
-        assert_eq!(hold_of("19:600"), Command::Hold { value: DeciCelsius(190), seconds: 600 });
-        assert_eq!(hold_of("19:600s"), Command::Hold { value: DeciCelsius(190), seconds: 600 });
-        for bad in ["22.5", "22.5:19h", "22.5:2d", "warm:2h"] {
+        let held = |value, seconds| Command::hold_for(DeciCelsius(value), seconds, 0);
+        assert_eq!(hold_of("22.5:2h"), held(225, 7_200));
+        assert_eq!(hold_of("22.5:90m"), held(225, 5_400));
+        assert_eq!(hold_of("19:600"), held(190, 600));
+        assert_eq!(hold_of("19:600s"), held(190, 600));
+        assert_eq!(hold_of("16:3d"), held(160, 259_200), "days, past the 18 h of `override_remaining`");
+        for bad in ["22.5", "22.5:0", "22.5:2w", "22.5:99999d", "warm:2h"] {
             assert!(hold(bad).is_err(), "{bad}");
         }
     }

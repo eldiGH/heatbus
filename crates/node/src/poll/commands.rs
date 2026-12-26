@@ -26,6 +26,13 @@
 //!   does no harm;
 //! - the unit clamps a value to the zone's limits (§9.3), and the mirror
 //!   shows what it made of it.
+//!
+//! A hold has an end, not a length (§8.7; 27.12.2026): the time on the
+//! platform's clock, the one [`RoomUnitPoller::request`] is given, at which
+//! it is over. The time left goes into the request as it is written, so a
+//! hold that waited an hour for its unit still ends when it was to, and one
+//! whose end passed meanwhile is sent as the end of any hold. It is written
+//! to `hold_value` and `hold_remaining`, 32 bits of seconds, in one request.
 
 use core::fmt;
 
@@ -35,10 +42,11 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::room_unit as ru;
 
 use super::{Event, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
+use crate::hold;
 
 const _: () = assert!(
-    ru::OVERRIDE_REMAINING.addr == ru::SETPOINT_OVERRIDE.addr + 1,
-    "a hold's value and length are written in one request"
+    ru::HOLD_REMAINING.addr == ru::HOLD_VALUE.addr + 1 && ru::HOLD_REMAINING.words() == 2,
+    "a hold's value and time left are written in one request"
 );
 
 /// A change of the setpoint, for the coordinator to pass on to the unit.
@@ -48,13 +56,13 @@ pub enum Command {
     /// A new baseline (`setpoint_baseline`, §9.4): the real target, kept by
     /// the unit. A hold running stays until it ends.
     Baseline(DeciCelsius),
-    /// Hold `value` for `seconds` (`setpoint_override` and
-    /// `override_remaining` in one request), in place of any hold running.
+    /// Hold `value` until `until_ms` (`hold_value` and `hold_remaining` in
+    /// one request), in place of any hold running.
     Hold {
         /// The setpoint while it holds.
         value: DeciCelsius,
-        /// How long it holds, at least 1 s.
-        seconds: u16,
+        /// When it ends, in ms on the platform's clock.
+        until_ms: u64,
     },
     /// End the hold running (`override_remaining` 0): back to the baseline.
     EndHold,
@@ -67,15 +75,12 @@ pub enum CommandError {
     /// The value is outside the absolute range (§12.3), which the unit
     /// refuses rather than clamps.
     OutOfRange,
-    /// A hold of 0 s: [`Command::EndHold`] ends a hold.
-    NoLength,
 }
 
 impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             CommandError::OutOfRange => "outside the setpoint's absolute range",
-            CommandError::NoLength => "a hold lasts at least a second",
         })
     }
 }
@@ -87,7 +92,7 @@ impl Command {
     pub const fn span(self) -> (u16, u16) {
         match self {
             Command::Baseline(_) => (ru::SETPOINT_BASELINE.addr, 1),
-            Command::Hold { .. } => (ru::SETPOINT_OVERRIDE.addr, 2),
+            Command::Hold { .. } => (ru::HOLD_VALUE.addr, 3),
             Command::EndHold => (ru::OVERRIDE_REMAINING.addr, 1),
         }
     }
@@ -101,12 +106,22 @@ impl Command {
         }
     }
 
-    /// The words it writes, from the first of [`Self::span`].
-    const fn words(self) -> [u16; 2] {
+    /// The hold of `value` that ends `seconds` after `now_ms`.
+    pub fn hold_for(value: DeciCelsius, seconds: u32, now_ms: u64) -> Command {
+        Command::Hold { value, until_ms: now_ms.saturating_add(u64::from(seconds) * 1_000) }
+    }
+
+    /// The words it writes at `now_ms`, from the first of [`Self::span`]: of
+    /// a hold the seconds left then, a second at least.
+    fn words(self, now_ms: u64) -> [u16; 3] {
         match self {
-            Command::Baseline(v) => [v.0.cast_unsigned(), 0],
-            Command::Hold { value, seconds } => [value.0.cast_unsigned(), seconds],
-            Command::EndHold => [0, 0],
+            Command::Baseline(v) => [v.0.cast_unsigned(), 0, 0],
+            Command::Hold { value, until_ms } => {
+                let left = u32::try_from(until_ms.saturating_sub(now_ms).div_ceil(1_000)).unwrap_or(u32::MAX).max(1);
+                let [high, low] = heatbus_registers::words_of(left);
+                [value.0.cast_unsigned(), high, low]
+            }
+            Command::EndHold => [0, 0, 0],
         }
     }
 
@@ -121,10 +136,9 @@ impl Command {
     fn validate(self) -> Result<(), CommandError> {
         match self {
             Command::Baseline(v) if !ru::SETPOINT_BASELINE.in_range(i64::from(v.0)) => Err(CommandError::OutOfRange),
-            Command::Hold { value, .. } if !ru::SETPOINT_OVERRIDE.in_range(i64::from(value.0)) => {
+            Command::Hold { value, .. } if !ru::HOLD_VALUE.in_range(i64::from(value.0)) => {
                 Err(CommandError::OutOfRange)
             }
-            Command::Hold { seconds: 0, .. } => Err(CommandError::NoLength),
             _ => Ok(()),
         }
     }
@@ -134,7 +148,7 @@ impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Command::Baseline(v) => write!(f, "baseline {v}"),
-            Command::Hold { value, seconds } => write!(f, "hold {value} for {seconds} s"),
+            Command::Hold { value, until_ms } => write!(f, "hold {value} until {} s after the start", until_ms / 1_000),
             Command::EndHold => f.write_str("end of hold"),
         }
     }
@@ -183,27 +197,45 @@ impl RoomUnitPoller {
         Ok(())
     }
 
+    /// The hold running on the unit as its last read showed it: its value,
+    /// and when it ends in ms on the platform's clock. `None` where none
+    /// runs, or without a mirror.
+    pub fn hold(&self) -> Option<(DeciCelsius, u64)> {
+        let left = hold::left(|addr| self.word(addr)).filter(|&left| left > 0)?;
+        // A unit from before `hold_value` shows the hold's value here.
+        let value = DeciCelsius(self.word(ru::SETPOINT_OVERRIDE.addr)?.cast_signed());
+        Some((value, self.last_ok_ms.saturating_add(u64::from(left) * 1_000)))
+    }
+
     /// The commands on their way, baseline first, then a hold or its end.
     pub fn commands(&self) -> impl Iterator<Item = Command> + '_ {
         self.commands.slots.iter().flatten().map(|&(command, _)| command)
     }
 
-    /// The next command to write this cycle.
-    pub(super) fn next_command(&self) -> Option<Command> {
+    /// The next command to write this cycle, at `now_ms`. A hold whose end
+    /// has passed while it waited becomes the end of any hold: it took the
+    /// place of the one before it, and is over.
+    pub(super) fn next_command(&mut self, now_ms: u64) -> Option<Command> {
         if !self.identified || !self.have_image || self.link.is_stale() {
             return None;
         }
-        self.commands.slots.iter().flatten().find_map(|&(command, state)| match state {
-            State::Waiting { .. } => Some(command),
+        self.commands.slots.iter_mut().flatten().find_map(|(command, state)| match state {
+            State::Waiting { .. } => {
+                if matches!(command, Command::Hold { until_ms, .. } if *until_ms <= now_ms) {
+                    *command = Command::EndHold;
+                }
+                Some(*command)
+            }
             State::Written => None,
         })
     }
 
-    /// The request for `command`, encoded into `out`; its length.
-    pub(super) fn encode_command(&self, command: Command, out: &mut [u8; MAX_ADU]) -> usize {
+    /// The request for `command` at `now_ms`, encoded into `out`; its
+    /// length.
+    pub(super) fn encode_command(&self, command: Command, now_ms: u64, out: &mut [u8; MAX_ADU]) -> usize {
         let (start, count) = command.span();
-        master::write_multiple(self.unit, start, &command.words()[..usize::from(count)], out)
-            .expect("a command is 1 or 2 registers, far below the 123 of one request")
+        master::write_multiple(self.unit, start, &command.words(now_ms)[..usize::from(count)], out)
+            .expect("a command is 1 to 3 registers, far below the 123 of one request")
     }
 
     /// The reply to `command`.
@@ -285,7 +317,7 @@ impl RoomUnitPoller {
         match command {
             Command::Baseline(v) => word(&ru::SETPOINT_BASELINE) == clamped(v),
             Command::Hold { value, .. } => {
-                word(&ru::SETPOINT_OVERRIDE) == clamped(value) && word(&ru::OVERRIDE_REMAINING) != 0
+                word(&ru::HOLD_VALUE) == clamped(value) && word(&ru::OVERRIDE_REMAINING) != 0
             }
             Command::EndHold => word(&ru::OVERRIDE_REMAINING) == 0,
         }
@@ -313,9 +345,14 @@ mod tests {
     }
 
     /// The unit's baseline, hold value and time left.
-    fn setpoint(b: &Bench<RoomUnit>) -> (i16, i16, u16) {
+    fn setpoint(b: &Bench<RoomUnit>) -> (i16, i16, u32) {
         let image = b.device.image();
-        (image.setpoint_baseline, image.setpoint_override, image.override_remaining)
+        (image.setpoint_baseline, image.setpoint_override, image.hold_remaining)
+    }
+
+    /// A hold of `value` that ends `seconds` after the bench's time `at_ms`.
+    fn hold(value: i16, seconds: u32, at_ms: u64) -> Command {
+        Command::hold_for(d(value), seconds, at_ms)
     }
 
     /// Down long enough to be stale.
@@ -330,10 +367,10 @@ mod tests {
     fn a_command_given_while_an_older_one_is_on_the_wire_is_sent_too() {
         let mut b = bench();
         b.run_until(1_500);
-        b.poller.command(Command::Hold { value: d(230), seconds: 3_600 }).unwrap();
+        b.poller.command(hold(230, 3_600, 1_500)).unwrap();
         b.on_wire = Some(|poller| poller.command(Command::EndHold).unwrap());
         b.run_until(5_000);
-        assert_eq!(sent(&b, 1_600), [Command::Hold { value: d(230), seconds: 3_600 }, Command::EndHold]);
+        assert_eq!(sent(&b, 1_600), [hold(230, 3_600, 1_500), Command::EndHold]);
         assert_eq!(setpoint(&b).2, 0, "the hold ended");
         assert!(!b.poller.pending(b.now).contains(Group::Setpoint));
     }
@@ -362,15 +399,60 @@ mod tests {
     fn a_hold_and_its_end() {
         let mut b = bench();
         b.run_until(1_500);
-        b.poller.command(Command::Hold { value: d(230), seconds: 7_200 }).unwrap();
+        b.poller.command(hold(230, 7_200, 1_500)).unwrap();
         b.run_until(2_500);
-        let (_, hold, left) = setpoint(&b);
-        assert!(hold == 230 && (7_198..=7_200).contains(&left), "{hold} {left}");
+        let (_, value, left) = setpoint(&b);
+        assert!(value == 230 && (7_198..=7_200).contains(&left), "{value} {left}");
         b.poller.command(Command::EndHold).unwrap();
         b.run_until(3_500);
         assert_eq!(setpoint(&b).2, 0);
-        assert_eq!(sent(&b, 0), [Command::Hold { value: d(230), seconds: 7_200 }, Command::EndHold]);
+        assert_eq!(sent(&b, 0), [hold(230, 7_200, 1_500), Command::EndHold]);
         assert!(b.poller.pending(b.now).is_empty());
+    }
+
+    #[test]
+    fn a_hold_of_days_reaches_the_unit_whole() {
+        let mut b = bench();
+        b.run_until(1_500);
+        let three_days = 3 * 86_400;
+        b.poller.command(hold(160, three_days, 1_500)).unwrap();
+        b.run_until(2_500);
+        let (_, value, left) = setpoint(&b);
+        assert!(value == 160 && (three_days - 2..=three_days).contains(&left), "{value} {left}");
+        assert_eq!(b.poller.word(ru::OVERRIDE_REMAINING.addr), Some(u16::MAX), "16 bits show their most");
+        assert!(b.poller.pending(b.now).is_empty());
+    }
+
+    #[test]
+    fn a_hold_that_waited_for_its_unit_ends_when_it_was_to() {
+        let mut b = bench();
+        stale(&mut b);
+        // An hour, asked at 4.5 s; the unit is back ten minutes later.
+        b.poller.command(hold(230, 3_600, 4_500)).unwrap();
+        b.run_until(600_000);
+        assert_eq!(sent(&b, 0), []);
+        b.line = Line::Good;
+        b.run_until(602_000);
+        let (_, value, left) = setpoint(&b);
+        assert!(value == 230 && (3_000..=3_006).contains(&left), "{value} {left}: the 50 minutes left of it");
+    }
+
+    #[test]
+    fn a_hold_whose_end_passed_while_it_waited_ends_the_hold_running() {
+        let mut b = bench();
+        b.run_until(1_500);
+        // A hold from the wall runs; one of a minute is to take its place.
+        b.device.apply_local_hold(d(240), 7_200);
+        b.run_until(2_500);
+        b.line = Line::Drop;
+        b.run_until(6_000);
+        assert!(b.poller.is_stale());
+        b.poller.command(hold(230, 60, b.now)).unwrap();
+        b.run_until(b.now + 120_000);
+        b.line = Line::Good;
+        b.run_until(b.now + 2_000);
+        assert_eq!(sent(&b, 0), [Command::EndHold]);
+        assert_eq!(setpoint(&b).2, 0, "neither holds");
     }
 
     #[test]
@@ -387,11 +469,10 @@ mod tests {
     }
 
     #[test]
-    fn a_command_outside_the_range_or_a_hold_without_a_length_is_not_taken() {
+    fn a_command_outside_the_range_is_not_taken() {
         let mut b = bench();
         assert_eq!(b.poller.command(Command::Baseline(d(40))), Err(CommandError::OutOfRange));
-        assert_eq!(b.poller.command(Command::Hold { value: d(310), seconds: 60 }), Err(CommandError::OutOfRange));
-        assert_eq!(b.poller.command(Command::Hold { value: d(200), seconds: 0 }), Err(CommandError::NoLength));
+        assert_eq!(b.poller.command(hold(310, 60, 0)), Err(CommandError::OutOfRange));
         assert_eq!(b.poller.commands().count(), 0);
     }
 
@@ -401,13 +482,13 @@ mod tests {
         stale(&mut b);
         b.poller.command(Command::Baseline(d(210))).unwrap();
         b.poller.command(Command::Baseline(d(225))).unwrap();
-        b.poller.command(Command::Hold { value: d(240), seconds: 600 }).unwrap();
+        b.poller.command(hold(240, 600, 4_500)).unwrap();
         b.run_until(6_500);
         assert_eq!(sent(&b, 0), []);
         assert!(b.poller.pending(b.now).contains(Group::Setpoint));
         b.line = Line::Good;
         b.run_until(7_500);
-        assert_eq!(sent(&b, 0), [Command::Baseline(d(225)), Command::Hold { value: d(240), seconds: 600 }]);
+        assert_eq!(sent(&b, 0), [Command::Baseline(d(225)), hold(240, 600, 4_500)]);
         assert_eq!(setpoint(&b).0, 225);
         assert!(b.poller.pending(b.now).is_empty());
     }
@@ -436,7 +517,7 @@ mod tests {
     fn a_command_whose_replies_are_lost_is_found_applied_by_the_next_full_read() {
         let mut b = bench();
         b.run_until(1_500);
-        let hold = Command::Hold { value: d(230), seconds: 3_600 };
+        let hold = hold(230, 3_600, 1_500);
         b.poller.command(hold).unwrap();
         b.line = Line::DropWrite;
         b.run_until(2_500);

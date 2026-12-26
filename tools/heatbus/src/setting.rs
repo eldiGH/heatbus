@@ -389,7 +389,7 @@ fn duration(s: i64) -> String {
     out
 }
 
-/// `2h`, `1h30m`, `90m`, `45s` or plain seconds, in seconds.
+/// `3d`, `2h`, `1h30m`, `90m`, `45s` or plain seconds, in seconds.
 pub fn seconds(text: &str) -> Result<u32> {
     if let Ok(s) = text.parse() {
         return Ok(s);
@@ -404,6 +404,7 @@ pub fn seconds(text: &str) -> Result<u32> {
         let n: u32 = number.parse().map_err(|_| anyhow!("{text:?}: a length is like 2h, 1h30m or 45m"))?;
         number.clear();
         let unit = match c {
+            'd' => 86_400,
             'h' => 3600,
             'm' => 60,
             's' => 1,
@@ -414,7 +415,7 @@ pub fn seconds(text: &str) -> Result<u32> {
             .and_then(|s| total.checked_add(s))
             .ok_or_else(|| anyhow!("{text:?}: too long a length"))?;
     }
-    ensure!(number.is_empty(), "{text:?}: a length ends with h, m or s");
+    ensure!(number.is_empty(), "{text:?}: a length ends with d, h, m or s");
     Ok(total)
 }
 

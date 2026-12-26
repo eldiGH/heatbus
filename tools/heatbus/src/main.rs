@@ -74,7 +74,8 @@ enum Command {
     /// Set a zone's temperature for good, as HA does: in a manual zone its
     /// setpoint, in an auto one until the week's next change.
     Set { zone: String, temperature: String },
-    /// Hold a zone at a temperature for a while: `hold salon 23 2h`.
+    /// Hold a zone at a temperature for a while: `hold salon 23 2h`,
+    /// `hold salon 16 3d`.
     Hold { zone: String, temperature: String, length: String },
     /// End a zone's hold.
     Resume { zone: String },
@@ -245,8 +246,8 @@ fn main() -> Result<()> {
             let page = net.find_zone(&zone)?;
             let value = setting::find(&setting::ZONE, "setpoint")?.parse(&temperature)?;
             let seconds = setting::seconds(&length)?;
-            ensure!((1..=65_535).contains(&seconds), "a hold lasts from 1s to 18h12m");
-            net.command(page.number, SetpointCommand::Hold, Some(value), Some(u16::try_from(seconds)?))?;
+            ensure!(seconds >= 1, "a hold lasts 1s at least");
+            net.command(page.number, SetpointCommand::Hold, Some(value), Some(seconds))?;
             wait_down(&mut net)?;
             println!("{}: held at {} for {length}", page.label(), setting::ZONE[7].show(value));
             Ok(())

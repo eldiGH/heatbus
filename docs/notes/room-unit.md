@@ -22,6 +22,8 @@
 
 **Readings far off (owner, 2026-12-10: Claude chooses, thresholds hardcoded):** proposal: a palette per screen. A reading page whose value is far off shows its figure and dot in the accent's values, and asks for red as its accent (`heatbus_display::screen::tint`), so no colour loses anti-aliasing levels. Far off: humidity under 30 % or over 70 %, CO₂ over 1500 ppm, the VOC index over 250; pressure and NOx never. Home does not show it yet.
 
+**A hold of days on the glass (27.12.2026, a proposal until the glass's own task, `next.md`):** the unit counts a hold in 32 bits of seconds (`hold_remaining`, [`regulation.md`](regulation.md), "A hold kept by its coordinator"), and one may come from the admin page or MQTT with days left. With a day or more left the glass shows the time left where a hold's hour stands, as the hour alone would mislead: "3 DNI", "2 DNI 5h" ("3 DAYS", "2 DAYS 5h"; `Words::days`, hours rounded up, days from 48 h on, hours before). POTEM is as before: the base when it ends, where the changes ahead tell it. The DURATION and TIMER ladders are unchanged and end at 12 h: turning one on such a hold shortens it.
+
 **A finger on the glass keeps ADJUST, DURATION and TIMER open (owner, 17.12.2026):** their 3 s wait while it is down and count anew once it lifts (`Interaction::touched`), so a long press begun just before the timeout still cancels. Before, the timeout applied the value under the finger.
 
 ## The condensation guard on the glass

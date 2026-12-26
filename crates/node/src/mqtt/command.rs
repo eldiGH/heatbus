@@ -52,7 +52,8 @@ pub enum Refused {
     /// No zone of that number.
     Zone,
     /// A payload the topic does not take: not a number, a setpoint outside
-    /// 5–30 °C, a hold of no length or longer than 18 h, an unknown mode.
+    /// 5–30 °C, a hold of no length or of more minutes than 32 bits of
+    /// seconds hold, an unknown mode.
     Payload,
     /// The zone has no room unit a command can reach.
     NoUnit,
@@ -144,14 +145,15 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
     Ok(command)
 }
 
-/// The longest hold, in minutes: what `command_length` holds, in whole
-/// minutes (18 h 12 min).
-const MAX_HOLD_MIN: u16 = u16::MAX / 60;
+/// The longest hold, in minutes: what `command_length`'s 32 bits of
+/// seconds hold, in whole minutes. No shorter limit: a hold may last days
+/// (§8.7).
+const MAX_HOLD_MIN: u32 = u32::MAX / 60;
 
 /// A hold's length in seconds, from its `minutes` as written: 1 to
 /// [`MAX_HOLD_MIN`].
-pub(crate) fn hold_seconds(minutes: Option<&str>) -> Result<u16, Refused> {
-    let minutes = minutes.and_then(|m| m.parse::<u16>().ok()).ok_or(Refused::Payload)?;
+pub(crate) fn hold_seconds(minutes: Option<&str>) -> Result<u32, Refused> {
+    let minutes = minutes.and_then(|m| m.parse::<u32>().ok()).ok_or(Refused::Payload)?;
     (1..=MAX_HOLD_MIN).contains(&minutes).then(|| minutes * 60).ok_or(Refused::Payload)
 }
 
@@ -230,7 +232,12 @@ mod tests {
         assert_eq!(p("other/zone/3/setpoint/set", "21"), Err(Refused::Topic));
         assert_eq!(p("heatbus/zone/3/mode/set", "off"), Err(Refused::Payload));
         assert_eq!(p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 0}"#), Err(Refused::Payload));
-        assert_eq!(p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 1093}"#), Err(Refused::Payload));
+        assert_eq!(p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 71582789}"#), Err(Refused::Payload));
+        assert_eq!(
+            p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 4320}"#),
+            Ok(Command::Setpoint(3, ZoneCommand::Hold { value: DeciCelsius(190), seconds: 3 * 86_400 })),
+            "three days"
+        );
         assert_eq!(p("heatbus/zone/3/hold/set", r#"{"minutes": 60}"#), Err(Refused::Payload));
         assert_eq!(parse("heatbus", "heatbus/zone/3/setpoint/set", &[0xFF]), Err(Refused::Payload));
     }

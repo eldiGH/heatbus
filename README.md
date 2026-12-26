@@ -152,7 +152,7 @@ cargo run -p heatbus -- status                          # the coordinator, its c
 cargo run -p heatbus -- zones                           # the zones in use: mode, setpoint, port, what each does now
 cargo run -p heatbus -- name 0 "Living room"            # then `zone living` finds it by the start of its name
 cargo run -p heatbus -- zone living min=16 max=24 hold=2h mode=manual setpoint=21.5
-cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h`, `resume living`
+cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h` (or `3d`), `resume living`
 cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it
 cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
 cargo run -p heatbus -- ports [COORD] [--set PORT=MODE] # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
@@ -167,7 +167,7 @@ A change to the house, a zone, or a setpoint waits until it has reached every de
 
 A coordinator keeps some registers on its room units: the zone's limits and hold rules, the glass's appearance, the condensation floor, and the clock. It writes them where the unit differs, and reads the block back in the same cycle. `poll --set NAME=VALUE` keeps a value as a coordinator would, and `--clock` keeps the unit's clock from the PC's local time.
 
-The setpoint is not kept: the room unit holds it, and a change at the wall stands until the next. HA's and the schedule's changes go down once, as commands: `poll --setpoint TEMP` (a new baseline), `--hold TEMP:LENGTH` (`23:2h`, `23:90m`), `--end-hold`. The unit clamps a value to its limits. A command that waited while the unit could not be reached is dropped if the unit's setpoint changed meanwhile.
+The setpoint is not kept: the room unit holds it, and a change at the wall stands until the next. HA's and the schedule's changes go down once, as commands: `poll --setpoint TEMP` (a new baseline), `--hold TEMP:LENGTH` (`23:2h`, `23:90m`, `16:3d`), `--end-hold`. The unit clamps a value to its limits. A command that waited while the unit could not be reached is dropped if the unit's setpoint changed meanwhile.
 
 ### Firmware
 

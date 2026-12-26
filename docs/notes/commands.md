@@ -27,7 +27,7 @@ cargo run -p heatbus-node-sim -- --root 127.0.0.1:8099   # a simulated house for
 cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files
 cargo run -p heatbus-modbus-cli -- -d PATH read|write|poll   # PATH: node-sim's pty, or /dev/ttyUSB0 for a real room unit
 cargo run -p heatbus-modbus-cli -- -d PATH poll --clock --set language=english   # poll, keeping the PC's clock and the glass's language on the unit
-cargo run -p heatbus-modbus-cli -- -d PATH poll --setpoint 21.5 --hold 23:2h      # pass setpoint commands on once, as HA would
+cargo run -p heatbus-modbus-cli -- -d PATH poll --setpoint 21.5 --hold 23:2h      # pass setpoint commands on once, as HA would; a hold in s, m, h or d (16:3d)
 cargo run -p heatbus-modbus-cli -- -d PATH write zone=3 setpoint_min=16 setpoint_max=24   # a coordinator at PATH: zone 3's limits
 cargo run -p heatbus-modbus-cli -- -d PATH --path 1 read     # the room unit on the coordinator's port 1, from its mirror
 cargo run -p heatbus-modbus-cli -- -d PATH inventory          # what the coordinator at PATH holds; `refresh 1` reads port 1 in full at once

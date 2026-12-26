@@ -35,6 +35,9 @@
 //!   actuators, wherever it is regulated.
 //! - [`baseline`]: each zone's base from its schedule or manual setpoint
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
+//! - [`hold`]: a zone's hold, a temperature and the time it ends, kept by
+//!   its coordinator in flash and given again to a unit that restarted
+//!   (§8.7).
 //! - [`board`]: one board's own settings, its ports' modes and minimum open
 //!   pipe length, shown to its parent and set from above.
 //! - [`names`]: the coordinators' names, each kept by its place in the
@@ -58,6 +61,7 @@ pub mod clock;
 pub mod config;
 pub mod coordinator;
 pub mod errors;
+pub mod hold;
 pub mod http;
 pub mod layout;
 pub mod led;

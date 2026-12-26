@@ -140,8 +140,8 @@ enum Command {
         /// unit clamps it to its limits, and a change at the wall later wins.
         #[arg(long, value_name = "TEMP")]
         setpoint: Option<String>,
-        /// Pass a hold on to the unit once: TEMP:LENGTH, as 22.5:2h,
-        /// 22.5:90m or 22.5:600 (seconds).
+        /// Pass a hold on to the unit once: TEMP:LENGTH, as 22.5:3d,
+        /// 22.5:2h, 22.5:90m or 22.5:600 (seconds).
         #[arg(long, value_name = "TEMP:LENGTH", conflicts_with = "end_hold")]
         hold: Option<String>,
         /// End the unit's hold, once.

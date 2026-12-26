@@ -13,7 +13,8 @@
 //! (after a boot the coordinator's value wins). With it goes the schedule
 //! ahead ([`ahead`], §8.6), so that the unit knows when the base changes
 //! next: there a change for good at the wall, and the parent's `set`, are
-//! a hold until the next change, which survives a restart of either side.
+//! a hold until the next change, which the coordinator keeps as it keeps
+//! every hold ([`crate::hold`]).
 //! A baseline the unit changes on its own is
 //!
 //! - in Manual, or in Auto with nothing scheduled, the new manual setpoint,
@@ -42,6 +43,7 @@ use heatbus_registers::enums::{SetpointCommand, SetpointSource};
 use heatbus_registers::room_unit as ru;
 
 use crate::config::Zone;
+use crate::hold;
 use crate::poll::RoomUnitPoller;
 use crate::poll::commands::Command;
 
@@ -112,17 +114,29 @@ pub enum ZoneCommand {
     Hold {
         /// The setpoint while it holds.
         value: DeciCelsius,
-        /// How long, at least 1 s.
-        seconds: u16,
+        /// How long, at least 1 s; days where asked (§8.7).
+        seconds: u32,
     },
     /// End the hold running.
     EndHold,
 }
 
+/// When a command is carried out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    /// In ms on the platform's clock.
+    pub now_ms: u64,
+    /// In seconds since 2000-01-01 00:00 UTC; `None` while the time is not
+    /// valid.
+    pub utc_s: Option<u32>,
+    /// The house's local time; `None` while the time is not valid.
+    pub local: Option<LocalTime>,
+}
+
 impl ZoneCommand {
     /// The command of `kind` with its value and length, where it takes
     /// them; `None` where one it takes is missing or a hold lasts 0 s.
-    pub fn of(kind: SetpointCommand, value: Option<DeciCelsius>, seconds: Option<u16>) -> Option<ZoneCommand> {
+    pub fn of(kind: SetpointCommand, value: Option<DeciCelsius>, seconds: Option<u32>) -> Option<ZoneCommand> {
         Some(match kind {
             SetpointCommand::Set => ZoneCommand::Set(value?),
             SetpointCommand::Hold => ZoneCommand::Hold { value: value?, seconds: seconds.filter(|&s| s > 0)? },
@@ -130,46 +144,55 @@ impl ZoneCommand {
         })
     }
 
+    /// How many registers a command takes at most: `command_zone` to
+    /// `command_length`, whose two words are the last.
+    pub const WORDS: usize = 5;
+
     /// The command as `command_zone` to `command_length` carry it, for
-    /// zone `k`: as many of the four as it takes.
-    pub fn registers(self, k: u8) -> ([u16; 4], usize) {
+    /// zone `k`: as many of the registers as it takes.
+    pub fn registers(self, k: u8) -> ([u16; ZoneCommand::WORDS], usize) {
         match self {
-            ZoneCommand::Set(value) => ([k.into(), SetpointCommand::Set.raw(), value.0.cast_unsigned(), 0], 3),
+            ZoneCommand::Set(value) => ([k.into(), SetpointCommand::Set.raw(), value.0.cast_unsigned(), 0, 0], 3),
             ZoneCommand::Hold { value, seconds } => {
-                ([k.into(), SetpointCommand::Hold.raw(), value.0.cast_unsigned(), seconds], 4)
+                let [high, low] = heatbus_registers::words_of(seconds);
+                ([k.into(), SetpointCommand::Hold.raw(), value.0.cast_unsigned(), high, low], 5)
             }
-            ZoneCommand::EndHold => ([k.into(), SetpointCommand::EndHold.raw(), 0, 0], 2),
+            ZoneCommand::EndHold => ([k.into(), SetpointCommand::EndHold.raw(), 0, 0, 0], 2),
         }
     }
 
-    /// Carry the command out on `zone` and its `unit` at `now` (`None`
-    /// while the time is not valid): whether it changed the zone's
-    /// configuration (its manual setpoint, [`takes_manual`]).
+    /// Carry the command out on `zone` and its `unit` at `at`: whether it
+    /// changed the zone's configuration (its manual setpoint,
+    /// [`takes_manual`]). A hold it asks for or ends is the zone's from
+    /// then on ([`hold::Keeper::ask`]).
     ///
     /// Elsewhere a `set` lasts until the next change of the base (§8.3): a
-    /// hold until then, where it is within a hold's reach; else a baseline,
-    /// which stands until the base changes. A `set` of the base as it is
-    /// ends any hold, as a press at the baseline does at the wall.
-    pub fn apply(self, zone: &mut Zone, unit: &mut RoomUnitPoller, now: Option<LocalTime>) -> bool {
-        let command = match self {
+    /// hold until then, where the week has one within the 24 h it is looked
+    /// ahead; else a baseline, which stands until the base changes. A `set`
+    /// of the base as it is ends any hold, as a press at the baseline does
+    /// at the wall.
+    pub fn apply(self, zone: &mut Zone, unit: &mut RoomUnitPoller, at: At) -> bool {
+        let asked = match self {
             ZoneCommand::Set(value) if takes_manual(zone) => {
                 let changed = zone.manual_setpoint != value || !zone.manual_set();
                 zone.set_manual(value);
                 return changed;
             }
-            ZoneCommand::Set(value) if value == Base::of(zone, now).value => Command::EndHold,
+            ZoneCommand::Set(value) if value == Base::of(zone, at.local).value => None,
             ZoneCommand::Set(value) => {
-                let next = now.and_then(|now| ahead(zone, Some(now)).next(now));
-                match next.and_then(|(seconds, _)| u16::try_from(seconds).ok()) {
-                    Some(seconds) => Command::Hold { value, seconds },
-                    None => Command::Baseline(value),
-                }
+                let next = at.local.and_then(|now| ahead(zone, Some(now)).next(now));
+                let Some((seconds, _)) = next else {
+                    // Its value was checked against the absolute range on
+                    // the way in.
+                    unit.command(Command::Baseline(value)).ok();
+                    return false;
+                };
+                Some((value, seconds))
             }
-            ZoneCommand::Hold { value, seconds } => Command::Hold { value, seconds },
-            ZoneCommand::EndHold => Command::EndHold,
+            ZoneCommand::Hold { value, seconds } => Some((value, seconds)),
+            ZoneCommand::EndHold => None,
         };
-        // Its value was checked against the absolute range on the way in.
-        unit.command(command).ok();
+        hold::Keeper::ask(&mut zone.hold, unit, asked, at.now_ms, at.utc_s);
         false
     }
 }
@@ -247,6 +270,7 @@ mod tests {
         let commands = [
             ZoneCommand::Set(DeciCelsius(215)),
             ZoneCommand::Hold { value: DeciCelsius(180), seconds: 7_200 },
+            ZoneCommand::Hold { value: DeciCelsius(160), seconds: 3 * 86_400 },
             ZoneCommand::EndHold,
         ];
         for command in commands {
@@ -255,15 +279,18 @@ mod tests {
             let written = |i: usize| (i < n).then_some(registers[i]);
             let kind = SetpointCommand::from_raw(registers[1]).unwrap();
             let value = written(2).map(|v| DeciCelsius(v.cast_signed()));
-            assert_eq!(ZoneCommand::of(kind, value, written(3)), Some(command));
+            let length =
+                written(3).zip(written(4)).and_then(|(high, low)| co::COMMAND_LENGTH.bits_from_words(&[high, low]));
+            assert_eq!(ZoneCommand::of(kind, value, length), Some(command));
             // Each written value within its register's range.
-            for (i, reg) in [co::COMMAND_ZONE, co::SETPOINT_COMMAND, co::COMMAND_VALUE, co::COMMAND_LENGTH]
-                .iter()
-                .enumerate()
-                .take(n)
-            {
+            for (i, reg) in [co::COMMAND_ZONE, co::SETPOINT_COMMAND, co::COMMAND_VALUE].iter().enumerate().take(n) {
                 assert!(reg.accepts(registers[i].into()), "{command:?}: {}", reg.name);
             }
         }
+        assert_eq!(
+            (co::COMMAND_ZONE.addr + 3, co::COMMAND_LENGTH.words(), co::COMMAND_LENGTH.last() - co::COMMAND_ZONE.addr),
+            (co::COMMAND_LENGTH.addr, 2, 4),
+            "the four in a run, the length's two words last"
+        );
     }
 }

@@ -90,11 +90,17 @@ impl Text {
         };
     }
 
-    /// A length of time in minutes as "30 min", "2h", "2h30".
-    pub(crate) fn duration(&mut self, minutes: u16, words: &Words) {
+    /// A length of time in minutes as "30 min", "2h", "2h30"; from two
+    /// days on in days and whole hours, rounded up, as "3 DNI", "2 DNI 5h":
+    /// a hold set from the admin page may last days (§8.7), and "53h20" is
+    /// not read at a glance.
+    pub(crate) fn duration(&mut self, minutes: u32, words: &Words) {
         let (h, m) = (minutes / 60, minutes % 60);
+        let hours_up = minutes.div_ceil(60);
         let _ = match (h, m) {
             (0, m) => write!(self, "{m} {}", words.minutes),
+            (h, _) if h >= 48 && hours_up.is_multiple_of(24) => write!(self, "{} {}", hours_up / 24, words.days),
+            (h, _) if h >= 48 => write!(self, "{} {} {}h", hours_up / 24, words.days, hours_up % 24),
             (h, 0) => write!(self, "{h}h"),
             (h, m) => write!(self, "{h}h{m:02}"),
         };
@@ -154,6 +160,12 @@ mod tests {
         assert_eq!(text(|t| t.duration(120, &POLISH)), "2h");
         assert_eq!(text(|t| t.duration(30, &POLISH)), "30 min");
         assert_eq!(text(|t| t.duration(721, &ENGLISH)), "12h01");
+        assert_eq!(text(|t| t.duration(47 * 60 + 59, &ENGLISH)), "47h59", "under two days, to the minute");
+        assert_eq!(text(|t| t.duration(3 * 24 * 60, &POLISH)), "3 DNI");
+        assert_eq!(text(|t| t.duration(2 * 24 * 60 + 5 * 60, &ENGLISH)), "2 DAYS 5h");
+        assert_eq!(text(|t| t.duration(2 * 24 * 60 + 4 * 60 + 1, &ENGLISH)), "2 DAYS 5h", "rounded up to the hour");
+        assert_eq!(text(|t| t.duration(3 * 24 * 60 - 1, &POLISH)), "3 DNI", "and to the day");
+        assert_eq!(text(|t| t.duration(u32::MAX.div_ceil(60), &POLISH)), "49710 DNI 7h", "the longest a hold counts");
     }
 
     #[test]

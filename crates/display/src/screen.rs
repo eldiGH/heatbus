@@ -120,7 +120,7 @@ const ABOVE_TWO_Y: i32 = 101;
 const DOTS_Y: i32 = 424;
 const DOTS_SPACING_PX: i32 = 22;
 /// The longest hold the ring's ladder offers, for the ring's scale.
-const LONGEST_HOLD_S: i32 = DURATIONS_S[DURATIONS_S.len() - 1] as i32;
+const LONGEST_HOLD_S: i32 = DURATIONS_S[DURATIONS_S.len() - 1].cast_signed();
 
 const ROOM: Style = Style { height: 112, weight: 7, ink: Ink::WHITE };
 const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::ACCENT };
@@ -303,9 +303,11 @@ pub struct View {
     pub hold_button: bool,
     /// A hold's time left in whole minutes, rounded up as the screen shows
     /// it, so a view changes once a minute during a hold; 0 without one.
-    pub hold_remaining_min: u16,
+    pub hold_remaining_min: u32,
     /// When the running hold ends, in minutes since local midnight; `None`
-    /// without a hold or a clock.
+    /// without a hold or a clock, and where it ends a day or more from now:
+    /// an hour alone would read as today's, so the screens show the time
+    /// left instead, until the glass has a way to write a day (§8.7).
     pub hold_end_min: Option<u16>,
     /// The local time in minutes since midnight; `None` until the
     /// coordinator sets it.
@@ -354,7 +356,7 @@ impl View {
         let link_lost = unit.link_lost();
         let screen = ui.screen();
         let shown_s = interaction::hold_shown_s(screen, unit);
-        let held = img.override_remaining > 0;
+        let held = img.hold_remaining > 0;
         View {
             screen,
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
@@ -371,12 +373,12 @@ impl View {
                 .zip(now_s)
                 .map(|((s, value), now)| (minutes(now + s), value)),
             hold_button: matches!(screen, Screen::Adjust { candidate, .. } if interaction::hold_button(unit, candidate)),
-            hold_remaining_min: img.override_remaining.div_ceil(60),
+            hold_remaining_min: img.hold_remaining.div_ceil(60),
             // The clock and the countdown run off the same uptime, so the
             // end stays put while the hold runs.
             hold_end_min: now_s
-                .filter(|_| img.override_remaining > 0)
-                .map(|s| minutes(s + u32::from(img.override_remaining))),
+                .filter(|_| held && img.hold_remaining < SECONDS_A_DAY)
+                .map(|s| minutes(s.saturating_add(img.hold_remaining))),
             clock_min: now_s.map(minutes),
             date: unit.local_date(),
             appearance: unit.appearance(),
@@ -425,6 +427,8 @@ fn far_off(view: &View, page: Page) -> bool {
 
 /// Minutes in a day, where the clock wraps round.
 const MINUTES_A_DAY: u32 = 24 * 60;
+/// Seconds in a day: a hold that ends later is shown by its time left.
+const SECONDS_A_DAY: u32 = 60 * MINUTES_A_DAY;
 
 /// Draws `view` at rest into `frame`, which must be clear.
 pub fn draw(frame: &mut Frame, view: &View) {
@@ -568,7 +572,8 @@ fn length(text: &mut Text, span: Span, layout: &HoldLayout, words: &Words) -> (K
         }
         Span::For(seconds) => {
             text.duration(seconds.div_ceil(60), words);
-            (i32::from(seconds), Some(i32::from(seconds).min(LONGEST_HOLD_S)))
+            let seconds = i32::try_from(seconds).unwrap_or(i32::MAX);
+            (seconds, Some(seconds.min(LONGEST_HOLD_S)))
         }
         Span::Always => {
             text.push("∞");
@@ -678,7 +683,7 @@ fn struck(s: &mut Scene, text: &str, at: Point, style: &Style, width_px: i32) {
 /// it ends (`end`, minutes since midnight), or "◷ 2h50", the time left,
 /// without a clock (`left_min`), or neither; then "POTEM 20,0°", what
 /// returns ([`View::then`]), where it is known.
-fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u16>, y_px: i32, words: &Words) {
+fn hold_end(s: &mut Scene, view: &View, end: Option<u16>, left_min: Option<u32>, y_px: i32, words: &Words) {
     let mut text = Text::new();
     match (end, left_min) {
         (Some(end), _) => {
@@ -751,14 +756,15 @@ fn iconned_width(icon: Icon, text: &str, style: &Style) -> i32 {
 }
 
 /// When a hold of `span` started now would end, in minutes since local
-/// midnight: `None` for one that does not end, or without a clock.
+/// midnight: `None` for one that does not end, or ends a day or more from
+/// now ([`View::hold_end_min`]), or without a clock.
 fn ends_in(span: Span, view: &View) -> Option<u16> {
     match span {
-        Span::For(seconds) => view.clock_min.map(|now| {
-            let end = (u32::from(now) + u32::from(seconds) / 60) % MINUTES_A_DAY;
+        Span::For(seconds) if seconds < SECONDS_A_DAY => view.clock_min.map(|now| {
+            let end = (u32::from(now) + seconds / 60) % MINUTES_A_DAY;
             end as u16
         }),
-        Span::End | Span::Always => None,
+        Span::For(_) | Span::End | Span::Always => None,
     }
 }
 
@@ -835,7 +841,7 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
             let mut text = Text::new();
             text.push(words.for_);
             text.push(" ");
-            text.duration(view.default_hold_min, words);
+            text.duration(view.default_hold_min.into(), words);
             s.text(text.as_str(), middle(ABOVE_Y), &HOLD);
         }
         (None, None) => {}

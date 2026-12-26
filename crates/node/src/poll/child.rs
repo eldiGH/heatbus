@@ -911,7 +911,7 @@ impl ChildPoller {
                 self.sent_command = self.commands[usize::from(k)];
                 let (registers, n) = self.command_registers(k);
                 master::write_multiple(self.unit, co::COMMAND_ZONE.addr, &registers[..n], out)
-                    .expect("four registers fit any request")
+                    .expect("five registers fit any request")
             }
             Request::Board => self.encode_board(out),
             Request::Name(step) => self.encode_name(step, out),
@@ -1159,7 +1159,7 @@ impl ChildPoller {
             #[expect(clippy::cast_possible_truncation, reason = "six registers")]
             Request::Valves => master::write_multiple_response(adu, self.unit, valves::FIRST, valves::WORDS as u16),
             Request::Command(k) => {
-                let n = u16::try_from(self.command_registers(k).1).expect("at most four");
+                let n = u16::try_from(self.command_registers(k).1).expect("at most five");
                 master::write_multiple_response(adu, self.unit, co::COMMAND_ZONE.addr, n)
             }
             Request::Name(NameStep::Begin | NameStep::End) => {
@@ -1675,8 +1675,8 @@ impl ChildPoller {
 
     /// The registers that pass on the command for zone `k` being sent, and
     /// how many.
-    fn command_registers(&self, k: u8) -> ([u16; 4], usize) {
-        self.sent_command.map_or(([0; 4], 0), |command| command.registers(k))
+    fn command_registers(&self, k: u8) -> ([u16; ZoneCommand::WORDS], usize) {
+        self.sent_command.map_or(([0; ZoneCommand::WORDS], 0), |command| command.registers(k))
     }
 
     /// The child answered the command sent for zone `k`: forget it, unless

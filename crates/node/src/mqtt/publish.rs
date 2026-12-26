@@ -29,6 +29,7 @@ use crate::baseline::{self, Base, ZoneCommand};
 use crate::config::{ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held, Node};
+use crate::hold;
 use crate::name::Name;
 use crate::poll::Port;
 use crate::regulate;
@@ -284,7 +285,7 @@ impl View<'_> {
         let unit = self.unit(k);
         let local = self.c.clock().local(self.now_ms, &self.c.config().house.time_zone());
         let utc = self.utc_ms();
-        let remaining = unit.and_then(|u| u.word(ru::OVERRIDE_REMAINING.addr)).filter(|&s| s > 0);
+        let remaining = unit.and_then(|u| hold::left(|addr| u.word(addr))).filter(|&s| s > 0);
         let next = local.and_then(|l| baseline::ahead(zone, Some(l)).next(l));
         Some(Shown {
             name: zone.name,
@@ -327,10 +328,10 @@ pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command) -
 }
 
 /// The seconds left of the hold zone `k`'s room unit runs, as last read.
-fn hold_left(c: &Coordinator, ports: &[Port], k: usize) -> Option<u16> {
+fn hold_left(c: &Coordinator, ports: &[Port], k: usize) -> Option<u32> {
     let unit = c.config().zones.get(k)?.unit;
     let node = (!unit.is_here()).then(|| tree::at(ports, unit)).flatten()?;
-    node.word(ru::OVERRIDE_REMAINING.addr).filter(|&s| s > 0)
+    hold::left(|addr| node.word(addr)).filter(|&s| s > 0)
 }
 
 /// Register `reg`'s words on `node`, as [`json::value`] takes them.
@@ -1318,7 +1319,7 @@ mod tests {
         let mut b = bench();
         let mut c = root();
         b.run_until(1_500);
-        b.poller.command(UnitCommand::Hold { value: DeciCelsius(240), seconds: 3_600 }).unwrap();
+        b.poller.command(UnitCommand::hold_for(DeciCelsius(240), 3_600, 1_500)).unwrap();
         b.run_until(4_500);
         let mut ports = vec![Port::RoomUnit(b.poller)];
         c.clock_mut().set(4_500, utc_s());
@@ -1334,11 +1335,12 @@ mod tests {
         let (_, end, _) = find(&msgs, "homeassistant/button/heatbus/zone_0_end_hold/config");
         assert_eq!((end["command_topic"].as_str(), end["payload_press"].as_str()), (Some("~/hold/set"), Some("end")));
 
-        let left = ports[0].room_unit_mut().unwrap().word(ru::OVERRIDE_REMAINING.addr).unwrap();
+        let unit = ports[0].room_unit_mut().unwrap();
+        let left = hold::left(|addr| unit.word(addr)).unwrap();
         p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"23", false);
         c.advance(5_000, &mut ports);
         let carried: Vec<_> = ports[0].room_unit_mut().unwrap().commands().collect();
-        assert_eq!(carried, [UnitCommand::Hold { value: DeciCelsius(230), seconds: left }], "to the end it had");
+        assert_eq!(carried, [UnitCommand::hold_for(DeciCelsius(230), left, 5_000)], "to the end it had");
         assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(200), "the normal temperature stays");
 
         p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"21.5", false);

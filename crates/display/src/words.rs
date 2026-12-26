@@ -45,6 +45,8 @@ pub struct Words {
     pub min: &'static str,
     /// After a length under an hour: "30 min".
     pub minutes: &'static str,
+    /// After the days of a length of two days or more: "3 DNI".
+    pub days: &'static str,
     /// The decimal separator: "21,5°".
     pub decimal: char,
     /// Home's line while the coordinator is silent (`RoomUnit::link_lost`).
@@ -91,6 +93,8 @@ pub const POLISH: Words = Words {
     max: "MAKS",
     min: "MIN",
     minutes: "min",
+    // "Days": the form for two and more.
+    days: "DNI",
     decimal: ',',
     // "No communication".
     link_lost: "BRAK ŁĄCZNOŚCI",
@@ -121,6 +125,7 @@ pub const ENGLISH: Words = Words {
     max: "MAX",
     min: "MIN",
     minutes: "min",
+    days: "DAYS",
     decimal: '.',
     link_lost: "NO CONNECTION",
     am: "AM",
@@ -163,6 +168,7 @@ mod tests {
                 w.max,
                 w.min,
                 w.minutes,
+                w.days,
                 w.link_lost,
                 w.am,
                 w.pm,

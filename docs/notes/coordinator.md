@@ -11,7 +11,7 @@
 - nothing is written to a unit that is stale or not yet read in full, nor registers its minor lacks;
 - **`pending_flags` (§5.7)**: one bit per group, for the selected device, in the order above, then a fifth for a setpoint command on its way (`writes::Pending::bits`). The register is itemised with the coordinator's slave side.
 
-The setpoint is not kept, which would undo every change made at the wall (§9.1): HA's and the schedule's changes go down once, as commands (`heatbus_node::poll::commands`, built 2026-12-14): a new baseline, a hold (value and length in one request), or the end of a hold.
+The setpoint is not kept, which would undo every change made at the wall (§9.1): HA's and the schedule's changes go down once, as commands (`heatbus_node::poll::commands`, built 2026-12-14): a new baseline, a hold (value and length in one request), or the end of a hold. Since 27.12.2026 a hold is also kept: the coordinator stores it with its zone and gives it again to a unit that restarted, and a hold command carries its end ([`regulation.md`](regulation.md), "A hold kept by its coordinator").
 
 Proposals: a command is written after the kept groups (so new limits apply first) and read back in the same cycle; it waits while the unit cannot be reached, a newer one of its kind replacing it; one that waited is dropped, as an event, if a full read shows the unit's setpoint changed meanwhile (`setpoint_version` moved: the wall, a hold ending, a restart), since the coordinator cannot tell which came later and the unit holds the authority; one whose reply was lost ends when a full read shows it applied, or is sent again. `modbus-cli poll --setpoint`, `--hold`, `--end-hold` pass them on. The coordinator firmware has no source of commands until its uplink.
 

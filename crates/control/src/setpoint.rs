@@ -116,7 +116,8 @@ pub struct Setpoint {
     policy: Policy,
     baseline: DeciCelsius,
     hold: DeciCelsius,
-    remaining_s: u16,
+    /// In 32 bits: a hold may last days (§8.7).
+    remaining_s: u32,
 }
 
 impl Setpoint {
@@ -143,7 +144,7 @@ impl Setpoint {
     }
 
     /// Seconds left of the hold; 0 when none runs.
-    pub const fn remaining_s(&self) -> u16 {
+    pub const fn remaining_s(&self) -> u32 {
         self.remaining_s
     }
 
@@ -167,7 +168,7 @@ impl Setpoint {
             self.baseline = value;
         } else {
             self.hold = value;
-            self.remaining_s = duration;
+            self.remaining_s = duration.into();
         }
         Applied { value, limit, hold: duration != 0 }
     }
@@ -192,7 +193,7 @@ impl Setpoint {
     }
 
     /// Hold `v` (clamped) for `seconds`; 0 stores the value without holding.
-    pub fn set_hold(&mut self, v: DeciCelsius, seconds: u16) -> Option<Limit> {
+    pub fn set_hold(&mut self, v: DeciCelsius, seconds: u32) -> Option<Limit> {
         let (v, limit) = self.policy.clamp(v);
         self.hold = v;
         self.remaining_s = seconds;
@@ -200,7 +201,7 @@ impl Setpoint {
     }
 
     /// Set the time left of the hold; 0 cancels it (the 2-second long press, §9.5).
-    pub const fn set_remaining(&mut self, seconds: u16) {
+    pub const fn set_remaining(&mut self, seconds: u32) {
         self.remaining_s = seconds;
     }
 
@@ -215,12 +216,11 @@ impl Setpoint {
     }
 
     /// Advance the hold countdown. Returns `true` if the hold expired now.
-    pub fn tick(&mut self, elapsed_s: u32) -> bool {
+    pub const fn tick(&mut self, elapsed_s: u32) -> bool {
         if self.remaining_s == 0 {
             return false;
         }
-        // More than a u16 of seconds ends any hold.
-        self.remaining_s = u16::try_from(elapsed_s).map_or(0, |elapsed_s| self.remaining_s.saturating_sub(elapsed_s));
+        self.remaining_s = self.remaining_s.saturating_sub(elapsed_s);
         self.remaining_s == 0
     }
 }
@@ -266,6 +266,19 @@ mod tests {
         assert!(sp.tick(5));
         assert_eq!(sp.effective(), d(200));
         assert!(!sp.tick(1), "expiry is reported once");
+    }
+
+    #[test]
+    fn a_hold_of_days_counts_down_to_its_end() {
+        // Three days, past the 18 h 12 min that 16 bits of seconds hold.
+        let three_days = 3 * 86_400;
+        let mut sp = Setpoint::new(Policy::DEFAULT, d(200));
+        sp.set_hold(d(160), three_days);
+        assert!(!sp.tick(86_400));
+        assert_eq!((sp.effective(), sp.remaining_s()), (d(160), 2 * 86_400));
+        assert!(!sp.tick(2 * 86_400 - 1));
+        assert!(sp.tick(1));
+        assert_eq!(sp.effective(), d(200));
     }
 
     #[test]

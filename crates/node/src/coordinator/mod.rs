@@ -72,16 +72,17 @@ use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
 use crate::names::Syncing;
 
-use crate::baseline::{self, Base, Keeper, ZoneCommand};
+use crate::baseline::{self, At, Base, Keeper, ZoneCommand};
 use crate::board::{self, BoardSetting, Shown};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
+use crate::hold;
 use crate::layout::Layout;
 use crate::name::{NAME_REGISTERS, Name};
 use crate::outputs::{Outputs, TestRefused, Tested, ValveTest, Valves};
-use crate::poll::Port;
 use crate::poll::writes::Group;
+use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Drive, Reading, Regulator};
 use crate::request;
 use crate::update::rollout;
@@ -155,13 +156,15 @@ pub struct Coordinator {
     setpoint_versions: [Option<u16>; ZONES],
     /// What each zone's base last was on its unit.
     keepers: [Keeper; ZONES],
+    /// What each zone's unit last showed of its hold ([`hold`]).
+    hold_keepers: [hold::Keeper; ZONES],
     /// Each zone's `schedule_version`.
     schedule_versions: [u16; ZONES],
     /// Each zone's setpoint command from the parent, until carried out.
     zone_commands: [Option<ZoneCommand>; ZONES],
     /// The hold last asked of each zone through [`Coordinator::command`]:
     /// its seconds, `None` for its end, and the uptime then.
-    holds_asked: [Option<(Option<u16>, u32)>; ZONES],
+    holds_asked: [Option<(Option<u32>, u32)>; ZONES],
     /// Settings of boards' own below, from the parent or the admin page,
     /// until the pollers have them ([`crate::board`]).
     boards: board::Queue,
@@ -347,6 +350,7 @@ impl Coordinator {
             recent_zones: [0xFF; 4],
             setpoint_versions: [None; ZONES],
             keepers: [Keeper::NEW; ZONES],
+            hold_keepers: [hold::Keeper::NEW; ZONES],
             schedule_versions: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
@@ -658,7 +662,7 @@ impl Coordinator {
     /// newer. A hold or its end takes a second or two to come back from the
     /// unit, below a child the longer, and what is asked meanwhile must go
     /// by what was asked before it (review, 21.12.2026).
-    pub fn hold_asked(&self, k: usize) -> Option<Option<u16>> {
+    pub fn hold_asked(&self, k: usize) -> Option<Option<u32>> {
         let (hold, at_s) = (*self.holds_asked.get(k)?)?;
         (self.uptime_s.saturating_sub(at_s) <= HOLD_NEWS_S).then_some(hold)
     }
@@ -834,6 +838,42 @@ impl Coordinator {
             TestRefused::NoClock => Exception::ServerDeviceFailure,
             TestRefused::End => Exception::IllegalDataValue,
         })
+    }
+
+    /// Zone `k` and its room `unit` on a port of this board, at `at`: a
+    /// command for it passed on, and its base and its hold kept on the unit
+    /// ([`baseline`], [`hold`]). What the zone is regulated by, and whether
+    /// its configuration changed; `None` for no zone of the house.
+    fn keep_unit(&mut self, k: usize, unit: &mut RoomUnitPoller, at: At) -> Option<(Drive, bool)> {
+        let (zone, keeper) = (self.config.zones.get_mut(k)?, self.keepers.get_mut(k)?);
+        let hold_keeper = self.hold_keepers.get_mut(k)?;
+        // A unit in safe mode refuses a command, which then waits for it,
+        // as it does for a unit below a child in safe mode.
+        let command = if unit.in_safe_mode() { None } else { self.zone_commands.get_mut(k)?.take() };
+        let hold_before = zone.hold;
+        let mut changed = command.is_some_and(|command| command.apply(zone, unit, at));
+        let base = Base::of(zone, at.local);
+        unit.want_ahead(Some(baseline::ahead(zone, at.local)));
+        // A unit in safe mode takes no baseline and no hold, and the
+        // baseline it shows is the firmware's default, set by nobody. The
+        // mirror may still show it once the unit is back, so the keepers
+        // start anew: they send the base and the zone's hold, and take
+        // nothing before.
+        if unit.in_safe_mode() {
+            (*keeper, *hold_keeper) = (Keeper::NEW, hold::Keeper::NEW);
+        } else {
+            if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
+                zone.set_manual(manual);
+                changed = true;
+            }
+            hold_keeper.step(&mut zone.hold, unit, at.now_ms, at.utc_s);
+        }
+        // A hold is stored with its zone, and is no change of the
+        // configuration: nothing of it is the parent's to read.
+        if zone.hold != hold_before {
+            self.changes = self.changes.union(Changes::of_zone(k));
+        }
+        Some((Drive::Unit(Reading::of(unit, at.now_ms, &base)), changed))
     }
 
     /// The clock at `now_ms`, s since 2000-01-01 00:00 UTC, where it is set.
@@ -1114,6 +1154,7 @@ impl Coordinator {
         let uptime_s = u32::try_from(now_ms / 1_000).unwrap_or(u32::MAX);
         self.uptime_s = uptime_s;
         let local = self.clock.local(now_ms, &self.config.house.time_zone());
+        let at = At { now_ms, utc_s: self.utc_s(now_ms), local };
         let mut drives = [None; ZONES];
         let mut zones = 0;
         // Settings of boards below: to the child each path leads through, but
@@ -1158,34 +1199,21 @@ impl Coordinator {
                 }
                 continue;
             };
-            let (Some(unit), Some(zone), Some(keeper)) =
-                (port.room_unit_mut(), self.config.zones.get_mut(k), self.keepers.get_mut(k))
-            else {
-                continue;
-            };
-            // A unit in safe mode refuses a command, which then waits for it,
-            // as it does for a unit below a child in safe mode.
-            let command = if unit.in_safe_mode() { None } else { self.zone_commands[k].take() };
-            let mut changed = command.is_some_and(|command| command.apply(zone, unit, local));
-            let base = Base::of(zone, local);
-            unit.want_ahead(Some(baseline::ahead(zone, local)));
-            // A unit in safe mode takes no baseline, and the one it shows is
-            // the firmware's default, set by nobody. The mirror may still
-            // show it once the unit is back, so the keeper starts anew: it
-            // sends the base, and takes nothing before.
-            if unit.in_safe_mode() {
-                *keeper = Keeper::NEW;
-            } else if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
-                zone.set_manual(manual);
-                changed = true;
+            if let Some(unit) = port.room_unit_mut()
+                && let Some((drive, changed)) = self.keep_unit(k, unit, at)
+            {
+                zones |= u64::from(changed) << k;
+                drives[k] = Some(drive);
             }
-            if changed {
-                zones |= 1 << k;
-            }
-            drives[k] = Some(Drive::Unit(Reading::of(unit, now_ms, &base)));
         }
-        for (zone, drive) in self.config.zones.iter().zip(&mut drives) {
+        for (k, (zone, drive)) in self.config.zones.iter_mut().zip(&mut drives).enumerate() {
             *drive = drive.or_else(|| unread(zone, local));
+            // A zone whose unit is on no port of this board has no hold
+            // here: one left from before its unit was moved away is dropped.
+            if zone.hold.is_some() && zone.unit.len() != 1 {
+                zone.hold = None;
+                self.changes = self.changes.union(Changes::of_zone(k));
+            }
         }
         if zones != 0 {
             self.config_version = self.config_version.wrapping_add(1);
@@ -1587,7 +1615,7 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::WINDOW_BASE.addr => window_base = Some(word),
                 // Inside its range, which is ZONES long.
                 a if (co::COMMAND_ZONE.addr..=co::COMMAND_LENGTH.addr).contains(&a) => {
-                    zone_command[usize::from(a - co::COMMAND_ZONE.addr)] = Some(word);
+                    zone_command[usize::from(a - co::COMMAND_ZONE.addr)] = Some(bits);
                 }
                 a if a == co::SELECTOR.addr => {
                     selector = Some(Path::from_raw(bits).map_err(|_| Exception::IllegalDataValue)?);
@@ -1733,6 +1761,11 @@ const _: () = assert!(
     "every device tells its errors at the same place"
 );
 
+const _: () = assert!(
+    co::COMMAND_LENGTH.addr - co::COMMAND_ZONE.addr == 3,
+    "`command_zone` to `command_length` are four registers in a run"
+);
+
 /// How long a hold asked for, or its end, counts over what the zone's unit
 /// last showed, in seconds: on the bench it showed below a child within
 /// 2.5 s.
@@ -1800,16 +1833,17 @@ impl Bank<'_> {
     /// The setpoint command a write request carries, if any: `command_zone`
     /// and `setpoint_command` together (else 03), with the value and length
     /// the command takes (else 03), for a zone with a room unit (else 0A).
-    fn zone_command(&self, written: [Option<u16>; 4]) -> Result<Option<(usize, ZoneCommand)>, Exception> {
+    fn zone_command(&self, written: [Option<u32>; 4]) -> Result<Option<(usize, ZoneCommand)>, Exception> {
         let [zone, kind, value, length] = written;
         let (zone, kind) = match (zone, kind) {
             (None, None) => return Ok(None),
             (Some(zone), Some(kind)) => {
-                (usize::from(zone), SetpointCommand::from_raw(kind).ok_or(Exception::IllegalDataValue)?)
+                let kind = SetpointCommand::from_raw(request::low(kind)).ok_or(Exception::IllegalDataValue)?;
+                (usize::from(request::low(zone)), kind)
             }
             _ => return Err(Exception::IllegalDataValue),
         };
-        let value = value.map(|v| DeciCelsius(v.cast_signed()));
+        let value = value.map(|v| DeciCelsius(request::low(v).cast_signed()));
         let command = ZoneCommand::of(kind, value, length).ok_or(Exception::IllegalDataValue)?;
         // The unit on a port of this coordinator's that polls it, or below
         // a child coordinator, which passes the command on.
@@ -1957,7 +1991,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::config::{Actuators, CHANNELS, House, Manifold, Ports};
     use crate::name::Name;
-    use crate::poll::RoomUnitPoller;
     use crate::poll::child::{self, ChildPoller};
     use crate::poll::tests::{Bench, bench};
     use crate::regulate;
@@ -1971,6 +2004,7 @@ pub(crate) mod tests {
     use heatbus_registers::bits::{house_set, inventory_status, network_set, pending_flags, zone_set};
     use heatbus_registers::enums::{Accent, Language, NtpSource, SetpointSource, WifiState, ZoneMode};
     use heatbus_registers::room_unit as ru;
+    use heatbus_store::entries::{Settings, Writer};
 
     const COMMANDS: &[Command] = &[Command::Reboot];
     /// A board of three ports: two for room units or child coordinators,
@@ -4229,7 +4263,10 @@ pub(crate) mod tests {
         // The parent's commands: a hold of 25.0 °C for 10 minutes.
         with_port(&mut b, |ports| {
             let mut bank = c.bank(ports, 13_000);
-            let hold = [0, SetpointCommand::Hold.raw(), 250, 600];
+            let hold = [0, SetpointCommand::Hold.raw(), 250, 0, 600];
+            // The length is 32 bits, written whole.
+            let half = write(&mut bank, co::COMMAND_ZONE.addr, &hold[..4]);
+            assert_eq!(exception(half), Exception::IllegalDataAddress);
             assert_eq!(exception(write(&mut bank, co::COMMAND_ZONE.addr, &[0, 1])), Exception::IllegalDataValue);
             let zone_1 = write(&mut bank, co::COMMAND_ZONE.addr, &[1, 3]);
             assert_eq!(exception(zone_1), Exception::GatewayPathUnavailable, "no room unit in zone 1");
@@ -4263,6 +4300,67 @@ pub(crate) mod tests {
         with_port(&mut b, |ports| c.advance(1_500, ports));
         b.run_until(4_000);
         (c, b)
+    }
+
+    #[test]
+    fn a_hold_is_stored_with_its_zone_and_outlives_a_restart_of_its_coordinator_and_unit() {
+        const THREE_DAYS: u32 = 3 * 86_400;
+        let (mut c, mut b) = scheduled();
+        let version = read(&mut c.bank(&[], 4_000), co::CONFIG_VERSION.addr, 1).unwrap();
+        let _ = c.take_changes();
+        // 16.0 °C for three days, as a parent or the admin page asks it.
+        with_port(&mut b, |ports| {
+            let [high, low] = heatbus_registers::words_of(THREE_DAYS);
+            let hold = [0, SetpointCommand::Hold.raw(), 160, high, low];
+            write(&mut c.bank(ports, 4_000), co::COMMAND_ZONE.addr, &hold).unwrap();
+            c.advance(4_000, ports);
+        });
+        let asked = c.utc_s(4_000).unwrap();
+        let stored = c.config().zones[0].hold.unwrap();
+        assert_eq!((stored.value, stored.end_utc_s), (DeciCelsius(160), asked + THREE_DAYS), "before the unit has it");
+        assert!(c.take_changes().zone(0), "to be saved");
+        assert_eq!(read(&mut c.bank(&[], 4_000), co::CONFIG_VERSION.addr, 1).unwrap(), version, "no setting");
+        b.run_until(6_000);
+        with_port(&mut b, |ports| c.advance(6_000, ports));
+        assert_eq!(b.device.image().hold_value, 160);
+        assert!((THREE_DAYS - 3..=THREE_DAYS).contains(&b.device.image().hold_remaining));
+        assert!(c.take_changes().is_empty(), "the hold the unit shows is the one stored");
+
+        // A release: both restart. The coordinator finds its zone's hold in
+        // flash, and the unit has none.
+        let mut flash = [0; 1024];
+        let mut record = Writer::new(&mut flash).unwrap();
+        c.config().zones[0].encode(&mut record).unwrap();
+        let mut config = mapped();
+        config.zones[0] = Zone::from_payload(record.finish());
+        assert_eq!(config.zones[0].hold, Some(stored));
+        let mut c = Coordinator::new(&BOARD, config);
+        b.restart(bench().device);
+        b.poller = RoomUnitPoller::new(1);
+        // Without the time it cannot tell what is left of it.
+        b.run_until(9_000);
+        with_port(&mut b, |ports| c.advance(9_000, ports));
+        b.run_until(12_000);
+        assert_eq!(b.device.image().hold_remaining, 0);
+        // An hour after the hold began the time is known.
+        let time = heatbus_registers::words_of(asked + 3_600);
+        write(&mut c.bank(&[], 12_000), co::UTC_TIME.addr, &time).unwrap();
+        with_port(&mut b, |ports| c.advance(12_000, ports));
+        b.run_until(14_000);
+        assert_eq!(b.device.image().hold_value, 160);
+        let left = b.device.image().hold_remaining;
+        assert!((THREE_DAYS - 3_603..=THREE_DAYS - 3_600).contains(&left), "what is left of it: {left} s");
+        with_port(&mut b, |ports| c.advance(14_000, ports));
+        assert_eq!(c.config().zones[0].hold, Some(stored));
+        assert!(!c.take_changes().zone(0), "nothing stored again");
+
+        // Its unit moved to another board: nothing of the hold is kept here.
+        let mut bank = c.bank(&[], 14_000);
+        write(&mut bank, co::ZONE_UNIT.addr, &Path::from_hops(&[2, 1]).unwrap().to_words()).unwrap();
+        let _ = c.take_changes();
+        c.advance(15_000, &mut []);
+        assert_eq!(c.config().zones[0].hold, None);
+        assert!(c.take_changes().zone(0));
     }
 
     /// The unit's baseline, effective setpoint and hold's time left, as

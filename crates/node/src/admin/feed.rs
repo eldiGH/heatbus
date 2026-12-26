@@ -1271,7 +1271,7 @@ mod tests {
         assert_eq!(refused(r#"{"type":"setpoint","id":1,"zone":3,"value":30.1}"#), Refused::Payload);
         assert_eq!(refused(r#"{"type":"setpoint","id":1,"zone":3}"#), Refused::Payload);
         assert_eq!(refused(r#"{"type":"hold","id":1,"zone":3,"value":21,"minutes":0}"#), Refused::Payload);
-        assert_eq!(refused(r#"{"type":"hold","id":1,"zone":3,"value":21,"minutes":1093}"#), Refused::Payload);
+        assert_eq!(refused(r#"{"type":"hold","id":1,"zone":3,"value":21,"minutes":71582789}"#), Refused::Payload);
         assert_eq!(refused(r#"{"type":"mode","id":1,"zone":3,"mode":"off"}"#), Refused::Payload);
         for dropped in [r#"{"type":"setpoint","zone":3,"value":21}"#, r#"{"type":"mode","id":-1}"#, "[1]", ""] {
             assert_eq!(asks(dropped), Incoming::Nothing, "{dropped}");

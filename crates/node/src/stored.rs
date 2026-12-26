@@ -131,6 +131,11 @@ pub const ZONE_CONTROL: u16 = ITEMS + 28;
 /// A zone's share of heating time without a unit, u16 in % as `zone_duty`.
 /// A coordinator's zone region.
 pub const ZONE_DUTY: u16 = ITEMS + 29;
+/// A zone's hold as the coordinator whose port its room unit is on keeps
+/// it ([`crate::hold::Hold`]): its value, i16 in 0.1 °C, then when it ends,
+/// u32 in seconds since 2000-01-01 00:00 UTC, high byte first; an entry
+/// only while one runs. A coordinator's zone region.
+pub const ZONE_HOLD: u16 = ITEMS + 30;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

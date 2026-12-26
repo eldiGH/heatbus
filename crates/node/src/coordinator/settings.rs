@@ -226,6 +226,7 @@ impl Staged {
                     actuators: held.actuators,
                     control: held.control,
                     duty_pct: held.duty_pct,
+                    hold: held.hold,
                     ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)?
                 }
             }

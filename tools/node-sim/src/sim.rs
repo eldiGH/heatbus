@@ -270,7 +270,7 @@ impl Sim {
             &ru::SETPOINT_EFFECTIVE,
             &ru::SETPOINT_BASELINE,
             &ru::SETPOINT_OVERRIDE,
-            &ru::OVERRIDE_REMAINING,
+            &ru::HOLD_REMAINING,
             &ru::SETPOINT_MIN,
             &ru::SETPOINT_MAX,
             &ru::OVERRIDE_DURATION,

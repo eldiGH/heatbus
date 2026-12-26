@@ -735,12 +735,23 @@ mod tests {
     }
 
     #[test]
-    fn hot_block_is_contiguous_and_six_long() {
+    fn hot_block_is_contiguous_copies_and_grows_only_at_its_end() {
         let hot = room_unit::BLOCK.range("hot").unwrap();
-        assert_eq!(hot.len(), 6);
-        for addr in hot.first..=hot.last {
-            assert!(room_unit::BLOCK.at(addr).unwrap().alias_of.is_some());
-        }
+        assert_eq!((hot.first, hot.len()), (0x0070, 8));
+        let copies = room_unit::REGISTERS.iter().filter(|reg| hot.contains(reg.addr));
+        assert_eq!(copies.clone().map(Reg::words).sum::<u16>(), hot.len(), "no gaps");
+        assert!(copies.clone().all(|reg| reg.alias_of.is_some()));
+        // The six a coordinator has read since 1.0 keep their places: what
+        // was added later follows them (§5.4).
+        let first = [
+            "hot_change_counter",
+            "hot_setpoint_effective",
+            "hot_temp_air",
+            "hot_humidity",
+            "hot_error_flags",
+            "hot_override_remaining",
+        ];
+        assert!(copies.map(|reg| reg.name).take(6).eq(first));
     }
 
     #[test]

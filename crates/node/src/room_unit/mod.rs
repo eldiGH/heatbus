@@ -460,7 +460,7 @@ impl RoomUnit {
     /// `requested`, clamped, held for `seconds` instead of the policy's
     /// `override_duration`. With `seconds` 0 the value is stored and nothing
     /// is held.
-    pub fn apply_local_hold(&mut self, requested: DeciCelsius, seconds: u16) -> Applied {
+    pub fn apply_local_hold(&mut self, requested: DeciCelsius, seconds: u32) -> Applied {
         let before = self.setpoint;
         let limit = self.setpoint.set_hold(requested, seconds);
         self.local_change(before);
@@ -485,7 +485,7 @@ impl RoomUnit {
 
     /// The hold's timer page (§9.5): `seconds` left of the active hold; 0
     /// ends it. `false`, and nothing changes, if no hold is active.
-    pub fn set_hold_remaining(&mut self, seconds: u16) -> bool {
+    pub fn set_hold_remaining(&mut self, seconds: u32) -> bool {
         let before = self.setpoint;
         if !before.hold_active() {
             return false;
@@ -599,7 +599,9 @@ impl RoomUnit {
             setpoint_max: p.max.0,
             setpoint_baseline: sp.baseline().0,
             setpoint_override: sp.hold().0,
-            override_remaining: sp.remaining_s(),
+            override_remaining: u16::try_from(sp.remaining_s()).unwrap_or(u16::MAX),
+            hold_value: sp.hold().0,
+            hold_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
             override_permanent: u16::from(p.override_permanent),
             local_time: self.local_s().unwrap_or(na::U32),
@@ -668,7 +670,7 @@ struct Staged {
     max: Option<i16>,
     baseline: Option<i16>,
     hold: Option<i16>,
-    remaining: Option<u16>,
+    remaining: Option<u32>,
     duration: Option<u16>,
     permanent: Option<bool>,
     mode: Option<Mode>,
@@ -719,8 +721,12 @@ impl RoomUnit {
                 a if a == ru::SETPOINT_MIN.addr => staged.min = Some(v.cast_signed()),
                 a if a == ru::SETPOINT_MAX.addr => staged.max = Some(v.cast_signed()),
                 a if a == ru::SETPOINT_BASELINE.addr => staged.baseline = Some(v.cast_signed()),
-                a if a == ru::SETPOINT_OVERRIDE.addr => staged.hold = Some(v.cast_signed()),
-                a if a == ru::OVERRIDE_REMAINING.addr => staged.remaining = Some(v),
+                a if a == ru::SETPOINT_OVERRIDE.addr || a == ru::HOLD_VALUE.addr => {
+                    staged.hold = Some(v.cast_signed());
+                }
+                a if a == ru::OVERRIDE_REMAINING.addr || a == ru::HOLD_REMAINING.addr => {
+                    staged.remaining = Some(bits);
+                }
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
                 a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
@@ -1031,6 +1037,34 @@ mod tests {
         // remaining 0 cancels.
         write(&mut ru, ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
         assert_eq!(ru.image().setpoint_effective, 200);
+    }
+
+    #[test]
+    fn a_hold_of_days_by_bus_counts_in_32_bits() {
+        let mut ru = unit();
+        // Three days, as one request of the value and both words of the
+        // time: past the 18 h 12 min of `override_remaining`.
+        let three_days: u32 = 3 * 86_400;
+        write(&mut ru, ru::HOLD_VALUE.addr, &[160, 0x0003, 0xF480]).unwrap();
+        let img = ru.image();
+        assert_eq!((img.setpoint_effective, img.hold_value, img.setpoint_override), (160, 160, 160));
+        assert_eq!((img.hold_remaining, img.override_remaining), (three_days, u16::MAX), "16 bits show their most");
+        let (v, cc) = (img.setpoint_version, ru.change_counter());
+        ru.advance(2 * 86_400 + 43_200);
+        let img = ru.image();
+        assert_eq!((img.hold_remaining, img.override_remaining), (43_200, 43_200), "both, once it fits");
+        assert_eq!((img.setpoint_version, ru.change_counter()), (v, cc), "the countdown is not a change");
+        // The time left set alone, to five days; then ended.
+        write(&mut ru, ru::HOLD_REMAINING.addr, &[6, 0x9780]).unwrap();
+        assert_eq!((ru.image().hold_remaining, ru.image().setpoint_version), (5 * 86_400, v + 1));
+        write(&mut ru, ru::HOLD_REMAINING.addr, &[0, 0]).unwrap();
+        assert_eq!((ru.image().setpoint_effective, ru.image().hold_remaining), (200, 0));
+        // Nothing to extend now; one word of the two is no write of it.
+        assert_eq!(exception(write(&mut ru, ru::HOLD_REMAINING.addr, &[0, 600])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut ru, ru::HOLD_REMAINING.addr, &[0])), Exception::IllegalDataAddress);
+        // The value alone takes the knob's path, as `setpoint_override` does.
+        write(&mut ru, ru::HOLD_VALUE.addr, &[215]).unwrap();
+        assert_eq!((ru.image().setpoint_baseline, ru.image().hold_remaining), (215, 0));
     }
 
     #[test]

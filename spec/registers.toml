@@ -625,7 +625,7 @@ name = "override_remaining"
 type = "u16"
 access = "rw"
 unit = "s"
-doc = "Seconds left of the hold; counts down. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s."
+doc = "Seconds left of the hold; counts down. It reads 65535 where more is left: `hold_remaining` has all of it (27.12.2026). Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s."
 
 [[block.register]]
 addr = 0x000C
@@ -908,6 +908,28 @@ provisional = true
 doc = "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first."
 
 [[block.register]]
+addr = 0x0049
+name = "hold_value"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+since_minor = 1
+provisional = true
+doc = "The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does."
+
+[[block.register]]
+addr = 0x004A
+name = "hold_remaining"
+type = "u32"
+access = "rw"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02): its coordinator's hold then waits for the unit's update."
+
+[[block.register]]
 addr = 0x0050
 name = "error_flags"
 type = "u16"
@@ -952,7 +974,8 @@ doc = "Write a command. Reads 0. A command the device does not support gets exce
 # with humidity (condensation guard) and override_remaining (hold countdown).
 # Copies rather than a rearranged map: the map stays grouped by meaning, and
 # adding to the hot set later is an addition at 0x0076, not a move, so a
-# coordinator with older firmware keeps working.
+# coordinator with older firmware keeps working. The first such addition is
+# hold_remaining (27.12.2026), the countdown of a hold past 18 h.
 [[block.register]]
 addr = 0x0070
 name = "hot_change_counter"
@@ -1010,6 +1033,17 @@ access = "r"
 alias_of = "override_remaining"
 unit = "s"
 doc = "Hot block: alias of `override_remaining`."
+
+[[block.register]]
+addr = 0x0076
+name = "hot_hold_remaining"
+type = "u32"
+access = "r"
+alias_of = "hold_remaining"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "Hot block: alias of `hold_remaining`, so the end of a hold of days is known as well as a shorter one's (27.12.2026)."
 
 [[block.range]]
 first = 0x0061
@@ -1187,9 +1221,9 @@ doc = "Change 7 of the schedule ahead: the base from that minute."
 
 [[block.range]]
 first = 0x0070
-last = 0x0075
+last = 0x0077
 name = "hot"
-doc = "Short block for 1 Hz polling (§5.4): read these 6 registers every second, the whole block when `change_counter` moves or every 30 s."
+doc = "Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there."
 
 # ---------------------------------------------------------------- coordinator
 
@@ -3007,49 +3041,6 @@ provisional = true
 doc = "The selected device's register the window's first register shows (§4.4): 0x0600 + n reads the device's register `window_base` + n. 0, the default, shows the start of its block. A window register the coordinator holds no copy of for the selected device gets exception 0A: of a room unit it holds the whole block, of a child coordinator the first 125 registers, of itself everything but the window. Not stored; 0 after a boot."
 
 [[block.register]]
-addr = 0x0508
-name = "command_zone"
-type = "u16"
-access = "w"
-range = [0, 47]
-since_minor = 1
-provisional = true
-doc = "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0."
-
-[[block.register]]
-addr = 0x0509
-name = "setpoint_command"
-type = "u16"
-access = "w"
-enum = "SetpointCommand"
-since_minor = 1
-provisional = true
-doc = "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0."
-
-[[block.register]]
-addr = 0x050A
-name = "command_value"
-type = "i16"
-access = "w"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-since_minor = 1
-provisional = true
-doc = "The temperature of a `set` or `hold` command. Reads 0."
-
-[[block.register]]
-addr = 0x050B
-name = "command_length"
-type = "u16"
-access = "w"
-unit = "s"
-range = [1, 65535]
-since_minor = 1
-provisional = true
-doc = "How long a `hold` command holds. Reads 0."
-
-[[block.register]]
 addr = 0x050C
 name = "board_path"
 type = "u32"
@@ -3121,6 +3112,48 @@ access = "w"
 since_minor = 1
 provisional = true
 doc = "When it is to end, as `valve_test_until` shows it: up to 8 h ahead by the board's own clock (else 03); a board whose clock is not set takes no test (04). Of no matter with 0 in `valve_test_set`. Reads 0."
+
+[[block.register]]
+addr = 0x0528
+name = "command_zone"
+type = "u16"
+access = "w"
+range = [0, 47]
+since_minor = 1
+provisional = true
+doc = "The zone a setpoint command is for (§8.3): written in one request with `setpoint_command`, and `command_value` and `command_length` where it takes them. A zone with no room unit gets exception 0A. Reads 0."
+
+[[block.register]]
+addr = 0x0529
+name = "setpoint_command"
+type = "u16"
+access = "w"
+enum = "SetpointCommand"
+since_minor = 1
+provisional = true
+doc = "A setpoint command for `command_zone`, as HA's (§8.3). Passed to the zone's unit as the poller's commands are (§9.4): once, the last of a kind winning while the unit cannot be reached. Reads 0."
+
+[[block.register]]
+addr = 0x052A
+name = "command_value"
+type = "i16"
+access = "w"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of a `set` or `hold` command. Reads 0."
+
+[[block.register]]
+addr = 0x052B
+name = "command_length"
+type = "u32"
+access = "w"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "How long a `hold` command holds, at least 1 s (0 gets 03), both words in the request; in 32 bits, so a hold can last days (§8.7; 27.12.2026, when the four moved here from 0x0508–0x050B to make room for it). Reads 0."
 
 [[block.register]]
 addr = 0x0700
@@ -3382,7 +3415,7 @@ doc = "Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version`
 first = 0x0500
 last = 0x05FF
 name = "selection"
-doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). Setpoint commands 0x0508–0x050B; a setting of one board's own 0x050C–0x050F. The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523."
+doc = "Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). A setting of one board's own 0x050C–0x050F (0x0508–0x050B held the setpoint commands until 27.12.2026, and are free). The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as \"Coordinator\" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523. Setpoint commands 0x0528–0x052C."
 
 [[block.range]]
 first = 0x0600
