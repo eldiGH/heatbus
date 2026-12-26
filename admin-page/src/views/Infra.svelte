@@ -209,8 +209,9 @@
 <!-- A coordinator's ports, one line each; a coordinator on one has its own under it. -->
 {#snippet thin(board: BoardNode)}
   <ul data-pieces>
-    {#each runs(board.ports, !spare) as entry (keyOf(entry))}
+    {#each runs(board.ports, !spare) as entry, at (keyOf(entry))}
       <li
+        class={{ last: at === runs(board.ports, !spare).length - 1 }}
         data-pieces
         transition:fold
         style:--at={places.get(`${board.device.path}/${keyOf(entry)}`)?.at}
@@ -340,10 +341,11 @@
     border-top-width: 1.5px;
   }
 
-  /* At the last line the trunk ends in a bend to it: the last that stays, as one that leaves is still there while it
-     closes up (Svelte marks it `inert`). As lines come and go the trunk grows on past a line that was the last, and
-     draws back to one that becomes it; the bend and the branch change places only where the trunk ends at the line. */
-  li:not(:has(~ li:not(:global([inert]))))::before {
+  /* At the last line the trunk ends in a bend to it: the last by the list, not by where it stands, as a line that
+     leaves is still there, after or before the others, while it closes up. As lines come and go the trunk grows on
+     past a line that was the last, and draws back to one that becomes it; the bend and the branch change places only
+     where the trunk ends at the line. */
+  li.last::before {
     height: calc(var(--row) / 2);
     border-bottom-width: 1.5px;
     border-bottom-left-radius: 6px;
@@ -353,7 +355,7 @@
       border-bottom-left-radius 0s var(--move);
   }
 
-  li:not(:has(~ li:not(:global([inert]))))::after {
+  li.last::after {
     visibility: hidden;
     transition: visibility 0s var(--move);
   }
@@ -402,7 +404,7 @@
     animation: down calc(var(--lines) * var(--step)) linear calc(var(--after) + var(--at) * var(--step)) backwards;
   }
 
-  .tree.drawing li:last-child::before {
+  .tree.drawing li.last::before {
     animation-duration: var(--step);
   }
 
