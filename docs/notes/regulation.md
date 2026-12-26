@@ -59,6 +59,20 @@ Proposals: ∞ is not offered while a change is ahead (§8.3's pause of the sche
 
 On the bench (2026-12-15, releases 0.11 and 0.12) a week put its four changes of the afternoon on the unit, and a `set` of 22.5 °C in Auto held until the next change, 15:30. The bench found that a unit updated from a release that refused the list was never asked again; a full read showing a restart or another `fw_version` now forgets refusals. Found while building it: a baseline command dropped as superseded (it waited while the unit could not be reached, and the unit's hold ended meanwhile) was never sent again; the keeper now resends it where the unit's baseline has not moved since it was sent (a hold ending is no change at the wall). Not yet: ∞ as a pause of the schedule, and its mark on the glass.
 
+## Levels, in place of modes and holds: a proposal (26.12.2026)
+
+Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **nothing of it is built**, and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
+
+- **A room has levels, a week and at most one change with an end.** One to eight temperatures, the first Normal; the week says which level applies in each half hour, with no gaps, all Normal at first; no modes, Manual being a week of one level.
+- **The ring changes the level in force, for good,** on every half hour that level has. With an end chosen (the week's next change, then hours, then days, in steps that grow) it is a change that stands above the levels until then, with no longest length and no start in the future. The glass says "now X, then Y at T".
+- **A room's setting says what a change at the wall does:** it stays, or it goes back after N hours (`override_duration`, as now) or at the week's next change where that is sooner. The limits bound everything.
+- **The coordinator keeps all of it in flash,** and the unit holds copies, sent again after it restarts; the unit counts a change's time left in 32 bits of seconds.
+- **Away is that change in every room,** set and ended from the admin page or Home Assistant, its temperature clamped to each room's limits (owner).
+- **On the wire:** the week as 4 bits a half hour, 84 registers in one read, a day in 12.
+- **Later:** the week on the glass, a page a level; rooms that keep one week's shape, each with its own temperatures.
+
+The order to build it in, and what is open, are in §8.7 and in [`next.md`](next.md).
+
 ## Setpoint limits
 
 **Setpoint limits (§9.3; owner, 2026-12-14: configurable, per room unit or in the coordinator?):** `setpoint_min`/`setpoint_max` are already the room unit's registers, in its NVM, and it enforces them on its own. Proposal:
