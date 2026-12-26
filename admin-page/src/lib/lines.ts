@@ -3,7 +3,7 @@
 // large one is not that. So the normal temperature needs no name: each line says what it does.
 
 import type { Zone } from './messages.ts';
-import { clock } from './time.ts';
+import { clockDay } from './time.ts';
 
 /** A line under the large value. */
 export type Under =
@@ -31,16 +31,17 @@ export interface Lines {
 const BLANK: Under = { kind: 'normal', label: 'Where its week is blank' };
 
 /**
- * A room's control in words. By the hold and the mode alone, not by where the setpoint comes from (`source`), which
- * the feed tells a message after the hold: the lines would change twice.
+ * A room's control in words, at `now`. By the hold and the mode alone, not by where the setpoint comes from
+ * (`source`), which the feed tells a message after the hold: the lines would change twice.
  */
-export function lines(zone: Pick<Zone, 'mode' | 'hold'>): Lines {
+export function lines(zone: Pick<Zone, 'mode' | 'hold'>, now: number): Lines {
   const auto = zone.mode === 'auto';
   if (zone.hold) {
     return {
       main: 'hold',
       label: 'Hold at',
-      note: `until ${clock(zone.hold.until)}`,
+      // A hold may last days: its end is said with its day where that is not today.
+      note: `until ${clockDay(zone.hold.until, now)}`,
       under: auto
         ? [{ kind: 'then', label: 'Then, by its week', value: zone.hold.then }, BLANK]
         : [{ kind: 'normal', label: 'Then back to' }],

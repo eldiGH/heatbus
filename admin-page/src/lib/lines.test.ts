@@ -5,13 +5,19 @@ import { Before, TAKEN_MS, lines } from './lines.ts';
 import { clock } from './time.ts';
 
 const UNTIL = new Date(2026, 11, 25, 16, 0).getTime();
+const NOW = new Date(2026, 11, 25, 9, 0).getTime();
 
 test('in Manual the large value is the normal temperature, and nothing stands under it', () => {
-  assert.deepEqual(lines({ mode: 'manual', hold: null }), { main: 'normal', label: 'Heat to', note: null, under: [] });
+  assert.deepEqual(lines({ mode: 'manual', hold: null }, NOW), {
+    main: 'normal',
+    label: 'Heat to',
+    note: null,
+    under: [],
+  });
 });
 
 test('a hold in Manual says its end, and the normal temperature under it is what follows', () => {
-  assert.deepEqual(lines({ mode: 'manual', hold: { until: UNTIL, then: 21 } }), {
+  assert.deepEqual(lines({ mode: 'manual', hold: { until: UNTIL, then: 21 } }, NOW), {
     main: 'hold',
     label: 'Hold at',
     note: `until ${clock(UNTIL)}`,
@@ -19,13 +25,26 @@ test('a hold in Manual says its end, and the normal temperature under it is what
   });
 });
 
+test('a hold of days says the day it ends', () => {
+  const end = UNTIL + 3 * 86_400_000;
+  const day = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(end);
+  assert.equal(lines({ mode: 'manual', hold: { until: end, then: 21 } }, NOW).note, `until ${clock(end)} on ${day}`);
+  const tomorrow = UNTIL + 86_400_000;
+  assert.equal(
+    lines({ mode: 'manual', hold: { until: tomorrow, then: 21 } }, NOW).note,
+    `until ${clock(tomorrow)} tomorrow`,
+  );
+});
+
 test('in Auto the normal temperature is the week’s blank', () => {
-  assert.deepEqual(lines({ mode: 'auto', hold: null }).under, [{ kind: 'normal', label: 'Where its week is blank' }]);
-  assert.equal(lines({ mode: 'auto', hold: null }).main, 'now');
+  assert.deepEqual(lines({ mode: 'auto', hold: null }, NOW).under, [
+    { kind: 'normal', label: 'Where its week is blank' },
+  ]);
+  assert.equal(lines({ mode: 'auto', hold: null }, NOW).main, 'now');
 });
 
 test('a hold in Auto is followed by the week, said over its blank', () => {
-  assert.deepEqual(lines({ mode: 'auto', hold: { until: UNTIL, then: 19.5 } }).under, [
+  assert.deepEqual(lines({ mode: 'auto', hold: { until: UNTIL, then: 19.5 } }, NOW).under, [
     { kind: 'then', label: 'Then, by its week', value: 19.5 },
     { kind: 'normal', label: 'Where its week is blank' },
   ]);

@@ -1,50 +1,70 @@
-// How long a hold is asked for: one of a few lengths, or until an hour of the clock (docs/notes/admin-page.md, "A room's
-// control, second pass"). The root takes whole minutes, and the room unit counts a hold in a 16-bit number of seconds,
-// so the longest is 18 h 12 min.
+// How long a hold is asked for: one of a few lengths, or until an hour of the clock, today or on a day of the
+// calendar (docs/notes/admin-page.md, "A room's control, second pass"). The root takes whole minutes; a hold may last
+// days, as its coordinator keeps it for the room unit.
 
-import { clock } from './time.ts';
+import { clockDay } from './time.ts';
 
 /** The lengths a hold is offered for, in minutes. */
 export const HOLDS = [60, 120, 240, 480] as const;
-/** The longest hold, in minutes (`MAX_HOLD_MIN` in `heatbus_node::mqtt::command`). */
-export const MOST_MIN = 1092;
+/** The longest hold the root takes, in minutes (`MAX_HOLD_MIN` in `heatbus_node::mqtt::command`): 136 years. */
+export const MOST_MIN = 71_582_788;
 
 /** A hold until an hour of the clock. */
 export type Until =
-  /** `minutes` from now, ending at `at`, which is `tomorrow` or still today. */
-  | { kind: 'ok'; minutes: number; at: number; tomorrow: boolean }
-  /** That hour comes later than the longest hold reaches. */
+  /** `minutes` from now, ending at `at`. */
+  | { kind: 'ok'; minutes: number; at: number }
+  /** That hour of that day has passed. */
+  | { kind: 'past' }
+  /** That day is further off than the root counts. */
   | { kind: 'far' };
 
 /**
- * The hold from `now` until `text`, an hour as a time field gives it ("07:30"), next comes by this browser's clock;
- * `null` where `text` is no hour.
+ * The hold from `now` until `hour`, as a time field gives it ("07:30"), on `day`, as a date field gives it
+ * ("2026-12-30"), by this browser's clock; with no day, the next time the clock shows that hour. `null` where `hour`
+ * is no hour or `day` no day.
  */
-export function until(text: string, now: number): Until | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(text);
-  if (!match) return null;
-  const [hour, minute] = [Number(match[1]), Number(match[2])];
-  if (hour > 23 || minute > 59) return null;
-  const today = new Date(now);
+export function until(hour: string, day: string, now: number): Until | null {
+  const time = /^(\d{1,2}):(\d{2})$/.exec(hour);
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!time || (day !== '' && !date)) return null;
+  const [hours, minutes] = [Number(time[1]), Number(time[2])];
+  if (hours > 23 || minutes > 59) return null;
   const end = new Date(now);
-  end.setHours(hour, minute, 0, 0);
-  // The minute that runs now is tomorrow's: a hold of no length is none. The root takes whole minutes, so they are
-  // rounded up: the hold ends within the minute that begins at its hour, and reads as that hour, not the minute before.
-  if (end.getTime() <= now) end.setDate(end.getDate() + 1);
-  const minutes = Math.ceil((end.getTime() - now) / 60_000);
-  if (minutes > MOST_MIN) return { kind: 'far' };
-  return { kind: 'ok', minutes, at: end.getTime(), tomorrow: end.getDate() !== today.getDate() };
+  if (date) {
+    const [year, month, dayOfMonth] = [Number(date[1]), Number(date[2]) - 1, Number(date[3])];
+    end.setFullYear(year, month, dayOfMonth);
+    // A day the calendar has not: the 31st of a month of 30 would come out as the 1st of the next.
+    if (end.getMonth() !== month || end.getDate() !== dayOfMonth) return null;
+  }
+  end.setHours(hours, minutes, 0, 0);
+  if (end.getTime() <= now) {
+    if (date) return { kind: 'past' };
+    // The minute that runs now is tomorrow's: a hold of no length is none.
+    end.setDate(end.getDate() + 1);
+  }
+  // The root takes whole minutes, so they are rounded up: the hold ends within the minute that begins at its hour,
+  // and reads as that hour, not the minute before.
+  const length = Math.ceil((end.getTime() - now) / 60_000);
+  return length > MOST_MIN ? { kind: 'far' } : { kind: 'ok', minutes: length, at: end.getTime() };
 }
 
-/** A length of `minutes` in words: "45 min", "2 h", "9 h 20 min". */
+/** A length of `minutes` in words: "45 min", "2 h", "9 h 20 min", "3 days", "2 days 17 h 5 min"; days from two on. */
 export function lengthWords(minutes: number): string {
-  if (minutes < 60) return `${minutes} min`;
-  return minutes % 60 === 0 ? `${minutes / 60} h` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  const days = minutes >= 2 * 1440 ? Math.floor(minutes / 1440) : 0;
+  const hours = Math.floor((minutes - days * 1440) / 60);
+  const parts = [
+    [days, 'days'],
+    [hours, 'h'],
+    [minutes % 60, 'min'],
+  ] as const;
+  const said = parts.filter(([count]) => count > 0).map(([count, unit]) => `${count} ${unit}`);
+  return said.length > 0 ? said.join(' ') : '0 min';
 }
 
-/** What is said of a hold until an hour, before it is asked for. */
-export function untilWords(hold: Until | null): string {
-  if (hold === null) return 'Choose the hour it is held until.';
-  if (hold.kind === 'far') return `That is more than ${lengthWords(MOST_MIN)} away, the longest a hold lasts.`;
-  return `Until ${clock(hold.at)}${hold.tomorrow ? ' tomorrow' : ''}, ${lengthWords(hold.minutes)} from now.`;
+/** What is said at `now` of a hold until an hour, before it is asked for. */
+export function untilWords(hold: Until | null, now: number): string {
+  if (hold === null) return 'Choose the hour it is held until, and the day where that is not the next time it comes.';
+  if (hold.kind === 'past') return 'That hour has passed.';
+  if (hold.kind === 'far') return 'That is further off than a hold can last.';
+  return `Until ${clockDay(hold.at, now)}, ${lengthWords(hold.minutes)} from now.`;
 }

@@ -105,7 +105,7 @@
   /** The temperature under the hand while the slider is dragged: shown, and set only as the hand lets go. */
   let dragged = $state<number | null>(null);
   /** What the control says of its temperatures: the large one, and the lines under it. */
-  let said = $derived(zone ? lines(zone) : null);
+  let said = $derived(zone ? lines(zone, rootTime ?? now) : null);
   /** The large value's stepper, which a line's value comes from and goes back to (`carried`). */
   let large = $state<HTMLElement>();
   /** What the normal temperature was before the large buttons changed it a moment ago: a hold then puts it back. */
@@ -165,11 +165,13 @@
   let notBack = $state<string | null>(null);
   let failed = $derived($setpoint.error ?? $holding.error ?? notBack ?? (zone?.unit ? $normal.error : null));
 
-  /** Whether the hour a hold ends at is being chosen, and that hour as its field has it. */
+  /** Whether the hour a hold ends at is being chosen, and that hour and its day as their fields have them. */
   let choosing = $state(false);
   let hour = $state('');
+  /** Empty for the next time the clock shows the hour. */
+  let day = $state('');
   /** The hold until that hour, by the root's clock where it is known: the root counts it from when it is asked. */
-  let untilHour = $derived(until(hour, rootTime ?? now));
+  let untilHour = $derived(until(hour, day, rootTime ?? now));
   /** Whether the hold being started was asked by its hour, and not by one of the lengths: which button waits. */
   let byHour = $state(false);
   async function holdUntil() {
@@ -451,6 +453,15 @@
                   <span class="label">Hold it until</span>
                   <input class="input figures" type="time" required bind:value={hour} />
                 </label>
+                <label>
+                  <span class="label">on</span>
+                  <input
+                    class="input figures"
+                    type="date"
+                    aria-label="Day, where it is not the next"
+                    bind:value={day}
+                  />
+                </label>
                 <button
                   type="submit"
                   class="button primary"
@@ -458,7 +469,9 @@
                 >
                   Hold
                 </button>
-                <span class={{ sub: true, far: untilHour?.kind === 'far' }} role="status">{untilWords(untilHour)}</span>
+                <span class={{ sub: true, far: untilHour !== null && untilHour.kind !== 'ok' }} role="status">
+                  {untilWords(untilHour, rootTime ?? now)}
+                </span>
               </form>
             {/if}
             {#if failed}
