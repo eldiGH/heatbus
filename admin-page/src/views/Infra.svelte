@@ -360,6 +360,14 @@
     transition: visibility 0s var(--move);
   }
 
+  /* With less motion the trunk is there at once, and so are its bend and its branch. */
+  @media (prefers-reduced-motion: reduce) {
+    li.last::before,
+    li.last::after {
+      transition-delay: 0s;
+    }
+  }
+
   /* A coordinator's trunk hangs from its dot. */
   .branch {
     padding-left: 24px;
