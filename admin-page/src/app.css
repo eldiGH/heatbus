@@ -39,7 +39,7 @@
   --move: 280ms;
   --slow: 700ms;
   /* A change of view goes further than anything on one: longer, and off at once like a page pushed by a finger. */
-  --travel: 400ms;
+  --travel: 300ms;
   --travel-ease: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* The page's edge at its sides, the same on both, clear of a phone's cut-out as it lies on its side. */

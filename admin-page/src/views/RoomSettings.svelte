@@ -36,6 +36,7 @@
 </script>
 
 {#snippet temperature(
+  named: string,
   label: string,
   key: 'min' | 'max' | 'guardMargin' | 'guardMax',
   value: number,
@@ -43,7 +44,7 @@
   max: number,
 )}
   <div class="setting">
-    <span>{label}</span>
+    <span>{named}</span>
     <Stepper
       small
       {label}
@@ -85,30 +86,36 @@
     {/if}
 
     {#if !onDuty(zone)}
-      {@render temperature('Lowest setpoint', 'min', form.min, LOWEST, form.max)}
-      {@render temperature('Highest setpoint', 'max', form.max, form.min, HIGHEST)}
+      <div class="group" role="group" aria-labelledby="limits-{zone.zone}">
+        <div class="group-name" id="limits-{zone.zone}">Temperature limits</div>
+        <p class="hint">How low and how high the room can be set.</p>
+        {@render temperature('Lowest', 'Lowest setpoint', 'min', form.min, LOWEST, form.max)}
+        {@render temperature('Highest', 'Highest setpoint', 'max', form.max, form.min, HIGHEST)}
+      </div>
 
-      <label class="setting">
-        <span>A change at the wall</span>
-        <select
-          class="input"
-          disabled={locked}
-          value={form.wallHold}
-          onchange={(event) => {
-            draft.edit({ wallHold: Number(event.currentTarget.value) });
-          }}
-        >
-          {#each wallChoices(form.wallHold) as [seconds, words] (seconds)}
-            <option value={seconds}>{words}</option>
-          {/each}
-        </select>
-      </label>
-      {#if form.wallHold > 0}
-        <div class="more" transition:fold>
-          <label class="setting">
+      <div class="group" role="group" aria-labelledby="wall-{zone.zone}">
+        <div class="group-name" id="wall-{zone.zone}">At the wall</div>
+        <p class="hint">What becomes of a temperature set on the room unit.</p>
+        <label class="setting">
+          <span>A change there</span>
+          <select
+            class="input"
+            disabled={locked}
+            value={form.wallHold}
+            onchange={(event) => {
+              draft.edit({ wallHold: Number(event.currentTarget.value) });
+            }}
+          >
+            {#each wallChoices(form.wallHold) as [seconds, words] (seconds)}
+              <option value={seconds}>{words}</option>
+            {/each}
+          </select>
+        </label>
+        {#if form.wallHold > 0}
+          <label class="setting" transition:fold>
             <span>
               Can also be kept for good
-              <span class="hint">Offers ∞ after the longest hold, at the wall.</span>
+              <span class="hint">Offers ∞ after the longest hold.</span>
             </span>
             <input
               type="checkbox"
@@ -120,33 +127,49 @@
               }}
             />
           </label>
-        </div>
-      {/if}
+        {/if}
+      </div>
 
-      <label class="setting">
-        <span>
-          Condensation guard
-          <span class="hint">Heats the room when its air is so damp that water could settle on cold surfaces.</span>
-        </span>
-        <input
-          type="checkbox"
-          role="switch"
-          disabled={locked}
-          checked={form.guard}
-          onchange={(event) => {
-            draft.edit({ guard: event.currentTarget.checked });
-          }}
-        />
-      </label>
-      {#if form.guard}
-        <div class="more" transition:fold>
-          {@render temperature('Above the dew point by', 'guardMargin', form.guardMargin, 0, MOST_MARGIN)}
-          {@render temperature('Heat for this up to', 'guardMax', form.guardMax, LOWEST, HIGHEST)}
-          {#if form.guardMax > form.max}
-            <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
-          {/if}
-        </div>
-      {/if}
+      <div class="group">
+        <label class="setting">
+          <span>
+            <span class="group-name">Condensation guard</span>
+            <span class="hint">Heats the room when its air is so damp that water could settle on cold surfaces.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            disabled={locked}
+            checked={form.guard}
+            onchange={(event) => {
+              draft.edit({ guard: event.currentTarget.checked });
+            }}
+          />
+        </label>
+        {#if form.guard}
+          <div transition:fold>
+            {@render temperature(
+              'Keeps it above the dew point by',
+              'Above the dew point by',
+              'guardMargin',
+              form.guardMargin,
+              0,
+              MOST_MARGIN,
+            )}
+            {@render temperature(
+              'But heats no higher than',
+              'Heats no higher than',
+              'guardMax',
+              form.guardMax,
+              LOWEST,
+              HIGHEST,
+            )}
+            {#if form.guardMax > form.max}
+              <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>
+            {/if}
+          </div>
+        {/if}
+      </div>
     {/if}
 
     {#if $draft.changed}
@@ -169,12 +192,39 @@
   .card {
     max-width: 640px;
   }
-  .more {
-    padding-left: 16px;
-    border-left: 2px solid var(--line);
+  /* The settings of one matter: a name over them, space and a line before the next, and no line between its rows. */
+  .group {
+    margin-top: 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
   }
-  .more > .hint {
-    margin-bottom: 8px;
+  .group-name {
+    display: block;
+    font-weight: 600;
+  }
+  .group > .hint {
+    margin-bottom: 4px;
+  }
+  .group .setting {
+    min-height: 44px;
+    padding: 4px 0;
+    border-top: 0;
+  }
+  .group .setting > span:first-child {
+    color: var(--muted);
+  }
+  /* The guard's own row is its name, not one of its settings. */
+  .group > .setting:first-child > span:first-child {
+    color: inherit;
+  }
+  .group .setting:has(.group-name) {
+    padding-top: 0;
+    align-items: flex-start;
+  }
+  /* As wide as its longest choice, which a share of a phone's row cuts. */
+  .setting > select.input {
+    width: auto;
+    flex: none;
   }
   .setting .hint {
     display: block;
