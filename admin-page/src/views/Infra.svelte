@@ -138,7 +138,8 @@
   }
 </script>
 
-<!-- What a device says of its errors and its update: one piece, which comes in with its line (`data-follows`). -->
+<!-- What a device says of its errors and its update. It stands in one piece that comes in with its line
+     (`data-follows`), within the block that holds the trunk beside it: that stays in place and is drawn with the tree. -->
 {#snippet state(device: Device)}
   {#if device.errors.length > 0}
     <span class="errors">{errorWords(device.errors)}</span>
@@ -199,8 +200,8 @@
     {@render toggle(board)}
   </div>
   {#if troubled(board.device)}
-    <div class={['more', 'beside', !collapsed.has(board.device.path) && 'through']} data-follows transition:fold>
-      {@render state(board.device)}
+    <div class={['more', 'beside', !collapsed.has(board.device.path) && 'through']} data-pieces transition:fold>
+      <div data-follows>{@render state(board.device)}</div>
     </div>
   {/if}
 {/snippet}
@@ -265,10 +266,10 @@
           {#if entry.device && troubled(entry.device)}
             <div
               class={['more', entry.board && 'beside', !collapsed.has(entry.device.path) && 'through']}
-              data-follows
+              data-pieces
               transition:fold
             >
-              {@render state(entry.device)}
+              <div data-follows>{@render state(entry.device)}</div>
             </div>
           {/if}
           {#if entry.board && !collapsed.has(entry.board.device.path)}
@@ -608,6 +609,9 @@
 
   .more {
     padding: 0 0 6px 24px;
+  }
+
+  .more > div {
     display: flex;
     flex-direction: column;
   }
