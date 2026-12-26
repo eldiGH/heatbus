@@ -58,7 +58,11 @@ const PIECE_EASE = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
 /** How far a piece comes from, px, and at most what share of the window's width. */
 const STEP = 150;
 const STEP_SHARE = 0.25;
-/** How long after the one before it a piece begins, ms, and after how many of them the rest begin together. */
+/**
+ * How long after the one before it a piece begins, ms, and after how many of them the rest begin together. A view of
+ * many small rows says its own lag, less than this, in a `data-lag`; a piece marked `data-follows` belongs to the one
+ * before it and comes in with it.
+ */
 const LAG = 45;
 const LAGGING = 8;
 
@@ -70,7 +74,10 @@ function stagger(way: number): void {
     return bottom > 0 && top < window.innerHeight;
   });
   const from = way * Math.min(STEP, window.innerWidth * STEP_SHARE);
-  for (const [index, piece] of seen.entries()) {
+  const lag = Number(document.querySelector<HTMLElement>('[data-lag]')?.dataset.lag) || LAG;
+  let place = -1;
+  for (const piece of seen) {
+    if (place < 0 || !('follows' in piece.dataset)) place += 1;
     piece.animate(
       [
         { translate: `${from}px`, opacity: 0 },
@@ -79,7 +86,7 @@ function stagger(way: number): void {
       ],
       {
         duration: PIECE_MS,
-        delay: FIRST + Math.min(index, LAGGING) * LAG,
+        delay: FIRST + Math.min(place, LAGGING) * lag,
         easing: PIECE_EASE,
         fill: 'backwards',
       },

@@ -97,13 +97,19 @@
   let places = $derived(placesOf(root, !spare, collapsed));
 
   /**
+   * How long after the line before it a line comes in with the page, ms: less than a section's cards (`views/travel.ts`),
+   * as they are many and small.
+   */
+  const LAG_MS = 30;
+  /**
    * When the tree's lines are drawn, ms after the page began to come in piece by piece (`views/travel.ts`): from while
-   * the first pieces are still landing, and done when the last piece has (20 ms, eight lags of 45 ms and a piece's
-   * 190 ms). A line takes no longer than `DRAW_STEP_MS`, and less where the tree is long, so that it is done by then.
+   * the first pieces are still landing, and done when the last piece has (20 ms, eight lags and a piece's 190 ms). A
+   * line takes no longer than `DRAW_STEP_MS`, the lines' own lag, and less where the tree is long, so that it is done
+   * by then.
    */
   const DRAW_FROM_MS = 140;
-  const DRAW_DONE_MS = 570;
-  const DRAW_STEP_MS = 16;
+  const DRAW_DONE_MS = 20 + 8 * LAG_MS + 190;
+  const DRAW_STEP_MS = LAG_MS;
   /** How many lines' time the last line's branch takes on top of its place (the `across` animation below). */
   const DRAW_TAIL = 3.5;
   /** The time of a line, and when the first begins, for the tree as it stood when the page came in, ms. */
@@ -131,7 +137,7 @@
   }
 </script>
 
-<!-- What a device says of its errors and its update. -->
+<!-- What a device says of its errors and its update: one piece, which comes in with its line (`data-follows`). -->
 {#snippet state(device: Device)}
   {#if device.errors.length > 0}
     <span class="errors">{errorWords(device.errors)}</span>
@@ -192,7 +198,7 @@
     {@render toggle(board)}
   </div>
   {#if troubled(board.device)}
-    <div class={['more', 'beside', !collapsed.has(board.device.path) && 'through']} data-pieces transition:fold>
+    <div class={['more', 'beside', !collapsed.has(board.device.path) && 'through']} data-follows transition:fold>
       {@render state(board.device)}
     </div>
   {/if}
@@ -258,7 +264,7 @@
           {#if entry.device && troubled(entry.device)}
             <div
               class={['more', entry.board && 'beside', !collapsed.has(entry.device.path) && 'through']}
-              data-pieces
+              data-follows
               transition:fold
             >
               {@render state(entry.device)}
@@ -273,7 +279,13 @@
   </ul>
 {/snippet}
 
-<div class={['tree', drawing && 'drawing']} data-pieces style:--after="{drawAfter}ms" style:--step="{drawStep}ms">
+<div
+  class={['tree', drawing && 'drawing']}
+  data-pieces
+  data-lag={LAG_MS}
+  style:--after="{drawAfter}ms"
+  style:--step="{drawStep}ms"
+>
   <section data-pieces>
     {@render top(root)}
     {#if !collapsed.has(root.device.path)}
