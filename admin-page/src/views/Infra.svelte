@@ -13,7 +13,7 @@
   import { degrees, errorWords } from '../lib/format.ts';
   import { type BoardNode, NO_ROOM, below, freeWords, keyOf, placesOf, runs } from '../lib/infra.ts';
   import type { Device } from '../lib/messages.ts';
-  import { href, itemOf } from '../lib/route.ts';
+  import { type Route, href, itemOf } from '../lib/route.ts';
   import { type Standing, isFailure, standingWords } from '../lib/updates.ts';
   import { onMount, untrack } from 'svelte';
   import { quartOut } from 'svelte/easing';
@@ -97,19 +97,14 @@
   let places = $derived(placesOf(root, !spare, collapsed));
 
   /**
-   * How long after the line before it a line comes in with the page, ms: less than a section's cards (`views/travel.ts`),
-   * as they are many and small.
-   */
-  const LAG_MS = 30;
-  /**
    * When the tree's lines are drawn, ms after the page began to come in piece by piece (`views/travel.ts`): from while
-   * the first pieces are still landing, and done when the last piece has (20 ms, eight lags and a piece's 190 ms). A
-   * line takes no longer than `DRAW_STEP_MS`, the lines' own lag, and less where the tree is long, so that it is done
-   * by then.
+   * the first pieces are still landing, and done about when the last piece has (20 ms, a lag of 45 ms a line but no
+   * more than the 540 ms all pieces come within, and a piece's 190 ms). A line takes no longer than `DRAW_STEP_MS`,
+   * the lines' lag, and less where the tree is long, so that it is done by then.
    */
   const DRAW_FROM_MS = 140;
-  const DRAW_DONE_MS = 20 + 8 * LAG_MS + 190;
-  const DRAW_STEP_MS = LAG_MS;
+  const DRAW_DONE_MS = 20 + Math.min(untrack(() => places.size) * 45, 540) + 190;
+  const DRAW_STEP_MS = 45;
   /** How many lines' time the last line's branch takes on top of its place (the `across` animation below). */
   const DRAW_TAIL = 3.5;
   /** The time of a line, and when the first begins, for the tree as it stood when the page came in, ms. */
@@ -134,6 +129,11 @@
   /** What a coordinator's line shares with its page, for the way into it (`views/travel.ts`). */
   function shared(board: BoardNode): string {
     return itemOf({ view: 'device', path: board.device.path }) ?? '';
+  }
+
+  /** What the line of a device on a port shares with its page, a room unit's as a coordinator's; `null` for any other line. */
+  function sharedBy(to: Route | null): string | null {
+    return to?.view === 'device' ? itemOf(to) : null;
   }
 </script>
 
@@ -227,7 +227,7 @@
               this={entry.to ? 'a' : 'span'}
               class={['thin', entry.kind !== 'device' && entry.kind !== 'missing' && 'quiet', entry.board && 'board']}
               href={entry.to ? href(entry.to) : undefined}
-              data-shared={entry.board ? `${shared(entry.board)}/card` : undefined}
+              data-shared={sharedBy(entry.to) ? `${sharedBy(entry.to)}/card` : undefined}
             >
               <span class="figures n">{entry.port}</span>
               {#if entry.loose && entry.device && health(entry.device) === 'ok'}
@@ -241,7 +241,7 @@
               {/if}
               {@render kind(entry.kind === 'missing' ? 'missing' : entry.device?.kind)}
               <span class="who">
-                <span class="name" data-shared={entry.board ? `${shared(entry.board)}/name` : undefined}>
+                <span class="name" data-shared={sharedBy(entry.to) ? `${sharedBy(entry.to)}/name` : undefined}>
                   {entry.name}{#if entry.of}<span class={{ of: true, loose: entry.loose }}>{entry.of}</span>{/if}
                 </span>
                 <span class="note">
@@ -279,13 +279,7 @@
   </ul>
 {/snippet}
 
-<div
-  class={['tree', drawing && 'drawing']}
-  data-pieces
-  data-lag={LAG_MS}
-  style:--after="{drawAfter}ms"
-  style:--step="{drawStep}ms"
->
+<div class={['tree', drawing && 'drawing']} data-pieces style:--after="{drawAfter}ms" style:--step="{drawStep}ms">
   <section data-pieces>
     {@render top(root)}
     {#if !collapsed.has(root.device.path)}

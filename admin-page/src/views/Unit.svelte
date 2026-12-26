@@ -5,7 +5,7 @@
   import type { Command, Outcome } from '../lib/control.ts';
   import { NONE, errorWords, whole } from '../lib/format.ts';
   import type { Device } from '../lib/messages.ts';
-  import { href } from '../lib/route.ts';
+  import { href, itemOf } from '../lib/route.ts';
   import type { House } from '../lib/tree.ts';
   import { countWords, sensorsWords, unitWords, volts, whereOf } from '../lib/unit.ts';
   import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
@@ -45,7 +45,8 @@
   let count = $derived(countWords(unit.errorCount));
 </script>
 
-<section class="card">
+<!-- Its card grows out of its line on Devices or on its coordinator's page (`views/travel.ts`), as a coordinator's does. -->
+<section class="card" data-shared="{itemOf({ view: 'device', path: unit.path })}/card">
   <div class="label">State</div>
   <div class="how">
     <span class="dot {health(unit)}" aria-hidden="true"></span>

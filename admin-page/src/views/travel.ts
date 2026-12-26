@@ -59,12 +59,12 @@ const PIECE_EASE = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
 const STEP = 150;
 const STEP_SHARE = 0.25;
 /**
- * How long after the one before it a piece begins, ms, and after how many of them the rest begin together. A view of
- * many small rows says its own lag, less than this, in a `data-lag`; a piece marked `data-follows` belongs to the one
+ * How long after the one before it a piece begins, ms, and how long after the first the last begins at most: where
+ * they are many they come closer together, each still in its turn. A piece marked `data-follows` belongs to the one
  * before it and comes in with it.
  */
 const LAG = 45;
-const LAGGING = 8;
+const SPREAD = 540;
 
 /** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
 function stagger(way: number): void {
@@ -74,7 +74,8 @@ function stagger(way: number): void {
     return bottom > 0 && top < window.innerHeight;
   });
   const from = way * Math.min(STEP, window.innerWidth * STEP_SHARE);
-  const lag = Number(document.querySelector<HTMLElement>('[data-lag]')?.dataset.lag) || LAG;
+  const turns = seen.filter((piece, at) => at === 0 || !('follows' in piece.dataset)).length;
+  const lag = Math.min(LAG, SPREAD / Math.max(1, turns - 1));
   let place = -1;
   for (const piece of seen) {
     if (place < 0 || !('follows' in piece.dataset)) place += 1;
@@ -86,7 +87,7 @@ function stagger(way: number): void {
       ],
       {
         duration: PIECE_MS,
-        delay: FIRST + Math.min(place, LAGGING) * lag,
+        delay: FIRST + Math.round(place * lag),
         easing: PIECE_EASE,
         fill: 'backwards',
       },
