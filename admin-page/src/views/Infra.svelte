@@ -20,6 +20,7 @@
   import type { TransitionConfig } from 'svelte/transition';
 
   import { fold, lasting } from './moves.ts';
+  import { LAG, landed } from './travel.ts';
   import Progress from './Progress.svelte';
 
   let {
@@ -98,13 +99,13 @@
 
   /**
    * When the tree's lines are drawn, ms after the page began to come in piece by piece (`views/travel.ts`): from while
-   * the first pieces are still landing, and done about when the last piece has (20 ms, a lag of 45 ms a line but no
-   * more than the 540 ms all pieces come within, and a piece's 190 ms). A line takes no longer than `DRAW_STEP_MS`,
-   * the lines' lag, and less where the tree is long, so that it is done by then.
+   * the first pieces are still landing, and done about when the last of them has, a line a piece and the page's
+   * title one more. A line takes no longer than the pieces' lag, and less where the tree is long, so that it is done
+   * by then.
    */
   const DRAW_FROM_MS = 140;
-  const DRAW_DONE_MS = 20 + Math.min(untrack(() => places.size) * 45, 540) + 190;
-  const DRAW_STEP_MS = 45;
+  const DRAW_DONE_MS = landed(untrack(() => places.size) + 1);
+  const DRAW_STEP_MS = LAG;
   /** How many lines' time the last line's branch takes on top of its place (the `across` animation below). */
   const DRAW_TAIL = 3.5;
   /** The time of a line, and when the first begins, for the tree as it stood when the page came in, ms. */

@@ -63,8 +63,13 @@ const STEP_SHARE = 0.25;
  * they are many they come closer together, each still in its turn. A piece marked `data-follows` belongs to the one
  * before it and comes in with it.
  */
-const LAG = 45;
+export const LAG = 45;
 const SPREAD = 540;
+
+/** When the last of `turns` pieces has landed, ms after the view began to come in. */
+export function landed(turns: number): number {
+  return FIRST + Math.min(Math.max(0, turns - 1) * LAG, SPREAD) + PIECE_MS;
+}
 
 /** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
 function stagger(way: number): void {
