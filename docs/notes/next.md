@@ -179,7 +179,7 @@ Small ones to fill a session: **a page lost in its renewal** (bench, 22.12.2026:
   1. the coordinator's side: levels, the week (4 bits a half hour), the change with an end, in flash and sent to the unit again; the unit's copies and its 32-bit count; the commands from the page and MQTT, its topics kept apart; a room's limits and the wall's range inside them;
   2. the glass: "now X, then Y at T", ends of days, the steps that grow, no bar beyond 24 h;
   3. the admin page: the week of levels in their colours, an end with a date, away, where a level's last change came from, a week copied to other rooms, the switch for commands over MQTT;
-  4. rooms that keep one week's shape, each with its own temperatures: a pool of shared weeks on the root, written into the rooms that follow them;
+  4. rooms that keep one week's shape, each with its own temperatures: a pool of eight shared weeks on the root, written into the rooms that follow them, a few there from the start (owner: nights on a second level, for one), which no room follows until chosen;
   5. the week on the glass, a page a level, tried as pictures first.
 
   Open: how the glass lets an end be chosen; whether a level changed on every day it is used surprises.
