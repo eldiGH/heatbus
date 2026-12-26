@@ -59,8 +59,8 @@ const PIECE_EASE = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
 const STEP = 150;
 const STEP_SHARE = 0.25;
 /** How long after the one before it a piece begins, ms, and after how many of them the rest begin together. */
-const LAG = 15;
-const LAGGING = 10;
+const LAG = 45;
+const LAGGING = 8;
 
 /** Brings in what is on the screen of the new view, one piece after another: its cards, or a grid's tiles each. */
 function stagger(way: number): void {

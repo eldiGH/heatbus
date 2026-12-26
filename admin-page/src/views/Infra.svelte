@@ -98,11 +98,11 @@
 
   /**
    * When the tree's lines are drawn, ms after the page began to come in piece by piece (`views/travel.ts`): from while
-   * the first pieces are still landing, and done when the last piece has (20 ms, ten lags of 15 ms and a piece's
+   * the first pieces are still landing, and done when the last piece has (20 ms, eight lags of 45 ms and a piece's
    * 190 ms). A line takes no longer than `DRAW_STEP_MS`, and less where the tree is long, so that it is done by then.
    */
   const DRAW_FROM_MS = 140;
-  const DRAW_DONE_MS = 360;
+  const DRAW_DONE_MS = 570;
   const DRAW_STEP_MS = 16;
   /** How many lines' time the last line's branch takes on top of its place (the `across` animation below). */
   const DRAW_TAIL = 3.5;
