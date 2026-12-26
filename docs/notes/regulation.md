@@ -65,11 +65,11 @@ Talked through with the owner on 26.12.2026 and written down in the design docum
 
 - **A room has levels, a week and at most one change with an end.** One to eight temperatures, the first Normal; the week says which level applies in each half hour, with no gaps, all Normal at first; no modes, Manual being a week of one level.
 - **The ring changes the level in force, for good,** on every half hour that level has. With an end chosen (the week's next change, then hours, then days, in steps that grow) it is a change that stands above the levels until then, with no longest length and no start in the future. The glass says "now X, then Y at T".
-- **A room's setting says what a change at the wall does:** it stays, or it goes back after N hours (`override_duration`, as now) or at the week's next change where that is sooner. The limits bound everything.
+- **A room's setting says what a change at the wall does:** it stays, or it goes back after N hours (`override_duration`, as now) or at the week's next change where that is sooner. **Two ranges a room** (owner's idea): its limits, the safe range, bound everything, away too; the wall's range, inside them and equal to them until set, is what a hand can set.
 - **The coordinator keeps all of it in flash,** and the unit holds copies, sent again after it restarts; the unit counts a change's time left in 32 bits of seconds.
 - **Away is that change in every room,** set and ended from the admin page or Home Assistant, its temperature clamped to each room's limits (owner).
 - **On the wire:** the week as 4 bits a half hour, 84 registers in one read, a day in 12.
-- **Later:** the week on the glass, a page a level; rooms that keep one week's shape, each with its own temperatures.
+- **Later:** the week on the glass, a page a level; rooms that keep one week's shape, each with its own temperatures, the shared weeks a small pool on the root, which writes the shape into every room that follows it.
 
 The order to build it in, and what is open, are in §8.7 and in [`next.md`](next.md).
 
