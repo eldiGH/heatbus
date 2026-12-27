@@ -52,6 +52,7 @@ test('the broker is read whole, or not at all', () => {
     port: 9883,
     tls: true,
     check: false,
+    commands: true,
     ca: false,
     user: 'heatbus',
     password: true,
@@ -62,8 +63,26 @@ test('the broker is read whole, or not at all', () => {
   assert.deepEqual(parse(JSON.stringify(told)), told);
   const unset = { ...told, host: null, port: null, user: null, failed: null };
   assert.deepEqual(parse(JSON.stringify(unset)), unset);
-  for (const bad of [{ host: 1 }, { port: '1' }, { tls: 1 }, { check: null }, { password: 's3cret' }, { state: null }])
+  for (const bad of [
+    { host: 1 },
+    { port: '1' },
+    { tls: 1 },
+    { check: null },
+    { commands: 0 },
+    { password: 's3cret' },
+    { state: null },
+  ])
     assert.equal(parse(JSON.stringify({ ...told, ...bad })), null);
+});
+
+test('away is read whole, or not at all', () => {
+  // As `feed::away`'s test has it.
+  const none = { type: 'away', value: 15, until: null, rooms: [], waiting: [] };
+  assert.deepEqual(parse(JSON.stringify(none)), none);
+  const runs = { ...none, value: 12.5, until: '2027-01-15T08:00:00Z', rooms: [0, 3], waiting: [7] };
+  assert.deepEqual(parse(JSON.stringify(runs)), { ...runs, until: Date.UTC(2027, 0, 15, 8) });
+  for (const bad of [{ value: null }, { until: 'soon' }, { rooms: ['0'] }, { waiting: null }])
+    assert.equal(parse(JSON.stringify({ ...runs, ...bad })), null);
 });
 
 test('the root’s hello and clock', () => {

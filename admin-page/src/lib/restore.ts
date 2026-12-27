@@ -201,6 +201,7 @@ function networkSteps(held: NetworkConfig, wanted: NetworkConfig): Step[] {
     ...(held.port === wanted.port ? {} : { port: wanted.port }),
     ...(held.tls === wanted.tls ? {} : { tls: wanted.tls }),
     ...(held.check === wanted.check ? {} : { check: wanted.check }),
+    ...(held.commands === wanted.commands ? {} : { commands: wanted.commands }),
     ...(held.user === wanted.user ? {} : { user: base64(wanted.user) }),
     ...(held.prefix === wanted.prefix ? {} : { prefix: base64(wanted.prefix) }),
   };
@@ -480,6 +481,7 @@ export class Backups {
       port: numberOf(mqtt.port),
       tls: flag(mqtt.tls),
       check: flag(mqtt.check),
+      commands: flag(mqtt.commands),
       ca: Uint8Array.from(ca, (c) => c.charCodeAt(0)),
       user: text(mqtt.user),
       prefix: text(mqtt.prefix),

@@ -42,6 +42,7 @@ use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::away::Away;
 use crate::changed::{By, Changed, Changes};
 use crate::hold::Hold;
 use crate::layout::Layout;
@@ -84,6 +85,8 @@ pub struct Config {
     /// How the admin page lays the rooms out, the root's, its own region
     /// (§12.8 region 3).
     pub layout: Layout,
+    /// Away, the root's, its own region (§12.8 region 5).
+    pub away: Away,
 }
 
 impl Config {
@@ -100,6 +103,7 @@ impl Config {
         zones: [Zone::DEFAULT; ZONES],
         network: Network::DEFAULT,
         layout: Layout::DEFAULT,
+        away: Away::DEFAULT,
     };
 }
 

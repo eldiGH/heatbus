@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
 
+  import { isAway } from '../lib/absence.ts';
   import { zoneTrouble } from '../lib/attention.ts';
   import { dial, leftWords, openWords } from '../lib/cycle.ts';
   import { Act, type Command, type Outcome, SHARE_STEP, Wish, after, outcomeWords, wishSign } from '../lib/control.ts';
@@ -102,7 +103,7 @@
   /** The temperature under the hand while the slider is dragged: shown, and set only as the hand lets go. */
   let dragged = $state<number | null>(null);
   /** What the control says of its temperatures: the large one, and the lines under it. */
-  let said = $derived(zone ? lines(zone, rootTime ?? now) : null);
+  let said = $derived(zone ? lines(zone, rootTime ?? now, isAway(house.away, zone)) : null);
   /** The large value's stepper, which a line's value comes from and goes back to (`carried`). */
   let large = $state<HTMLElement>();
   /** What the normal temperature was before the large buttons changed it a moment ago: a hold then puts it back. */

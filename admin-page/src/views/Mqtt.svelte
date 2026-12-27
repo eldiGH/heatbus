@@ -208,6 +208,26 @@
           </p>
         {/if}
 
+        <label class="setting">
+          <span>
+            Take commands
+            <span class="hint">
+              {form.commands
+                ? 'Home Assistant, or anyone the broker lets publish, can set the rooms.'
+                : 'Only shows the rooms: they are set here and at the wall.'}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={form.commands}
+            disabled={locked}
+            onchange={(event) => {
+              draft.edit({ commands: event.currentTarget.checked });
+            }}
+          />
+        </label>
+
         {@render field('User', 'user', 'None')}
 
         <!-- Hidden by its style, not its type: a password manager would take a password field for the page's own. -->

@@ -334,6 +334,8 @@ export interface Mqtt {
   tls: boolean;
   /** Whether its certificate is checked. */
   check: boolean;
+  /** Whether the root takes commands from it, or only publishes. */
+  commands: boolean;
   /** Whether the owner's own root certificate is trusted too. */
   ca: boolean;
   user: string | null;
@@ -345,6 +347,19 @@ export interface Mqtt {
   state: string;
   /** Why the last try did not get online, kept while the next is made. */
   failed: string | null;
+}
+
+/** Away in every room (§8.7, `lib/absence.ts`): as the feed opens, and when it changes. */
+export interface Away {
+  type: 'away';
+  /** The temperature it runs at, or last did, °C. */
+  value: number;
+  /** When it ends; `null` where none runs. */
+  until: number | null;
+  /** The zones that follow it. */
+  rooms: readonly number[];
+  /** Those not known to have it yet; where it was ended, not known to be rid of it. */
+  waiting: readonly number[];
 }
 
 /** What the page is served under (`lib/certificate.ts`): as the feed opens, and when it changes. */
@@ -409,6 +424,7 @@ export type Message =
   | Network
   | Mqtt
   | Certificate
+  | Away
   | Gone
   | Result
   | Unknown;
@@ -811,11 +827,12 @@ function mqtt(m: Record<string, unknown>): Mqtt | null {
   const f = new Fields(m);
   const [host, user, failed] = ['host', 'user', 'failed'].map((key) => f.string(key));
   const port = f.number('port');
-  const { tls, check, ca, password, prefix, state } = m;
+  const { tls, check, commands, ca, password, prefix, state } = m;
   if (
     !f.ok ||
     typeof tls !== 'boolean' ||
     typeof check !== 'boolean' ||
+    typeof commands !== 'boolean' ||
     typeof ca !== 'boolean' ||
     typeof password !== 'boolean' ||
     typeof prefix !== 'string' ||
@@ -828,6 +845,7 @@ function mqtt(m: Record<string, unknown>): Mqtt | null {
     port,
     tls,
     check,
+    commands,
     ca,
     user: user ?? null,
     password,
@@ -835,6 +853,18 @@ function mqtt(m: Record<string, unknown>): Mqtt | null {
     state,
     failed: failed ?? null,
   };
+}
+
+/** Whether `value` is a list of zones' numbers. */
+function isZones(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((k) => Number.isInteger(k));
+}
+
+function away(m: Record<string, unknown>): Away | null {
+  const { value, rooms, waiting } = m;
+  const until = m.until === null ? null : time(m.until);
+  if (typeof value !== 'number' || (m.until !== null && until === null)) return null;
+  return isZones(rooms) && isZones(waiting) ? { type: 'away', value, until, rooms, waiting } : null;
 }
 
 function certificate(m: Record<string, unknown>): Certificate | null {
@@ -930,6 +960,8 @@ export function parse(text: string): Message | null {
       return mqtt(m);
     case 'certificate':
       return certificate(m);
+    case 'away':
+      return away(m);
     case 'result': {
       const { id, error, cells, levels, changed, networks: found } = m;
       const known = ['type', 'id', 'error', 'cells', 'levels', 'changed', 'networks'];

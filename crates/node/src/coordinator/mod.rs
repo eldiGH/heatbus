@@ -92,6 +92,7 @@ use crate::uplink::Uplink;
 use crate::valves::{self, Above, Told};
 use settings::{Checked, Staged};
 
+mod away;
 mod settings;
 mod subtree;
 pub mod tree;
@@ -170,6 +171,13 @@ pub struct Coordinator {
     /// The hold last asked of each zone through [`Coordinator::command`]:
     /// its seconds, `None` for its end, and the uptime then.
     holds_asked: [Option<(Option<u32>, u32)>; ZONES],
+    /// The zones Away was sent to since it last began, changed or was
+    /// ended, bit k for zone k ([`crate::away`]).
+    away_told: u64,
+    /// Whether what Away still owes changed since it was last stored, and
+    /// the uptime then.
+    away_unsaved: bool,
+    away_saved_s: u32,
     /// Settings of boards' own below, from the parent or the admin page,
     /// until the pollers have them ([`crate::board`]).
     boards: board::Queue,
@@ -265,7 +273,7 @@ impl Listing {
 #[must_use]
 pub struct Changes {
     /// Which of the regions but the zones', as `Changes::OWN` to
-    /// `Changes::LAYOUT`.
+    /// `Changes::AWAY`.
     regions: u8,
     zones: u64,
 }
@@ -283,6 +291,8 @@ impl Changes {
     const NETWORK: Changes = Changes { regions: 1 << 2, zones: 0 };
     /// The rooms' layout.
     const LAYOUT: Changes = Changes { regions: 1 << 3, zones: 0 };
+    /// Away's.
+    const AWAY: Changes = Changes { regions: 1 << 4, zones: 0 };
 
     /// Zone `k`'s, one of [`ZONES`].
     const fn of_zone(k: usize) -> Changes {
@@ -307,6 +317,11 @@ impl Changes {
     /// Whether the rooms' layout changed (§12.8 region 3).
     pub const fn layout(&self) -> bool {
         self.has(Changes::LAYOUT)
+    }
+
+    /// Whether Away changed (§12.8 region 5).
+    pub const fn away(&self) -> bool {
+        self.has(Changes::AWAY)
     }
 
     /// Whether the coordinator's own settings changed: its ports' modes and
@@ -360,6 +375,9 @@ impl Coordinator {
             levels_noted: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
+            away_told: 0,
+            away_unsaved: false,
+            away_saved_s: 0,
             boards: board::Queue::NONE,
             command: None,
             config,
@@ -649,18 +667,34 @@ impl Coordinator {
     /// `ports`: whether it was taken, the zone's unit being where a command
     /// can reach it.
     pub fn command(&mut self, ports: &[Port], k: usize, command: ZoneCommand) -> bool {
-        let Some(slot) = self.zone_commands.get_mut(k).filter(|_| reaches_unit(&self.config, ports, k)) else {
+        if k >= ZONES || !reaches_unit(&self.config, ports, k) {
             return false;
-        };
-        match command {
-            ZoneCommand::Hold { seconds, .. } => self.holds_asked[k] = Some((Some(seconds), self.uptime_s)),
-            ZoneCommand::EndHold => self.holds_asked[k] = Some((None, self.uptime_s)),
-            // No command for the unit: this coordinator's own zone changes.
-            ZoneCommand::Set(value) => return self.set_in_force(ports, k, value, By::Bus),
         }
-        *slot = Some(command);
-        self.down_changed |= down_pending::SETPOINT;
+        // No command for the unit: this coordinator's own zone changes.
+        if let ZoneCommand::Set(value) = command {
+            return self.set_in_force(ports, k, value, By::Bus);
+        }
+        self.leave_away(k);
+        self.ask_hold(k, command);
         true
+    }
+
+    /// Pass `command`, a hold or its end, on to zone `k`'s unit, which one
+    /// can reach.
+    const fn ask_hold(&mut self, k: usize, command: ZoneCommand) {
+        let seconds = match command {
+            ZoneCommand::Hold { seconds, .. } => Some(seconds),
+            ZoneCommand::EndHold | ZoneCommand::Set(_) => None,
+        };
+        self.holds_asked[k] = Some((seconds, self.uptime_s));
+        self.zone_commands[k] = Some(command);
+        self.down_changed |= down_pending::SETPOINT;
+    }
+
+    /// Somebody asks another hold of zone `k`, or its end: Away owes it
+    /// nothing any more.
+    const fn leave_away(&mut self, k: usize) {
+        self.away_unsaved |= self.config.away.left(k);
     }
 
     /// Give the level in force in zone `k` the temperature `value`, for
@@ -1208,6 +1242,9 @@ impl Coordinator {
         self.uptime_s = uptime_s;
         let local = self.clock.local(now_ms, &self.config.house.time_zone());
         let at = At { now_ms, utc_s: self.utc_s(now_ms), local };
+        if let Some(utc_s) = at.utc_s {
+            self.step_away(ports, utc_s);
+        }
         let mut drives = [None; ZONES];
         let mut zones = 0;
         // Settings of boards below: to the child each path leads through, but
@@ -1653,10 +1690,8 @@ impl RegisterBank for Bank<'_> {
         let mut pause = None;
         let mut retry = None;
         let mut go = None;
-        let mut root = None;
-        let mut mqtt_port = None;
-        let mut mqtt_tls = None;
-        let mut mqtt_tls_insecure = None;
+        // Those of `Network::WORDS`, as written.
+        let mut network = [None; Network::WORDS.len()];
         let (mut https_renew, mut admin_logout) = (false, false);
         let mut window_base = None;
         // `command_zone` to `command_length`, as written.
@@ -1695,10 +1730,7 @@ impl RegisterBank for Bank<'_> {
                 a if a == co::ROLLOUT_PAUSE.addr => pause = Some(word != 0),
                 a if a == co::ROLLOUT_RETRY.addr => retry = Some(word),
                 a if a == co::ROLLOUT_GO.addr => go = Some(word),
-                a if a == co::ROOT.addr => root = Some(bits),
-                a if a == co::MQTT_PORT.addr => mqtt_port = Some(bits),
-                a if a == co::MQTT_TLS.addr => mqtt_tls = Some(bits),
-                a if a == co::MQTT_TLS_INSECURE.addr => mqtt_tls_insecure = Some(bits),
+                a if let Some(i) = Network::WORDS.iter().position(|reg| reg.addr == a) => network[i] = Some(bits),
                 // Within their ranges: 1.
                 a if a == co::HTTPS_RENEW.addr => https_renew = true,
                 a if a == co::ADMIN_LOGOUT.addr => admin_logout = true,
@@ -1727,17 +1759,8 @@ impl RegisterBank for Bank<'_> {
         c.rollout_paused = pause.unwrap_or(c.rollout_paused);
         c.rollout_retry = retry.unwrap_or(c.rollout_retry);
         c.rollout_go = go.unwrap_or(c.rollout_go);
-        if let Some(bits) = root {
-            c.set_network(&c.config.network.with_root(bits));
-        }
-        if let Some(bits) = mqtt_port {
-            c.set_network(&c.config.network.with_mqtt_port(bits));
-        }
-        if let Some(bits) = mqtt_tls {
-            c.set_network(&c.config.network.with_mqtt_tls(bits));
-        }
-        if let Some(bits) = mqtt_tls_insecure {
-            c.set_network(&c.config.network.with_mqtt_tls_insecure(bits));
+        for (reg, bits) in Network::WORDS.iter().zip(network).filter_map(|(reg, bits)| Some((reg, bits?))) {
+            c.set_network(&c.config.network.with_word(reg, bits));
         }
         c.drop_keys(https_renew, admin_logout);
         if let Some((z, command)) = zone_command
@@ -1745,6 +1768,9 @@ impl RegisterBank for Bank<'_> {
         {
             *slot = Some(command);
             c.down_changed |= down_pending::SETPOINT;
+            if !matches!(command, ZoneCommand::Set(_)) {
+                c.leave_away(z);
+            }
         }
         Ok(())
     }
@@ -2731,23 +2757,25 @@ pub(crate) mod tests {
     /// K1, K2 on its port 1 and a room unit on K2's, each line with its
     /// time on the wire at 9600 baud, and each coordinator advanced as the
     /// firmware does: every second, and when something came.
-    struct Tree {
-        k: Vec<Coordinator>,
-        ports: [Vec<Port>; 2],
-        unit: RoomUnit,
+    pub(crate) struct Tree {
+        pub(crate) k: Vec<Coordinator>,
+        pub(crate) ports: [Vec<Port>; 2],
+        pub(crate) unit: RoomUnit,
         /// Each line's reply on its way: when it is there, and what; none
         /// where it is lost.
         wire: [Option<(u64, Option<Vec<u8>>)>; 2],
-        now: u64,
+        pub(crate) now: u64,
         /// Every nth reply is lost; 0 for none.
         lose: u32,
+        /// The lines that carry nothing: K1's to K2, K2's to the unit.
+        pub(crate) cut: [bool; 2],
         replies: u32,
         /// The line time each line used, ms.
         busy: [u64; 2],
     }
 
     impl Tree {
-        fn new() -> Tree {
+        pub(crate) fn new() -> Tree {
             let mut config = Config::DEFAULT;
             config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
             let unit = bench().device;
@@ -2760,6 +2788,7 @@ pub(crate) mod tests {
                 wire: [None, None],
                 now: 0,
                 lose: 0,
+                cut: [false; 2],
                 replies: 0,
                 busy: [0; 2],
             }
@@ -2794,6 +2823,10 @@ pub(crate) mod tests {
                     _ => unreachable!(),
                 };
                 let Some(n) = n else { continue };
+                if self.cut[i] {
+                    self.wire[i] = Some((now + 100, None));
+                    continue;
+                }
                 let reply = if i == 0 {
                     let (below, bank) = (&self.ports[1], &mut self.k[1]);
                     bus(&mut bank.bank(below, now), &req[..n])
@@ -2811,7 +2844,7 @@ pub(crate) mod tests {
         }
 
         /// Run until `done`, at most 60 s: how long it took, ms.
-        fn until(&mut self, done: impl Fn(&Tree) -> bool) -> u64 {
+        pub(crate) fn until(&mut self, done: impl Fn(&Tree) -> bool) -> u64 {
             let from = self.now;
             while !done(self) {
                 assert!(self.now < from + 60_000, "never");
@@ -2820,7 +2853,7 @@ pub(crate) mod tests {
             self.now - from
         }
 
-        fn run(&mut self, ms: u64) {
+        pub(crate) fn run(&mut self, ms: u64) {
             let to = self.now + ms;
             while self.now < to {
                 self.step();
@@ -2833,8 +2866,16 @@ pub(crate) mod tests {
             tree::at(&self.ports[0], unit).and_then(|u| u.word(ru::SETPOINT_EFFECTIVE.addr))
         }
 
-        fn turn(&mut self, to: i16) {
+        pub(crate) fn turn(&mut self, to: i16) {
             self.unit.keep_local(DeciCelsius(to));
+        }
+
+        /// K1 restarts with what it has stored.
+        pub(crate) fn restart_root(&mut self, stored: &Config) {
+            self.k[0] = Coordinator::new(&BOARD, *stored);
+            self.ports[0] = vec![Port::Coordinator(ChildPoller::new(1))];
+            self.ports[0][0].look(true);
+            self.wire[0] = None;
         }
 
         fn worst(&mut self, change: impl Fn(&mut Tree, i16), done: impl Fn(&Tree, i16) -> bool + Copy) -> u64 {
@@ -2945,10 +2986,7 @@ pub(crate) mod tests {
         let mut stale = *t.k[0].config();
         stale.zones[0].others[0] = Some(DeciCelsius(225));
         stale.zones[0].others[1] = Some(DeciCelsius(180));
-        t.k[0] = Coordinator::new(&BOARD, stale);
-        t.ports[0] = vec![Port::Coordinator(ChildPoller::new(1))];
-        t.ports[0][0].look(true);
-        t.wire[0] = None;
+        t.restart_root(&stale);
         t.until(|t| level(t, 0, 0) == Some(205) && level(t, 1, 1) == Some(180));
         t.run(5_000);
         assert_eq!([level(&t, 0, 0), level(&t, 1, 0)], [Some(205); 2], "the wall's");

@@ -107,6 +107,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heatbus_control::time::civil_from_days;
+use heatbus_node::away::Away;
 use heatbus_node::baud::{self, Speed};
 use heatbus_node::clock::{Clock, RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Own, ZONES, Zone};
@@ -289,6 +290,8 @@ const NETWORK: Region<2048> = Region::new(2);
 /// slots.
 const LAYOUT: Region<1024> = Region::new(3);
 // Region 4 is the admin page's certificate's (`certificate.rs`).
+/// Away, the root's (§8.7): region 5, in 256-byte slots.
+const AWAY: Region<256> = Region::new(5);
 
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
@@ -569,6 +572,7 @@ struct Stores {
     house: Store<1024>,
     network: Store<2048>,
     layout: Store<1024>,
+    away: Store<256>,
     zones: [Store<ZONE_SLOT>; ZONES],
 }
 
@@ -848,6 +852,12 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
                     config.layout = layout;
                 }
             }),
+            away: read_into(nvm, AWAY, |away: Option<(Away, u32)>| {
+                if let Some((away, seq)) = away {
+                    info!("away: record {=u32}: {}", seq, away);
+                    config.away = away;
+                }
+            }),
             zones: core::array::from_fn(|k| {
                 read_into(nvm, zone_region(k), |zone: Option<(Zone, u32)>| {
                     if let Some((zone, seq)) = zone {
@@ -893,6 +903,7 @@ enum Record {
     House,
     Network,
     Layout,
+    Away,
     Zone(usize),
 }
 
@@ -911,6 +922,9 @@ fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -
     }
     if changes.layout() {
         ok &= report(Record::Layout, nvm.save(&mut stores.layout, &config.layout));
+    }
+    if changes.away() {
+        ok &= report(Record::Away, nvm.save(&mut stores.away, &config.away));
     }
     for (k, store) in stores.zones.iter_mut().enumerate().filter(|&(k, _)| changes.zone(k)) {
         ok &= report(Record::Zone(k), nvm.save(store, &config.zones[k]));

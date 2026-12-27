@@ -81,7 +81,7 @@ On the bench (27.12.2026, releases 0.225 and 0.226; the unit on the child's port
 
 ## Levels, in place of modes and holds: a proposal (26.12.2026)
 
-Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **its first six tasks are built** (the sections above and below), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
+Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **its first seven tasks are built** (the sections above and below), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
 
 - **A room has levels, a week and at most one change with an end.** One to eight temperatures, the first Normal; the week says which level applies in each half hour, with no gaps, all Normal at first; no modes, Manual being a week of one level.
 - **The ring changes the level in force, for good,** on every half hour that level has. With an end chosen (the week's next change, then hours, then days, in steps that grow) it is a change that stands above the levels until then, with no longest length and no start in the future. The glass says "now X, then Y at T".
@@ -179,6 +179,21 @@ Tested on the host: `a_turn_of_the_ring_changes_the_level_in_force_for_good_and_
 **On the bench (27.12.2026, releases 0.233 to 0.235;** a root, a coordinator below it, a room unit below that, its bench knob pressed through the probe**):** a room with a hold time of 2 h, ∞ allowed and a least limit of 16.0 °C under 0.232 read after the rollout as going back after 2 h, its limit kept, no range of the wall's own, problems none. With the wall's range 22.0 to 24.0 °C and a level of 23.0 °C until 14:00, a press at 13:19 made 23.5 °C with 2,447 s left, to 14:00 and not for two hours; two more went to 24.0 and round to 22.0 °C, the level still 23.0. A hold of 18.0 °C set at the root stood on the unit, outside the wall's range, and through two releases; a press took it into the range, to 22.5 °C (the least the wall could set by then) and the next to 23.0 °C, its end kept. Where changes stay a press made the level 23.5 °C. From the root's page in the owner's Chrome: "Goes back after 3 h" and the range stepped and saved, on the unit within seconds, its top stepped to the room's limit read back as `none`, and "changed at the wall" still there after it; no console error. A wall's range with its ends crossed was refused. The bench knob went past the interaction's rules until 0.235, beginning a new change during one that ran; it steps in the model now (`interaction::button_knob`). Core 0's stack: 16,432 and 16,520 of 36,084 B never used. Not tried: a real ring on the glass, which needs a hand.
 
 Tested on the host: `a_change_goes_back_by_the_weeks_next_change`, `the_walls_range_lies_inside_the_limits`, `the_wall_sets_inside_its_range_and_elsewhere_inside_the_limits`, `where_a_change_goes_back_no_hold_button_shows_and_the_ring_spans_the_walls_range`.
+
+## Away (levels' task 7, built 27.12.2026)
+
+§8.7 (owner, 26.12.2026): Away is no mechanism of its own but a change with an end in every room, to one temperature asked at the press and remembered, which each room clamps to its limits and not to the wall's range, ended in all of them at once. The root does it (`heatbus_node::away`, `heatbus_node::coordinator::away`); a room's coordinator and its unit see a hold like any other. The choices of how are Claude's, proposals; the first four were told to the owner before it was built:
+
+- **A hold a room had is replaced,** and does not come back: a room has one at most.
+- **A room follows Away while its hold ends when Away does** (within two minutes, `SAME_END_S`), whatever its temperature. So the ring in a room where somebody stayed changes that room's temperature and it still ends with the others; a room given another end, or whose hold was ended, left it, and ending Away or changing it while it runs passes that room by.
+- **A room out of reach is told once its unit answers,** with what is left of Away; one out of reach as Away is ended is rid of it once it answers. The root keeps a bit a zone for that (`owed`), through a restart too. A unit that answers and does not show what it was asked is asked again after five minutes.
+- **A room without a unit has no hold,** so one on a duty cycle keeps its share. A unit put into a room later is not told either.
+- **The root needs the time** to begin one: without it the command is refused (`no_clock`).
+- **A hold asked of a room after Away began stands** (`Away::left`), also where that room had not been told yet.
+- **What is stored** (`storage.md`): the last temperature, 15.0 °C before there was one, and what runs, as it begins and ends, and while rooms are owed at most once a minute.
+- **"Warm by" is not there:** a floor cooled for days takes hours, and the page's hint on it is task 8's. Nor does Away stop the boiler (§3.8, §8.5's version 2).
+
+Tested on the host: `away::tests`, and through a root, a child and a unit `coordinator::away::tests`, among them `a_room_out_of_reach_is_told_once_it_answers_with_what_is_left` and `a_room_with_a_hold_of_its_own_keeps_it_as_it_is_ended`; `away_is_held_in_every_room_that_answers_and_ended_in_all` in the simulated house. The page: `admin-page.md`, "Away"; MQTT: `network.md`.
 
 ## Setpoint limits
 

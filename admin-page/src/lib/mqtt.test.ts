@@ -23,11 +23,13 @@ test('the form shows no password, and a change sends only what it has', () => {
     port: '',
     tls: false,
     check: true,
+    commands: true,
     user: 'heatbus',
     password: null,
     prefix: 'heatbus',
   });
   assert.deepEqual(mqttSettings({ tls: true, port: '9883' }), { type: 'mqtt_settings', tls: true, port: 9883 });
+  assert.deepEqual(mqttSettings({ commands: false }), { type: 'mqtt_settings', commands: false });
   assert.deepEqual(mqttSettings({ port: '', host: '', user: 'ł' }), {
     type: 'mqtt_settings',
     port: null,

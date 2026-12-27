@@ -47,6 +47,7 @@ export const BROKER: Mqtt = {
   port: null,
   tls: false,
   check: true,
+  commands: true,
   ca: false,
   user: 'heatbus',
   password: true,

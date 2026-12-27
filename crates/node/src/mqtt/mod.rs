@@ -14,6 +14,7 @@
 //! | `node/<path>/diagnostics` | a device's version, uptime, errors, age | 5 min | no |
 //! | `events` | errors raised and cleared, devices lost and back, commands refused | as they come | no |
 //! | `rollout` | the rollout page | on a change | yes |
+//! | `away` | Away (§8.7): `active`, its `setpoint`, `until` when, how many rooms are `waiting` to be told | on a change | yes |
 //!
 //! `<path>` is the device's path from the root, its hops joined by `-`
 //! (`2-1`), `root` for the root itself. Payloads are JSON, times ISO 8601
@@ -26,6 +27,12 @@
 //! `homeassistant/<component>/<node>/zone_<k>[_<sensor>]/config`, the node
 //! the prefix as an identifier, so a broker's ACL needs only
 //! `homeassistant/status` to read and `homeassistant/+/<node>/#` to write.
+//! Away is a device of its own there, with when it ends and a button that
+//! ends it.
+//!
+//! With commands over MQTT switched off (`mqtt_no_commands`, §8.7) the root
+//! subscribes to no command topic, refuses what comes all the same, and
+//! Home Assistant keeps only what shows a value.
 //!
 //! Proposals (16.12.2026): the codec is our own ([`packet`]: MQTT 3.1.1,
 //! QoS 0, no heap), where §12.3 named `rust-mqtt` or `minimq`, as the root
@@ -95,15 +102,19 @@ pub fn status_topic(prefix: &str) -> Line<{ publish::TOPIC_BYTES }> {
     line
 }
 
-/// The SUBSCRIBE of the command topics under `prefix` and Home
-/// Assistant's status, as packet `id`, into `out`: its length.
-pub fn subscribe(prefix: &str, id: u16, out: &mut [u8]) -> Option<usize> {
-    let mut lines = [const { Line::<{ publish::TOPIC_BYTES }>::new() }; 3];
-    for (line, what) in lines.iter_mut().zip(["setpoint", "normal", "hold"]) {
-        write!(line, "{prefix}/zone/+/{what}/set").ok()?;
+/// The SUBSCRIBE of the command topics under `prefix`, where `commands`
+/// are taken, and Home Assistant's status, as packet `id`, into `out`: its
+/// length.
+pub fn subscribe(prefix: &str, commands: bool, id: u16, out: &mut [u8]) -> Option<usize> {
+    if !commands {
+        return packet::subscribe(id, &[command::HA_STATUS], out);
     }
-    let [a, b, c] = &lines;
-    packet::subscribe(id, &[a.as_str()?, b.as_str()?, c.as_str()?, command::HA_STATUS], out)
+    let mut lines = [const { Line::<{ publish::TOPIC_BYTES }>::new() }; 4];
+    for (line, what) in lines.iter_mut().zip(["zone/+/setpoint", "zone/+/normal", "zone/+/hold", "away"]) {
+        write!(line, "{prefix}/{what}/set").ok()?;
+    }
+    let [a, b, c, d] = &lines;
+    packet::subscribe(id, &[a.as_str()?, b.as_str()?, c.as_str()?, d.as_str()?, command::HA_STATUS], out)
 }
 
 /// A client identifier for the broker: `heatbus-` and the prefix, its
@@ -128,9 +139,12 @@ mod tests {
     fn the_status_topic_subscriptions_and_client_id_follow_the_prefix() {
         assert_eq!(status_topic("home/heat").as_str(), Some("home/heat/status"));
         let mut out = [0u8; 200];
-        let n = subscribe("hb", 1, &mut out).unwrap();
+        let n = subscribe("hb", true, 1, &mut out).unwrap();
         let text = String::from_utf8_lossy(&out[..n]);
-        for filter in ["hb/zone/+/setpoint/set", "hb/zone/+/normal/set", "hb/zone/+/hold/set", "homeassistant/status"] {
+        let zone = ["hb/zone/+/setpoint/set", "hb/zone/+/normal/set", "hb/zone/+/hold/set"];
+        let n_off = subscribe("hb", false, 1, &mut [0u8; 200]).unwrap();
+        assert_eq!(n_off, 2 + 2 + 2 + "homeassistant/status".len() + 1, "no command taken: its status alone");
+        for filter in zone.into_iter().chain(["hb/away/set", "homeassistant/status"]) {
             assert!(text.contains(filter), "{filter}");
         }
         assert_eq!(client_id("heatbus").as_str(), Some("heatbus"));

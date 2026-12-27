@@ -23,6 +23,8 @@ export interface MqttForm {
   port: string;
   tls: boolean;
   check: boolean;
+  /** Whether the root takes commands from the broker. */
+  commands: boolean;
   user: string;
   /** The next password, empty for none; `null` leaves the root's as it is. */
   password: string | null;
@@ -37,14 +39,24 @@ export interface MqttSettings {
   /** `null` for the root's default. */
   tls?: boolean | null;
   check?: boolean | null;
+  commands?: boolean | null;
   user?: string;
   password?: string;
   prefix?: string;
 }
 
 /** The form as the root tells it. */
-export function mqttForm({ host, port, tls, check, user, prefix }: Mqtt): MqttForm {
-  return { host: host ?? '', port: port?.toString() ?? '', tls, check, user: user ?? '', password: null, prefix };
+export function mqttForm({ host, port, tls, check, commands, user, prefix }: Mqtt): MqttForm {
+  return {
+    host: host ?? '',
+    port: port?.toString() ?? '',
+    tls,
+    check,
+    commands,
+    user: user ?? '',
+    password: null,
+    prefix,
+  };
 }
 
 /** The form as the root holds it once it took it. */

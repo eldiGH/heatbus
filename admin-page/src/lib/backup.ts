@@ -56,6 +56,7 @@ export interface NetworkConfig {
   port: number | null;
   tls: boolean | null;
   check: boolean | null;
+  commands: boolean | null;
   ca: Uint8Array;
   user: string;
   prefix: string;
@@ -92,6 +93,7 @@ const NO_NETWORK: NetworkConfig = {
   port: null,
   tls: null,
   check: null,
+  commands: null,
   ca: new Uint8Array(),
   user: '',
   prefix: '',
@@ -204,6 +206,7 @@ export function writeBackup(config: Config): string {
     ['mqtt_port', network.port],
     ['mqtt_tls', network.tls],
     ['mqtt_tls_check', network.check],
+    ['mqtt_commands', network.commands],
     ['mqtt_ca', network.ca.length === 0 ? '' : pem(network.ca)],
     ['mqtt_user', network.user],
     ['mqtt_prefix', network.prefix],
@@ -367,6 +370,7 @@ function readNetwork(value: unknown): NetworkConfig {
     port: port === 0 ? null : port,
     tls: t.flag('mqtt_tls'),
     check: t.flag('mqtt_tls_check'),
+    commands: t.flag('mqtt_commands'),
     ca: read.der,
     user: t.short('mqtt_user', 64),
     prefix: t.short('mqtt_prefix', 32),

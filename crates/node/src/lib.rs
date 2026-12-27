@@ -38,6 +38,8 @@
 //! - [`hold`]: a zone's hold, a temperature and the time it ends, kept by
 //!   its coordinator in flash and given again to a unit that restarted
 //!   (§8.7).
+//! - [`away`]: Away, a hold in every room at once, and which rooms the
+//!   root has still to tell (§8.7).
 //! - [`changed`]: where each of a zone's levels was last changed from, and
 //!   when, as its coordinator noted it (§8.7).
 //! - [`board`]: one board's own settings, its ports' modes and minimum open
@@ -56,6 +58,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod admin;
+pub mod away;
 pub mod baseline;
 pub mod baud;
 pub mod board;

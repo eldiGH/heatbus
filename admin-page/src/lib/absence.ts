@@ -1,0 +1,97 @@
+// Away (§8.7, `heatbus_node::away`): one temperature held in every room with a room unit until a time, set and ended
+// at once from the rooms' overview (`views/Away.svelte`). The root keeps it and tells the rooms; here is what the
+// page says of it. (`lib/away.ts` is another thing: this page, while nobody looks at it.)
+
+import type { Command } from './control.ts';
+import { degrees, onDuty, zoneName } from './format.ts';
+import type { Until } from './hold.ts';
+import type { Away, Zone } from './messages.ts';
+import { clockDay } from './time.ts';
+import type { House } from './tree.ts';
+import { zonesInOrder } from './tree.ts';
+
+/** The lowest and the highest temperature it takes, °C: a setpoint's absolute range. */
+export const AWAY_MIN = 5;
+export const AWAY_MAX = 30;
+
+/** The names of `zones` in a sentence: "Kitchen", "Kitchen and Bath", "Kitchen, Bath and Hall". */
+export function listed(zones: readonly Zone[]): string {
+  const names = zones.map(zoneName);
+  const last = names.pop() ?? '';
+  return names.length === 0 ? last : `${names.join(', ')} and ${last}`;
+}
+
+/** The sentence `one` or `many` for `zones`, after their names; none for no zone. */
+function said(zones: readonly Zone[], one: string, many: string): string[] {
+  return zones.length === 0 ? [] : [`${listed(zones)} ${zones.length === 1 ? one : many}`];
+}
+
+/** The rooms Away at `value` is not `value` in: those whose limits keep them from it, each with its own. */
+function limited(zones: readonly Zone[], value: number): string[] {
+  const kept = zones.map((zone) => [zone, Math.min(zone.max, Math.max(zone.min, value))] as const);
+  const others = kept.filter(([, own]) => own !== value);
+  if (others.length === 0) return [];
+  return [`By their own limits: ${others.map(([zone, own]) => `${zoneName(zone)} ${degrees(own)}`).join(', ')}.`];
+}
+
+/** What is said of the rooms before Away at `value` is set: those it does not mean, or not at that temperature. */
+export function awayPlan(house: Pick<House, 'zones'>, value: number): string[] {
+  const zones = zonesInOrder(house.zones);
+  return [
+    ...limited(
+      zones.filter((zone) => zone.unit !== null),
+      value,
+    ),
+    ...said(
+      zones.filter(onDuty),
+      'has no room unit and keeps its duty cycle.',
+      'have no room unit and keep their duty cycles.',
+    ),
+  ];
+}
+
+/** What is said of Away as it stands. */
+export interface AwayWords {
+  /** What runs, at `now`; `null` where nothing does. */
+  title: string | null;
+  /** What to know of single rooms. */
+  rooms: readonly string[];
+}
+
+/** `away` in words at `now`, the rooms as `house` has them. */
+export function awayWords(away: Away, house: Pick<House, 'zones'>, now: number): AwayWords {
+  const zones = zonesInOrder(house.zones);
+  const waiting = zones.filter((zone) => away.waiting.includes(zone.zone));
+  const silent = waiting.filter((zone) => zone.stale);
+  if (away.until === null) {
+    return {
+      title: null,
+      rooms: said(
+        silent,
+        'hears that Away has ended once its unit answers.',
+        'hear that Away has ended once their units answer.',
+      ),
+    };
+  }
+  const following = zones.filter((zone) => away.rooms.includes(zone.zone) || away.waiting.includes(zone.zone));
+  const own = zones.filter((zone) => zone.unit !== null && !following.includes(zone));
+  return {
+    title: `Away at ${degrees(away.value)} until ${clockDay(away.until, now)}`,
+    rooms: [
+      ...said(silent, 'gets it once its unit answers.', 'get it once their units answer.'),
+      ...limited(following, away.value),
+      ...said(own, 'left it, and goes its own way.', 'left it, and go their own way.'),
+      ...said(zones.filter(onDuty), 'keeps its duty cycle.', 'keep their duty cycles.'),
+    ],
+  };
+}
+
+/** Whether what `zone` heats to is Away's: it follows the one that runs. */
+export function isAway(away: Away | null, zone: Zone): boolean {
+  return away !== null && away.until !== null && zone.hold !== null && away.rooms.includes(zone.zone);
+}
+
+/** The command that sets Away at `value` until the time chosen; `null` where none is. */
+export function awayCommand(value: number, end: Until | null): Command | null {
+  return end?.kind === 'ok' ? { type: 'away', value, minutes: end.minutes } : null;
+}

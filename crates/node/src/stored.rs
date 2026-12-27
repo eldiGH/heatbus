@@ -158,6 +158,14 @@ pub const ZONE_WEEK: u16 = ITEMS + 32;
 /// ([`crate::changed::Changes`]); stored where one was noted. A
 /// coordinator's zone region.
 pub const ZONE_LEVEL_CHANGES: u16 = ITEMS + 33;
+/// The temperature Away was last asked for ([`crate::away`]), i16 in
+/// 0.1 °C; stored once one was. The root's region for Away.
+pub const AWAY_VALUE: u16 = ITEMS + 34;
+/// The Away that runs: its end and the one it had before, u32 in seconds
+/// since 2000-01-01 00:00 UTC, whether it was ended, a byte, and the zones
+/// still to be told, u64, bit k for zone k; high byte first. An entry only
+/// while there is one. The root's region for Away.
+pub const AWAY_RUNNING: u16 = ITEMS + 35;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

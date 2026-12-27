@@ -24,6 +24,7 @@ use heatbus_registers::{Reg, na};
 use super::Line;
 use super::command::{self, Command, Refused};
 use super::json::{self, Json};
+use crate::away::Away;
 use crate::baseline::{self, Base, ZoneCommand};
 use crate::changed::By;
 use crate::config::{ZONES, Zone};
@@ -96,6 +97,8 @@ struct Announced {
     name: Name,
     min: DeciCelsius,
     max: DeciCelsius,
+    /// Whether commands are taken: without, nothing that sends one.
+    commands: bool,
 }
 
 /// The discovery's messages a zone: its climate entity and the hold's
@@ -124,6 +127,23 @@ enum Entity {
     Temperature,
     Humidity,
     Co2,
+}
+
+impl Entity {
+    /// Whether all it is for is sending a command.
+    const fn is_control(self) -> bool {
+        matches!(self, Entity::Normal | Entity::EndHold)
+    }
+}
+
+/// Away's discovery (§8.7), one device: when it ends, and a button that
+/// ends it. Beginning it is a script's, whose message says for how long.
+const AWAY_DISCOVERY: [AwayEntity; 2] = [AwayEntity::Until, AwayEntity::End];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AwayEntity {
+    Until,
+    End,
 }
 
 /// What a zone's state showed when it was published, to tell a change.
@@ -224,6 +244,10 @@ pub struct Publisher {
     heartbeat_ms: Option<u64>,
     seq: u32,
     rollout: Option<crate::update::rollout::View>,
+    /// Away as last published.
+    away: Option<Away>,
+    /// How many of [`AWAY_DISCOVERY`] were sent on this connection.
+    away_step: usize,
     tracked: [Option<Tracked>; TRACKED],
     root_flags: Option<u16>,
     measurements: Sweep,
@@ -271,6 +295,7 @@ impl View<'_> {
             name: zone.name,
             min: zone.policy.min,
             max: zone.policy.max,
+            commands: !self.c.config().network.mqtt_no_commands,
         })
     }
 
@@ -322,6 +347,14 @@ pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command, b
             done(taken, Refused::NoUnit)
         }
         Command::Normal(k, value) => done(c.set_normal(k, value, by), Refused::Zone),
+        Command::Away(value, seconds) => {
+            let value = value.unwrap_or_else(|| c.config().away.value());
+            done(c.start_away(ports, value, seconds), Refused::NoClock)
+        }
+        Command::EndAway => {
+            c.end_away();
+            Ok(())
+        }
         Command::HomeAssistantOnline | Command::Nothing => Ok(()),
     }
 }
@@ -415,6 +448,8 @@ impl Publisher {
             heartbeat_ms: None,
             seq: 0,
             rollout: None,
+            away: None,
+            away_step: 0,
             tracked: [None; TRACKED],
             root_flags: None,
             measurements: Sweep::NEW,
@@ -441,6 +476,8 @@ impl Publisher {
         self.announced = [None; ZONES];
         self.announcing = None;
         self.shown = [None; ZONES];
+        self.away_step = 0;
+        self.away = None;
     }
 
     /// A message from the broker, on `topic` with `payload`: the command
@@ -450,12 +487,13 @@ impl Publisher {
     /// would undo what was set since.
     pub fn take(&mut self, c: &mut Coordinator, ports: &[Port], topic: &str, payload: &[u8], retained: bool) {
         let refused = match command::parse(c.config().network.prefix(), topic, payload) {
-            Ok(Command::Setpoint(..) | Command::Normal(..)) if retained => Some(Refused::Retained),
             Ok(Command::HomeAssistantOnline) => {
                 self.rediscover();
                 None
             }
             Ok(Command::Nothing) => None,
+            Ok(_) if c.config().network.mqtt_no_commands => Some(Refused::CommandsOff),
+            Ok(_) if retained => Some(Refused::Retained),
             Ok(command) => carry_out(c, ports, command, By::Mqtt).err(),
             Err(why) => Some(why),
         };
@@ -526,6 +564,14 @@ impl Publisher {
         if self.rollout != Some(*v.c.rollout()) {
             self.rollout = Some(*v.c.rollout());
             return rollout(v, topic, payload);
+        }
+        if let Some(&entity) = AWAY_DISCOVERY.get(self.away_step) {
+            self.away_step += 1;
+            return away_discovery(v, entity, topic, payload);
+        }
+        if self.away != Some(v.c.config().away) {
+            self.away = Some(v.c.config().away);
+            return away(v, topic, payload);
         }
         if let Some(written) = self.event(v, topic, payload) {
             return Some(written);
@@ -601,7 +647,7 @@ impl Publisher {
             self.old &= !(1 << k);
         }
         discovery_topic(v, k, entity, topic);
-        let Some(want) = want else { return Some((0, true)) };
+        let Some(want) = want.filter(|want| want.commands || !entity.is_control()) else { return Some((0, true)) };
         Some((discovery_payload(v, k, &want, entity, payload)?, true))
     }
 
@@ -783,14 +829,12 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     j.key("hold");
     match shown.hold_until_ms {
         Some(until) => {
-            let local = v.c.clock().local(v.now_ms, &v.c.config().house.time_zone());
-            let base = Base::of(zone, local).value;
-            let left_s = u32::try_from(until.saturating_sub(v.utc_ms().unwrap_or(until)) / 1000).unwrap_or(u32::MAX);
-            let then = match local {
-                Some(now) => baseline::ahead(zone, Some(now)).value_after(now, left_s, base),
-                None => Some(base),
-            };
-            j.open().key("until").time(until).key("then").fixed_or_null(then.map(|t| i64::from(t.0)), 1).close();
+            // By the week at its end, which may be days ahead: past what the
+            // list of the next changes says.
+            let left_ms = until.saturating_sub(v.utc_ms().unwrap_or(until));
+            let end = v.c.clock().local(v.now_ms.saturating_add(left_ms), &v.c.config().house.time_zone());
+            let then = Base::of(zone, end).value;
+            j.open().key("until").time(until).key("then").fixed(i64::from(then.0), 1).close();
         }
         None => {
             j.null();
@@ -872,23 +916,8 @@ fn discovery_payload(
     unique.write_str(id.as_str()?).ok()?;
     match entity {
         Entity::Climate => {
-            j.key("name").null();
-            j.key("unique_id").string(unique.as_str()?);
-            j.key("current_temperature_topic").string("~/state");
-            j.key("current_temperature_template").string("{{ value_json.current }}");
-            j.key("current_humidity_topic").string("~/state");
-            j.key("current_humidity_template").string("{{ value_json.humidity }}");
-            j.key("temperature_state_topic").string("~/state");
-            j.key("temperature_state_template").string("{{ value_json.setpoint }}");
-            j.key("temperature_command_topic").string("~/setpoint/set");
-            // Home Assistant wants a mode: the one there is, never changed.
-            j.key("mode_state_topic").string("~/state");
-            j.key("mode_state_template").string("heat");
-            j.key("modes").open_array().string("heat").close_array();
-            j.key("action_topic").string("~/state");
-            j.key("action_template").string("{{ value_json.action }}");
-            j.key("min_temp").fixed(i64::from(announced.min.0), 1).key("max_temp").fixed(i64::from(announced.max.0), 1);
-            j.key("temp_step").fixed(5, 1).key("precision").fixed(1, 1).key("temperature_unit").string("C");
+            j.key("name").null().key("unique_id").string(unique.as_str()?);
+            climate(&mut j, announced);
         }
         Entity::Normal => {
             unique.write_str("_normal").ok()?;
@@ -944,6 +973,27 @@ fn discovery_payload(
     }
     j.close();
     Some(j.finish()?.len())
+}
+
+/// The thermostat's own members of its discovery, in the object open in `j`.
+fn climate(j: &mut Json<'_>, announced: &Announced) {
+    j.key("current_temperature_topic").string("~/state");
+    j.key("current_temperature_template").string("{{ value_json.current }}");
+    j.key("current_humidity_topic").string("~/state");
+    j.key("current_humidity_template").string("{{ value_json.humidity }}");
+    j.key("temperature_state_topic").string("~/state");
+    j.key("temperature_state_template").string("{{ value_json.setpoint }}");
+    if announced.commands {
+        j.key("temperature_command_topic").string("~/setpoint/set");
+    }
+    // Home Assistant wants a mode: the one there is, never changed.
+    j.key("mode_state_topic").string("~/state");
+    j.key("mode_state_template").string("heat");
+    j.key("modes").open_array().string("heat").close_array();
+    j.key("action_topic").string("~/state");
+    j.key("action_template").string("{{ value_json.action }}");
+    j.key("min_temp").fixed(i64::from(announced.min.0), 1).key("max_temp").fixed(i64::from(announced.max.0), 1);
+    j.key("temp_step").fixed(5, 1).key("precision").fixed(1, 1).key("temperature_unit").string("C");
 }
 
 /// The registers a room unit's measurements carry, and their names.
@@ -1066,6 +1116,69 @@ pub(crate) fn root_fields(j: &mut Json<'_>, v: &View<'_>) -> Option<()> {
     Some(())
 }
 
+/// Away (§8.7): whether it runs, the temperature it has or last had, when
+/// it ends, and how many rooms are still to be told, or to be told that it
+/// was ended.
+fn away(v: &View<'_>, topic: &mut Line<TOPIC_BYTES>, payload: &mut [u8]) -> Option<(usize, bool)> {
+    let away = &v.c.config().away;
+    let _ = write!(topic, "{}/away", v.prefix());
+    let mut j = Json::new(payload);
+    j.open().key("active").bool(away.until_utc_s().is_some());
+    j.key("setpoint").fixed(away.value().0.into(), 1);
+    j.key("until").time_or_null(away.until_utc_s().map(|s| u64::from(s) * 1000));
+    j.key("waiting").int(away.owed().count_ones().into()).close();
+    Some((j.finish()?.len(), true))
+}
+
+/// One discovery message of Away's; an empty one, which removes it, for the
+/// button while no commands are taken.
+fn away_discovery(
+    v: &View<'_>,
+    entity: AwayEntity,
+    topic: &mut Line<TOPIC_BYTES>,
+    payload: &mut [u8],
+) -> Option<(usize, bool)> {
+    let prefix = v.prefix();
+    let mut id = Line::<64>::new();
+    object_id(&mut id, prefix);
+    id.write_str("_away").ok()?;
+    let (component, suffix, name) = match entity {
+        AwayEntity::Until => ("sensor", "until", "Away until"),
+        AwayEntity::End => ("button", "end", "End away"),
+    };
+    let _ = write!(topic, "homeassistant/{component}/");
+    object_id(topic, prefix);
+    let _ = write!(topic, "/away_{suffix}/config");
+    if entity == AwayEntity::End && v.c.config().network.mqtt_no_commands {
+        return Some((0, true));
+    }
+    let mut base = Line::<TOPIC_BYTES>::new();
+    write!(base, "{prefix}/away").ok()?;
+    let mut status = Line::<TOPIC_BYTES>::new();
+    write!(status, "{prefix}/status").ok()?;
+    let mut unique = Line::<72>::new();
+    write!(unique, "{}_{suffix}", id.as_str()?).ok()?;
+    let mut j = Json::new(payload);
+    j.open().key("~").string(base.as_str()?);
+    j.key("availability_topic").string(status.as_str()?);
+    j.key("device").open().key("identifiers").open_array().string(id.as_str()?).close_array();
+    j.key("name").string("Away").key("manufacturer").string("heatbus").key("model").string("Away").close();
+    j.key("name").string(name).key("unique_id").string(unique.as_str()?);
+    match entity {
+        AwayEntity::Until => {
+            j.key("state_topic").string("~").key("device_class").string("timestamp");
+            j.key("value_template").string("{{ value_json.until if value_json.active else None }}");
+            j.key("json_attributes_topic").string("~");
+        }
+        AwayEntity::End => {
+            j.key("command_topic").string("~/set").key("payload_press").string("end");
+            j.key("icon").string("mdi:home-import-outline");
+        }
+    }
+    j.close();
+    Some((j.finish()?.len(), true))
+}
+
 /// The rollout page (§12.7).
 fn rollout(v: &View<'_>, topic: &mut Line<TOPIC_BYTES>, payload: &mut [u8]) -> Option<(usize, bool)> {
     let r = v.c.rollout();
@@ -1088,6 +1201,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::coordinator::Board;
+    use crate::network::{MqttChange, Switch};
     use crate::poll::tests::{Line as Wire, bench};
     use crate::text::Text;
     use heatbus_control::levels;
@@ -1236,7 +1350,7 @@ mod tests {
             "30 s on: the state again, the heartbeat, the measurements"
         );
         p.rediscover();
-        assert_eq!(drain(&mut p, &c, &ports, 32_000).len(), 8, "Home Assistant back: discovery and state");
+        assert_eq!(drain(&mut p, &c, &ports, 32_000).len(), 11, "Home Assistant back: discovery and state, Away's too");
     }
 
     // 23.12.2026: `sensors_ok` was true only where no sensor was healthy.
@@ -1318,6 +1432,31 @@ mod tests {
     }
 
     #[test]
+    fn what_follows_a_hold_of_days_is_what_the_week_has_at_its_end() {
+        use crate::poll::commands::Command as UnitCommand;
+        let mut b = bench();
+        let mut c = root();
+        // Saturday, 13:00 to 13:30; "now" is a Wednesday at 15:00 there.
+        c.restore(|config| {
+            let zone = &mut config.zones[0];
+            zone.others[0] = Some(DeciCelsius(175));
+            zone.week.set(5 * levels::HALF_HOURS_PER_DAY + 26, Level::new(1).unwrap());
+        });
+        b.run_until(1_500);
+        let days = 3 * 86_400 - 2 * 3_600;
+        b.poller.command(UnitCommand::hold_for(DeciCelsius(150), days + 600, 1_500)).unwrap();
+        b.run_until(4_500);
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        c.clock_mut().set(4_500, utc_s());
+        c.advance(4_500, &mut ports);
+        let mut p = Publisher::new();
+        p.connected();
+        let msgs = drain(&mut p, &c, &ports, 4_500);
+        let (_, state, _) = find(&msgs, "heatbus/zone/0/state");
+        assert_eq!(state["hold"]["then"].as_f64(), Some(17.5), "{state}");
+    }
+
+    #[test]
     fn during_a_hold_the_thermostat_sets_the_hold_and_the_normal_temperature_is_its_own() {
         use crate::poll::commands::Command as UnitCommand;
         let mut b = bench();
@@ -1353,6 +1492,79 @@ mod tests {
         assert_eq!(find(&msgs, "heatbus/zone/0/state").1["normal"].as_f64(), Some(21.5), "it shows at once");
         p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"18", true);
         assert_eq!(c.config().zones[0].normal, DeciCelsius(215), "retained: refused");
+    }
+
+    #[test]
+    fn away_is_begun_changed_and_ended_on_a_topic_of_its_own_and_shown() {
+        let mut b = bench();
+        let mut c = root();
+        b.run_until(1_500);
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        c.advance(1_500, &mut ports);
+        let mut p = Publisher::new();
+        p.connected();
+        let msgs = drain(&mut p, &c, &ports, 1_500);
+        let (_, off, retained) = find(&msgs, "heatbus/away");
+        assert_eq!(*off, serde_json::json!({ "active": false, "setpoint": 15, "until": null, "waiting": 0 }));
+        assert!(retained);
+        let until = &find(&msgs, "homeassistant/sensor/heatbus/away_until/config").1;
+        assert_eq!((&until["~"], &until["state_topic"]), (&"heatbus/away".into(), &"~".into()));
+        let end = &find(&msgs, "homeassistant/button/heatbus/away_end/config").1;
+        assert_eq!((&end["command_topic"], &end["payload_press"]), (&"~/set".into(), &"end".into()));
+
+        let begin = br#"{"setpoint": 14.5, "minutes": 1440}"#;
+        p.take(&mut c, &ports, "heatbus/away/set", begin, false);
+        let msgs = drain(&mut p, &c, &ports, 1_500);
+        assert_eq!(find(&msgs, "heatbus/events").1["reason"], "no_clock");
+        c.clock_mut().set(1_500, utc_s());
+        c.advance(1_500, &mut ports);
+        p.take(&mut c, &ports, "heatbus/away/set", begin, true);
+        assert_eq!(c.config().away.until_utc_s(), None, "retained: refused");
+        p.take(&mut c, &ports, "heatbus/away/set", begin, false);
+        c.advance(2_000, &mut ports);
+        let commands = ports[0].room_unit_mut().unwrap().commands().count();
+        assert_eq!(commands, 1, "on its way to the room");
+        let msgs = drain(&mut p, &c, &ports, 2_000);
+        let shown = serde_json::json!({
+            "active": true, "setpoint": 14.5, "until": "2026-12-17T14:00:00Z", "waiting": 1
+        });
+        assert_eq!(find(&msgs, "heatbus/away").1, shown);
+        // Without a temperature: the one it last had.
+        p.take(&mut c, &ports, "heatbus/away/set", br#"{"minutes": 60}"#, false);
+        assert_eq!((c.config().away.value(), c.config().away.until_utc_s()), (DeciCelsius(145), Some(utc_s() + 3_600)));
+        p.take(&mut c, &ports, "heatbus/away/set", b"end", false);
+        assert_eq!(c.config().away.until_utc_s(), None);
+        assert_eq!(find(&drain(&mut p, &c, &ports, 2_000), "heatbus/away").1["active"], false);
+    }
+
+    #[test]
+    fn with_commands_switched_off_none_is_taken_and_home_assistant_has_no_control() {
+        let mut b = bench();
+        let mut c = root();
+        let off = MqttChange { no_commands: Some(Switch::On), ..MqttChange::default() };
+        assert!(c.set_mqtt(&off));
+        b.run_until(1_500);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        c.clock_mut().set(1_500, utc_s());
+        let mut p = Publisher::new();
+        p.connected();
+        let msgs = drain(&mut p, &c, &ports, 1_500);
+        let (_, climate, _) = find(&msgs, "homeassistant/climate/heatbus/zone_0/config");
+        assert_eq!(climate.get("temperature_command_topic"), None);
+        assert_eq!(climate["temperature_state_topic"], "~/state");
+        for control in ["number/heatbus/zone_0_normal", "button/heatbus/zone_0_end_hold", "button/heatbus/away_end"] {
+            assert_eq!(find(&msgs, &format!("homeassistant/{control}/config")).1, "", "withdrawn: {control}");
+        }
+        assert_ne!(find(&msgs, "homeassistant/sensor/heatbus/zone_0_hold_until/config").1, "");
+        // One that comes all the same.
+        for (topic, payload) in [("zone/0/normal", "18"), ("zone/0/setpoint", "18"), ("away", r#"{"minutes": 60}"#)] {
+            p.take(&mut c, &ports, &format!("heatbus/{topic}/set"), payload.as_bytes(), false);
+            let msgs = drain(&mut p, &c, &ports, 1_500);
+            assert_eq!(find(&msgs, "heatbus/events").1["reason"], "commands_off", "{topic}");
+        }
+        assert_eq!((c.config().zones[0].normal, c.config().away.until_utc_s()), (DeciCelsius(200), None));
+        p.take(&mut c, &ports, command::HA_STATUS, b"online", false);
+        assert!(!drain(&mut p, &c, &ports, 1_500).is_empty(), "Home Assistant back is no command");
     }
 
     #[test]

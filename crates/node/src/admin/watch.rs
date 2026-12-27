@@ -91,6 +91,7 @@
 //! - `mqtt`, its MQTT broker and how the link to it stands
 //!   ([`feed::mqtt`]).
 //! - `certificate`, what the page is served under ([`feed::certificate`]).
+//! - `away`, Away in every room (§8.7, [`feed::away`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` and
 //!   `board` go with it.
@@ -129,12 +130,12 @@ use heatbus_registers::{na, room_unit as ru};
 pub const DEVICES: usize = 64;
 
 /// The steps of a pass: the root, its rollout, its own update, the
-/// rooms' layout, the house's settings, its network, its board, its MQTT broker and its certificate, the zones,
+/// rooms' layout, the house's settings, its network, its board, its MQTT broker, its certificate and Away, the zones,
 /// the devices held, the rollouts of the coordinators among them, their
 /// boards, then the devices no longer held.
 const STEPS: usize = OWN + ZONES + 4 * DEVICES;
 /// The root's own steps, the first.
-const OWN: usize = 9;
+const OWN: usize = 10;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -154,8 +155,8 @@ pub struct Watcher {
     /// Each hash as last sent; [`UNSENT`] for none.
     root: u32,
     /// The root's rollout, its own update, the rooms' layout, the house's
-    /// settings, its network, its board, its MQTT broker, and its
-    /// certificate.
+    /// settings, its network, its board, its MQTT broker, its
+    /// certificate, and Away.
     own: [u32; OWN - 1],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
@@ -230,6 +231,8 @@ impl Watcher {
             feed::mqtt(out, &c.config().network, c.network_status()).and_then(|text| changed(&mut self.own[6], text))
         } else if step == 8 {
             feed::certificate(out, c.network_status()).and_then(|text| changed(&mut self.own[7], text))
+        } else if step == 9 {
+            feed::away(out, &v).and_then(|text| changed(&mut self.own[8], text))
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
@@ -654,12 +657,13 @@ mod tests {
             ("board", None),
             ("mqtt", None),
             ("certificate", None),
+            ("away", None),
             ("zone", Some(0)),
             ("zone", Some(3)),
         ];
         assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
-        let first = &first[8..];
+        let first = &first[9..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));

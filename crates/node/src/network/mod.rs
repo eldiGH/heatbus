@@ -9,7 +9,7 @@
 //! are served on the coordinator's network page (0x0900–0x09FF): `root`, a
 //! register; the network's name, its password and the NTP server, texts
 //! ([`Text`]) at [`SSID`], [`PASSWORD`] and [`NTP_SERVER`]; `mqtt_port`
-//! `mqtt_tls` and `mqtt_tls_insecure`, and the broker's host, its user,
+//! `mqtt_tls`, `mqtt_tls_insecure` and `mqtt_no_commands`, and the broker's host, its user,
 //! password and the topics' prefix, texts at [`MQTT_HOST`] to
 //! [`MQTT_PREFIX`]; the owner's root certificate for the broker on a page
 //! of its own ([`ca`]). The passwords are write-only: they
@@ -35,7 +35,7 @@ use heatbus_protocol::pdu::Exception;
 use heatbus_registers::bits::network_set;
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{HttpsState, MqttState, NtpSource, WifiState};
-use heatbus_registers::na;
+use heatbus_registers::{Reg, na};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::admin::certificate::Served;
@@ -134,6 +134,7 @@ const TEXTS: [(u16, u16, u16); 9] = [
 /// The root's network settings. Its `Debug` and `defmt::Format` never show
 /// the password, only whether there is one.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a setting of its own, with its register")]
 pub struct Network {
     /// Whether this coordinator is the root.
     pub root: bool,
@@ -152,6 +153,8 @@ pub struct Network {
     pub mqtt_tls: bool,
     /// Whether, over TLS, any broker is taken, its certificate unchecked.
     pub mqtt_tls_insecure: bool,
+    /// Whether no command is taken over MQTT: the root only publishes.
+    pub mqtt_no_commands: bool,
     /// The owner's root certificate for the broker; none trusts only the
     /// firmware's.
     pub mqtt_ca: Ca,
@@ -190,6 +193,8 @@ pub struct Mqtt<'a> {
     pub tls: bool,
     /// Whether, over TLS, any broker is taken, its certificate unchecked.
     pub insecure: bool,
+    /// Whether commands are taken from it.
+    pub commands: bool,
     /// The owner's root certificate, trusted beside the firmware's (DER).
     pub ca: Option<&'a [u8]>,
     /// The user, empty for none.
@@ -207,6 +212,7 @@ impl core::fmt::Debug for Mqtt<'_> {
             .field("port", &self.port)
             .field("tls", &self.tls)
             .field("insecure", &self.insecure)
+            .field("commands", &self.commands)
             .field("ca", &self.ca.map(<[u8]>::len))
             .field("user", &self.user)
             .field("prefix", &self.prefix)
@@ -225,6 +231,7 @@ impl core::fmt::Debug for Network {
             .field("mqtt_port", &self.mqtt_port)
             .field("mqtt_tls", &self.mqtt_tls)
             .field("mqtt_tls_insecure", &self.mqtt_tls_insecure)
+            .field("mqtt_no_commands", &self.mqtt_no_commands)
             .field("mqtt_ca", &self.mqtt_ca)
             .field("mqtt_user", &self.mqtt_user.as_str())
             .field("mqtt_password", &if self.mqtt_password.is_empty() { "none" } else { "set" })
@@ -303,6 +310,7 @@ impl Network {
         mqtt_port: 0,
         mqtt_tls: false,
         mqtt_tls_insecure: false,
+        mqtt_no_commands: false,
         mqtt_ca: Ca::NONE,
         mqtt_user: Text::EMPTY,
         mqtt_password: Text::EMPTY,
@@ -395,6 +403,7 @@ impl Network {
             port: self.mqtt_port_or_default(),
             tls: self.mqtt_tls,
             insecure: self.mqtt_tls_insecure,
+            commands: !self.mqtt_no_commands,
             ca: self.mqtt_ca.der(),
             user: self.mqtt_user.as_str(),
             password: self.mqtt_password.as_str(),
@@ -461,6 +470,7 @@ impl Network {
             a if a == co::MQTT_PORT.addr => return Some(self.mqtt_port),
             a if a == co::MQTT_TLS.addr => return Some(u16::from(self.mqtt_tls)),
             a if a == co::MQTT_TLS_INSECURE.addr => return Some(u16::from(self.mqtt_tls_insecure)),
+            a if a == co::MQTT_NO_COMMANDS.addr => return Some(u16::from(self.mqtt_no_commands)),
             a if co::RANGE_MQTT_CA.contains(a) => return Some(self.mqtt_ca.word(usize::from(a - MQTT_CA))),
             _ => {}
         }
@@ -495,6 +505,9 @@ impl Network {
         }
         if let Some(insecure) = change.insecure {
             n = n.with_mqtt_tls_insecure(insecure.bits());
+        }
+        if let Some(no_commands) = change.no_commands {
+            n = n.with_mqtt_no_commands(no_commands.bits());
         }
         n.put(|n| &mut n.mqtt_host, change.host, network_set::MQTT_HOST);
         n.put(|n| &mut n.mqtt_user, change.user, network_set::MQTT_USER);
@@ -569,6 +582,39 @@ impl Network {
             Network { mqtt_tls_insecure: false, set: self.set.without(bit), ..self }
         } else {
             Network { mqtt_tls_insecure: bits != 0, set: self.set.union(bit), ..self }
+        }
+    }
+
+    /// The registers of one word each that are settings, which
+    /// [`Network::with_word`] takes.
+    pub const WORDS: [&Reg; 5] =
+        [&co::ROOT, &co::MQTT_PORT, &co::MQTT_TLS, &co::MQTT_TLS_INSECURE, &co::MQTT_NO_COMMANDS];
+
+    /// With `reg`, one of [`Network::WORDS`], written as `bits`, which are in
+    /// its range or its "not available", as the request checked; as it is
+    /// for any other.
+    #[must_use]
+    pub fn with_word(self, reg: &Reg, bits: u32) -> Network {
+        match reg.addr {
+            a if a == co::ROOT.addr => self.with_root(bits),
+            a if a == co::MQTT_PORT.addr => self.with_mqtt_port(bits),
+            a if a == co::MQTT_TLS.addr => self.with_mqtt_tls(bits),
+            a if a == co::MQTT_TLS_INSECURE.addr => self.with_mqtt_tls_insecure(bits),
+            a if a == co::MQTT_NO_COMMANDS.addr => self.with_mqtt_no_commands(bits),
+            _ => self,
+        }
+    }
+
+    /// With `mqtt_no_commands` written as `bits`: 0 or 1 sets it, its "not
+    /// available" resets it. The value is in the register's range, as the
+    /// request checked.
+    #[must_use]
+    pub fn with_mqtt_no_commands(self, bits: u32) -> Network {
+        let bit = bit(network_set::MQTT_NO_COMMANDS);
+        if bits == u32::from(na::U16) {
+            Network { mqtt_no_commands: false, set: self.set.without(bit), ..self }
+        } else {
+            Network { mqtt_no_commands: bits != 0, set: self.set.union(bit), ..self }
         }
     }
 
@@ -694,6 +740,9 @@ impl Settings for Network {
         if self.set.union(bit(network_set::MQTT_TLS_INSECURE)) == self.set {
             stored::put_register(w, OWN, &co::MQTT_TLS_INSECURE, u32::from(self.mqtt_tls_insecure))?;
         }
+        if self.set.union(bit(network_set::MQTT_NO_COMMANDS)) == self.set {
+            stored::put_register(w, OWN, &co::MQTT_NO_COMMANDS, u32::from(self.mqtt_no_commands))?;
+        }
         if !self.mqtt_ca.is_empty() {
             w.put(stored::MQTT_CA, self.mqtt_ca.stored())?;
         }
@@ -751,6 +800,9 @@ impl Settings for Network {
         if let Some(bits) = stored::register(entries, OWN, &co::MQTT_TLS_INSECURE) {
             network = network.with_mqtt_tls_insecure(bits);
         }
+        if let Some(bits) = stored::register(entries, OWN, &co::MQTT_NO_COMMANDS) {
+            network = network.with_mqtt_no_commands(bits);
+        }
         if let Some(ca) = entries.get(stored::MQTT_CA).and_then(Ca::from_bytes).filter(|ca| !ca.is_empty()) {
             network.mqtt_ca = ca;
             network.set = network.set.union(bit(network_set::MQTT_CA));
@@ -799,8 +851,8 @@ impl Settings for Network {
         let password = tag == stored::WIFI_PASSWORD
             && Text::<PASSWORD_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty() && valid_password(t.as_str()));
         let ntp = tag == stored::NTP_SERVER && Text::<NTP_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty());
-        let port = stored::takes(OWN, &[&co::MQTT_PORT, &co::MQTT_TLS, &co::MQTT_TLS_INSECURE], tag, value)
-            && value != na::U16.to_be_bytes();
+        let mqtt_words = [&co::MQTT_PORT, &co::MQTT_TLS, &co::MQTT_TLS_INSECURE, &co::MQTT_NO_COMMANDS];
+        let port = stored::takes(OWN, &mqtt_words, tag, value) && value != na::U16.to_be_bytes();
         let ca = tag == stored::MQTT_CA && Ca::from_bytes(value).is_some_and(|ca| !ca.is_empty());
         let mqtt = [stored::MQTT_HOST, stored::MQTT_USER, stored::MQTT_PASSWORD].contains(&tag)
             && Text::<MQTT_BYTES>::from_bytes(value).is_some_and(|t| !t.is_empty());
@@ -866,6 +918,8 @@ pub struct MqttChange {
     pub tls: Option<Switch>,
     /// Whether to take a broker whose certificate does not check.
     pub insecure: Option<Switch>,
+    /// Whether to take no command from it.
+    pub no_commands: Option<Switch>,
     /// The user; empty connects without one.
     pub user: Option<Text<MQTT_BYTES>>,
     /// Its password.
@@ -1230,12 +1284,13 @@ mod tests {
             port: Some(9883),
             tls: Some(Switch::On),
             insecure: Some(Switch::On),
+            no_commands: Some(Switch::On),
             user: text("heatbus"),
             password: text("s3cret"),
             prefix: text("home/heating"),
         };
         let page = set.with_mqtt(&change).unwrap();
-        let mut bus = set.with_mqtt_port(9883).with_mqtt_tls(1).with_mqtt_tls_insecure(1);
+        let mut bus = set.with_mqtt_port(9883).with_mqtt_tls(1).with_mqtt_tls_insecure(1).with_mqtt_no_commands(1);
         for (start, t, len) in
             [(MQTT_HOST, "broker.lan", 32), (MQTT_USER, "heatbus", 32), (MQTT_PASSWORD, "s3cret", 32)]
         {
@@ -1250,6 +1305,7 @@ mod tests {
             port: Some(0),
             tls: None,
             insecure: None,
+            no_commands: Some(Switch::Default),
             user: text(""),
             password: text(""),
             prefix: text(""),
@@ -1300,6 +1356,24 @@ mod tests {
     }
 
     #[test]
+    fn commands_over_mqtt_are_taken_unless_switched_off() {
+        let n = write(&Network::DEFAULT.with_root(1), MQTT_HOST, "broker.lan", 32).unwrap();
+        let off = n.with_mqtt_no_commands(1);
+        assert_eq!((n.mqtt().unwrap().commands, off.mqtt().unwrap().commands), (true, false));
+        let set = network_set::MQTT_NO_COMMANDS;
+        for (n, word) in [(off, 1), (off.with_mqtt_no_commands(0), 0)] {
+            assert_eq!(n.word(co::MQTT_NO_COMMANDS.addr), Some(word));
+            assert_eq!(n.word(co::NETWORK_SET.addr).unwrap() & set, set, "set, on or off");
+            let mut buf = [0u8; 1024];
+            let mut w = Writer::new(&mut buf).unwrap();
+            n.encode(&mut w).unwrap();
+            assert_eq!(Network::from_payload(w.finish()), n);
+        }
+        assert_eq!(off.with_mqtt_no_commands(u32::from(na::U16)), n);
+        assert!(!Network::takes(co::MQTT_NO_COMMANDS.addr, &na::U16.to_be_bytes()));
+    }
+
+    #[test]
     fn an_owners_root_and_the_unchecked_switch_are_settings_and_fit_the_region() {
         let mut n = Network::DEFAULT.with_root(1).with_mqtt_tls(1);
         // Every text at its longest, and a certificate of the most bytes.
@@ -1319,7 +1393,7 @@ mod tests {
         }
         assert_eq!(n.mqtt().unwrap().ca.map(<[u8]>::len), Some(ca::CA_BYTES));
         assert_eq!(n.word(MQTT_CA), Some(0x3082), "readable: a root is public");
-        n = n.with_mqtt_tls_insecure(1);
+        n = n.with_mqtt_tls_insecure(1).with_mqtt_no_commands(1);
         assert!(n.mqtt().unwrap().insecure);
         let set = n.word(co::NETWORK_SET.addr).unwrap();
         assert_eq!(

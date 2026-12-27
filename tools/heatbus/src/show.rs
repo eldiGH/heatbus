@@ -246,6 +246,9 @@ pub fn network(page: &NetworkPage) -> String {
                 "          the broker's certificate is NOT checked: encrypted, but any server may pose as it"
             );
         }
+        if page.mqtt_no_commands {
+            let _ = writeln!(out, "          no commands taken: the root only publishes");
+        }
         if !page.mqtt_ca.is_empty() {
             let _ = writeln!(out, "          trusting your root, SHA-256 {}", crate::cert::fingerprint(&page.mqtt_ca));
         }

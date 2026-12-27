@@ -372,7 +372,7 @@ impl Link<'_> {
                 return Err(Ended::Unreachable);
             }
         }
-        let n = mqtt::subscribe(broker.prefix, 1, out).ok_or(Ended::Off(MqttState::Off))?;
+        let n = mqtt::subscribe(broker.prefix, broker.commands, 1, out).ok_or(Ended::Off(MqttState::Off))?;
         send(io, &out[..n]).await.map_err(|()| Ended::Unreachable)?;
         info!(
             "mqtt: online at {=str}:{=u16}{=str} as {=str}, topics under {=str}/",

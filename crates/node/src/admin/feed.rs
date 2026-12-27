@@ -51,6 +51,11 @@
 //!   what the message leaves out stays as it is. A zone out of use is taken
 //!   into use so, by a `unit` or a `name`.
 //!
+//! Of every room at once, with no `zone` ([`crate::away`], §8.7): `away`,
+//! `value` in °C for `minutes`, begins Away, or changes the one that runs;
+//! `no_clock` while the root's clock is not set; `end_away` ends it. The
+//! watcher's `away` message tells it ([`away`]).
+//!
 //! Of the house, with no `zone`: `house_settings`, any of what every room
 //! unit's glass shows, each by its value's name in the register map:
 //! `language`, `clock_show`, `time_format`, `date_format`, `accent`; which
@@ -106,8 +111,9 @@
 //!
 //! - `mqtt_settings`: sets any of `host`, `user`, `password` and `prefix`,
 //!   their bytes in base64, an empty one taking the default (no host turns
-//!   MQTT off); `port`, `null` for MQTT's own; `tls`; and `check`, whether
-//!   the broker's certificate is checked. All are taken or none;
+//!   MQTT off); `port`, `null` for MQTT's own; `tls`; `check`, whether
+//!   the broker's certificate is checked; and `commands`, whether commands
+//!   are taken over MQTT. All are taken or none;
 //! - `mqtt_ca`: the owner's root certificate `ca`, its DER in base64, or
 //!   none where it is empty.
 //!
@@ -138,7 +144,7 @@
 //!   where that was not set, `wifi`, `ntp` and `frame`, the origins that may
 //!   frame this page, empty where not set;
 //! - `read_mqtt`: `host`, `user` and `prefix`, empty where not set, `port`,
-//!   `tls` and `check`, `null` where not set. No password is ever told;
+//!   `tls`, `check` and `commands`, `null` where not set. No password is ever told;
 //! - `read_ca`: the bytes of the owner's root certificate for the broker
 //!   from `place` on, as many as fit ([`CA_PAGE`]), in `ca` in base64; none
 //!   past its end.
@@ -146,7 +152,7 @@
 //! What takes a setting back to its default: `"default"` for any value of
 //! `zone_settings`, `house_settings` and `board_settings` (`unit` and
 //! `board` too, which are then taken from the coordinator below that has
-//! them; for `loops` it is `null`), `null` for `mqtt_settings`' `tls` and `check`, and an empty
+//! them; for `loops` it is `null`), `null` for `mqtt_settings`' `tls`, `check` and `commands`, and an empty
 //! text. `admin_frame` sets `frame`, its bytes in base64, as the others.
 //!
 //! What sets something may carry `"dry":true`: the root then answers
@@ -183,7 +189,7 @@ use crate::coordinator::Coordinator;
 use crate::layout::{self, Layout};
 use crate::mqtt::command::{self, Command, Refused, field};
 use crate::mqtt::json::Json;
-use crate::mqtt::publish;
+use crate::mqtt::publish::{self, View};
 use crate::name::{NAME_BYTES, Name};
 use crate::network::ca::{CA_BYTES, Ca};
 use crate::network::nearby::Nearby;
@@ -349,7 +355,8 @@ pub fn network<'a>(
 /// The root's MQTT broker (§13): the message `mqtt`, sent as the feed opens
 /// and when it changes. `host`, the broker set (`null` for none: MQTT is
 /// off); `port`, the one set (`null` for MQTT's own); `tls`; `check`,
-/// whether its certificate is checked; `ca`, whether the owner's own root
+/// whether its certificate is checked; `commands`, whether commands are
+/// taken from it; `ca`, whether the owner's own root
 /// is trusted too; `user` (`null` for none); `password`, whether one is
 /// set, never which; `prefix`, the topics'; `state`, an `MqttState`'s name;
 /// and `failed`, why the last try did not get online, kept while the next is made, else
@@ -367,12 +374,36 @@ pub fn mqtt<'a>(out: &'a mut [u8], set: &Network, status: &Status) -> Option<&'a
     }
     json.key("port").fixed_or_null((set.mqtt_port != 0).then(|| set.mqtt_port.into()), 0);
     json.key("tls").bool(set.mqtt_tls).key("check").bool(!set.mqtt_tls_insecure);
+    json.key("commands").bool(!set.mqtt_no_commands);
     json.key("ca").bool(!set.mqtt_ca.is_empty()).key("password").bool(set.has_mqtt_password());
     json.key("prefix").string(set.prefix()).key("state").string(status.mqtt.name()).key("failed");
     match status.mqtt_failed {
         Some(why) => json.string(why.name()),
         None => json.null(),
     };
+    json.close();
+    json.finish()
+}
+
+/// Away (§8.7, [`crate::away`]) as `v` shows it: the message `away`, sent
+/// as the feed opens and when it changes. `value`, the temperature in °C it
+/// runs at, or last did, 15.0 before the first; `until` when it runs, `null`
+/// where it does not; `rooms`, the numbers of the zones that follow it; and
+/// `waiting`, of those not known to have it yet, or, where it was ended,
+/// not known to be rid of it: their units do not answer, or were asked a
+/// moment ago.
+pub(super) fn away<'a>(out: &'a mut [u8], v: &View<'_>) -> Option<&'a [u8]> {
+    let away = &v.c.config().away;
+    let mut json = Json::new(out);
+    json.open().key("type").string("away").key("value").fixed(away.value().0.into(), 1);
+    json.key("until").time_or_null(away.until_utc_s().map(|s| u64::from(s) * 1000));
+    for (key, zones) in [("rooms", v.c.away_rooms(v.ports)), ("waiting", away.owed())] {
+        json.key(key).open_array();
+        for k in (0..ZONES).filter(|k| zones & 1 << k != 0) {
+            json.int(i64::try_from(k).ok()?);
+        }
+        json.close_array();
+    }
     json.close();
     json.finish()
 }
@@ -897,6 +928,8 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
             json.key("tls").bool_or_null(was_set(network_set::MQTT_TLS).then_some(network.mqtt_tls));
             let check = was_set(network_set::MQTT_TLS_INSECURE).then_some(!network.mqtt_tls_insecure);
             json.key("check").bool_or_null(check);
+            let commands = was_set(network_set::MQTT_NO_COMMANDS).then_some(!network.mqtt_no_commands);
+            json.key("commands").bool_or_null(commands);
         }
         Answer::Ca(place) => {
             let rest = network.mqtt_ca.der().and_then(|der| der.get(place..)).unwrap_or_default();
@@ -938,6 +971,7 @@ fn mqtt_change(message: &[u8]) -> Result<MqttChange, Refused> {
         port,
         tls: switch("tls")?,
         insecure: switch("check")?.map(Switch::inverted),
+        no_commands: switch("commands")?.map(Switch::inverted),
         user: text(json, "user")?,
         password: text(json, "password")?,
         prefix: text(json, "prefix")?,
@@ -1075,6 +1109,12 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     let place = || field(text, "place").and_then(|place| place.parse().ok()).ok_or(Refused::Payload);
     match kind {
         "layout" => return Ok(Asked::Layout),
+        "away" => {
+            let value = command::setpoint(field(text, "value").ok_or(Refused::Payload)?)?;
+            let seconds = command::hold_seconds(field(text, "minutes"))?;
+            return Ok(Asked::Command(Command::Away(Some(value), seconds)));
+        }
+        "end_away" => return Ok(Asked::Command(Command::EndAway)),
         "house_settings" => return Ok(Asked::HouseSettings),
         "board_settings" => return Ok(Asked::BoardSettings),
         "restart" => return Ok(Asked::Restart),
@@ -1793,7 +1833,7 @@ mod tests {
         assert_eq!(
             told(&c),
             serde_json::json!({
-                "type": "mqtt", "host": null, "user": null, "port": null, "tls": false, "check": true, "ca": false,
+                "type": "mqtt", "host": null, "user": null, "port": null, "tls": false, "check": true, "commands": true, "ca": false,
                 "password": false, "prefix": "heatbus", "state": "off", "failed": null,
             })
         );
@@ -1809,7 +1849,7 @@ mod tests {
         let null = serde_json::Value::Null;
         let (host, user, password) = (base64("broker.lan"), base64("heatbus"), base64("s3,\"cret"));
         let all = format!(
-            r#""host":"{host}","user":"{user}","password":"{password}","port":9883,"tls":true,"check":false,"prefix":"{}""#,
+            r#""host":"{host}","user":"{user}","password":"{password}","port":9883,"tls":true,"check":false,"commands":false,"prefix":"{}""#,
             base64("home/heating")
         );
         assert_eq!(set(&mut c, &all), null);
@@ -1818,7 +1858,7 @@ mod tests {
         assert_eq!(
             told(&c),
             serde_json::json!({
-                "type": "mqtt", "host": "broker.lan", "user": "heatbus", "port": 9883, "tls": true, "check": false,
+                "type": "mqtt", "host": "broker.lan", "user": "heatbus", "port": 9883, "tls": true, "check": false, "commands": false,
                 "ca": false, "password": true, "prefix": "home/heating", "state": "connecting", "failed": null,
             })
         );
@@ -1984,6 +2024,37 @@ mod tests {
     }
 
     #[test]
+    fn away_is_begun_and_ended_and_told() {
+        use serde_json::{Value, json};
+        let mut config = crate::config::Config::DEFAULT;
+        for (k, zone) in config.zones.iter_mut().enumerate() {
+            let hop = u8::try_from(k % 15 + 1).unwrap();
+            zone.set_unit(Path::from_hops(&[1, hop, u8::try_from(k / 15 + 1).unwrap()]).unwrap());
+        }
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, config);
+        let shown = |c: &Coordinator| -> Value {
+            let mut out = [0; MAX_MESSAGE];
+            serde_json::from_slice(away(&mut out, &View { c, ports: &[], now_ms: 0 }).expect("it fits")).unwrap()
+        };
+        let none = json!({ "type": "away", "value": 15, "until": null, "rooms": [], "waiting": [] });
+        assert_eq!(shown(&c), none);
+        let begin = r#"{"type":"away","value":12.5,"minutes":1440,"id":1}"#;
+        assert_eq!(sent(&mut c, begin), "no_clock");
+        c.clock_mut().set(0, 0);
+        for bad in [r#""value":12.5"#, r#""minutes":60"#, r#""value":31,"minutes":60"#, r#""value":12,"minutes":0"#] {
+            assert_eq!(sent(&mut c, &format!(r#"{{"type":"away",{bad},"id":1}}"#)), "invalid_payload", "{bad}");
+        }
+        assert_eq!(sent(&mut c, begin), Value::Null);
+        // Every room there is, none of which answers: the longest there is.
+        let told = shown(&c);
+        assert_eq!((&told["value"], &told["until"]), (&json!(12.5), &json!("2000-01-02T00:00:00Z")));
+        assert_eq!((told["waiting"].as_array().unwrap().len(), &told["rooms"]), (ZONES, &json!([])));
+        assert_eq!(sent(&mut c, r#"{"type":"end_away","id":2}"#), Value::Null);
+        assert_eq!(shown(&c)["until"], Value::Null);
+        assert_eq!(shown(&c)["value"], 12.5, "remembered");
+    }
+
+    #[test]
     fn what_was_set_is_told_apart_from_the_defaults() {
         use serde_json::{Value, json};
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, crate::config::Config::DEFAULT);
@@ -2025,6 +2096,7 @@ mod tests {
         let mqtt = json!({
             "type": "result", "id": 1, "error": null, "host": "", "user": "", "prefix": "", "port": null, "tls": null,
             "check": null,
+            "commands": null,
         });
         assert_eq!(read(&mut c, "read_mqtt"), mqtt);
         let frame = |frame: &str| format!(r#"{{"type":"admin_frame","frame":"{}","id":1}}"#, base64(frame));
@@ -2034,17 +2106,21 @@ mod tests {
         assert_eq!(sent(&mut c, &frame("")), Value::Null);
         assert_eq!(read(&mut c, "read_network"), none);
         let broker = format!(
-            r#"{{"type":"mqtt_settings","host":"{}","password":"{}","tls":false,"check":true,"id":1}}"#,
+            r#"{{"type":"mqtt_settings","host":"{}","password":"{}","tls":false,"check":true,"commands":true,"id":1}}"#,
             base64("broker.lan"),
             base64("secret")
         );
         assert_eq!(sent(&mut c, &broker), Value::Null);
         let told = read(&mut c, "read_mqtt");
         assert_eq!((&told["host"], &told["tls"], &told["check"]), (&json!("broker.lan"), &json!(false), &json!(true)));
+        assert_eq!(told["commands"], true, "set, though the default");
         assert!(!told.to_string().contains("secret"));
-        assert_eq!(sent(&mut c, r#"{"type":"mqtt_settings","tls":null,"check":null,"id":1}"#), Value::Null);
+        assert_eq!(
+            sent(&mut c, r#"{"type":"mqtt_settings","tls":null,"check":null,"commands":null,"id":1}"#),
+            Value::Null
+        );
         let told = read(&mut c, "read_mqtt");
-        assert_eq!((&told["tls"], &told["check"]), (&Value::Null, &Value::Null));
+        assert_eq!((&told["tls"], &told["check"], &told["commands"]), (&Value::Null, &Value::Null, &Value::Null));
     }
 
     #[test]

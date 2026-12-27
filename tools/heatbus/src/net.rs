@@ -605,7 +605,7 @@ impl Network {
         let head = read(m, co::ROOT.addr, 10)?;
         let ssid = read(m, network::SSID, u16::try_from(network::SSID_BYTES / 2)?)?;
         let ntp = read(m, network::NTP_SERVER, u16::try_from(network::NTP_BYTES / 2)?)?;
-        let mqtt = read(m, co::MQTT_STATE.addr, 4)?;
+        let mqtt = read(m, co::MQTT_STATE.addr, 5)?;
         let mqtt_text = |m: &mut _, start, bytes: usize| -> Result<String> {
             Ok(text_of(&read(m, start, u16::try_from(bytes / 2)?)?))
         };
@@ -645,6 +645,7 @@ impl Network {
             mqtt_port: mqtt[1],
             mqtt_tls: mqtt[2] == 1,
             mqtt_tls_insecure: mqtt[3] == 1,
+            mqtt_no_commands: mqtt[4] == 1,
             // By the length it states: it may end in a byte of 0.
             mqtt_ca: ca.der().unwrap_or_else(|| ca.stored()).to_vec(),
             mqtt_host,
@@ -677,6 +678,13 @@ impl Network {
     pub fn set_mqtt_tls_check(&mut self, check: Option<bool>) -> Result<()> {
         let word = check.map_or(na::U16, |check| u16::from(!check));
         write_words(&mut self.master, co::MQTT_TLS_INSECURE.addr, &[word]).context("writing mqtt_tls_insecure")
+    }
+
+    /// Take commands over MQTT (`Some(true)`), none (`Some(false)`), or
+    /// reset that to taking them (`None`).
+    pub fn set_mqtt_commands(&mut self, commands: Option<bool>) -> Result<()> {
+        let word = commands.map_or(na::U16, |commands| u16::from(!commands));
+        write_words(&mut self.master, co::MQTT_NO_COMMANDS.addr, &[word]).context("writing mqtt_no_commands")
     }
 
     /// Write the owner's root certificate for the broker (DER), or clear it
@@ -774,6 +782,7 @@ const CA_READ: usize = 120;
 
 /// The root's network settings and where its network stands (§4.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a register of its own")]
 pub struct NetworkPage {
     /// Whether the coordinator is the root.
     pub root: bool,
@@ -801,6 +810,8 @@ pub struct NetworkPage {
     pub mqtt_tls: bool,
     /// `mqtt_tls_insecure`: the broker's certificate unchecked.
     pub mqtt_tls_insecure: bool,
+    /// `mqtt_no_commands`: the root only publishes.
+    pub mqtt_no_commands: bool,
     /// The owner's root certificate for the broker, as stored (DER, its
     /// trailing 0 bytes left out); empty for none.
     pub mqtt_ca: Vec<u8>,
@@ -847,6 +858,11 @@ impl NetworkPage {
     /// Whether checking the broker's certificate was set, on or off.
     pub const fn mqtt_tls_check_set(&self) -> bool {
         self.set & network_set::MQTT_TLS_INSECURE != 0
+    }
+
+    /// Whether taking commands over MQTT was set, on or off.
+    pub const fn mqtt_commands_set(&self) -> bool {
+        self.set & network_set::MQTT_NO_COMMANDS != 0
     }
 
     /// The broker's port: the one set, or MQTT's own for TCP or TLS.

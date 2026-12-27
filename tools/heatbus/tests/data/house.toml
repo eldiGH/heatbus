@@ -24,6 +24,7 @@ mqtt = "broker.example"
 mqtt_port = 8884
 mqtt_tls = true
 mqtt_tls_check = false
+mqtt_commands = false
 mqtt_ca = """
 -----BEGIN CERTIFICATE-----
 MIIBujCCAT+gAwIBAgIUfdlENfRTHMe6QOwBANW9O4KFNPcwCgYIKoZIzj0EAwMw

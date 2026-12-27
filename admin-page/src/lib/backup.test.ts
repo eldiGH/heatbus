@@ -41,6 +41,7 @@ test('the shared file is read, and written back word for word', () => {
     port: 8884,
     tls: true,
     check: false,
+    commands: false,
     user: 'heat\\bus',
     prefix: 'house',
     frame: 'https://ha.example',

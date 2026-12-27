@@ -427,6 +427,7 @@ fn set_network(net: &mut Network, changes: &[String], passwords: Passwords) -> R
             }
             "mqtt-tls" => net.set_mqtt_tls(if reset { None } else { Some(on_off(value)?) })?,
             "mqtt-tls-check" => net.set_mqtt_tls_check(if reset { None } else { Some(on_off(value)?) })?,
+            "mqtt-commands" => net.set_mqtt_commands(if reset { None } else { Some(on_off(value)?) })?,
             "mqtt-ca" => {
                 let der = if reset || value == "none" { Vec::new() } else { cert::load(value)? };
                 net.set_mqtt_ca(&der)?;
@@ -815,7 +816,7 @@ const ACTUATOR_HELP: [(&str, &str, &str); 6] = [
 ];
 
 /// The network's keys, for `--help`; [`set_network`] takes them.
-const NETWORK_HELP: [(&str, &str, &str); 11] = [
+const NETWORK_HELP: [(&str, &str, &str); 12] = [
     (
         "root",
         "on, off",
@@ -844,6 +845,12 @@ const NETWORK_HELP: [(&str, &str, &str); 11] = [
         "on, off",
         "over TLS, take only a broker whose certificate is for its name and leads to Let's Encrypt's ECDSA root or \
          mqtt-ca; off takes any broker, encrypted but unchecked; default on",
+    ),
+    (
+        "mqtt-commands",
+        "on, off",
+        "whether the root takes commands from the broker; off only publishes, and leaves Home Assistant no control; \
+         default on",
     ),
     (
         "mqtt-ca",

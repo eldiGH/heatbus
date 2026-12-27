@@ -362,6 +362,7 @@ export class Link {
       case 'network':
       case 'mqtt':
       case 'certificate':
+      case 'away':
       case 'gone':
         this.#set({ house });
         break;

@@ -13,6 +13,11 @@
 //!   runs;
 //! - `<prefix>/zone/<k>/hold/set`: `{"setpoint": 19.0, "minutes": 120}`
 //!   holds, `end` ends the hold;
+//! - `<prefix>/away/set`: `{"setpoint": 15.0, "minutes": 4320}` begins Away
+//!   (§8.7, [`crate::away`]), a hold in every room with a room unit, or
+//!   changes the one that runs; without a `setpoint` at the temperature it
+//!   last had; `end` ends it. A topic of its own, so a broker's list can
+//!   allow it by itself;
 //! - `homeassistant/status`: `online` once Home Assistant (re)starts.
 
 use core::fmt;
@@ -34,6 +39,11 @@ pub enum Command {
     Setpoint(usize, ZoneCommand),
     /// Zone `k`'s normal temperature: the first of its levels.
     Normal(usize, DeciCelsius),
+    /// Away in every room, at this temperature, or the one it last had, for
+    /// so many seconds.
+    Away(Option<DeciCelsius>, u32),
+    /// Away ended in every room that follows it.
+    EndAway,
     /// Home Assistant came online: send the discovery again.
     HomeAssistantOnline,
     /// Home Assistant announced something else (`offline`): nothing to do.
@@ -68,6 +78,8 @@ pub enum Refused {
     Busy,
     /// The root's clock is not set, so nothing can run until a time.
     NoClock,
+    /// Commands over MQTT are switched off (`mqtt_no_commands`).
+    CommandsOff,
 }
 
 impl Refused {
@@ -84,6 +96,7 @@ impl Refused {
             Refused::Unreachable => "unreachable",
             Refused::Busy => "busy",
             Refused::NoClock => "no_clock",
+            Refused::CommandsOff => "commands_off",
         }
     }
 }
@@ -101,6 +114,7 @@ impl fmt::Display for Refused {
             Refused::Unreachable => "no coordinator answers there",
             Refused::Busy => "earlier settings are still on their way down",
             Refused::NoClock => "the coordinator's clock is not set",
+            Refused::CommandsOff => "commands over MQTT are switched off",
         })
     }
 }
@@ -114,7 +128,15 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
     if topic == HA_STATUS {
         return Ok(if payload == "online" { Command::HomeAssistantOnline } else { Command::Nothing });
     }
-    let rest = topic.strip_prefix(prefix).and_then(|t| t.strip_prefix("/zone/")).ok_or(Refused::Topic)?;
+    let rest = topic.strip_prefix(prefix).and_then(|t| t.strip_prefix('/')).ok_or(Refused::Topic)?;
+    if rest == "away/set" {
+        if payload.trim_matches('"') == "end" {
+            return Ok(Command::EndAway);
+        }
+        let value = field(payload, "setpoint").map(setpoint).transpose()?;
+        return Ok(Command::Away(value, hold_seconds(field(payload, "minutes"))?));
+    }
+    let rest = rest.strip_prefix("zone/").ok_or(Refused::Topic)?;
     let (zone, what) = rest.split_once('/').ok_or(Refused::Topic)?;
     let what = what.strip_suffix("/set").ok_or(Refused::Topic)?;
     if !matches!(what, "setpoint" | "normal" | "hold") {
@@ -214,6 +236,16 @@ mod tests {
         for bad in ["4.5", "30.1", "-1", "abc", "21,5", "", "1e2", "0021.5"] {
             assert_eq!(p("heatbus/zone/3/setpoint/set", bad), Err(Refused::Payload), "{bad}");
         }
+        assert_eq!(
+            p("heatbus/away/set", r#"{"setpoint": 15, "minutes": 4320}"#),
+            Ok(Command::Away(Some(DeciCelsius(150)), 3 * 86_400))
+        );
+        assert_eq!(p("heatbus/away/set", r#"{"minutes": 60}"#), Ok(Command::Away(None, 3_600)));
+        assert_eq!(p("heatbus/away/set", "end"), Ok(Command::EndAway));
+        for bad in ["", "on", "{}", r#"{"setpoint": 15}"#, r#"{"setpoint": 40, "minutes": 60}"#] {
+            assert_eq!(p("heatbus/away/set", bad), Err(Refused::Payload), "{bad}");
+        }
+        assert_eq!(p("heatbus/away", "end"), Err(Refused::Topic));
         assert_eq!(p("heatbus/zone/48/setpoint/set", "21"), Err(Refused::Zone));
         assert_eq!(p("heatbus/zone/x/setpoint/set", "21"), Err(Refused::Zone));
         assert_eq!(p("heatbus/zone/3/state", "21"), Err(Refused::Topic));

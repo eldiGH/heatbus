@@ -25,6 +25,11 @@ test('a hold over such a week says its end, and the normal temperature under it 
   });
 });
 
+test('a hold that is Away’s is called so', () => {
+  assert.equal(lines({ flat: true, hold: { until: UNTIL, then: 21 } }, NOW, true).label, 'Away at');
+  assert.equal(lines({ flat: true, hold: null }, NOW, true).label, 'Heat to', 'over in this room');
+});
+
 test('a hold of days says the day it ends', () => {
   const end = UNTIL + 3 * 86_400_000;
   const day = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(end);

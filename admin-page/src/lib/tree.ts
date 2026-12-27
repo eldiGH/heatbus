@@ -17,6 +17,7 @@ import type {
   Device,
   Glass,
   Message,
+  Away,
   Mqtt,
   Certificate,
   Network,
@@ -58,6 +59,8 @@ export interface House {
   /** The root's MQTT broker; `null` before it was told. */
   mqtt: Mqtt | null;
   certificate: Certificate | null;
+  /** Away in every room (`lib/absence.ts`); `null` before it was told. */
+  away: Away | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
@@ -82,6 +85,7 @@ export const EMPTY: House = {
   network: null,
   mqtt: null,
   certificate: null,
+  away: null,
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
@@ -211,6 +215,8 @@ export function apply(house: House, message: Message, at: number): House {
       return { ...house, mqtt: message };
     case 'certificate':
       return { ...house, certificate: message };
+    case 'away':
+      return { ...house, away: message };
     case 'result':
     case 'unknown':
       return house;

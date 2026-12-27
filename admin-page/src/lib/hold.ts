@@ -48,6 +48,16 @@ export function until(hour: string, day: string, now: number): Until | null {
   return length > MOST_MIN ? { kind: 'far' } : { kind: 'ok', minutes: length, at: end.getTime() };
 }
 
+/** The fields of a hold's end `at`, as `until` reads them. */
+export function fieldsOf(at: number): { hour: string; day: string } {
+  const end = new Date(at);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return {
+    hour: `${two(end.getHours())}:${two(end.getMinutes())}`,
+    day: `${end.getFullYear()}-${two(end.getMonth() + 1)}-${two(end.getDate())}`,
+  };
+}
+
 /** A length of `minutes` in words: "45 min", "2 h", "9 h 20 min", "3 days", "2 days 17 h 5 min"; days from two on. */
 export function lengthWords(minutes: number): string {
   const days = minutes >= 2 * 1440 ? Math.floor(minutes / 1440) : 0;

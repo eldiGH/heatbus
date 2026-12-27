@@ -961,6 +961,54 @@ mod tests {
         }
     }
 
+    /// Away, begun from the page, is held in every room whose unit answers,
+    /// on both floors, a room with limits above it at its own least, and
+    /// ends in all of them at once (§8.7).
+    #[test]
+    fn away_is_held_in_every_room_that_answers_and_ended_in_all() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        use heatbus_registers::room_unit as ru;
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        let mut now = 30_000;
+        let mut ask = |house: &mut House, text: &str| {
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let (root, ports) = (&mut house.root, &house.root_ports);
+            let result =
+                feed::carry_out(&ask, text.as_bytes(), root, ports, &mut Receiver::new(), 0, &mut out).unwrap();
+            assert!(result.ends_with(br#""error":null}"#), "{text}: {}", String::from_utf8_lossy(result));
+            for _ in 0..1_000 {
+                now += STEP_MS as u64;
+                house.step(now);
+            }
+        };
+        ask(&mut house, r#"{"type":"zone_settings","id":1,"zone":7,"min":16.5}"#);
+        ask(&mut house, r#"{"type":"away","id":2,"value":15,"minutes":4320}"#);
+        let away = |house: &House| house.root.away_rooms(&house.root_ports);
+        let owed = house.root.config().away.owed();
+        let mut held = 0;
+        for (k, zone) in house.root.config().zones.iter().enumerate().filter(|(_, zone)| !zone.unit.is_here()) {
+            if owed & 1 << k != 0 {
+                continue;
+            }
+            held += 1;
+            let unit = tree::at(&house.root_ports, zone.unit).unwrap();
+            let expected = zone.policy.min.max(DeciCelsius(150)).0.cast_unsigned();
+            assert_eq!(unit.word(ru::SETPOINT_OVERRIDE.addr), Some(expected), "zone {k}");
+            assert!(away(&house) & 1 << k != 0, "zone {k} follows it");
+        }
+        assert!(held >= 6 && owed.count_ones() <= 1, "{held} held, owed {owed:#b}");
+        assert!(away(&house) & 1 << 1 != 0 && away(&house) & 1 << 7 != 0, "one on each floor");
+        ask(&mut house, r#"{"type":"end_away","id":3}"#);
+        assert_eq!((away(&house), house.root.config().away.until_utc_s()), (0, None));
+        for zone in house.root.config().zones.iter().filter(|zone| !zone.unit.is_here()) {
+            let left = tree::at(&house.root_ports, zone.unit).and_then(|unit| unit.word(ru::HOLD_REMAINING.addr + 1));
+            assert_eq!(left.unwrap_or(0), 0, "ended in the room at {:?}", zone.unit);
+        }
+    }
+
     /// A setpoint asked for a moment after a hold changes that hold, though
     /// the root has not read the hold from the unit yet; and one a moment
     /// after the hold's end is a change for good (review, 21.12.2026: it

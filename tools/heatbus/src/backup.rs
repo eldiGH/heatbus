@@ -104,6 +104,9 @@ pub struct NetworkBackup {
     /// Whether to check the broker's certificate, where set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt_tls_check: Option<bool>,
+    /// Whether to take commands over MQTT, where set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_commands: Option<bool>,
     /// The owner's root certificate for the broker, as PEM.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mqtt_ca: String,
@@ -402,6 +405,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
     let mqtt_port = network.mqtt_port_set().then_some(network.mqtt_port);
     let mqtt_tls = network.mqtt_tls_set().then_some(network.mqtt_tls);
     let mqtt_tls_check = network.mqtt_tls_check_set().then_some(!network.mqtt_tls_insecure);
+    let mqtt_commands = network.mqtt_commands_set().then_some(!network.mqtt_no_commands);
     let mqtt_ca = if network.mqtt_ca.is_empty() { String::new() } else { cert::to_pem(&network.mqtt_ca) };
     let wanted = NetworkBackup {
         root,
@@ -411,6 +415,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
         mqtt_port,
         mqtt_tls,
         mqtt_tls_check,
+        mqtt_commands,
         mqtt_ca,
         mqtt_user: network.mqtt_user,
         mqtt_prefix: network.mqtt_prefix,
@@ -704,6 +709,9 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup, ca: &[u8]) -> Resu
     }
     if wanted.mqtt_tls_check != network.mqtt_tls_check_set().then_some(!network.mqtt_tls_insecure) {
         net.set_mqtt_tls_check(wanted.mqtt_tls_check)?;
+    }
+    if wanted.mqtt_commands != network.mqtt_commands_set().then_some(!network.mqtt_no_commands) {
+        net.set_mqtt_commands(wanted.mqtt_commands)?;
     }
     if ca != network.mqtt_ca {
         net.set_mqtt_ca(ca)?;

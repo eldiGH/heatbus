@@ -106,8 +106,8 @@ class Root {
           told: { root: network.root, wifi: network.wifi, ntp: network.ntp, frame: network.frame },
         };
       case 'read_mqtt': {
-        const { mqtt, port, tls, check, user, prefix } = network;
-        return { kind: 'done', told: { host: mqtt, port, tls, check, user, prefix } };
+        const { mqtt, port, tls, check, commands, user, prefix } = network;
+        return { kind: 'done', told: { host: mqtt, port, tls, check, commands, user, prefix } };
       }
       case 'read_ca':
         return { kind: 'done', told: { ca: base64(network.ca.slice(command.place, command.place + CA_PAGE)) } };
@@ -227,12 +227,13 @@ class Root {
         network({ ca: Uint8Array.from(atob(command.ca), (c) => c.charCodeAt(0)) });
         break;
       case 'mqtt_settings': {
-        const { host, user, prefix, password, port, tls, check } = command;
+        const { host, user, prefix, password, port, tls, check, commands } = command;
         assert.equal(password, undefined, 'no password is touched');
         network({
           ...(port === undefined ? {} : { port }),
           ...(tls === undefined ? {} : { tls }),
           ...(check === undefined ? {} : { check }),
+          ...(commands === undefined ? {} : { commands }),
           ...(host === undefined ? {} : { mqtt: text(host) }),
           ...(user === undefined ? {} : { user: text(user) }),
           ...(prefix === undefined ? {} : { prefix: text(prefix) }),

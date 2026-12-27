@@ -1,4 +1,5 @@
-<!-- The rooms' overview: what wants a look, a room unit in no room among it (`lib/attention.ts`), then every room
+<!-- The rooms' overview: what wants a look, a room unit in no room among it (`lib/attention.ts`), Away in all of them at
+     once (`Away.svelte`), then every room
      as a tile, in groups, and the way to a new one (`AddRoom.svelte`). A tile says only what a glance needs; a room's
      own page says the rest. -->
 <script lang="ts">
@@ -12,6 +13,7 @@
   import { handState } from '../lib/manifold.ts';
   import AddRoom from './AddRoom.svelte';
   import Attention from './Attention.svelte';
+  import Away from './Away.svelte';
   import RoomTile from './RoomTile.svelte';
   import { appear, fold, glide } from './moves.ts';
 
@@ -43,6 +45,11 @@
 </div>
 
 <Attention {items} />
+
+<!-- Where no room has a unit there is nothing to hold. -->
+{#if view.house.away && zonesInOrder(view.house.zones).some((zone) => zone.unit !== null)}
+  <Away away={view.house.away} house={view.house} now={rootTime ?? now} {live} {ask} />
+{/if}
 
 {#each groups as group (group.key)}
   <section data-pieces animate:glide>

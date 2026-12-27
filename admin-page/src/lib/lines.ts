@@ -33,14 +33,15 @@ const BLANK: Under = { kind: 'normal', label: 'Normal' };
 /**
  * A room's control in words, at `now`. By the hold and whether the week changes anything (`flat`) alone, not by
  * where the setpoint comes from (`source`), which the feed tells a message after the hold: the lines would change
- * twice. A room whose week is of Normal alone has one temperature: what it heats to is its normal temperature.
+ * twice. A room whose week is of Normal alone has one temperature: what it heats to is its normal temperature. A hold
+ * that is `away`'s, the whole house's (`lib/absence.ts`), is called that.
  */
-export function lines(zone: Pick<Zone, 'flat' | 'hold'>, now: number): Lines {
+export function lines(zone: Pick<Zone, 'flat' | 'hold'>, now: number, away = false): Lines {
   const changes = !zone.flat;
   if (zone.hold) {
     return {
       main: 'hold',
-      label: 'Hold at',
+      label: away ? 'Away at' : 'Hold at',
       // A hold may last days: its end is said with its day where that is not today.
       note: `until ${clockDay(zone.hold.until, now)}`,
       under: changes

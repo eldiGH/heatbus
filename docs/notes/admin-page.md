@@ -628,6 +628,15 @@ The owner found "Normally" in the Heating card not clear: nothing said what that
 - **On the feed:** a zone has `wall_min` and `wall_max`, °C or `null` for the room's own limit, in place of `wall_forever`; `zone_settings` takes them as temperatures or `"default"`.
 - **A backup** has `wall-min` and `wall-max` (`none` for the room's own limit), the same as the tool's; an older one's `forever` is read past.
 
+## Away, as built (27.12.2026; levels' task 7, the choices are proposals)
+
+- **Above the rooms** (`views/Away.svelte`, `lib/absence.ts`; `lib/away.ts` is the page while nobody looks at it): a button "Away…" while none runs, which opens a form: the temperature, the last one offered, the hour and the day it ends, as a hold's "Until…" has them. It is not shown in a house with no room unit. Under the form, the rooms it is not that temperature in: those whose limits keep them from it, each with its own, and those on a duty cycle.
+- **While it runs,** a card: "Away at 15.0° until 18:00 on Wed, 30 Dec", with "Change…" and "End now", and a line for the rooms that differ: whose unit does not answer yet, whose limits hold it elsewhere, which left it, which keep a duty cycle. A room told a moment ago and not showing it yet is not mentioned. After it was ended, only the rooms whose silent unit has not heard of it.
+- **A room's page** says "Away at" where its hold is Away's; its buttons change that room alone.
+- **On the feed:** `{"type":"away","value":15,"until":"…Z","rooms":[0,1],"waiting":[3]}`, `until` `null` while none runs, `rooms` the zones that follow it; asks `away` (`value`, `minutes`) and `end_away`.
+- **"Take commands"** in the broker's card, with what it means under it (`mqtt`'s and `mqtt_settings`' `commands`); in a backup `mqtt_commands`.
+- **Tried 27.12.2026** in Chrome against node-sim's house: Away for three days with one unit silent, a room that left it, a hold of an hour over it, its end, commands switched off; no console error. Found with it: "Then, by its week" was empty under a hold of more than a day (`network.md`, "`hold.then`").
+
 ## The page as an app on the phone (PWA) (24.12.2026; decided with the owner, built the same day)
 
 The owner wants the page installed on the phone, opening from the home screen in a window of its own, with a proper page when the root cannot be reached. Decided 24.12.2026: a manifest, **the full icon set**, and a service worker for the offline page alone; no notifications (they need a push service on the internet, and Home Assistant does that better). The owner's root on the bench is behind a proxy with a certificate browsers trust, reachable from the owner's network only, so what stood in the way is out of it: a browser installs no page behind a certificate warning and refuses it a service worker. Under the root's self-signed certificate the page stays as it is today.

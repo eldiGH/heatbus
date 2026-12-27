@@ -2304,6 +2304,8 @@ pub mod bits {
         pub const ADMIN_FRAME: u16 = 0x1000; // bit 12
         /// The admin page's password, 0x0C60–0x0C7F.
         pub const ADMIN_PASSWORD: u16 = 0x2000; // bit 13
+        /// `mqtt_no_commands`.
+        pub const MQTT_NO_COMMANDS: u16 = 0x4000; // bit 14
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2326,6 +2328,7 @@ pub mod bits {
                 crate::Bit { name: "mqtt_ca", bit: 11, #[cfg(feature = "docs")] doc: "The owner's root certificate for the broker, 0x0A00–0x0BFF." },
                 crate::Bit { name: "admin_frame", bit: 12, #[cfg(feature = "docs")] doc: "The origins that may show the admin page in a frame, 0x0C20–0x0C5F." },
                 crate::Bit { name: "admin_password", bit: 13, #[cfg(feature = "docs")] doc: "The admin page's password, 0x0C60–0x0C7F." },
+                crate::Bit { name: "mqtt_no_commands", bit: 14, #[cfg(feature = "docs")] doc: "`mqtt_no_commands`." },
             ],
         };
     }
@@ -9000,6 +9003,28 @@ pub mod coordinator {
         doc: "1: over TLS, take any broker that holds the key of the certificate it sends, whoever issued it and for whatever name: the connection is encrypted, but a server that pretends to be the broker is not told apart (owner, 16.12.2026: for a broker on the LAN). 0, the default, checks the certificate as `mqtt_tls` says. 0xFFFF resets it. Stored where set (region 2).",
     };
 
+    /// `0x0964` `mqtt_no_commands`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// 1: the root publishes over MQTT and takes no command from it: it subscribes to no command topic, and Home Assistant gets no control that sends one (§8.7; 27.12.2026). 0, the default, takes them. 0xFFFF resets it. Stored where set (region 2).
+    pub const MQTT_NO_COMMANDS: crate::Reg = crate::Reg {
+        name: "mqtt_no_commands",
+        addr: 0x0964,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: Some(0),
+        range: Some((0, 1)),
+        na: Some(0xffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "1: the root publishes over MQTT and takes no command from it: it subscribes to no command topic, and Home Assistant gets no control that sends one (§8.7; 27.12.2026). 0, the default, takes them. 0xFFFF resets it. Stored where set (region 2).",
+    };
+
     /// `0x0c00` `https_state`: u16, R, since protocol 1.1, provisional.
     ///
     /// Where the admin page's HTTPS server stands (§4.9).
@@ -9285,6 +9310,7 @@ pub mod coordinator {
         MQTT_PORT,
         MQTT_TLS,
         MQTT_TLS_INSECURE,
+        MQTT_NO_COMMANDS,
         HTTPS_STATE,
         HTTPS_RENEW,
         ADMIN_LOGOUT,
@@ -9353,13 +9379,13 @@ pub mod coordinator {
         doc: "The rollout of the release the coordinator carries to the devices below it (§12.7; a proposal, 15.12.2026): its state and version at 0x0800–0x0801 (0x0802 retired: the 3 minutes' wait the go replaced), the last outcome, the device, its progress, and the pause, at 0x0803–0x0807, the retry counter, the go and why the last offer failed at 0x0808–0x080A; the rest reserved (the health period between devices, a child coordinator's rollout).",
     };
 
-    /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.
+    /// `0x0900–0x09ff`: The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, `mqtt_no_commands` 0x0964, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.
     pub const RANGE_NETWORK: crate::RangeDef = crate::RangeDef {
         name: "network",
         first: 0x0900,
         last: 0x09ff,
         #[cfg(feature = "docs")]
-        doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.",
+        doc: "The root's network (§4.9; a proposal, 16.12.2026), stored in region 2 (§12.8): `root` 0x0900, `network_set` 0x0901, the Wi-Fi's state 0x0902–0x0905, `ntp_age` 0x0906. Then three texts (as a zone's name: UTF-8, two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 resets one; a write must lie within one text and leave it valid, else 02 or 03): the Wi-Fi network's name at 0x0910–0x091F (up to 32 bytes; none leaves the Wi-Fi off); its password at 0x0920–0x093F, write-only, reading 0 (none for an open network, else 8 to 63 characters of printable ASCII, or 64 hex digits, else 03); the NTP server's host name at 0x0940–0x095F (up to 64 bytes; none is `pool.ntp.org`). Then MQTT (§13): `mqtt_state` 0x0960, `mqtt_port` 0x0961, `mqtt_tls` 0x0962, `mqtt_tls_insecure` 0x0963, `mqtt_no_commands` 0x0964, and four texts as those above: the broker's host name or IPv4 address at 0x0970–0x098F (up to 64 bytes; none leaves MQTT off), the user at 0x0990–0x09AF (up to 64 bytes; none connects without one), the password at 0x09B0–0x09CF (up to 64 bytes, write-only, reading 0), and the topics' prefix at 0x09D0–0x09DF (up to 32 bytes of printable ASCII without `+`, `#` or a `/` at either end; none is `heatbus`). 0x09E0–0x09FF reserved.",
     };
 
     /// `0x0a00–0x0bff`: The owner's root certificate for the MQTT broker (§13.12; a proposal, 16.12.2026), trusted beside ISRG Root X2: up to 1024 bytes of DER (X.509, an ECDSA P-256 or P-384 key), two bytes a register, the earlier in the high byte, padded with 0 bytes; all 0 for none. Written in as many requests as it takes, each within the range; taken as the certificate its first bytes say (a DER SEQUENCE), and one that is no certificate trusts nothing. Readable, as a root certificate is public. Stored in region 2 with the network's settings, where set.

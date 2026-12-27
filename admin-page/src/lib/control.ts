@@ -23,6 +23,10 @@ export type Command =
   | { type: 'hold'; zone: number; value: number; minutes: number }
   /** End the hold running. */
   | { type: 'end_hold'; zone: number }
+  /** Away: hold `value` °C in every room for `minutes`, or change the one that runs to that; and its end
+   * (`lib/absence.ts`). */
+  | { type: 'away'; value: number; minutes: number }
+  | { type: 'end_away' }
   /** The zone's normal temperature, the first of its levels, °C. */
   | { type: 'normal'; zone: number; value: number }
   /** The zone's week: the result carries its `cells` and its `levels`. */

@@ -25,7 +25,7 @@ After copying a newer version, change `v=1` to `v=2` in the resource, so that br
 
 The zone's other entities are found by themselves, through its device. Where that fails, name them with `normal`, `hold_until` and `end_hold`; `name` replaces the zone's name.
 
-Home Assistant's broker user must be allowed to write `heatbus/zone/+/+/set`. Mosquitto drops a message its ACL forbids without saying so.
+Home Assistant's broker user must be allowed to write `heatbus/zone/+/+/set`, and `heatbus/away/set` to begin and end Away. Mosquitto drops a message its ACL forbids without saying so.
 
 ## Test
 

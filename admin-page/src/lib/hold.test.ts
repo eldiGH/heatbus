@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MOST_MIN, lengthWords, until, untilWords } from './hold.ts';
+import { MOST_MIN, fieldsOf, lengthWords, until, untilWords } from './hold.ts';
 import { clock } from './time.ts';
 
 /** 25.12.2026 at `hour`:`minute`, by this computer's clock. */
@@ -70,4 +70,12 @@ test('a length reads in days, hours and minutes', () => {
   assert.equal(lengthWords(2 * 1440 - 1), '47 h 59 min');
   assert.equal(lengthWords(3 * 1440), '3 days');
   assert.equal(lengthWords(2 * 1440 + 17 * 60 + 5), '2 days 17 h 5 min');
+});
+
+test('an end is put back in its fields', () => {
+  const end = new Date(2027, 0, 3, 7, 5).getTime();
+  const fields = fieldsOf(end);
+  assert.deepEqual(fields, { hour: '07:05', day: '2027-01-03' });
+  const read = until(fields.hour, fields.day, end - 3_600_000);
+  assert.deepEqual(read, { kind: 'ok', minutes: 60, at: end });
 });
