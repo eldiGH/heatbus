@@ -3,7 +3,7 @@
 // for. Plain TypeScript with its effects passed in; `$restart` is a `RestartState`.
 
 import { type Command, type Outcome, outcomeWords } from './control.ts';
-import type { Device } from './messages.ts';
+import type { Crash, Device } from './messages.ts';
 import { span } from './time.ts';
 
 /** For how long a device has run, in words: since it started on the root's clock, now `rootNow`; `null` where either
@@ -29,6 +29,65 @@ const CODES: Readonly<Record<string, string>> = {
 export function lastErrorWords(device: Device): string | null {
   const code = device.lastError?.code;
   return code === undefined ? null : (CODES[code] ?? code.replaceAll('_', ' '));
+}
+
+/** The most starts a device counts since a crash, and the longest run it tells, in seconds: that or more. */
+const MOST_STARTS = 255;
+const LONGEST_RUN_S = 65_535;
+
+/** `value` as eight hex digits, as `GET /place/` and `heatbus-release place` take a crash's place. */
+export function hex(value: number): string {
+  return value.toString(16).padStart(8, '0');
+}
+
+/** What a device's last crash was, in words: where it panicked, `file` being its source file's path once the root
+ * has named it, `null` until then or where the root's image holds none of that hash. */
+export function crashWords(crash: Crash, file: string | null): string {
+  switch (crash.kind) {
+    case 'panic':
+      return file === null
+        ? `It stopped itself at line ${crash.line} of the file ${hex(crash.place)}`
+        : `It stopped itself at ${file}, line ${crash.line}`;
+    case 'fault':
+      return `The processor faulted at address 0x${hex(crash.place)}`;
+    case 'hang':
+      return 'Its watchdog reset it, and it kept no record of where';
+  }
+}
+
+/** When a device's last crash was, in words: how many starts ago, on which firmware, after how long a run. */
+export function crashWhen(crash: Crash): string {
+  const ago =
+    crash.starts <= 1
+      ? 'Before its last start'
+      : `${crash.starts >= MOST_STARTS ? `${MOST_STARTS} or more` : crash.starts} starts ago`;
+  const on = crash.version === null ? '' : `, on ${crash.version}`;
+  const ran = crash.ran >= LONGEST_RUN_S ? '18 h or more' : span(crash.ran * 1000);
+  return `${ago}${on}, after running for ${ran}`;
+}
+
+/** The source files' paths the root names by their hash (`GET /place/`): each asked for once. */
+export class Sources {
+  readonly #named = new Map<number, Promise<string | null>>();
+  readonly #get: (path: string) => Promise<string | null>;
+
+  /** `get` answers a path of the root's with its text, `null` where the root has none or does not answer. */
+  constructor(get: (path: string) => Promise<string | null>) {
+    this.#get = get;
+  }
+
+  /** The path of hash `place`; `null` where the root's image holds none. One that was not answered is asked again
+   * the next time. */
+  name(place: number): Promise<string | null> {
+    const known = this.#named.get(place);
+    if (known) return known;
+    const asked = this.#get(`/place/${hex(place)}`).catch(() => null);
+    this.#named.set(place, asked);
+    void asked.then((path) => {
+      if (path === null) this.#named.delete(place);
+    });
+    return asked;
+  }
 }
 
 /** The most failed polls a coordinator counts for a port (`failed_polls_1_2`): that many or more. */

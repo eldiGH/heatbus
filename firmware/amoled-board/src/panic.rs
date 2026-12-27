@@ -1,6 +1,7 @@
 //! Panics, for a board whose log leaves over USB: a panic stops the USB task,
-//! so the handler logs the panic, saves the log the host has not read yet in
-//! RAM that start-up does not clear, and reboots. The next start puts the
+//! so the handler keeps where it panicked for the next start
+//! (`heatbus_rp::crash`), logs the panic, saves the log the host has not
+//! read yet in RAM that start-up does not clear, and reboots. The next start puts the
 //! saved log back in front of its own, and the host reads both.
 //!
 //! Where the firmware runs the watchdog, the reboot is the watchdog's, at
@@ -64,8 +65,11 @@ pub fn restore() -> bool {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     cortex_m::interrupt::disable();
-    if !PANICKING.swap(true, Ordering::Relaxed) && !log::busy() {
-        defmt::error!("{}", defmt::Display2Format(info));
+    if !PANICKING.swap(true, Ordering::Relaxed) {
+        heatbus_rp::crash::panicked(info);
+        if !log::busy() {
+            defmt::error!("{}", defmt::Display2Format(info));
+        }
     }
     // SAFETY: interrupts are off, so nothing else runs, and every bit
     // pattern is a valid `Saved`.

@@ -41,6 +41,7 @@ cargo run --release -p heatbus-release -- build --fw-version 0.106   # a release
 cargo run -p heatbus-release -- list                            # the releases kept, and the next version
 cargo run -p heatbus-release -- sign IMAGE.bin --fw-version 0.2   # IMAGE.bin.sig: the release key's signature, which a root takes no image without (§12.7); the key: ~/.config/heatbus/release-key.pem
 cargo run -p heatbus-release -- pack IMAGE.bin                 # the .release file the admin page takes, of a release built before it was written
+cargo run -p heatbus-release -- place --fw-version 0.244 9c3a12f0   # the source file a panic of that release crashed in, from the `crash_place` a device's page shows
 cargo run -p heatbus-modbus-cli -- -d PATH update IMAGE.bin   # a firmware image to the device at PATH (§12.7), with IMAGE.bin.sig and its version; unsigned, give --fw-version 0.2; building a release: firmware/coordinator/README.md
 cargo run -p heatbus -- -d PATH status | zones | zone NAME [KEY=VALUE…] | house | ports [COORD] [--set PORT=MODE] | map UNIT ZONE | channels [COORD] [--min-open METRES] [--test CHANNEL|ZONE=open|closed [--for MINUTES]] | coordinator [COORD] [--name NAME] | network [root=on wifi=NAME mqtt=HOST] [--password] [--mqtt-password] | backup FILE | restore FILE | rollout [wait]   # the same in human terms; UNIT is a path, 2,1 being port 1 of the coordinator on port 2
 cd firmware && PROBE_RS_PROBE=2e8a:000c:SERIAL cargo run --release -p heatbus-coordinator   # with two probes attached, pick one

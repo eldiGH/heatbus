@@ -4,6 +4,7 @@
 //! ([`die`]), settings kept in the chip's flash ([`store`]), the reboot a
 //! parent asks for ([`reset`]), the status LED's blink code ([`led`]),
 //! RAM kept across a reset, and the crashes counted there ([`kept`]),
+//! what the last one was ([`crash`]),
 //! a lock for what both cores share ([`sync`]), how much of core 0's
 //! stack was ever used ([`stack`]), firmware updates ([`update`]), and a
 //! room unit's line to its coordinator ([`rs485`]), its side of the bus,
@@ -13,6 +14,7 @@
 
 #![no_std]
 
+pub mod crash;
 pub mod die;
 pub mod executor;
 pub mod i2c;

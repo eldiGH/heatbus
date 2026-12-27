@@ -84,6 +84,12 @@ async function send(path: string, init?: RequestInit): Promise<Response | null> 
   }
 }
 
+/** The text the root answers `path` with; `null` where it has none there, or does not answer. */
+export async function text(path: string): Promise<string | null> {
+  const response = await send(path);
+  return response?.ok ? await response.text().catch(() => null) : null;
+}
+
 /** Why the root is busy: it serves two connections at once, and a page open anywhere keeps one. */
 export const BUSY = 'The page is open in too many places at once. Close it in another tab or on another device.';
 

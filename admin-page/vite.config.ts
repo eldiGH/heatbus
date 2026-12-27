@@ -106,6 +106,7 @@ export default defineConfig({
           '/session': toRoot(root),
           '/release': toRoot(root),
           '/certificate': toRoot(root),
+          '/place': toRoot(root),
           '/feed': toRoot(root, true),
         },
       }

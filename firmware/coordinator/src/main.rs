@@ -90,6 +90,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use defmt::{Display2Format, debug, info, warn};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
@@ -112,6 +113,7 @@ use heatbus_node::baud::{self, Speed};
 use heatbus_node::clock::{Clock, RESYNC_MS, Synced};
 use heatbus_node::config::{Config, House, Own, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Changes, Coordinator};
+use heatbus_node::crash::Crash;
 use heatbus_node::errors::Condition;
 use heatbus_node::layout::Layout;
 use heatbus_node::led::Fault;
@@ -138,7 +140,8 @@ use heatbus_rp::update::{Other, Slot, Trial};
 use heatbus_store::debounce::Debounce;
 use heatbus_store::entries::Settings;
 use static_cell::{ConstStaticCell, StaticCell};
-use {defmt_rtt as _, panic_probe as _};
+
+heatbus_rp::panic_handler!();
 
 use port::{Line, Port};
 use rs485::{Dma, Rs485};
@@ -620,7 +623,7 @@ async fn main_task(spawner: Spawner) {
     watchdog.start(WATCHDOG);
     let boot = heatbus_rp::update::boot();
     info!("boot: {}", boot);
-    let crashes = kept::crashes(&watchdog, &boot, FW_VERSION);
+    let (crashes, crash) = kept::start(&watchdog, &boot, FW_VERSION);
     let safe = crashes.safe();
     // The boot ROM starts a new image through the watchdog too.
     let starts = Starts::new(watchdog.get_scratch(STARTS_SCRATCH), by_watchdog && !boot.trial);
@@ -643,7 +646,7 @@ async fn main_task(spawner: Spawner) {
     let uart = BufferedUart::new(p.UART0, p.PIN_16, p.PIN_17, Irqs, tx_buf, rx_buf, uart_config);
     let port_2 = UartLine::new(uart, PORT_2_RX_GPIO, baud::SLOW).await;
 
-    let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot, safe);
+    let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot, safe, crash);
     if !safe {
         spawner.spawn(master_port(1, Port::new(Line::Pio(line)), shared).expect("spawned once"));
         spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
@@ -732,11 +735,12 @@ async fn main_task(spawner: Spawner) {
 /// from the stack before the main loop runs, rather than part of the main
 /// task's frame for good. `trial` says whether this image is on trial, and
 /// `safe` whether the board runs in safe mode: then what `nvm` stores stays
-/// unread.
+/// unread; `crash` is the board's last crash.
 #[inline(never)]
-fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool) -> &'static SharedCell {
+fn shared_state(mut nvm: Nvm, trial: bool, slot: Slot, safe: bool, crash: Option<Crash>) -> &'static SharedCell {
     let coordinator = coordinator();
     coordinator.set_condition(Condition::SafeMode, safe);
+    coordinator.set_crash(crash);
     let stores = (!safe).then(|| load(&mut nvm, coordinator));
     let ports = ports(coordinator.config());
     let update = update(trial);

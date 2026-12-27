@@ -28,7 +28,8 @@ use heatbus_node::admin::password::{self, PasswordHash};
 use heatbus_node::admin::session::{KEY_BYTES, Session, Signer};
 use heatbus_node::admin::watch::{Step, Watcher};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
-use heatbus_node::admin::{Answer, Context, Error, Server};
+use heatbus_node::admin::{Answer, Context, Error, Server, write_place};
+use heatbus_node::crash;
 use heatbus_node::http::{self, Cache, Head, Security};
 use heatbus_node::network::Status;
 use heatbus_node::update::signature::{self, Checker, RELEASE_KEY, SIGNATURE_LEN};
@@ -39,7 +40,7 @@ use heatbus_registers::enums::UpdateState;
 use heatbus_tls::own::{self, Unfit};
 use sha2::{Digest as _, Sha256};
 
-use crate::house::{BOARD, House};
+use crate::house::{self, BOARD, House};
 
 /// The longest request taken: the root's.
 const REQUEST_BYTES: usize = 2432;
@@ -338,6 +339,12 @@ fn connection(mut stream: TcpStream, root: &Mutex<Root>, log: &dyn Fn(String)) -
             serve_under(root, None, SELF_SIGNED);
             write_answer(&mut stream, &Answer::Taken)
         }
+        Answer::Place(hash) => {
+            let mut out = String::new();
+            let path = crash::find_file(house::SOURCES, hash);
+            write_place(&mut out, &SECURITY, path, true).map_err(|_| anyhow::anyhow!("an answer too long"))?;
+            stream.write_all(out.as_bytes()).context("writing a place")
+        }
         // Vite serves the page's files.
         Answer::Page => write_answer(&mut stream, &Answer::Error(Error::NotFound)),
         Answer::Feed { session, .. } => {
@@ -471,6 +478,7 @@ fn take_release(
 const fn status(answer: &Answer) -> &'static str {
     match answer {
         Answer::Page => "the page",
+        Answer::Place(_) => "a crash's file, to name",
         Answer::LoggedIn(_) => "logged in",
         Answer::LoggedOut => "logged out",
         Answer::LoggedOutEverywhere => "logged out everywhere",

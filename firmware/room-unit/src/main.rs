@@ -36,6 +36,7 @@
 #![no_main]
 
 use defmt::{Display2Format, info};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either4, select4};
 use embassy_rp::Peri;
@@ -62,7 +63,8 @@ use heatbus_rp::room_unit::Link;
 use heatbus_rp::rs485::Port;
 use heatbus_rp::sensors::{self, Bus, Updates};
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
+
+heatbus_rp::panic_handler!();
 
 /// The program's name, description and version, for `picotool info`.
 // SAFETY: the section holds only these entries, which picotool reads from

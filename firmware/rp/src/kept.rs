@@ -1,6 +1,7 @@
 //! RAM a reset leaves alone, at an address every release shares: what an
 //! image leaves there, another image reads after the reset (a trial's
-//! outcome, `crate::update`; the crashes counted, [`Crashes`]).
+//! outcome, `crate::update`; the crashes counted, [`Crashes`]; what the last
+//! one was, [`Crash`]).
 //!
 //! It is the last [`SIZE`] bytes of SRAM9, which each board's `memory.x`
 //! keeps out of the linker's reach, so no build moves it and none puts
@@ -14,12 +15,15 @@
 //! |--------|-------|------|
 //! | 0x00   | 4     | the trial's record (`crate::update`) |
 //! | 0x10   | 6     | the crashes ([`heatbus_node::safe_mode`]) |
+//! | 0x28   | 5     | the last crash ([`heatbus_node::crash`]) |
 //!
 //! After a loss of power it holds anything: each user checks its words.
-//! Only core 0's main task touches it.
+//! Only core 0's main task touches it, but for the last crash, which the
+//! panic and fault handlers write on either core (`crate::crash`).
 
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_time::Instant;
+use heatbus_node::crash::{self, Crash};
 use heatbus_node::led::Fault;
 use heatbus_node::safe_mode::{self, Crashes};
 use heatbus_registers::enums::UpdateState;
@@ -41,6 +45,8 @@ pub(crate) struct Kept<const N: usize> {
 pub(crate) const TRIAL: Kept<4> = Kept::new(0x00);
 /// The crashes counted.
 const CRASHES: Kept<{ safe_mode::WORDS }> = Kept::new(0x10);
+/// The last crash.
+pub(crate) const CRASH: Kept<{ crash::WORDS }> = Kept::new(0x28);
 
 impl<const N: usize> Kept<N> {
     const fn new(offset: usize) -> Self {
@@ -79,14 +85,26 @@ impl<const N: usize> Kept<N> {
     }
 }
 
-/// Count this start, and find whether the device is to run in safe mode
-/// (`heatbus_node::safe_mode`): first thing at start-up, with the image's
-/// `fw_version` and how it was `boot`ed. Safe mode shows on the status LED.
-/// Then call [`watch`] every second.
-pub fn crashes(watchdog: &Watchdog, boot: &Boot, fw_version: u16) -> Crashes {
+/// Count this start, find whether the device is to run in safe mode
+/// (`heatbus_node::safe_mode`), and what its last crash was
+/// (`heatbus_node::crash`), for its model to show: first thing at start-up,
+/// before `crate::update::report_last_trial`, with the image's `fw_version`
+/// and how it was `boot`ed. Safe mode shows on the status LED. Then call
+/// [`watch`] every second.
+pub fn start(watchdog: &Watchdog, boot: &Boot, fw_version: u16) -> (Crashes, Option<Crash>) {
+    crate::crash::set_fw_version(fw_version);
     // The boot ROM starts a new image through the watchdog too.
     let by_watchdog = watchdog.reset_reason() == Some(ResetReason::TimedOut) && !boot.trial;
-    let crashes = Crashes::at_start(CRASHES.read(), fw_version, by_watchdog);
+    let before = CRASHES.read();
+    // The watchdog also ends a trial that ran out, which is no crash, and
+    // a reboot that forgot the crashes first is none either.
+    let hung = Crashes::ran(before).filter(|_| by_watchdog && !crate::update::trial_ran_out());
+    let crash = Crash::at_start(CRASH.read(), hung);
+    CRASH.write(crash.map_or([0; crash::WORDS], |crash| crash.words()));
+    if let Some(crash) = crash {
+        defmt::warn!("the last crash, {=u8} starts ago: {}", crash.starts, crash);
+    }
+    let crashes = Crashes::at_start(before, fw_version, by_watchdog);
     keep(&crashes);
     crate::led::set(Fault::SafeMode, crashes.safe());
     if crashes.safe() {
@@ -94,7 +112,7 @@ pub fn crashes(watchdog: &Watchdog, boot: &Boot, fw_version: u16) -> Crashes {
     } else if crashes.count() > 0 {
         defmt::warn!("the watchdog reset the device; resets counted: {=u8}", crashes.count());
     }
-    crashes
+    (crashes, crash)
 }
 
 /// Every second, with where an update stands on the device: keep `crashes`

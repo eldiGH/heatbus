@@ -72,7 +72,7 @@ heatbus/
 │   ├── control/             # heatbus-control: pure functions: setpoint policy, levels and their week, the grid of older releases, local time, hysteresis, TPI, failsafe
 │   │                        #   ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
 │   ├── node/                # heatbus-node: the device models, shared by firmware and tools: room unit (registers, interaction),
-│   │                        #   coordinator (registers, pollers, regulation, schedules, where a level was changed from, Away, configuration, clock, uplink), MQTT, NTP,
+│   │                        #   coordinator (registers, pollers, regulation, schedules, where a level was changed from, Away, configuration, clock, uplink), a device's last crash, MQTT, NTP,
 │   │                        #   HTTP and the admin page's server, updates, the LED; its crate doc lists the modules
 │   ├── sensors/             # heatbus-sensors: sans-I/O drivers (SHT4x, SCD4x, SGP41, BMP390, APDS-9960), the gas index, the hub, the bus clear
 │   ├── store/               # heatbus-store: settings in NOR flash across power cuts: checksummed records, tagged entries
@@ -99,7 +99,7 @@ heatbus/
     │                        #   to its parent; on a Pico 2 W, the root's network on core 1
     ├── cyw43-firmware/      # the Pico 2 W's Wi-Fi chip's firmware, from embassy (Infineon's licence)
     ├── partition-table.json # the A/B partition table every board boots from to take updates (§12.7)
-    ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use, RAM kept across a reset,
+    ├── rp/                  # heatbus-rp: what every firmware needs from the RP2350: executors, the cross-core lock, stack use, RAM kept across a reset, the panic and fault handlers,
     │                        #   the NVM area, the LED, updates through the boot ROM, the I²C bus clear, a room unit's sensors and its side of the bus
     │                        #   (`room_unit`: link, settings, updates, safe mode, watchdog), which both room-unit firmwares run
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log

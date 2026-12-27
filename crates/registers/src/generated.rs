@@ -342,6 +342,71 @@ pub mod enums {
         }
     }
 
+    /// Values of `crash_kind`: how the device's last crash ended it (§13.7; a proposal, 27.12.2026).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    #[repr(u16)]
+    pub enum CrashKind {
+        /// No crash is known: none since the device last lost power, or the firmware that ran kept none.
+        None = 0,
+        /// The firmware stopped itself at a check that failed; `crash_place` and `crash_line` say where.
+        Panic = 1,
+        /// The processor refused an instruction (a `HardFault`); `crash_place` is its address.
+        Fault = 2,
+        /// The watchdog reset the device and nothing was recorded: the firmware hung, or crashed where it could keep no record.
+        Hang = 3,
+    }
+
+    impl CrashKind {
+        /// The enum as the spec describes it.
+        pub const DEF: crate::EnumDef = crate::EnumDef {
+            name: "CrashKind",
+            #[cfg(feature = "docs")]
+            doc: "Values of `crash_kind`: how the device's last crash ended it (§13.7; a proposal, 27.12.2026).",
+            provisional: true,
+            values: &[
+                crate::EnumValue { name: "none", value: 0, #[cfg(feature = "docs")] doc: "No crash is known: none since the device last lost power, or the firmware that ran kept none." },
+                crate::EnumValue { name: "panic", value: 1, #[cfg(feature = "docs")] doc: "The firmware stopped itself at a check that failed; `crash_place` and `crash_line` say where." },
+                crate::EnumValue { name: "fault", value: 2, #[cfg(feature = "docs")] doc: "The processor refused an instruction (a `HardFault`); `crash_place` is its address." },
+                crate::EnumValue { name: "hang", value: 3, #[cfg(feature = "docs")] doc: "The watchdog reset the device and nothing was recorded: the firmware hung, or crashed where it could keep no record." },
+            ],
+        };
+
+        /// The value a register holding `raw` has; `None` if `raw` names none.
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+            match raw {
+                0 => Some(Self::None),
+                1 => Some(Self::Panic),
+                2 => Some(Self::Fault),
+                3 => Some(Self::Hang),
+                _ => None,
+            }
+        }
+
+        /// The value as a register holds it.
+        pub const fn raw(self) -> u16 {
+            self as u16
+        }
+
+        /// The value's name in the spec.
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Panic => "panic",
+                Self::Fault => "fault",
+                Self::Hang => "hang",
+            }
+        }
+    }
+
+    impl TryFrom<u16> for CrashKind {
+        type Error = u16;
+
+        fn try_from(raw: u16) -> Result<Self, u16> {
+            Self::from_raw(raw).ok_or(raw)
+        }
+    }
+
     /// How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -3067,6 +3132,138 @@ pub mod room_unit {
         doc: "Added to the raw pressure.",
     };
 
+    /// `0x0034` `crash_place`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0.
+    pub const CRASH_PLACE: crate::Reg = crate::Reg {
+        name: "crash_place",
+        addr: 0x0034,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0.",
+    };
+
+    /// `0x0036` `crash_line`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// A panic: its line in the file of `crash_place`. Saturates. Else 0.
+    pub const CRASH_LINE: crate::Reg = crate::Reg {
+        name: "crash_line",
+        addr: 0x0036,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "A panic: its line in the file of `crash_place`. Saturates. Else 0.",
+    };
+
+    /// `0x0037` `crash_kind`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0.
+    pub const CRASH_KIND: crate::Reg = crate::Reg {
+        name: "crash_kind",
+        addr: 0x0037,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::CrashKind::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0.",
+    };
+
+    /// `0x0038` `crash_fw_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The `fw_version` of the image that crashed: after a trial that failed, not the one running.
+    pub const CRASH_FW_VERSION: crate::Reg = crate::Reg {
+        name: "crash_fw_version",
+        addr: 0x0038,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The `fw_version` of the image that crashed: after a trial that failed, not the one running.",
+    };
+
+    /// `0x0039` `crash_ran`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// How long the device had run when it crashed. Saturates.
+    pub const CRASH_RAN: crate::Reg = crate::Reg {
+        name: "crash_ran",
+        addr: 0x0039,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How long the device had run when it crashed. Saturates.",
+    };
+
+    /// `0x003a` `crash_starts`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many times the device started since the crash: 1 where its last start followed it. Saturates at 255.
+    pub const CRASH_STARTS: crate::Reg = crate::Reg {
+        name: "crash_starts",
+        addr: 0x003a,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How many times the device started since the crash: 1 where its last start followed it. Saturates at 255.",
+    };
+
     /// `0x0041` `local_time`: u32, R/W, s, since protocol 1.1, provisional.
     ///
     /// Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
@@ -3872,6 +4069,12 @@ pub mod room_unit {
         CAL_RH_OFFSET,
         CAL_CO2_OFFSET,
         CAL_PRESSURE_OFFSET,
+        CRASH_PLACE,
+        CRASH_LINE,
+        CRASH_KIND,
+        CRASH_FW_VERSION,
+        CRASH_RAN,
+        CRASH_STARTS,
         LOCAL_TIME,
         LANGUAGE,
         CLOCK_SHOW,
@@ -4016,6 +4219,18 @@ pub mod room_unit {
         pub cal_co2_offset: i16,
         /// The raw value of [`CAL_PRESSURE_OFFSET`].
         pub cal_pressure_offset: i16,
+        /// The raw value of [`CRASH_PLACE`].
+        pub crash_place: u32,
+        /// The raw value of [`CRASH_LINE`].
+        pub crash_line: u16,
+        /// The raw value of [`CRASH_KIND`].
+        pub crash_kind: u16,
+        /// The raw value of [`CRASH_FW_VERSION`].
+        pub crash_fw_version: u16,
+        /// The raw value of [`CRASH_RAN`].
+        pub crash_ran: u16,
+        /// The raw value of [`CRASH_STARTS`].
+        pub crash_starts: u16,
         /// The raw value of [`LOCAL_TIME`].
         pub local_time: u32,
         /// The raw value of [`LANGUAGE`].
@@ -4112,6 +4327,13 @@ pub mod room_unit {
                 0x0031 => Some(self.cal_rh_offset.cast_unsigned()),
                 0x0032 => Some(self.cal_co2_offset.cast_unsigned()),
                 0x0033 => Some(self.cal_pressure_offset.cast_unsigned()),
+                0x0034 => Some(crate::words_of(self.crash_place)[0]),
+                0x0035 => Some(crate::words_of(self.crash_place)[1]),
+                0x0036 => Some(self.crash_line),
+                0x0037 => Some(self.crash_kind),
+                0x0038 => Some(self.crash_fw_version),
+                0x0039 => Some(self.crash_ran),
+                0x003a => Some(self.crash_starts),
                 0x0041 => Some(crate::words_of(self.local_time)[0]),
                 0x0042 => Some(crate::words_of(self.local_time)[1]),
                 0x0043 => Some(self.language),
@@ -4186,6 +4408,13 @@ pub mod room_unit {
                 0x0031 => self.cal_rh_offset = word.cast_signed(),
                 0x0032 => self.cal_co2_offset = word.cast_signed(),
                 0x0033 => self.cal_pressure_offset = word.cast_signed(),
+                0x0034 => self.crash_place = (self.crash_place & 0x0000_ffff) | (u32::from(word) << 16),
+                0x0035 => self.crash_place = (self.crash_place & 0xffff_0000) | u32::from(word),
+                0x0036 => self.crash_line = word,
+                0x0037 => self.crash_kind = word,
+                0x0038 => self.crash_fw_version = word,
+                0x0039 => self.crash_ran = word,
+                0x003a => self.crash_starts = word,
                 0x0041 => self.local_time = (self.local_time & 0x0000_ffff) | (u32::from(word) << 16),
                 0x0042 => self.local_time = (self.local_time & 0xffff_0000) | u32::from(word),
                 0x0043 => self.language = word,
@@ -4513,6 +4742,28 @@ pub mod coordinator {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "The ports of this board that can be `actuator_out`, bit p − 1 for port p. `unconfigured` every port can be.",
+    };
+
+    /// `0x000e` `crash_place`: u32, R, since protocol 1.1, provisional.
+    ///
+    /// Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0.
+    pub const CRASH_PLACE: crate::Reg = crate::Reg {
+        name: "crash_place",
+        addr: 0x000e,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0.",
     };
 
     /// `0x0010` `port_count`: u16, R, since protocol 1.1, provisional.
@@ -5063,6 +5314,28 @@ pub mod coordinator {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "As `rollouts_progress_1_4`, for ports 13 to 15.",
+    };
+
+    /// `0x0030` `crash_line`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// A panic: its line in the file of `crash_place`. Saturates. Else 0.
+    pub const CRASH_LINE: crate::Reg = crate::Reg {
+        name: "crash_line",
+        addr: 0x0030,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "A panic: its line in the file of `crash_place`. Saturates. Else 0.",
     };
 
     /// `0x0031` `port_1_zone`: u16, R, since protocol 1.1, provisional.
@@ -5659,6 +5932,72 @@ pub mod coordinator {
         doc: "The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
+    /// `0x004c` `crash_kind`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0.
+    pub const CRASH_KIND: crate::Reg = crate::Reg {
+        name: "crash_kind",
+        addr: 0x004c,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Enum(&crate::enums::CrashKind::DEF),
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0.",
+    };
+
+    /// `0x004d` `crash_fw_version`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// The `fw_version` of the image that crashed: after a trial that failed, not the one running.
+    pub const CRASH_FW_VERSION: crate::Reg = crate::Reg {
+        name: "crash_fw_version",
+        addr: 0x004d,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The `fw_version` of the image that crashed: after a trial that failed, not the one running.",
+    };
+
+    /// `0x004e` `crash_ran`: u16, R, s, since protocol 1.1, provisional.
+    ///
+    /// How long the device had run when it crashed. Saturates.
+    pub const CRASH_RAN: crate::Reg = crate::Reg {
+        name: "crash_ran",
+        addr: 0x004e,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How long the device had run when it crashed. Saturates.",
+    };
+
     /// `0x004f` `house_set`: u16, R, since protocol 1.1, provisional.
     ///
     /// Which of the house's settings (0x0040–0x004E) were set; the others are at the firmware's defaults (§12.8). 0x004C–0x004E are reserved for settings to come (away, the template of a new zone's limits) and read 0 meanwhile.
@@ -5987,6 +6326,28 @@ pub mod coordinator {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "When `valve_test` ends by itself, on this board: in seconds since 2000-01-01 00:00 UTC, modulo 32768, as a zone's next switch in the zone state; 0x8000 with none. The time, not what is left (owner, 24.12.2026), so it stays the same while the test runs.",
+    };
+
+    /// `0x005e` `crash_starts`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// How many times the device started since the crash: 1 where its last start followed it. Saturates at 255.
+    pub const CRASH_STARTS: crate::Reg = crate::Reg {
+        name: "crash_starts",
+        addr: 0x005e,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How many times the device started since the crash: 1 where its last start followed it. Saturates at 255.",
     };
 
     /// `0x0060` `cmd`: u16, W.
@@ -9128,6 +9489,7 @@ pub mod coordinator {
         PORTS_UPLINK_SLAVE,
         PORTS_UPLINK_MASTER,
         PORTS_ACTUATOR_OUT,
+        CRASH_PLACE,
         PORT_COUNT,
         PORT_1_MODE,
         PORT_2_MODE,
@@ -9153,6 +9515,7 @@ pub mod coordinator {
         ROLLOUTS_PROGRESS_5_8,
         ROLLOUTS_PROGRESS_9_12,
         ROLLOUTS_PROGRESS_13_15,
+        CRASH_LINE,
         PORT_1_ZONE,
         PORT_2_ZONE,
         PORT_3_ZONE,
@@ -9180,6 +9543,9 @@ pub mod coordinator {
         DST_END,
         DST_END_TIME,
         ACTUATOR_TYPE,
+        CRASH_KIND,
+        CRASH_FW_VERSION,
+        CRASH_RAN,
         HOUSE_SET,
         ERROR_FLAGS,
         ERROR_COUNT,
@@ -9195,6 +9561,7 @@ pub mod coordinator {
         FAILED_POLLS_15,
         VALVE_TEST,
         VALVE_TEST_UNTIL,
+        CRASH_STARTS,
         CMD,
         CHANNELS_VERSION,
         CHANNELS_COUNT,
@@ -9339,13 +9706,13 @@ pub mod coordinator {
         SHARED_WEEK,
     ];
 
-    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
+    /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, its last crash in the gaps left (0x000E–0x000F, 0x0030, 0x004C–0x004E, 0x005E), ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
     pub const RANGE_IDENTITY: crate::RangeDef = crate::RangeDef {
         name: "identity",
         first: 0x0000,
         last: 0x00ff,
         #[cfg(feature = "docs")]
-        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
+        doc: "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, its last crash in the gaps left (0x000E–0x000F, 0x0030, 0x004C–0x004E, 0x005E), ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.",
     };
 
     /// `0x0100–0x03ff`: Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its levels beside Normal (§8.7) at 0x0200–0x0206, level 1's first: each its temperature, 5.0–30.0 °C in 0.1 °C, or 0 where the level is not in use (else exception 03); Normal, the first level, is `normal_setpoint`. A level taken out of use leaves its half hours Normal's. Its week at 0x0207–0x025A: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7; 8–15 get exception 03, and a half hour of a level not in use applies Normal. A write must lie within the levels and the week, which one request reads or writes together, 91 registers; it is stored as written, temperatures outside the zone's limits included (§8.3), and moves `schedule_version`. Until 27.12.2026 the weekly grid of §8.2 stood here, at 0x0200–0x02A7. TODO: `away_setpoint` and `preheat_lead` (§8.5).

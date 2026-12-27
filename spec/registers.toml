@@ -92,6 +92,17 @@ values = [
 ]
 
 [[enum]]
+name = "CrashKind"
+doc = "Values of `crash_kind`: how the device's last crash ended it (§13.7; a proposal, 27.12.2026)."
+provisional = true
+values = [
+  { name = "none", value = 0, doc = "No crash is known: none since the device last lost power, or the firmware that ran kept none." },
+  { name = "panic", value = 1, doc = "The firmware stopped itself at a check that failed; `crash_place` and `crash_line` say where." },
+  { name = "fault", value = 2, doc = "The processor refused an instruction (a `HardFault`); `crash_place` is its address." },
+  { name = "hang", value = 3, doc = "The watchdog reset the device and nothing was recorded: the firmware hung, or crashed where it could keep no record." },
+]
+
+[[enum]]
 name = "ClockStatus"
 provisional = true
 doc = "How a coordinator knows the time (§8.1), `clock_status`. While it is `unset` the schedule is suspended and each zone runs its default setpoint."
@@ -856,6 +867,62 @@ unit = "Pa"
 nvm = true
 default = 0
 doc = "Added to the raw pressure."
+
+[[block.register]]
+addr = 0x0034
+name = "crash_place"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0."
+
+[[block.register]]
+addr = 0x0036
+name = "crash_line"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "A panic: its line in the file of `crash_place`. Saturates. Else 0."
+
+[[block.register]]
+addr = 0x0037
+name = "crash_kind"
+type = "u16"
+access = "r"
+enum = "CrashKind"
+since_minor = 1
+provisional = true
+doc = "The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0."
+
+[[block.register]]
+addr = 0x0038
+name = "crash_fw_version"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The `fw_version` of the image that crashed: after a trial that failed, not the one running."
+
+[[block.register]]
+addr = 0x0039
+name = "crash_ran"
+type = "u16"
+access = "r"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "How long the device had run when it crashed. Saturates."
+
+[[block.register]]
+addr = 0x003A
+name = "crash_starts"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How many times the device started since the crash: 1 where its last start followed it. Saturates at 255."
 
 [[block.register]]
 addr = 0x0041
@@ -1975,6 +2042,62 @@ na = 0xFFFF
 since_minor = 1
 provisional = true
 doc = "The house's setting: which way its actuators work (§6.2, §10.1), `normally_open` by default; a channel can differ (`channel_actuator`). Reads the value in effect. Writing the \"not available\" value resets it to the firmware's default (§12.8)."
+
+[[block.register]]
+addr = 0x000E
+name = "crash_place"
+type = "u32"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "Where it crashed. A panic: the hash of its source file's path as the compiler kept it in the image (FNV-1a over the path's bytes from the last to the first, `heatbus_node::crash::file_hash`), which whoever holds the image turns back into the path by searching it. A fault: the address of the instruction. A hang: 0."
+
+[[block.register]]
+addr = 0x0030
+name = "crash_line"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "A panic: its line in the file of `crash_place`. Saturates. Else 0."
+
+[[block.register]]
+addr = 0x004C
+name = "crash_kind"
+type = "u16"
+access = "r"
+enum = "CrashKind"
+since_minor = 1
+provisional = true
+doc = "The device's last crash (§13.7; a proposal, 27.12.2026): how it ended. A panic or a fault writes its record into RAM that a reset leaves alone, and a reset by the watchdog with no record counts as `hang`; the next start reads it, so the record outlives restarts and a return to another image, and is lost with the power. `none`: the other `crash_` registers read 0."
+
+[[block.register]]
+addr = 0x004D
+name = "crash_fw_version"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "The `fw_version` of the image that crashed: after a trial that failed, not the one running."
+
+[[block.register]]
+addr = 0x004E
+name = "crash_ran"
+type = "u16"
+access = "r"
+unit = "s"
+since_minor = 1
+provisional = true
+doc = "How long the device had run when it crashed. Saturates."
+
+[[block.register]]
+addr = 0x005E
+name = "crash_starts"
+type = "u16"
+access = "r"
+since_minor = 1
+provisional = true
+doc = "How many times the device started since the crash: 1 where its last start followed it. Saturates at 255."
 
 [[block.register]]
 addr = 0x0050
@@ -3501,7 +3624,7 @@ doc = "1: the root publishes over MQTT and takes no command from it: it subscrib
 first = 0x0000
 last = 0x00FF
 name = "identity"
-doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
+doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, its last crash in the gaps left (0x000E–0x000F, 0x0030, 0x004C–0x004E, 0x005E), ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes."
 
 [[block.range]]
 first = 0x0100

@@ -2,7 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Command, Outcome } from './control.ts';
-import { RESTART_MS, Restart, type RestartState, failedWords, lastErrorWords, runningWords } from './history.ts';
+import {
+  RESTART_MS,
+  Restart,
+  type RestartState,
+  Sources,
+  crashWhen,
+  crashWords,
+  failedWords,
+  hex,
+  lastErrorWords,
+  runningWords,
+} from './history.ts';
+import type { Crash } from './messages.ts';
 import { device } from './testing.ts';
 
 test('what a device tells of its past, in words', () => {
@@ -22,6 +34,39 @@ test('what a device tells of its past, in words', () => {
   assert.equal(failedWords(0), 'None');
   assert.equal(failedWords(12), '12');
   assert.equal(failedWords(255), '255 or more');
+});
+
+test("a device's last crash, in words", () => {
+  const panic: Crash = { kind: 'panic', version: '0.244', ran: 20, starts: 1, place: 0x9c3a12f0, line: 512 };
+  assert.equal(crashWords(panic, null), 'It stopped itself at line 512 of the file 9c3a12f0');
+  assert.equal(
+    crashWords(panic, 'heatbus/crates/node/src/poll/mod.rs'),
+    'It stopped itself at heatbus/crates/node/src/poll/mod.rs, line 512',
+  );
+  assert.equal(crashWhen(panic), 'Before its last start, on 0.244, after running for 20 s');
+  const fault: Crash = { kind: 'fault', version: null, ran: 65_535, starts: 3, place: 0x1000a2c4, line: 0 };
+  assert.equal(crashWords(fault, null), 'The processor faulted at address 0x1000a2c4');
+  assert.equal(crashWhen(fault), '3 starts ago, after running for 18 h or more');
+  const hang: Crash = { kind: 'hang', version: '0.243', ran: 7300, starts: 255, place: 0, line: 0 };
+  assert.equal(crashWords(hang, null), 'Its watchdog reset it, and it kept no record of where');
+  assert.equal(crashWhen(hang), '255 or more starts ago, on 0.243, after running for 2 h');
+  assert.equal(hex(0x1f), '0000001f');
+});
+
+test('a file is asked of the root once, and again where no answer came', async () => {
+  const asked: string[] = [];
+  let answer: string | null = null;
+  const sources = new Sources((path) => {
+    asked.push(path);
+    return Promise.resolve(answer);
+  });
+  assert.equal(await sources.name(0x9c3a12f0), null);
+  answer = 'src/main.rs';
+  assert.equal(await sources.name(0x9c3a12f0), 'src/main.rs', 'asked again');
+  assert.equal(await sources.name(0x9c3a12f0), 'src/main.rs');
+  assert.deepEqual(asked, ['/place/9c3a12f0', '/place/9c3a12f0']);
+  const failing = new Sources(() => Promise.reject(new Error('offline')));
+  assert.equal(await failing.name(1), null);
 });
 
 /** A restart with its effects in hand: what was asked, how the root answers, and the timers. */

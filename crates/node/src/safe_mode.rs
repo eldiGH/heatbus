@@ -109,6 +109,13 @@ impl Crashes {
         self.count
     }
 
+    /// The `fw_version` of the image that kept `words`, and how long it had
+    /// run, in seconds: what ran before this start; `None` where they are
+    /// not whole, as after a loss of power or a reboot that forgot them.
+    pub fn ran(words: [u32; WORDS]) -> Option<(u16, u16)> {
+        Crashes::from_words(words).map(|(crashes, ran)| (crashes.version, ran))
+    }
+
     /// What to keep across a reset `uptime_s` after the start.
     pub fn words(&self, uptime_s: u64) -> [u32; WORDS] {
         let ran = u16::try_from(uptime_s).unwrap_or(u16::MAX);
@@ -227,6 +234,13 @@ mod tests {
         for left in [Crashes::at_start(safe.words(9), V, false), Crashes::at_start(safe.words(9), V + 1, false)] {
             assert_eq!((left.safe(), left.count()), (false, 0));
         }
+    }
+
+    #[test]
+    fn what_ran_before_is_told_from_whole_words_only() {
+        let words = Crashes::at_start([0; WORDS], V, false).words(77);
+        assert_eq!(Crashes::ran(words), Some((V, 77)));
+        assert_eq!(Crashes::ran([0; WORDS]), None);
     }
 
     #[test]

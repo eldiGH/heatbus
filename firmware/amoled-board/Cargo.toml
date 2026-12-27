@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 cortex-m.workspace = true
+heatbus-rp.workspace = true
 critical-section.workspace = true
 # The log leaves over USB (src/log.rs), not RTT: the board has no SWD.
 defmt.workspace = true

@@ -136,7 +136,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         watchdog.start(WATCHDOG);
         let boot = crate::update::boot();
         info!("boot: {}", boot);
-        let crashes = kept::crashes(&watchdog, &boot, config.fw_version);
+        let (crashes, crash) = kept::start(&watchdog, &boot, config.fw_version);
         let safe = crashes.safe();
         let slot = Slot::find(&boot);
         let trial = Trial::new(&boot, config.fw_version);
@@ -148,6 +148,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         let (settings, stored) = (!safe).then(|| load(&mut nvm)).unzip();
         let mut unit = RoomUnit::new(config, stored.unwrap_or(Persistent::DEFAULT));
         unit.set_condition(Condition::SafeMode, safe);
+        unit.set_crash(crash);
         let link = Link {
             port: None,
             rx: Receiver::new(Direction::Request),

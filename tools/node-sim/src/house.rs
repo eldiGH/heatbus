@@ -32,6 +32,7 @@ use heatbus_node::changed::By;
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, Config, DRIVE};
 use heatbus_node::coordinator::{Board, Coordinator};
+use heatbus_node::crash::Crash;
 use heatbus_node::name::Name;
 use heatbus_node::poll::{Failure, Port};
 use heatbus_node::stored::Set;
@@ -44,12 +45,19 @@ use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_flags::OPEN;
 use heatbus_registers::enums::{
-    Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneControl,
+    Command, CrashKind, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneControl,
 };
 
 use crate::broker;
 use crate::sim::{FW_VERSION, Sim};
 use crate::wifi::{self, Air};
+
+/// What stands in for the root's image where the page asks for the file a
+/// panic named (`heatbus_node::crash::find_file`): paths as an image holds
+/// them.
+pub const SOURCES: &[u8] = b"crates/node/src/poll/child.rs\0crates/node/src/coordinator/mod.rs\0";
+/// The file the simulated child's panic names, one of [`SOURCES`].
+const CRASHED_IN: &str = "crates/node/src/poll/child.rs";
 
 /// The simulated coordinators' board: five master ports and an uplink.
 pub static BOARD: Board = Board {
@@ -488,6 +496,14 @@ impl House {
         }
         for unit in &mut house.units {
             unit.verbose = false;
+        }
+        // Crashes to show: the child's last start followed a panic, and a
+        // room unit's watchdog reset it three starts ago.
+        house.child.set_crash(Some(Crash { starts: 1, ..Crash::panic(BOARD.fw_version, 41, CRASHED_IN, 1204) }));
+        if let Some(unit) = house.units.get_mut(1) {
+            let hang =
+                Crash { kind: CrashKind::Hang, fw_version: FW_VERSION, ran_s: 7_300, starts: 3, place: 0, line: 0 };
+            unit.ru.set_crash(Some(hang));
         }
         for port in house.root_ports.iter_mut().chain(&mut house.child_ports) {
             port.look(true);

@@ -1,7 +1,13 @@
 <!-- What a device tells of its past (`lib/history.ts`), as facts in its State card: for how long it has run, its last
-     error, and how many polls of it failed. -->
+     error, how many polls of it failed, and its last crash, a panic's file named by the root. -->
+<script lang="ts" module>
+  /** The files' names the root gave, for every device's page. */
+  const sources = new Sources(text);
+</script>
+
 <script lang="ts">
-  import { failedWords, lastErrorWords, runningWords } from '../lib/history.ts';
+  import { text } from '../lib/api.ts';
+  import { crashWhen, crashWords, failedWords, lastErrorWords, runningWords, Sources } from '../lib/history.ts';
   import type { Device } from '../lib/messages.ts';
 
   let {
@@ -29,6 +35,19 @@
   let running = $derived(runningWords(device, rootTime));
   let error = $derived(lastErrorWords(device));
   let failed = $derived(failedWords(device.failedPolls));
+
+  let crash = $derived(device.crash);
+  /** The hash of the file a panic named, and the path the root gave for it. */
+  let place = $derived(crash?.kind === 'panic' ? crash.place : null);
+  const named = $state({ place: null as number | null, file: null as string | null });
+  $effect(() => {
+    const asked = place;
+    if (asked === null) return;
+    void sources.name(asked).then((file) => {
+      [named.place, named.file] = [asked, file];
+    });
+  });
+  let file = $derived(named.place === place ? named.file : null);
 </script>
 
 {#if device.started !== null}
@@ -54,9 +73,21 @@
     {/if}
   </div>
 {/if}
+{#if crash}
+  <div class="wide">
+    <dt>Last crash</dt>
+    <dd class="place">{crashWords(crash, file)}</dd>
+    <dd class="age">{crashWhen(crash)}</dd>
+  </div>
+{/if}
 
 <style>
   .wide {
     grid-column: 1 / -1;
+  }
+
+  /* A path has no spaces to break at. */
+  .place {
+    overflow-wrap: anywhere;
   }
 </style>

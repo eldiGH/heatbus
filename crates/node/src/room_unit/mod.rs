@@ -59,9 +59,12 @@ use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{Accent, Board, ClockShow, Command, DateFormat, DeviceType, Language, Mode, TimeFormat};
+use heatbus_registers::enums::{
+    Accent, Board, ClockShow, Command, CrashKind, DateFormat, DeviceType, Language, Mode, TimeFormat,
+};
 use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
 
+use crate::crash::Crash;
 use crate::errors::{Condition, Errors};
 use crate::request;
 use crate::stored::Set;
@@ -270,6 +273,8 @@ pub struct RoomUnit {
     change_counter: u16,
     sensor_flags: u16,
     errors: Errors,
+    /// Its last crash, as the platform found it at start-up.
+    crash: Option<Crash>,
     command: Option<Command>,
     persist: bool,
     /// Which stored registers were set ([`Persistent::set`]).
@@ -310,6 +315,7 @@ impl RoomUnit {
             change_counter: 0,
             sensor_flags: 0,
             errors: Errors::NONE,
+            crash: None,
             command: None,
             persist: false,
             set,
@@ -547,6 +553,12 @@ impl RoomUnit {
         self.set_condition(Condition::SensorFault, present & !healthy != 0);
     }
 
+    /// The unit's last crash, as the platform found it at start-up
+    /// ([`Crash::at_start`]): what the `crash_` registers show.
+    pub const fn set_crash(&mut self, crash: Option<Crash>) {
+        self.crash = crash;
+    }
+
     /// Raise or clear a condition. A rising edge counts as an error event.
     pub const fn set_condition(&mut self, c: Condition, active: bool) {
         if self.errors.set(c, active) {
@@ -665,6 +677,12 @@ impl RoomUnit {
             error_count,
             last_error_code,
             last_error_age,
+            crash_place: self.crash.map_or(0, |c| c.place),
+            crash_line: self.crash.map_or(0, |c| c.line),
+            crash_kind: self.crash.map_or(CrashKind::None, |c| c.kind).raw(),
+            crash_fw_version: self.crash.map_or(0, |c| c.fw_version),
+            crash_ran: self.crash.map_or(0, |c| c.ran_s),
+            crash_starts: self.crash.map_or(0, |c| c.starts.into()),
         }
     }
 }

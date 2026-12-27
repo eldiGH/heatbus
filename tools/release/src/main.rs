@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{fw_version, signature_path};
 use heatbus_node::update::signature::{RELEASE_KEY, Signed};
@@ -97,6 +97,20 @@ enum Command {
     Pack { image: PathBuf },
     /// Check IMAGE.sig against IMAGE and the key the firmware takes.
     Verify { image: PathBuf },
+    /// Name the source file a panic of release VERSION crashed in, from
+    /// its `crash_place` (a device's page shows both): searched for in the
+    /// release the archive keeps, which holds every device's image.
+    Place {
+        /// The `fw_version` that crashed, major.minor.
+        #[arg(long)]
+        fw_version: String,
+        /// `crash_place`, in hex.
+        place: String,
+        /// The archive (default: `$HEATBUS_RELEASES`, else
+        /// `~/.local/share/heatbus/releases`).
+        #[arg(long)]
+        archive: Option<PathBuf>,
+    },
 }
 
 const EXAMPLES: &str = "Examples:
@@ -107,6 +121,7 @@ const EXAMPLES: &str = "Examples:
   heatbus-release sign coordinator.bin --fw-version 1.0
   heatbus-release verify coordinator.bin
   heatbus-release pack heatbus-0.127.bin       # heatbus-0.127.release, for the admin page
+  heatbus-release place --fw-version 0.244 9c3a12f0   # the file a panic of 0.244 crashed in
   heatbus-modbus-cli update coordinator.bin    # sends coordinator.bin.sig with it";
 
 /// Write `key`'s public half to `file`, as the firmware reads it; the hex.
@@ -195,6 +210,18 @@ fn main() -> Result<()> {
             let out = signature_path(&image);
             fs::write(&out, signed.to_string()).with_context(|| format!("writing {}", out.display()))?;
             println!("{}: {} bytes as sent, signed", out.display(), signed.image.size);
+        }
+        Command::Place { fw_version: version, place, archive: dir } => {
+            let version = fw_version(&version)?;
+            let hash = u32::from_str_radix(place.trim_start_matches("0x"), 16)
+                .with_context(|| format!("{place} is no `crash_place`: up to eight hex digits"))?;
+            let archive = Archive::new(dir.map_or_else(archive::default_dir, Ok)?);
+            let image = archive.release_dir(version).join(make::release_file(version));
+            let bytes = fs::read(&image).with_context(|| format!("reading {}", image.display()))?;
+            match heatbus_node::crash::find_file(&bytes, hash) {
+                Some(path) => println!("{path}"),
+                None => bail!("{} holds no source file's path of hash {hash:08x}", image.display()),
+            }
         }
         Command::Pack { image } => {
             let (bytes, signed) = signed_release(&image)?;

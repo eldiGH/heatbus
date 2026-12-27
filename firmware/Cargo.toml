@@ -52,7 +52,6 @@ embedded-io-async = "0.7"
 # The root's TLS client to its MQTT broker (heatbus-tls checks the server).
 embedded-tls = { version = "0.19", default-features = false, features = ["defmt"] }
 fixed = "1.31"
-panic-probe = { version = "1.0", features = ["print-defmt"] }
 pio = "0.3"
 static_cell = "2.1"
 # The admin page's TLS server (heatbus-tls's `server`) on a heap of its own, core 1's.

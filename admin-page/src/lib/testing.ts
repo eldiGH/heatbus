@@ -35,6 +35,7 @@ export function device(path: string, change: Partial<Device> = {}): Device {
     started: null,
     lastError: null,
     failedPolls: null,
+    crash: null,
     unit: null,
     ...change,
   };

@@ -95,6 +95,9 @@ pub enum Route {
     Session,
     /// `GET /feed`.
     Feed,
+    /// `GET /place/` and eight hex digits: the source file whose path has
+    /// that hash ([`crate::crash::file_hash`]).
+    Place(u32),
     /// `POST /release/check`.
     CheckRelease,
     /// `POST /release`.
@@ -123,10 +126,21 @@ impl Route {
             ("POST", "/certificate/remove") => Route::RemoveCertificate,
             ("GET", "/session") => Route::Session,
             ("GET", "/feed") => Route::Feed,
+            ("GET", path) if place(path).is_some() => place(path).map_or(Route::Page, Route::Place),
             ("GET" | "HEAD", _) => Route::Page,
             _ => Route::NotAllowed,
         }
     }
+}
+
+/// The hash `path` asks the file of: `/place/` and eight hex digits.
+fn place(path: &str) -> Option<u32> {
+    let digits = path.strip_prefix("/place/")?;
+    // A sign is no digit, though the parser would take one.
+    if digits.len() != 8 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
 }
 
 /// Whether `head` comes from a page of the root's own origin: its
@@ -229,6 +243,10 @@ pub enum Answer {
     },
     /// The owner's certificate is the platform's to forget.
     RemoveCertificate,
+    /// The source file whose path has this hash is asked for: the
+    /// platform's to find in the image it runs ([`crate::crash::find_file`])
+    /// and to answer with [`write_place`].
+    Place(u32),
     /// 204: the release would be taken, or is; or the certificate is, or is
     /// gone.
     Taken,
@@ -369,7 +387,7 @@ impl Server {
     pub fn answer(&mut self, head: &Head<'_>, body: &[u8], cx: &Context<'_>) -> Answer {
         let route = Route::of(head);
         // Every route but those that only read.
-        let changes = !matches!(route, Route::Page | Route::Session | Route::NotAllowed);
+        let changes = !matches!(route, Route::Page | Route::Session | Route::Place(_) | Route::NotAllowed);
         if changes && !same_origin(head) {
             return Answer::Error(Error::Forbidden);
         }
@@ -382,6 +400,7 @@ impl Server {
             Route::Password => self.change_password(head, body, cx),
             Route::Session => session(head, cx).map(|(s, now_s)| Answer::Session(renewed(cx, s, now_s))),
             Route::Feed => feed(head, cx),
+            Route::Place(hash) => session(head, cx).map(|_| Answer::Place(hash)),
             Route::CheckRelease => session(head, cx).map(|_| Answer::CheckRelease),
             Route::TakeCertificate => session(head, cx).and_then(|(session, _)| {
                 let size = head.content_length;
@@ -478,8 +497,8 @@ impl Answer {
     /// Write the answer's status line, headers and body into `out`; for
     /// [`Answer::Page`], [`Answer::ChangePassword`],
     /// [`Answer::CheckRelease`], [`Answer::TakeRelease`],
-    /// [`Answer::TakeCertificate`] and [`Answer::RemoveCertificate`], the
-    /// platform's to answer, nothing. `security` is the page's headers,
+    /// [`Answer::TakeCertificate`], [`Answer::RemoveCertificate`] and
+    /// [`Answer::Place`], the platform's to answer, nothing. `security` is the page's headers,
     /// `close` whether the connection ends after it.
     pub fn write(&self, out: &mut impl Write, security: &Security<'_>, close: bool) -> fmt::Result {
         let connection = if close { "Connection: close\r\n" } else { "" };
@@ -490,7 +509,8 @@ impl Answer {
             | Answer::CheckRelease
             | Answer::TakeRelease { .. }
             | Answer::TakeCertificate { .. }
-            | Answer::RemoveCertificate => Ok(()),
+            | Answer::RemoveCertificate
+            | Answer::Place(_) => Ok(()),
             Answer::Taken => write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}\r\n"),
             Answer::LoggedIn(token) => {
                 write!(out, "HTTP/1.1 204 No Content\r\n{security}{connection}")?;
@@ -533,6 +553,21 @@ impl Answer {
             }
         }
     }
+}
+
+/// Write the answer to [`Answer::Place`] into `out`: the `path` found, as
+/// text, or 404 for none; `security` and `close` as [`Answer::write`]'s.
+pub fn write_place(out: &mut impl Write, security: &Security<'_>, path: Option<&str>, close: bool) -> fmt::Result {
+    let Some(path) = path else {
+        return Answer::Error(Error::NotFound).write(out, security, close);
+    };
+    let connection = if close { "Connection: close\r\n" } else { "" };
+    write!(
+        out,
+        "HTTP/1.1 200 OK\r\n{security}{connection}Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\n\r\n{path}",
+        path.len()
+    )
 }
 
 #[cfg(test)]
@@ -811,6 +846,31 @@ mod tests {
         assert!(response.contains("Sec-WebSocket-Version: 13\r\n"));
         let plain = b.send(&format!("GET /feed HTTP/1.1\r\nHost: heatbus\r\nOrigin: https://heatbus\r\n{cookie}\r\n"));
         assert_eq!(status(&plain), "HTTP/1.1 400 Bad Request");
+    }
+
+    #[test]
+    fn a_crashes_file_is_named_for_a_session_only() {
+        let mut b = Bench::new();
+        let cookie = b.cookie();
+        let get = |path: &str, cookie: &str| format!("GET {path} HTTP/1.1\r\nHost: heatbus\r\n{cookie}\r\n");
+        let asked = |b: &mut Bench, request: &str| {
+            let head = Head::parse(request.as_bytes()).unwrap();
+            b.answer(&head, b"", |cx| cx)
+        };
+        assert_eq!(asked(&mut b, &get("/place/9c3a12f0", &cookie)), Answer::Place(0x9C3A_12F0));
+        assert_eq!(asked(&mut b, &get("/place/9C3A12F0?x", &cookie)), Answer::Place(0x9C3A_12F0));
+        assert_eq!(asked(&mut b, &get("/place/9c3a12f0", "")), Answer::Error(Error::Unauthorized));
+        // Anything else there is a file the page does not have.
+        for path in ["/place/9c3a12f", "/place/9c3a12f0a", "/place/+c3a12f0", "/place/"] {
+            assert_eq!(asked(&mut b, &get(path, &cookie)), Answer::Page, "{path}");
+        }
+        let mut found = String::new();
+        write_place(&mut found, &SECURITY, Some("crates/node/src/poll/mod.rs"), false).unwrap();
+        assert_eq!(status(&found), "HTTP/1.1 200 OK");
+        assert!(found.ends_with("Content-Length: 27\r\n\r\ncrates/node/src/poll/mod.rs"), "{found}");
+        let mut none = String::new();
+        write_place(&mut none, &SECURITY, None, true).unwrap();
+        assert_eq!(status(&none), "HTTP/1.1 404 Not Found");
     }
 
     #[test]

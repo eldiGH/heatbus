@@ -184,6 +184,7 @@ test('a zone, a device and what went', () => {
     started: null,
     lastError: null,
     failedPolls: null,
+    crash: null,
     unit: { supply: 23.9, chip: 26, sensorsOk: false, fitted: null, healthy: null, offsets: null },
   });
   // As a root tells it since 24.12.2026: its start, its last error, its line, its sensors and their offsets.
@@ -212,6 +213,24 @@ test('a zone, a device and what went', () => {
       '"started":null,"last_error":"port_link","last_error_at":null,"failed_polls":255}',
   );
   assert.deepEqual(old?.type === 'device' && old.lastError, { code: 'port_link', at: null });
+  // Its last crash, as a root tells it since 28.12.2026; one that is malformed spoils the message.
+  const crashed = (crash: string) =>
+    parse(
+      `{"type":"device","path":"1","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],"crash":${crash}}`,
+    );
+  const panic = crashed('{"kind":"panic","version":"0.244","ran":20,"starts":1,"place":2621051632,"line":512}');
+  assert.deepEqual(panic?.type === 'device' && panic.crash, {
+    kind: 'panic',
+    version: '0.244',
+    ran: 20,
+    starts: 1,
+    place: 0x9c3a12f0,
+    line: 512,
+  });
+  const none = crashed('null');
+  assert.equal(none?.type === 'device' && none.crash, null);
+  assert.equal(crashed('{"kind":"tired","version":"0.244","ran":20,"starts":1,"place":0,"line":0}'), null);
+  assert.equal(crashed('{"kind":"hang","version":"0.244","ran":20,"starts":1,"place":0}'), null);
   // A coordinator's name, as the root keeps it for its place; none where it is empty, or a root tells none.
   assert.equal(old?.type === 'device' && old.name, null);
   const named = (name: string) =>

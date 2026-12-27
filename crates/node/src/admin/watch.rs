@@ -16,7 +16,10 @@
 //!   the root's clock is not known), `last_error`, an `ErrorCode`'s name
 //!   (`null` for none since its start), and `last_error_at`, when that was
 //!   (`null` also where it is more than 18 h ago, as its age then counts no
-//!   further). `failed_polls`, how many polls of it failed on the
+//!   further). `crash`, its last crash (`crate::crash`), `null` for none
+//!   known: its `kind` (a `CrashKind`'s name), the `version` that crashed,
+//!   for how many seconds it had `ran`, the `starts` since, and its `place`
+//!   and `line`. `failed_polls`, how many polls of it failed on the
 //!   coordinator whose port it is on, since that one started; 255 is that
 //!   or more, `null` unknown, as for the root, and while the device is
 //!   silent, when it would rise with every poll. A room unit's `fitted` and
@@ -115,6 +118,7 @@ use crate::board::Shown;
 use crate::config::{CHANNELS, PORTS, Ports, ZONES};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held};
+use crate::crash::{self, Crash};
 use crate::mqtt::json::Json;
 use crate::mqtt::publish::{self, View};
 use crate::outputs::{Summary, Tested, ValveTest};
@@ -262,6 +266,7 @@ impl Watcher {
         publish::root_fields(&mut j, v)?;
         let [_, _, code, age] = v.c.errors().words();
         history(&mut j, v, Some(0), Some(v.c.uptime_s()), [Some(code), Some(age)]);
+        last_crash(&mut j, v.c.crash().copied());
         let outputs = v.c.outputs();
         let next = outputs.next_on_s().and_then(|at| (v.utc_ms()? + u64::from(at) * 1000).checked_sub(v.now_ms));
         channels(&mut j, v, Path::HERE, v.c.board().channels, outputs.summary(), next, outputs.test());
@@ -390,6 +395,8 @@ impl Watcher {
         let uptime = uptime.map(|(high, low)| u32::from(high) << 16 | u32::from(low));
         let error = [word(co::LAST_ERROR_CODE.addr), word(co::LAST_ERROR_AGE.addr)];
         history(&mut j, v, node.and_then(tree::Node::started_s), uptime, error);
+        let layout = if device.coordinator { &crash::Layout::COORDINATOR } else { &crash::Layout::ROOM_UNIT };
+        last_crash(&mut j, Crash::read(layout, word));
         // Not of a silent device, whose count rises with every poll: its
         // message would go out each second, and it is said to be silent.
         let failed = tree::failed_polls(v.ports, device.path).filter(|_| !device.stale);
@@ -465,6 +472,24 @@ fn history(j: &mut Json<'_>, v: &View<'_>, started_s: Option<i32>, uptime_s: Opt
     let age = error[1].filter(|&age| age < na::U16 - 1);
     let when = code.and_then(|_| uptime_s.zip(age)).and_then(|(uptime, age)| at(i64::from(uptime) - i64::from(age)));
     j.key("last_error_at").time_or_null(when);
+}
+
+/// A device's last crash, as the member `crash` of an object open in `j`:
+/// `null` for none known, else its `kind` (the `CrashKind`'s name), the
+/// `version` that crashed, for how many seconds it had `ran`, how many
+/// `starts` followed since, and its `place` and `line`
+/// ([`crate::crash`]): a panic's file is named by `GET /place/` and the
+/// `place` in hex.
+fn last_crash(j: &mut Json<'_>, crash: Option<Crash>) {
+    j.key("crash");
+    let Some(crash) = crash else {
+        j.null();
+        return;
+    };
+    j.open().key("kind").string(crash.kind.name()).key("version");
+    version(j, crash.fw_version);
+    j.key("ran").int(crash.ran_s.into()).key("starts").int(crash.starts.into());
+    j.key("place").int(crash.place.into()).key("line").int(crash.line.into()).close();
 }
 
 const _: () = assert!(
@@ -759,6 +784,45 @@ mod tests {
         let next = pass(&mut w, &c, &ports, 4_000);
         assert!(next.iter().any(|m| m["path"] == "1" && m["gone"] == true), "{next:?}");
         assert!(pass(&mut w, &c, &ports, 5_000).iter().all(|m| m["path"] != "1"));
+    }
+
+    #[test]
+    fn a_device_says_its_last_crash() {
+        use heatbus_registers::enums::CrashKind;
+        let mut b = bench();
+        let mut c = named("Living room");
+        let panic =
+            Crash { kind: CrashKind::Panic, fw_version: 0x00F4, ran_s: 20, starts: 1, place: 0x9C3A_12F0, line: 512 };
+        b.device.set_crash(Some(panic));
+        c.set_crash(Some(Crash {
+            kind: CrashKind::Hang,
+            fw_version: 0x00F3,
+            ran_s: 300,
+            starts: 2,
+            place: 0,
+            line: 0,
+        }));
+        b.run_until(3_000);
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let mut w = Watcher::NEW;
+        let first = pass(&mut w, &c, &ports, 3_000);
+        let unit = first.iter().find(|m| m["path"] == "1").expect("the unit is sent");
+        let told = serde_json::json!({
+            "kind": "panic", "version": "0.244", "ran": 20, "starts": 1, "place": 0x9C3A_12F0u32, "line": 512
+        });
+        assert_eq!(unit["crash"], told);
+        let root = first.iter().find(|m| m["path"] == "root").expect("the root is sent");
+        assert_eq!(
+            root["crash"],
+            serde_json::json!({"kind": "hang", "version": "0.243", "ran": 300, "starts": 2, "place": 0, "line": 0})
+        );
+        // None known: `null`.
+        let mut b = bench();
+        b.run_until(3_000);
+        let mut w = Watcher::NEW;
+        let ports = vec![Port::RoomUnit(b.poller)];
+        let first = pass(&mut w, &named("Living room"), &ports, 3_000);
+        assert!(first.iter().all(|m| m["type"] != "device" || m["crash"] == Value::Null), "{first:?}");
     }
 
     #[test]

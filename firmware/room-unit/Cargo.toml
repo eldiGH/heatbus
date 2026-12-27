@@ -26,7 +26,6 @@ embassy-futures.workspace = true
 embassy-rp.workspace = true
 embassy-sync.workspace = true
 embassy-time.workspace = true
-panic-probe.workspace = true
 static_cell.workspace = true
 
 [lints]

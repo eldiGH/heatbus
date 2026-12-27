@@ -78,6 +78,7 @@ use crate::board::{self, BoardSetting, Shown};
 use crate::changed::{By, Changed};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
+use crate::crash::{self, Crash};
 use crate::errors::{Condition, Errors};
 use crate::hold;
 use crate::layout::Layout;
@@ -208,6 +209,8 @@ pub struct Coordinator {
     listed: [Listing; MAX_PORTS],
     inventory_version: u16,
     errors: Errors,
+    /// Its last crash, as the platform found it at start-up.
+    crash: Option<Crash>,
     /// Ports to read out of turn, bit `i` for port `i + 1`.
     refresh: u16,
     /// Where the rollout of its release stands on each port, as the
@@ -413,6 +416,7 @@ impl Coordinator {
             inventory_version: 0,
             refresh: 0,
             errors: Errors::NONE,
+            crash: None,
             rollouts: [rollout::View::NONE; MAX_PORTS],
             rollout: rollout::View::NONE,
             rollouts_version: 0,
@@ -1147,6 +1151,11 @@ impl Coordinator {
         &self.errors
     }
 
+    /// Its last crash, as the platform found it at start-up.
+    pub const fn crash(&self) -> Option<&Crash> {
+        self.crash.as_ref()
+    }
+
     /// Seconds since its start, as of the last [`Coordinator::advance`]:
     /// what its errors' ages count from.
     pub const fn uptime_s(&self) -> u32 {
@@ -1496,6 +1505,12 @@ impl Coordinator {
         self.errors.flags()
     }
 
+    /// The coordinator's last crash, as the platform found it at start-up
+    /// ([`Crash::at_start`]): what the `crash_` registers show.
+    pub const fn set_crash(&mut self, crash: Option<Crash>) {
+        self.crash = crash;
+    }
+
     /// Raise or clear a condition of the coordinator's own, such as
     /// [`Condition::NvmFault`] while a save fails.
     pub const fn set_condition(&mut self, condition: Condition, active: bool) {
@@ -1701,8 +1716,8 @@ impl Bank<'_> {
             }
             a if a == co::INVENTORY_COUNT.addr => u16::try_from(self.held().count()).unwrap_or(u16::MAX),
             a if a == co::INVENTORY_VERSION.addr => c.inventory_version,
-            // `cmd` and the gaps.
-            _ => 0,
+            // Its last crash; `cmd` and the gaps.
+            a => Crash::register(c.crash.as_ref(), &crash::Layout::COORDINATOR, a).unwrap_or(0),
         })
     }
 }

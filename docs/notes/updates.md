@@ -117,11 +117,20 @@ On the bench (21.12.2026), 0.129 uploaded to K1 on 0.128, 1.6 MB over Wi-Fi:
 
 ## RAM kept across a reset
 
-**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, and the crashes counted for safe mode, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
+**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, the crashes counted for safe mode, and since 28.12.2026 what the last crash was, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
 
 On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its statics moved by 2000 bytes, returned K1 to 0.65, which gave the reason, `trial_reset`.
 
 **`explicit_buy` stops the watchdog** (found the same day): the boot ROM takes it for its own trial's, so a device that confirmed an image ran without a watchdog until its next restart, in every release before 0.69. A room unit that panicked after confirming 0.67 hung for good. `heatbus_rp::update` now starts it again at once; `firmware/CLAUDE.md` has how to check.
+
+## What crashed a device (28.12.2026, a proposal)
+
+**A crash leaves a record for the next start, `heatbus_node::crash`, `heatbus_rp::crash`:** five words of the kept RAM, at 0x28. The panic handler writes the panic's file and line, the `HardFault` handler the instruction's address, each with the release that ran and for how long, and has the watchdog reset the device at once (before, a Pico 2 waited out the watchdog's time in panic-probe's fault). A reset by the watchdog that left no record is a `hang`; a trial that ran out, a new image's first start, a restart on command and a reboot that forgot the crashes are none. The next start counts itself in the record and keeps it, so it outlives restarts and a return to the old image, and is lost with the power.
+
+- **The `crash_` registers show it** on every device, in its first 125 registers, so that it reaches the root in the mirrors: `crash_kind` (`CrashKind`: none, panic, fault, hang), `crash_fw_version`, `crash_ran`, `crash_starts`, `crash_place` and `crash_line`; a room unit's at 0x0034–0x003A, a coordinator's in the seven gaps its block had left. All provisional.
+- **A file is told as a hash of its path,** as a coordinator's block has no room for text: FNV-1a over the path's bytes, backwards, so that a search hashes every path that ends at one `.rs` in a single pass (`crash::find_file`). Whoever holds the image names the file: the root, whose image holds the room units' too, for the admin page (`GET /place/` and the hash in hex, for a session; `admin-page.md`), and `heatbus-release place --fw-version 0.N HASH` from the archive, for a release the root no longer runs. A fault's address is looked up in the archive's ELF (`rust-addr2line`).
+- **One panic handler for the Pico 2 boards,** `heatbus_rp::panic_handler!()` in each `main.rs`, in panic-probe's place: a macro, as a feature of the shared crate would be on for the AMOLED board's firmware too, which has a handler of its own and calls `heatbus_rp::crash::panicked` from it.
+- **Not kept:** the panic's message; which core; a fault's kind and the stack. A stack that overflows into the statics faults nowhere, and shows as whatever it broke.
 
 ## Safe mode
 

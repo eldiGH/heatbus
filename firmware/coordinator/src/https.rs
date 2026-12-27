@@ -49,6 +49,7 @@ use heatbus_node::admin::session::{self, Session, Signer};
 use heatbus_node::admin::watch::{Step, Watcher};
 use heatbus_node::admin::websocket::{self, Close, Frame, Opcode};
 use heatbus_node::admin::{self, Answer, Context, Server, feed as messages};
+use heatbus_node::crash;
 use heatbus_node::http;
 use heatbus_node::network::{self, KEY_BYTES};
 use heatbus_node::text::Text;
@@ -624,6 +625,7 @@ async fn connection(
         let scratch = &mut request[carried..];
         match answer {
             Answer::Page => serve_page(&mut tls, scratch, frame, file, close, page).await?,
+            Answer::Place(hash) => serve_place(&mut tls, scratch, frame, hash, close).await?,
             Answer::Feed { session, .. } => {
                 let key = shared.lock(|s| s.borrow().coordinator.config().network.session_key().copied());
                 write_answer(&mut tls, scratch, frame, &answer, false).await?;
@@ -685,6 +687,29 @@ async fn serve_page<T: Read + Write>(
         tls.write_all(body).await
     };
     with_timeout(TIMEOUT, send).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
+}
+
+/// Name the source file whose path has `hash`, where a panic said it
+/// crashed (`heatbus_node::crash`): searched for in the image this root
+/// runs, which holds the room units' images too, so every device of its
+/// own release is covered; 404 for none. The search reads the whole image,
+/// on this core alone and outside the lock, after the other tasks had
+/// their turn.
+async fn serve_place<T: Read + Write>(
+    tls: &mut TlsStream<T>,
+    scratch: &mut [u8],
+    frame: &str,
+    hash: u32,
+    close: bool,
+) -> Result<(), Ended> {
+    embassy_futures::yield_now().await;
+    let began = Instant::now();
+    let path = crash::find_file(heatbus_rp::update::running_image(), hash);
+    info!("admin: the file of hash {=u32:#010x}: {=?} ({=u64} ms)", hash, path, began.elapsed().as_millis());
+    let mut out = Scratch::new(scratch.get_mut(..ANSWER_BYTES).ok_or(Ended::Request)?);
+    let security = http::Security { frame_ancestors: frame, cache: http::Cache::NoStore };
+    admin::write_place(&mut out, &security, path, close).map_err(|_| Ended::Request)?;
+    with_timeout(TIMEOUT, tls.write_all(out.written())).await.map_err(|_| Ended::Timeout)?.map_err(|_| Ended::Tls)
 }
 
 /// Text written into a buffer: the answers' heads, in what the request

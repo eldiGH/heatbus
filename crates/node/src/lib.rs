@@ -28,6 +28,8 @@
 //! - [`led`]: the status LED's blink code, the same on every board.
 //! - [`safe_mode`]: what a device that keeps crashing starts in, so that it
 //!   can still be updated.
+//! - [`crash`]: what crashed a device, kept for its next start and shown
+//!   in its registers.
 //! - [`regulate`]: the coordinator's regulation of its zones (§10.3,
 //!   §10.4) and the zone state its parent reads; [`outputs`]: what its
 //!   actuator channels do with it (§6.2), with the minimum open pipe length
@@ -70,6 +72,7 @@ pub mod changed;
 pub mod clock;
 pub mod config;
 pub mod coordinator;
+pub mod crash;
 pub mod errors;
 pub mod hold;
 pub mod http;

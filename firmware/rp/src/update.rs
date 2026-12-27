@@ -336,6 +336,14 @@ impl Record {
     }
 }
 
+/// At start-up, before [`report_last_trial`]: whether the image that ran
+/// before this one was on trial and ran its full minute without confirming
+/// itself, so that the watchdog's reset after it is no crash.
+pub(crate) fn trial_ran_out() -> bool {
+    let [magic, version, state, check] = kept::TRIAL.read();
+    Record { magic, version, state, check }.valid() && state & RECORD_ENDED != 0
+}
+
 /// At start-up: show in `update` why the last trial failed, where the board
 /// returned from a trial image to this one, of `fw_version` `running`.
 pub fn report_last_trial(update: &mut heatbus_node::update::Receiver, running: u16) {

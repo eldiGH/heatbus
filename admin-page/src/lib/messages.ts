@@ -131,6 +131,8 @@ export interface Device {
   /** How many polls of it failed on the coordinator whose port it is on, since that one started; 255 is that or more.
    * `null` where that is not known, as for the root. */
   failedPolls: number | null;
+  /** Its last crash; `null` for none known. */
+  crash: Crash | null;
   /** A room unit's own state; `null` for a coordinator. */
   unit: UnitState | null;
 }
@@ -597,6 +599,37 @@ export function channelsIn(mask: number): number[] {
   return Array.from({ length: 32 }, (_, channel) => channel).filter((c) => Math.floor(mask / 2 ** c) % 2 === 1);
 }
 
+/** A device's last crash, as it kept it for its next start (`heatbus_node::crash`). */
+export interface Crash {
+  /** How it ended the device: a check that failed, an instruction the processor refused, or the watchdog's reset
+   * with nothing recorded. */
+  kind: 'panic' | 'fault' | 'hang';
+  /** The firmware that crashed; `null` where that is not known. */
+  version: string | null;
+  /** For how long it had run, in seconds; 65535 is that or more. */
+  ran: number;
+  /** How many times the device started since; 1 where its last start followed the crash, 255 is that or more. */
+  starts: number;
+  /** A panic: the hash of its source file's path; a fault: the instruction's address. */
+  place: number;
+  /** A panic's line. */
+  line: number;
+}
+
+const CRASHES: readonly string[] = ['panic', 'fault', 'hang'] satisfies Crash['kind'][];
+
+/** The crash of a device's `crash` member: `null` for none; `undefined` where it is malformed. */
+function crash(value: unknown): Crash | null | undefined {
+  // A root of an earlier build tells none.
+  if (value === undefined || value === null) return null;
+  const m = members(value);
+  if (!m || typeof m.kind !== 'string' || !CRASHES.includes(m.kind)) return undefined;
+  const { version, ran, starts, place, line } = m;
+  if (version !== null && typeof version !== 'string') return undefined;
+  if (![ran, starts, place, line].every(isMask)) return undefined;
+  return { kind: m.kind as Crash['kind'], version, ran, starts, place, line } as Crash;
+}
+
 /** Whether `value` is a mask of a board's channels. */
 function isMask(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
@@ -699,6 +732,8 @@ function device(m: Record<string, unknown>, path: string): Device | null {
   const supply = millivolts === null ? null : millivolts / 1000;
   const unit = kind === 'room_unit' ? { supply, chip, sensorsOk: sensors, fitted, healthy, offsets } : null;
   const lastError = code === null ? null : { code, at: errorAt };
+  const crashed = crash(m.crash);
+  if (crashed === undefined) return null;
   // A root of an earlier build tells none.
   const name = m.name ?? '';
   if (typeof name !== 'string') return null;
@@ -717,6 +752,7 @@ function device(m: Record<string, unknown>, path: string): Device | null {
     started,
     lastError,
     failedPolls,
+    crash: crashed,
     unit,
   };
 }
