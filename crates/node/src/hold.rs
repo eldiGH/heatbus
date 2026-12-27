@@ -24,8 +24,11 @@
 //!   reached.
 //! - **A unit that shows none after it restarted is given the stored one
 //!   again,** with what is left of it; so is one seen for the first time,
-//!   which is every unit after this coordinator's own start. One whose end
-//!   has passed is dropped instead.
+//!   which is every unit after this coordinator's own start, and the unit
+//!   on another port than the one looked at before, where the zone's unit
+//!   was moved. One whose end has passed is dropped instead. A restart is
+//!   told by the poller's count of them and by the unit's start having
+//!   moved, which shows a second restart within seconds of the first.
 //! - **Giving and taking need the time.** A coordinator without valid time
 //!   (§8.1) waits for it: it gives nothing, and takes a hold the unit shows
 //!   once it knows when that ends. A hold asked meanwhile still goes to the
@@ -41,10 +44,10 @@
 //! that lost it.
 //!
 //! The caller's contract: [`Keeper::step`] once a second for each zone
-//! whose room unit is on a port of this coordinator, and [`Keeper::ask`]
-//! for a hold or its end asked from above; store the zone where either
-//! changed its hold. A unit in safe mode takes no command: start anew
-//! ([`Keeper::NEW`]) while it is.
+//! whose room unit is on a port of this coordinator, with that port, and
+//! [`Keeper::ask`] for a hold or its end asked from above; store the zone
+//! where either changed its hold. A unit in safe mode takes no command:
+//! start anew ([`Keeper::NEW`]) while it is.
 
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::units::DeciCelsius;
@@ -52,6 +55,7 @@ use heatbus_registers::room_unit as ru;
 
 use crate::poll::RoomUnitPoller;
 use crate::poll::commands::Command;
+use crate::poll::started::NOW_S;
 
 /// Two ends this close are one hold's, s: a taken hold is not stored again
 /// for the seconds between the unit's count and this coordinator's clock,
@@ -106,36 +110,66 @@ pub fn left(word: impl Fn(u16) -> Option<u16>) -> Option<u32> {
     Some(ru::HOLD_REMAINING.bits_from_words(&long)?.max(short.into()))
 }
 
+/// A zone's unit as a look found it: what tells a unit that lost its hold
+/// since, or another unit, from one that ended its hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Looked {
+    /// The port the unit is on.
+    port: u8,
+    /// The full read that showed it ([`RoomUnitPoller::full_read_ms`]).
+    read_ms: u64,
+    /// The restarts its poller had seen of it by then.
+    restarts: u16,
+    /// When it started ([`RoomUnitPoller::started_s`]).
+    started_s: Option<i32>,
+}
+
+impl Looked {
+    /// Whether the unit of `now` may have lost a hold this one had: it is
+    /// on another port, or it restarted since, as its poller counted or as
+    /// its start tells, which also shows a restart too soon after the one
+    /// before for its uptime to have gone back.
+    const fn lost_by(self, now: Looked) -> bool {
+        let later =
+            matches!((self.started_s, now.started_s), (Some(was), Some(now)) if now > was.saturating_add(NOW_S));
+        self.port != now.port || self.restarts != now.restarts || later
+    }
+}
+
 /// What a zone's unit was when the stored hold was last made like its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Keeper {
-    /// The full read of the unit that showed it
-    /// ([`RoomUnitPoller::full_read_ms`]), and how many restarts of the
-    /// unit its poller had seen by then, which tell a unit that lost its
-    /// hold from one that ended it; `None` before the unit was first seen.
-    looked: Option<(u64, u16)>,
+    /// `None` before the unit was first seen.
+    looked: Option<Looked>,
 }
 
 impl Keeper {
     /// The unit not seen yet.
     pub const NEW: Keeper = Keeper { looked: None };
 
-    /// Keep `stored` and the hold on `unit` alike, at `now_ms` on the
-    /// platform's clock and `utc_s` (`None` while the time is not valid).
-    pub fn step(&mut self, stored: &mut Option<Hold>, unit: &mut RoomUnitPoller, now_ms: u64, utc_s: Option<u32>) {
+    /// Keep `stored` and the hold on `unit`, the zone's unit on `port`,
+    /// alike, at `now_ms` on the platform's clock and `utc_s` (`None` while
+    /// the time is not valid).
+    pub fn step(
+        &mut self,
+        stored: &mut Option<Hold>,
+        (port, unit): (u8, &mut RoomUnitPoller),
+        now_ms: u64,
+        utc_s: Option<u32>,
+    ) {
         let Some(read_ms) = unit.full_read_ms() else {
             // Not read in full yet, or removed: seen anew once it is.
             *self = Keeper::NEW;
             return;
         };
-        let now = (read_ms, unit.restarts());
+        let now = Looked { port, read_ms, restarts: unit.restarts(), started_s: unit.started_s() };
         // A hold or its end on its way: what the mirror shows is from
         // before it.
         let on_its_way = unit.commands().any(|c| matches!(c, Command::Hold { .. } | Command::EndHold));
         if self.looked == Some(now) || on_its_way || !unit.is_whole() {
             return;
         }
-        let lost = self.looked.is_none_or(|(_, restarts)| restarts != now.1);
+        let lost = self.looked.is_none_or(|was| was.lost_by(now));
         match (unit.hold(), *stored) {
             (Some((value, until_ms)), before) => {
                 let Some(utc_s) = utc_s else { return };
@@ -221,7 +255,7 @@ mod tests {
             while self.b.now < until {
                 self.b.run_until((self.b.now + 250).min(until));
                 let (utc, before) = (self.utc(), self.stored);
-                self.keeper.step(&mut self.stored, &mut self.b.poller, self.b.now, utc);
+                self.keeper.step(&mut self.stored, (1, &mut self.b.poller), self.b.now, utc);
                 self.saves += u32::from(self.stored != before);
             }
         }
@@ -345,6 +379,51 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_that_restarted_twice_gets_its_hold_again_though_its_uptime_does_not_show_the_second() {
+        use crate::poll::tests::Line;
+        let mut k = Kept::new();
+        k.run_until(2_000);
+        k.ask(Some((d(160), THREE_DAYS)));
+        k.run_for(60_000);
+        k.restart_unit();
+        k.run_for(2_000);
+        assert!(k.on_unit().is_some(), "given again after the first");
+        // The second, five seconds on, and no read of the unit until its
+        // uptime is past what the last full read showed.
+        k.run_for(3_000);
+        k.restart_unit();
+        k.b.line = Line::Drop;
+        k.run_for(10_000);
+        k.b.line = Line::Good;
+        k.run_for(40_000);
+        let (value, left) = k.on_unit().unwrap();
+        assert!(value == 160 && about(left, THREE_DAYS - 115), "{value} {left}");
+        assert_eq!(k.saves, 1);
+    }
+
+    #[test]
+    fn a_zone_whose_unit_is_now_on_another_port_has_its_hold_given_there() {
+        let mut k = Kept::new();
+        k.run_until(2_000);
+        k.ask(Some((d(160), THREE_DAYS)));
+        k.run_for(60_000);
+        // The unit on port 2, read all along, becomes the zone's: it runs
+        // since before the first one did, and never restarted.
+        let mut other = bench();
+        other.device.advance(3_600);
+        other.run_until(k.b.now);
+        assert_eq!(other.device.image().hold_remaining, 0);
+        for _ in 0..20 {
+            other.run_until(other.now + 250);
+            let utc = Some(T0 + u32::try_from(other.now / 1_000).unwrap());
+            k.keeper.step(&mut k.stored, (2, &mut other.poller), other.now, utc);
+        }
+        let image = other.device.image();
+        assert!(image.hold_value == 160 && about(image.hold_remaining, THREE_DAYS - 62), "{image:?}");
+        assert!(k.stored.is_some());
+    }
+
+    #[test]
     fn a_coordinator_that_restarts_finds_its_units_hold_or_gives_it_again() {
         let mut k = Kept::new();
         k.run_until(2_000);
@@ -451,7 +530,7 @@ mod tests {
         let mut run = |b: &mut Bench<Before>, stored: &mut Option<Hold>, until: u64| {
             while b.now < until {
                 b.run_until((b.now + 250).min(until));
-                keeper.step(stored, &mut b.poller, b.now, Some(T0));
+                keeper.step(stored, (1, &mut b.poller), b.now, Some(T0));
             }
         };
         run(&mut b, &mut stored, 2_000);

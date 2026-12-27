@@ -21,7 +21,7 @@
 /// of a room unit.
 const COPY_S: i32 = 45;
 /// The same from a read of this coordinator's own: the seconds' rounding.
-const NOW_S: i32 = 3;
+pub(crate) const NOW_S: i32 = 3;
 
 /// A device's start, in seconds on this coordinator's clock, which may be
 /// before the coordinator's own start, so negative.

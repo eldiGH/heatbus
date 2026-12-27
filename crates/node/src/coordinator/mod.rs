@@ -843,10 +843,11 @@ impl Coordinator {
     /// Zone `k` and its room `unit` on a port of this board, at `at`: a
     /// command for it passed on, and its base and its hold kept on the unit
     /// ([`baseline`], [`hold`]). What the zone is regulated by, and whether
-    /// its configuration changed; `None` for no zone of the house.
+    /// its configuration changed; `None` for no zone of the house with a
+    /// unit.
     fn keep_unit(&mut self, k: usize, unit: &mut RoomUnitPoller, at: At) -> Option<(Drive, bool)> {
         let (zone, keeper) = (self.config.zones.get_mut(k)?, self.keepers.get_mut(k)?);
-        let hold_keeper = self.hold_keepers.get_mut(k)?;
+        let (hold_keeper, port) = (self.hold_keepers.get_mut(k)?, zone.unit.first()?);
         // A unit in safe mode refuses a command, which then waits for it,
         // as it does for a unit below a child in safe mode.
         let command = if unit.in_safe_mode() { None } else { self.zone_commands.get_mut(k)?.take() };
@@ -866,7 +867,7 @@ impl Coordinator {
                 zone.set_manual(manual);
                 changed = true;
             }
-            hold_keeper.step(&mut zone.hold, unit, at.now_ms, at.utc_s);
+            hold_keeper.step(&mut zone.hold, (port, unit), at.now_ms, at.utc_s);
         }
         // A hold is stored with its zone, and is no change of the
         // configuration: nothing of it is the parent's to read.
