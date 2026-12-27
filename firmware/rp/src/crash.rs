@@ -44,14 +44,21 @@ pub fn panicked(info: &PanicInfo) {
 pub fn reset() -> ! {
     let watchdog = embassy_rp::pac::WATCHDOG;
     loop {
-        // Its timeout, from now: 1 ms. Again each time round, as the other
-        // core may still feed it, and would put its own timeout back.
+        // Its timeout, from now: 1 ms. A write restarts the count, as a
+        // feed does, so the next comes only after the timeout had its
+        // time, several times over: it is there for the other core, which
+        // may still feed the watchdog and put its own timeout back.
         if watchdog.ctrl().read().enable() {
             watchdog.load().write_value(embassy_rp::pac::watchdog::regs::Load(1_000));
         }
-        cortex_m::asm::nop();
+        cortex_m::asm::delay(WAIT_CYCLES);
     }
 }
+
+/// How long [`reset`] leaves the watchdog to run out before it sets it
+/// again, in the core's cycles: 10 ms at 150 MHz, and longer on a slower
+/// clock.
+const WAIT_CYCLES: u32 = 1_500_000;
 
 /// Every firmware's `HardFault` handler.
 #[expect(unsafe_code, reason = "cortex-m-rt's HardFault handler is an unsafe fn")]
