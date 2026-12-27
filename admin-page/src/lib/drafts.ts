@@ -16,10 +16,10 @@ import { type PlaceForm, placeForm, placeSettings } from './place.ts';
 import { type Route, href } from './route.ts';
 import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
-import { type SharedShape, changedLevels, levelsCommand, sameShape, saveShared, shapeOf } from './shared.ts';
+import { type SharedShape, changedLevels, followed, levelsCommand, sameShape, saveShared, shapeOf } from './shared.ts';
 import { type House, hops, zoneOf } from './tree.ts';
 import { unitSettings } from './unit.ts';
-import { ROOM_WEEK, WeekEditor, weekCommand } from './week.ts';
+import { ROOM_WEEK, WeekEditor, levelValue, weekCommand } from './week.ts';
 
 /** What the drafts do in the world. */
 export interface DraftsEffects {
@@ -161,11 +161,14 @@ export class Drafts {
           read: () => this.#effects.ask({ type: 'read_week', zone }),
           write: (week, saved) => {
             // Its temperatures alone, where no half hour was changed: the room stays on the week it has, a shared one
-            // or its own, also where that is another since this page was told.
-            const shaped = week.cells.join('') === saved.cells.join('');
-            return this.#effects.ask(
-              shaped ? levelsCommand(zone, changedLevels(saved, week)) : weekCommand(zone, week),
-            );
+            // or its own, also where that is another since this page was told. A level new in a room on its own week
+            // goes with the week as shown: the root may hold half hours of it, which applied Normal until now.
+            const levels = changedLevels(saved, week);
+            const follows = followed(this.#house?.weeks ?? null, zone) !== null;
+            const alone =
+              week.cells.join('') === saved.cells.join('') &&
+              (follows || [...levels.keys()].every((level) => levelValue(saved, level) !== null));
+            return this.#effects.ask(alone ? levelsCommand(zone, levels) : weekCommand(zone, week));
           },
           ...this.#arrive(zone),
         },

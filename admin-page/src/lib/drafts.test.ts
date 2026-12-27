@@ -295,6 +295,28 @@ test('a room that follows a shared week goes on following it as its temperatures
   assert.equal(b.asked.at(-1)?.type, 'week');
 });
 
+test('a level new in a room on its own week goes with the week shown, whose half hours are what applies', async () => {
+  const b = bench();
+  b.drafts.feed(house({ weeks: [{ name: 'Nights', shape: 0, rooms: [] }, ...NO_WEEKS] }), true);
+  const week = b.drafts.week(0);
+  // Level 1 stands on half hours and has no temperature, as a week that was shared may leave it: shown as Normal.
+  b.answers.shift()?.({ kind: 'done', cells: CELLS, levels: [null, 18, null, null, null, null, null] });
+  await b.settle();
+  let shown: WeekState | null = null;
+  week.subscribe((now) => (shown = now))();
+  const saved = (shown as WeekState | null)?.saved;
+  assert.ok(saved);
+  week.edit(withLevel(saved, 1, 17));
+  void week.save();
+  assert.deepEqual(b.asked.at(-1), { type: 'week', zone: 0, cells: '0'.repeat(336), level_1: 17, level_2: 18 });
+  b.answers.shift()?.({ kind: 'done' });
+  await b.settle();
+  // One it has goes alone.
+  week.edit(withLevel(withLevel(saved, 1, 17), 2, 19));
+  void week.save();
+  assert.deepEqual(b.asked.at(-1), { type: 'levels', zone: 0, level_2: 19 });
+});
+
 test('a shared week is a draft of its own page, read again as its shape or its name changes', async () => {
   const b = bench();
   const weeks = (name: string, shape: number) => house({ weeks: [{ name, shape, rooms: [] }, ...NO_WEEKS] });
