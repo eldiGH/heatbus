@@ -69,7 +69,7 @@ heatbus/
 ├── crates/
 │   ├── registers/           # heatbus-registers: generated.rs from the spec; lib.rs holds the hand-written metadata types
 │   ├── protocol/            # heatbus-protocol: CRC, RTU framing, PDUs, slave dispatch, master codec, path encoding, units
-│   ├── control/             # heatbus-control: pure functions: setpoint policy, schedule and local time, hysteresis, TPI, failsafe
+│   ├── control/             # heatbus-control: pure functions: setpoint policy, schedule, levels and local time, hysteresis, TPI, failsafe
 │   │                        #   ladder, condensation guard, minimum open pipe length, actuator NC/NO mapping
 │   ├── node/                # heatbus-node: the device models, shared by firmware and tools: room unit (registers, interaction),
 │   │                        #   coordinator (registers, pollers, regulation, schedules, configuration, clock, uplink), MQTT, NTP,

@@ -77,7 +77,7 @@ On the bench (27.12.2026, releases 0.225 and 0.226; the unit on the child's port
 
 ## Levels, in place of modes and holds: a proposal (26.12.2026)
 
-Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **only its first task is built** (the section above), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
+Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **its first task is built** (the section above) **and its second as logic that nothing uses yet** (the section below), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
 
 - **A room has levels, a week and at most one change with an end.** One to eight temperatures, the first Normal; the week says which level applies in each half hour, with no gaps, all Normal at first; no modes, Manual being a week of one level.
 - **The ring changes the level in force, for good,** on every half hour that level has. With an end chosen (the week's next change, then hours, then days, in steps that grow) it is a change that stands above the levels until then, with no longest length and no start in the future. The glass says "now X, then Y at T".
@@ -88,6 +88,18 @@ Talked through with the owner on 26.12.2026 and written down in the design docum
 - **Later:** the week on the glass, a page a level; rooms that keep one week's shape, each with its own temperatures, the shared weeks a small pool on the root, which writes the shape into every room that follows it.
 
 The order to build it in, and what is open, are in §8.7 and in [`next.md`](next.md).
+
+## The week of levels, as logic alone (levels' task 2, built 27.12.2026)
+
+`heatbus_control::levels`, tested on the host; **nothing uses it yet**, and the grid, the modes and `heatbus_control::schedule` run as before. Task 3 puts it on the coordinator. The choices are Claude's, proposals:
+
+- **`Level`** is a number, 0 (Normal) to 7. **`Levels`** holds Normal's temperature and that of each other level in use; a level keeps its number, and so its colour, when another is removed, so those in use need not be in a row. A temperature outside 5.0–30.0 °C is refused, and Normal cannot be removed.
+- **`Week`** is kept as it travels: 84 registers, four half hours each, the earliest in the most significant four bits, Monday 00:00 first, so a day is 12 registers and begins a register. A half hour's 8–15 name no level and are refused (`Week::from_words`); all zeros is Normal all week, which is also what an older device's gap reads.
+- **A half hour of a level not in use applies Normal,** so levels and a week that disagree still heat the room. Removing a level is two steps for its caller: `Levels::remove` and `Week::clear`, which makes its half hours Normal (§8.7's edge case); without the second they would come back with the level.
+- **What applies** (`in_force`): the change with an end while it runs (the caller knows its end: the unit counts it, the coordinator keeps its time), else the week's level, else Normal where the time is not valid; then the room's limits, and which limit changed it. Its source is the level, the change, or no clock.
+- **The changes ahead** (`changes`): every half hour that begins with another temperature than the one before, after the limits, in time order for a whole week, each with its level and in how many seconds. A change of level that leaves the temperature is none. The first is the next change; the list for the unit (`Ahead`, a day's, seven entries) and the glass's "then Y at T" for an end days ahead both come from it in task 3. The seconds are of the local clock, so an hour off across the night the clocks change, as the grid's are.
+- **The old grid turned into levels** (`from_grid`): Normal is the manual setpoint, which an empty cell was; every other temperature in the grid is a level, numbered as they first come in the week; a cell at the manual setpoint is Normal. It takes the grid whatever the zone's mode: what a zone in Manual becomes is task 4's.
+- **More than seven temperatures beside Normal:** the seven with the most half hours are kept, the earlier in the week of two with as many, and every other half hour takes the level nearest to its temperature, the lower-numbered of two as near. So a week painted with nine temperatures loses the two least used to their neighbours, and nothing is refused at an update. Not weighed further, as no grid on the bench or in the simulator has more than two.
 
 ## Setpoint limits
 

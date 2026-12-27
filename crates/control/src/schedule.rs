@@ -81,7 +81,7 @@ impl Grid {
 }
 
 /// The cell of a local time.
-fn cell_of(now: LocalTime) -> usize {
+pub(crate) fn cell_of(now: LocalTime) -> usize {
     usize::try_from(now.week_minute() / u32::from(CELL_MIN)).map_or(0, |c| c % CELLS)
 }
 

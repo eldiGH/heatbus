@@ -42,7 +42,7 @@ docs/notes/           design notes by topic: what was built, decided, proposed a
 crates/
   registers/          the map as Rust constants and metadata (generated + hand-written types)
   protocol/           Modbus RTU: CRC, framing by length, PDUs, slave dispatch, master codec, path addressing
-  control/            setpoint policy, schedule and local time, hysteresis, TPI, failsafe ladder,
+  control/            setpoint policy, schedule, levels and local time, hysteresis, TPI, failsafe ladder,
                       condensation guard, minimum open pipe length, NC/NO actuator mapping
   node/               the room unit's register bank and behaviour, shared by firmware and simulator,
                       its knob-and-screen state machine, touch gestures and the ring's decoder; the coordinator's pollers for a room unit
