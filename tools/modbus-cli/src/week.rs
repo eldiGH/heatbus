@@ -15,7 +15,8 @@
 //! starts on its day and ends before its end, on the next day where the end
 //! is not later (22:00-06:30), and 24:00 is midnight. Every half hour no
 //! range covers is Normal's. A later range wins where two cover the same
-//! half hour, and a range of level 0 erases.
+//! half hour, and a range of level 0 erases. A level has one temperature:
+//! a second line for it with another is refused.
 //!
 //! A range may name a temperature in place of a level, written with its
 //! decimal ("21.0"), as a week was written before levels: it takes the
@@ -46,8 +47,10 @@ pub fn parse(text: &str) -> Result<(Others, Week)> {
             if first == "level" {
                 let [number, value] = rest[..] else { bail!("a level is: level N TEMPERATURE") };
                 let slot = number.parse::<usize>().ok().and_then(|n| others.get_mut(n.checked_sub(1)?));
-                *slot.with_context(|| format!("{number}: a level with a line is 1 to {}", LEVELS - 1))? =
-                    Some(temperature(value)?);
+                let slot = slot.with_context(|| format!("{number}: a level with a line is 1 to {}", LEVELS - 1))?;
+                let value = Some(temperature(value)?);
+                ensure!(slot.is_none() || *slot == value, "level {number} already has another temperature");
+                *slot = value;
                 return Ok(());
             }
             let days = days(first)?;
@@ -101,7 +104,12 @@ pub fn format(others: &Others, week: &Week) -> String {
         }
     }
     for (day, name) in DAYS.iter().enumerate() {
-        let level = |half_hour: usize| week.level(day * HALF_HOURS_PER_DAY + half_hour);
+        // A half hour of a level not in use is Normal's, as it applies.
+        let level = |half_hour: usize| {
+            let level = week.level(day * HALF_HOURS_PER_DAY + half_hour);
+            let in_use = level == Level::NORMAL || others[usize::from(level.number()) - 1].is_some();
+            if in_use { level } else { Level::NORMAL }
+        };
         let mut ranges = Vec::new();
         let mut start = 0;
         while start < HALF_HOURS_PER_DAY {
@@ -171,6 +179,28 @@ fn temperature(text: &str) -> Result<DeciCelsius> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review, 27.12.2026: a level's line after a range that named a
+    /// temperature and took that level made the range mean the line's.
+    #[test]
+    fn a_level_has_one_temperature() {
+        assert!(parse("mon 06:00-07:00 21.0\nlevel 1 18.0").is_err());
+        assert!(parse("level 2 21.0\nlevel 2 18.0").is_err());
+        let again = parse("level 1 21.0\nmon 06:00-07:00 21.0\nlevel 1 21.0").unwrap();
+        assert_eq!(again, parse("level 1 21.0\nmon 06:00-07:00 1").unwrap());
+    }
+
+    /// Review, 27.12.2026: a week that names a level not in use, which a
+    /// coordinator keeps, printed ranges that `parse` refused, so a backup
+    /// of it could not be restored.
+    #[test]
+    fn a_half_hour_of_a_level_not_in_use_prints_as_normal() {
+        let (others, mut week) = parse("level 1 21.0\nmon 06:00-07:00 1").unwrap();
+        week.set(20, Level::new(5).unwrap());
+        let printed = format(&others, &week);
+        assert_eq!(printed, "level 1 21.0\nmon 06:00-07:00 1\n");
+        assert!(parse(&printed).is_ok());
+    }
 
     #[test]
     fn a_week_reads_and_prints_back_alike() {

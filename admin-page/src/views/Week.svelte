@@ -148,9 +148,11 @@
 
   function add(day: number) {
     const room = week && roomFor(week, day);
-    // Normal, chosen to erase with, makes no period: the first level does.
-    const paint = week && (brush === NORMAL ? { week, level: levels[0]?.level ?? NORMAL } : toPaint(week));
-    if (!room || !paint || paint.level === NORMAL) return;
+    // Normal, chosen to erase with, makes no period: the first level does, added where there is none yet.
+    const first = levels[0]?.level;
+    const paint =
+      week && (brush !== NORMAL ? toPaint(week) : first === undefined ? added(week) : { week, level: first });
+    if (!room || !paint) return;
     chosen = paint.level;
     editor.edit(painted(paint.week, day, room.from, room.to, paint.level));
   }

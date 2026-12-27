@@ -61,6 +61,9 @@ test('mistakes are named', () => {
     'level 8 20.0',
     'level 1 4.9',
     'level 1',
+    // Review, 27.12.2026: a level's line after a range that took that level for its temperature changed the range.
+    'mon 06:00-07:00 21.0\nlevel 1 18.0',
+    'level 2 21.0\nlevel 2 18.0',
   ]) {
     assert.throws(() => readWeek('It', bad), Fault, bad);
   }

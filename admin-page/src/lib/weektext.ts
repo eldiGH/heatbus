@@ -2,7 +2,8 @@
 // Normal, then a line for each day or group of days, each a range of half hours and the level that applies in it.
 // Every half hour that no range covers is Normal's, a range may run past midnight into the next day, and a later one
 // wins. A range may name a temperature, written with its decimal, as a week was written before levels: it takes the
-// level of that temperature, or the first not in use.
+// level of that temperature, or the first not in use. A level has one temperature: a second line for it with another
+// is refused.
 //
 //     level 1 21.0
 //     level 2 18.0
@@ -67,6 +68,8 @@ export function readWeek(what: string, text: string): Week {
       if (words.length !== 2 || level === null)
         throw wrong(`a level is “level N TEMPERATURE”, N from 1 to ${LEVELS - 1}`);
       if (celsius === null) throw wrong(`${value} is no temperature from 5.0 to 30.0`);
+      const has = levels[level - 1] ?? null;
+      if (has !== null && has !== celsius) throw wrong(`level ${level} already has another temperature`);
       levels[level - 1] = celsius;
       continue;
     }
