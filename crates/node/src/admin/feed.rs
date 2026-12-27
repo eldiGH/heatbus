@@ -2445,6 +2445,7 @@ mod tests {
     #[test]
     fn default_takes_a_setting_back() {
         use crate::config::{Config, House};
+        use crate::owed::Owed;
         use serde_json::Value;
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let set = [
@@ -2464,7 +2465,9 @@ mod tests {
         for text in back {
             assert_eq!(sent(&mut c, text), Value::Null, "{text}");
         }
-        let zone = Zone { changed: Changes::NONE, ..c.config().zones[2] };
+        // Where it was changed from, and that it is owed below until the
+        // next step, are no settings.
+        let zone = Zone { changed: Changes::NONE, owed: Owed::NONE, ..c.config().zones[2] };
         assert_eq!((c.config().house, zone), (House::DEFAULT, Zone::DEFAULT));
         let normal = c.config().zones[2].changed.of(Level::NORMAL);
         assert_eq!(normal.by, By::Page, "Normal's temperature went back to its default, from the page");

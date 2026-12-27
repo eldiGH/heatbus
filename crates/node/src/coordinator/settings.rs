@@ -18,6 +18,7 @@ use heatbus_registers::enums::PortMode;
 use heatbus_registers::{Reg, coordinator as co, na};
 
 use super::{Board, Changes};
+use crate::changed::Changed;
 use crate::config::{
     ACTUATORS, Actuators, CHANNELS, Config, DRIVE, House, Manifold, PORTS, Ports, UNIT, ZONES, Zone, length_channel,
 };
@@ -291,9 +292,10 @@ pub(super) struct Checked {
 const _: () = assert!(ZONES <= u64::BITS as usize, "a zone's move is one bit");
 
 impl Checked {
-    /// Keep it in `config`: what changed, and the zone and channel now
+    /// Keep it in `config`, a level's new temperature noted as `noted`
+    /// ([`Zone::note_levels`]): what changed, and the zone and channel now
     /// chosen.
-    pub(super) fn keep(self, config: &mut Config) -> (Changes, usize, usize) {
+    pub(super) fn keep(self, config: &mut Config, noted: Changed) -> (Changes, usize, usize) {
         let mut changes = Changes::NONE;
         if self.house != config.house {
             changes = changes.union(Changes::HOUSE);
@@ -308,7 +310,8 @@ impl Checked {
             && let Some(held) = config.zones.get_mut(self.k)
             && *held != new
         {
-            *held = new;
+            let before = core::mem::replace(held, new);
+            held.note_levels(&before, noted);
             changes.zones |= 1 << self.k;
         }
         for (j, zone) in config.zones.iter_mut().enumerate().filter(|&(j, _)| self.moved & 1 << j != 0) {

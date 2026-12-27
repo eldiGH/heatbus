@@ -171,6 +171,10 @@ pub const AWAY_RUNNING: u16 = ITEMS + 35;
 /// week, 0 for none; stored where a zone follows any. The root's region for
 /// them.
 pub const ZONE_SHARED_WEEKS: u16 = ITEMS + 36;
+/// Which of a zone's levels are still owed below ([`crate::owed::Owed`]): a
+/// byte, bit n for level n; stored only while one is. A coordinator's zone
+/// region.
+pub const ZONE_OWED: u16 = ITEMS + 37;
 /// The weeks that rooms share, a tag a week: its name as [`NAME`], then its
 /// 84 registers' words; all 0 where it was taken away. Stored once it was
 /// set or followed. The root's region for them.

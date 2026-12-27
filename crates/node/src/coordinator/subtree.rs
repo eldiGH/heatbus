@@ -17,14 +17,18 @@
 //! - The parent changed it since both last agreed: it goes down.
 //! - The child's moved since: the parent takes it, and its own parent
 //!   takes it in turn.
-//! - Before they first agree (a parent just started, a child new or
-//!   replaced): the child's wins where it was set there, and otherwise
-//!   the parent's goes down, which restores a replaced coordinator.
-//! - After the child restarted, or left safe mode, the same, unless the
-//!   parent changed it since both were last seen to agree: then the
-//!   parent's goes down. So does one set at a parent that itself restarted
-//!   during the child's safe mode, as it does for a new release, and no
-//!   longer knows what they agreed on.
+//! - Before they first agree (either just started, the child left safe mode
+//!   or came back from out of reach, or is new or replaced): the parent's
+//!   goes down where it changed there and no child has taken it since,
+//!   which the parent keeps with the zone, through its own restart too
+//!   ([`crate::owed`]). Otherwise the child's wins where it was set there,
+//!   and where it was not the parent's goes down, which restores a replaced
+//!   coordinator.
+//!
+//! They agree on what the child took, not on what it was sent: a write it
+//! refuses leaves the parent's own as it is, not to be mistaken for older
+//! than the child's. Where the child's then moves, that is the newer, and
+//! is taken.
 //!
 //! The same of each other level, which the child shows on the zone's page
 //! (`zone_level_1` and after) and takes with the week, but: only the
@@ -73,7 +77,7 @@
 
 use core::ops::Range;
 
-use heatbus_control::levels::{self, LEVELS};
+use heatbus_control::levels::{self, LEVELS, Level};
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
@@ -85,8 +89,8 @@ use super::{LEVEL_1, NAME, WEEK_LEN, week_words};
 use crate::changed::{By, Changed};
 use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, NORMAL, UNIT, WALL, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
-use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
+use crate::poll::{Event, Port};
 use crate::stored::Set;
 
 const _: () = assert!(
@@ -133,15 +137,6 @@ pub(super) fn keep(
             if retry { child.check(k) } else { child.check_first(k) }
         }
     }
-    // A zone the child did not have in its safe mode is no matter of it:
-    // one it gets later is a new one, where the child's setpoint wins.
-    if child.shows_its_own() {
-        for k in (0..ZONES).filter(|k| subtree & 1 << k == 0) {
-            if let Some(sync) = child.sync_mut(k) {
-                sync.was_safe = false;
-            }
-        }
-    }
     let touched = child.take_touched() & subtree;
     for (k, zone) in zones.iter().enumerate().filter(|&(k, _)| touched & 1 << k != 0) {
         child.check_first(u8::try_from(k).expect("48 zones"));
@@ -166,6 +161,31 @@ pub(super) fn keep(
         child.read_page(k);
     }
     taken
+}
+
+/// Forget those of zone `k`'s levels owed below ([`crate::owed`]) that
+/// every child on `ports` the zone leads through holds by now, or all where
+/// it leads through none: whether any was. A port the zone leads through
+/// with no coordinator there yet holds none.
+pub(super) fn settle(zone: &mut Zone, k: usize, ports: &[Port]) -> bool {
+    let owed = zone.owed;
+    if !owed.any() {
+        return false;
+    }
+    let unit = zone.unit.first().filter(|_| !zone.unit.rest().is_here());
+    let board = zone.actuators.board.first().filter(|_| !zone.actuators.is_none());
+    for level in Level::all().filter(|&level| owed.has(level)) {
+        let i = usize::from(level.number());
+        let mine = if i == 0 { zone.normal.0.cast_unsigned() } else { other_word(zone, i) };
+        let held = [unit, board].into_iter().flatten().all(|hop| {
+            let port = usize::from(hop).checked_sub(1).and_then(|p| ports.get(p));
+            matches!(port, Some(Port::Coordinator(child)) if child.agrees(k, i, mine))
+        });
+        if held {
+            zone.owed.settle(level);
+        }
+    }
+    zone.owed != owed
 }
 
 /// Compare zone `k`'s `page` on the child on `port` with `zone`, the
@@ -199,22 +219,22 @@ fn compare(
         settings(zone, &mut job, page, places);
     }
 
-    // The other levels first: Normal's ends what was known of a child's
-    // safe mode.
-    let mut down = [None; LEVELS];
-    let mut taken = false;
+    let (mut others_down, mut taken) = (false, false);
     let others_before = levels::others_words(&zone.others);
     for i in 1..LEVELS {
         let theirs_level = page[usize::from(co::ZONE_LEVEL_1.addr - PAGE_FIRST) + i - 1];
         let (send, took) = other(zone, &mut sync, i, theirs_level, only_kept);
-        down[i] = send.then(|| other_word(zone, i));
+        if send {
+            job.takes_down(i, other_word(zone, i));
+        }
+        others_down |= send;
         taken |= took;
     }
     let (mine, theirs_normal) = (words[NORMAL], word(&co::NORMAL_SETPOINT));
     let (send_normal, took) = normal(zone, &mut sync, theirs_normal, theirs.contains(NORMAL), only_kept);
     taken |= took;
-    down[0] = send_normal.then_some(mine);
     if send_normal {
+        job.takes_down(0, mine);
         job.push(co::NORMAL_SETPOINT.addr, &[setting(zone, NORMAL, mine)]);
     }
 
@@ -243,7 +263,6 @@ fn compare(
         job.push(NAME, &name);
     }
 
-    let others_down = down[1..].iter().any(Option::is_some);
     if let Some(week) = week_to_send(zone, &mut sync, word(&co::SCHEDULE_VERSION), &others_before, others_down) {
         job.push(LEVEL_1, &week);
     }
@@ -282,11 +301,6 @@ fn compare(
         sync.week_sent = None;
     } else {
         (sync.verify, sync.written) = (true, Some(digest(zone)));
-        for (i, down) in down.into_iter().enumerate() {
-            if let Some(word) = down {
-                sync.levels.set(i, word);
-            }
-        }
         child.write(job);
     }
     if let Some(held) = child.sync_mut(usize::from(k)) {
@@ -329,24 +343,42 @@ fn week_to_send(
     })
 }
 
+/// What `zone`'s parent and a child last agreed on of level `i`, as `sync`
+/// has it. Where they have not yet and the parent owes its own, it is the
+/// child's, `theirs`: the parent's is then the one that changed since.
+fn agreed(zone: &Zone, sync: &mut ZoneSync, i: usize, theirs: u16) -> Option<u16> {
+    let level = u8::try_from(i).ok().and_then(Level::new)?;
+    if sync.levels.get(i).is_none() && zone.owed.has(level) {
+        sync.levels.set(i, theirs);
+    }
+    sync.levels.get(i)
+}
+
+/// Whether the child refused what is wanted now.
+fn is_refused(sync: &ZoneSync) -> bool {
+    sync.refused.is_some() && sync.refused == sync.digest
+}
+
 /// Normal's temperature of `zone`, the parent's, against `theirs`, the
 /// child's, `set_there` or not, with what both last held in `sync`: whether
 /// the parent's goes down, and whether the parent took the child's, which
 /// it then holds. A zone `only_kept` on the child gives none.
 fn normal(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, only_kept: bool) -> (bool, bool) {
     let mine = zone.words()[NORMAL];
-    let mut taken = false;
-    let mut send = false;
-    match sync.levels.get(0) {
-        _ if only_kept => send = mine != theirs,
-        None if mine != theirs
-            && sync.seen.get(0).map_or_else(|| sync.was_safe && zone.normal_set(), |seen| seen != mine) =>
-        {
-            send = true;
-        }
+    let (mut taken, mut send) = (false, false);
+    if only_kept {
+        return (mine != theirs, false);
+    }
+    match agreed(zone, sync, 0, theirs) {
         None if set_there => taken = true,
         None if zone.normal_set() && mine != theirs => send = true,
         None => sync.levels.set(0, theirs),
+        Some(agreed) if mine != agreed && mine == theirs => {
+            sync.levels.set(0, theirs);
+            send = set_there != zone.normal_set();
+        }
+        // Both moved, and the child takes nothing: its own is the newer.
+        Some(agreed) if mine != agreed && theirs != agreed && is_refused(sync) => taken = true,
         Some(agreed) if mine != agreed => send = true,
         Some(agreed) if theirs != agreed => taken = true,
         Some(_) => {}
@@ -360,10 +392,6 @@ fn normal(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, on
             zone.normal = value;
             zone.set = zone.set.without(Set::NONE.with(NORMAL));
         }
-    }
-    if taken || mine == theirs {
-        sync.seen.set(0, theirs);
-        sync.was_safe = false;
     }
     (send, taken)
 }
@@ -386,23 +414,20 @@ fn other_word(zone: &Zone, i: usize) -> u16 {
 fn other(zone: &mut Zone, sync: &mut ZoneSync, i: usize, theirs: u16, only_kept: bool) -> (bool, bool) {
     let mine = other_word(zone, i);
     let value = DeciCelsius(theirs.cast_signed());
-    let (mut send, mut taken) = (false, false);
-    match sync.levels.get(i) {
-        _ if mine == theirs => sync.levels.set(i, theirs),
-        _ if only_kept || mine == 0 || !(ABS_MIN..=ABS_MAX).contains(&value) => send = true,
-        None if sync.seen.get(i).map_or(sync.was_safe, |seen| seen != mine) => send = true,
-        Some(agreed) if mine != agreed => send = true,
-        // Before they first agreed, or the child's moved since.
-        _ => taken = true,
-    }
-    if taken {
+    if mine == theirs {
         sync.levels.set(i, theirs);
-        zone.others[i - 1] = Some(value);
+        return (false, false);
     }
-    if taken || mine == theirs {
-        sync.seen.set(i, theirs);
+    if only_kept || mine == 0 || !(ABS_MIN..=ABS_MAX).contains(&value) {
+        return (true, false);
     }
-    (send, taken)
+    if agreed(zone, sync, i, theirs).is_some_and(|agreed| mine != agreed && (theirs == agreed || !is_refused(sync))) {
+        return (true, false);
+    }
+    // Before they first agreed, or the child's moved since.
+    sync.levels.set(i, theirs);
+    zone.others[i - 1] = Some(value);
+    (false, true)
 }
 
 /// Compare the zone's actuators on the child on `port`, whose zone `page`

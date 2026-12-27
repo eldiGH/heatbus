@@ -1058,15 +1058,7 @@ impl Coordinator {
         by: By,
     ) -> Result<(), Exception> {
         let checked = self.checked(k, settings)?;
-        let before = self.config.zones.get(k).copied();
-        let (mut changes, ..) = checked.keep(&mut self.config);
-        let noted = Changed { by, at_utc_s: self.utc_s(self.now_ms()) };
-        if let (Some(before), Some(zone)) = (before, self.config.zones.get_mut(k)) {
-            zone.note_levels(&before, noted);
-            if *zone != before {
-                self.levels_noted[k] = self.levels_noted[k].wrapping_add(1);
-            }
-        }
+        let (mut changes, ..) = self.keep(checked, by);
         if let Some(name) = name
             && let Some(zone) = self.config.zones.get_mut(k)
             && zone.name != name
@@ -1079,6 +1071,17 @@ impl Coordinator {
             self.record(changes);
         }
         Ok(())
+    }
+
+    /// Keep what was `checked`, a level's new temperature noted as changed
+    /// from `by`: what changed, and the zone and channel now chosen.
+    fn keep(&mut self, checked: Checked, by: By) -> (Changes, usize, usize) {
+        let noted = Changed { by, at_utc_s: self.utc_s(self.now_ms()) };
+        let (changes, k, ch) = checked.keep(&mut self.config, noted);
+        if changes.zone(k) {
+            self.levels_noted[k] = self.levels_noted[k].wrapping_add(1);
+        }
+        (changes, k, ch)
     }
 
     /// `settings`, zone `k`'s among them, checked as a whole against the
@@ -1332,6 +1335,11 @@ impl Coordinator {
             // here: one left from before its unit was moved away is dropped.
             if zone.hold.is_some() && zone.unit.len() != 1 {
                 zone.hold = None;
+                self.changes = self.changes.union(Changes::of_zone(k));
+            }
+            // Stored again where a mark may stand in flash, and no change of
+            // the configuration, as the hold is none.
+            if subtree::settle(zone, k, ports) {
                 self.changes = self.changes.union(Changes::of_zone(k));
             }
         }
@@ -1772,7 +1780,7 @@ impl RegisterBank for Bank<'_> {
         let zone_command = self.zone_command(zone_command)?;
 
         let c = &mut *self.coordinator;
-        let (changes, k, ch) = checked.keep(&mut c.config);
+        let (changes, k, ch) = c.keep(checked, By::Bus);
         if !changes.is_empty() {
             c.config_version = c.config_version.wrapping_add(1);
             c.record(changes);
@@ -5159,7 +5167,8 @@ pub(crate) mod tests {
             let mut config = Config::DEFAULT;
             config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
             if let Some(value) = set {
-                config.zones[0].set_normal(DeciCelsius(value));
+                assert!(k1.set_normal(0, DeciCelsius(value), By::Page));
+                config = stored_and_read(k1.config());
             }
             let mut k1 = Coordinator::new(&BOARD, config);
             let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
@@ -5285,6 +5294,137 @@ pub(crate) mod tests {
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (50_000, 80_000, 50_000));
         let normal = |c: &Coordinator| c.config().zones[0].normal;
         assert_eq!((normal(&k1), normal(&back)), (DeciCelsius(180), DeciCelsius(180)));
+    }
+
+    /// The stored form of `config`'s zone 0, as K1 reads it at its start.
+    fn stored_and_read(config: &Config) -> Config {
+        let mut buf = [0; 1024];
+        let mut w = heatbus_store::entries::Writer::new(&mut buf).unwrap();
+        heatbus_store::entries::Settings::encode(&config.zones[0], &mut w).unwrap();
+        let mut read = *config;
+        read.zones[0] = heatbus_store::entries::Settings::from_payload(w.finish());
+        read
+    }
+
+    /// Zone 0's Normal and level 1 on K1 and on K2.
+    fn temperatures(t: &Tree) -> [(i16, Option<i16>); 2] {
+        [0, 1].map(|i| {
+            let zone = &t.k[i].config().zones[0];
+            (zone.normal.0, zone.others[0].map(|value| value.0))
+        })
+    }
+
+    /// A tree whose zone 0 has a level beside Normal, 21.0 °C, both
+    /// temperatures agreed on.
+    fn tree_with_a_level() -> Tree {
+        let mut t = Tree::new();
+        let mut bank = t.k[0].bank(&t.ports[0], 0);
+        write(&mut bank, co::NORMAL_SETPOINT.addr, &[180]).unwrap();
+        write(&mut bank, LEVEL_1, &[210]).unwrap();
+        t.run(20_000);
+        assert_eq!(temperatures(&t), [(180, Some(210)); 2]);
+        assert!(!t.k[0].config().zones[0].owed.any(), "the child holds both");
+        t
+    }
+
+    fn change_both(t: &mut Tree) {
+        let mut bank = t.k[0].bank(&t.ports[0], t.now);
+        write(&mut bank, co::NORMAL_SETPOINT.addr, &[195]).unwrap();
+        write(&mut bank, LEVEL_1, &[225]).unwrap();
+        let changed = t.k[0].config().zones[0].changed;
+        assert_eq!([Level::NORMAL, Level::new(1).unwrap()].map(|level| changed.of(level).by), [By::Bus; 2]);
+    }
+
+    // Bench, 17.12.2026: K1, changed 0.2 s before `cmd = reboot`, took K2's
+    // older temperature ten seconds after it was back.
+    #[test]
+    fn a_change_made_just_before_the_parent_restarts_goes_down_after() {
+        // Whatever of it was on its way, or already there.
+        for delay in (100..2_000).step_by(100) {
+            let mut t = tree_with_a_level();
+            change_both(&mut t);
+            t.run(delay);
+            let stored = stored_and_read(t.k[0].config());
+            t.restart_root(&stored);
+            t.run(20_000);
+            assert_eq!(temperatures(&t), [(195, Some(225)); 2], "restarted after {delay} ms");
+        }
+        let mut t = tree_with_a_level();
+        change_both(&mut t);
+        let stored = stored_and_read(t.k[0].config());
+        t.restart_root(&stored);
+        t.run(20_000);
+        assert_eq!(temperatures(&t), [(195, Some(225)); 2]);
+        // Held below: what K1 stores next owes nothing, so after another
+        // restart a turn made at the wall meanwhile wins.
+        assert!(t.k[0].take_changes().zone(0), "stored without what was owed");
+        let stored = stored_and_read(t.k[0].config());
+        t.turn(170);
+        t.until(|t| temperatures(t)[1].0 == 170);
+        t.restart_root(&stored);
+        t.run(20_000);
+        assert_eq!(temperatures(&t), [(170, Some(225)); 2]);
+    }
+
+    #[test]
+    fn a_change_made_while_the_child_is_out_of_reach_goes_down_once_it_is_back() {
+        // Removed after two minutes or so; the parent restarted or not.
+        for restarted in [false, true] {
+            let mut t = tree_with_a_level();
+            t.cut[0] = true;
+            t.run(200_000);
+            change_both(&mut t);
+            t.run(5_000);
+            if restarted {
+                let stored = stored_and_read(t.k[0].config());
+                t.restart_root(&stored);
+                t.run(5_000);
+            }
+            t.cut[0] = false;
+            t.run(40_000);
+            assert_eq!(temperatures(&t), [(195, Some(225)); 2], "restarted: {restarted}");
+        }
+    }
+
+    /// The child refuses the write before the levels': the parent had marked
+    /// them as agreed as it handed the job over, and took the child's older
+    /// ones as a change at the wall.
+    #[test]
+    fn a_change_whose_write_was_refused_is_not_taken_back_from_the_child() {
+        let (mut k1, mut k1_ports, mut k2, mut k2_ports) = agreed_tree();
+        let normals = |k1: &Coordinator, k2: &Coordinator| [k1, k2].map(|k| k.config().zones[0].normal.0);
+        assert!(k1.change_zone(0, By::Bus, |zone| {
+            zone.condensation_max = DeciCelsius(230);
+            zone.set = zone.set.with(crate::config::GUARD_MAX);
+            zone.set_normal(DeciCelsius(180));
+        }));
+        let mut req = [0u8; MAX_ADU];
+        let mut refused = false;
+        for now in (12_000..20_000).step_by(20) {
+            if now % 1_000 == 0 {
+                k1.advance(now, &mut k1_ports);
+            }
+            let child = child(&mut k1_ports);
+            let Some((request, n)) = (child.due_ms() <= now).then(|| child.request(now, &mut req)).flatten() else {
+                continue;
+            };
+            if matches!(request, crate::poll::child::Request::ZoneWrite(_, 0)) {
+                child.reply(now + 20, Ok(adu(&[1, 0x90, 3, 0, 0])));
+                refused = true;
+                break;
+            }
+            let reply = bus(&mut k2.bank(&k2_ports, now), &req[..n]);
+            child.reply(now + 20, Ok(adu(&reply)));
+        }
+        assert!(refused);
+        // Something else moves on the child, so its zones are looked at again.
+        assert!(k2.change_zone(5, By::Bus, |zone| zone.set_normal(DeciCelsius(200))));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (20_000, 60_000, 0));
+        assert_eq!(normals(&k1, &k2)[0], 180, "the parent's stands");
+        // A change made below after it is newer, and is taken.
+        assert!(k2.change_zone(0, By::Wall, |zone| zone.set_normal(DeciCelsius(210))));
+        run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (60_000, 90_000, 0));
+        assert_eq!(normals(&k1, &k2), [210, 210]);
     }
 
     #[test]

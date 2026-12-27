@@ -106,6 +106,7 @@ use crate::baseline::ZoneCommand;
 use crate::board::{self, BoardSetting};
 use crate::clock::Clock;
 use crate::config::{House, PORTS, ZONES};
+use crate::coordinator::LEVEL_1;
 use crate::name::{NAME_REGISTERS, Name};
 use crate::names::Below;
 use crate::regulate;
@@ -242,12 +243,15 @@ pub struct Job {
     count: usize,
     data: [u16; JOB_WORDS],
     len: usize,
+    /// The temperatures it takes down, level by level: agreed on once the
+    /// child took the run each is in.
+    levels: LevelWords,
 }
 
 impl Job {
     /// Nothing to write to `zone` yet.
     pub const fn new(zone: u8) -> Job {
-        Job { zone, runs: [(0, 0); JOB_RUNS], count: 0, data: [0; JOB_WORDS], len: 0 }
+        Job { zone, runs: [(0, 0); JOB_RUNS], count: 0, data: [0; JOB_WORDS], len: 0, levels: LevelWords::NONE }
     }
 
     /// Write `words` from `start`, in one request: at most 123 registers,
@@ -259,6 +263,23 @@ impl Job {
         self.data[self.len..self.len + words.len()].copy_from_slice(words);
         self.count += 1;
         self.len += words.len();
+    }
+
+    /// Note that level `i`'s temperature goes down with it, as `word`; the
+    /// run that writes it is pushed apart.
+    pub fn takes_down(&mut self, i: usize, word: u16) {
+        self.levels.set(i, word);
+    }
+
+    /// The temperatures run `i` took down, each with its level.
+    fn taken_down(&self, i: usize) -> impl Iterator<Item = (usize, u16)> + '_ {
+        let (start, words) = self.run(i);
+        let first = if start == co::NORMAL_SETPOINT.addr {
+            Some(0..1)
+        } else {
+            (start == LEVEL_1).then_some(1..LEVELS.min(1 + words.len()))
+        };
+        first.into_iter().flatten().filter_map(|level| Some((level, self.levels.get(level)?)))
     }
 
     /// Whether it writes nothing.
@@ -276,7 +297,7 @@ impl Job {
 
 /// A temperature for each of a zone's levels, Normal's first, as their
 /// registers' words, or none yet: 2 bytes a level, as a coordinator keeps
-/// two of these for each zone of each child port.
+/// these for each zone of each child port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelWords([u16; LEVELS]);
 
@@ -305,16 +326,9 @@ impl LevelWords {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneSync {
     /// Each level's temperature both last held, Normal's first, 0 for a
-    /// level not in use; `None` before they agreed.
+    /// level not in use; `None` before they agreed. What the parent changed
+    /// before then, it owes the child ([`crate::owed`]).
     pub levels: LevelWords,
-    /// Those a page last showed both to hold, kept while the child
-    /// restarts or runs in safe mode: where the parent's is another by then,
-    /// it was changed there, and goes down.
-    pub seen: LevelWords,
-    /// The child was in safe mode since: its own levels cannot have
-    /// changed meanwhile, so where nothing was `seen`, as the parent itself
-    /// restarted, one set at the parent goes down.
-    pub was_safe: bool,
     /// The zone was kept on the child before, and may still be held there
     /// once nothing leads through the child ([`ChildPoller::kept_zones`]).
     pub kept: bool,
@@ -341,8 +355,6 @@ impl ZoneSync {
     /// Nothing known.
     pub const NONE: ZoneSync = ZoneSync {
         levels: LevelWords::NONE,
-        seen: LevelWords::NONE,
-        was_safe: false,
         kept: false,
         week: None,
         week_sent: None,
@@ -1444,15 +1456,8 @@ impl ChildPoller {
         self.hot_error_flags = flags;
         if self.in_safe_mode() != before {
             self.afresh();
-            self.sync.iter_mut().for_each(|sync| sync.was_safe = true);
             self.refresh = true;
         }
-    }
-
-    /// Whether the child's own block, as last read, shows it out of safe
-    /// mode: its ports' zones are then its own, not the defaults.
-    pub fn shows_its_own(&self) -> bool {
-        self.own().is_some_and(|own| own[usize::from(co::ERROR_FLAGS.addr - co::BASE)] & error_flags::SAFE_MODE == 0)
     }
 
     /// The child restarted, or entered or left safe mode: what it refused
@@ -1468,7 +1473,7 @@ impl ChildPoller {
         (self.zone_check, self.urgent, self.round_config_version) = (0, 0, None);
         for sync in &mut self.sync {
             // A coordinator replaced is one that restarted.
-            *sync = ZoneSync { seen: sync.seen, was_safe: sync.was_safe, kept: sync.kept, ..ZoneSync::NONE };
+            *sync = ZoneSync { kept: sync.kept, ..ZoneSync::NONE };
         }
         self.clock_synced_ms = None;
     }
@@ -1561,6 +1566,11 @@ impl ChildPoller {
             },
             Request::ZoneWrite(k, i) => {
                 let count = self.job.as_ref().map_or(0, |job| job.count);
+                if let (Some(job), Some(sync)) = (&self.job, self.sync.get_mut(usize::from(k))) {
+                    for (level, word) in job.taken_down(i.into()) {
+                        sync.levels.set(level, word);
+                    }
+                }
                 if usize::from(i) + 1 < count {
                     return Step::Send(Request::ZoneWrite(k, i + 1));
                 }
@@ -2085,6 +2095,12 @@ impl ChildPoller {
         if !job.is_empty() {
             self.job = Some(job);
         }
+    }
+
+    /// Whether the child holds level `i` of zone `k` at `word`, as far as
+    /// both agreed.
+    pub fn agrees(&self, k: usize, i: usize, word: u16) -> bool {
+        self.sync.get(k).is_some_and(|sync| sync.levels.get(i) == Some(word))
     }
 
     /// What the parent knows of zone `k` on the child.

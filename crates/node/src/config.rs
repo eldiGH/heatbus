@@ -48,6 +48,7 @@ use crate::hold::Hold;
 use crate::layout::Layout;
 use crate::name::Name;
 use crate::names::Names;
+use crate::owed::Owed;
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
@@ -526,6 +527,9 @@ pub struct Zone {
     /// Where each of its levels was last changed from, and when
     /// ([`crate::changed`]). No setting, as the hold is none.
     pub changed: Changes,
+    /// Which of its levels changed here and are not yet held below
+    /// ([`crate::owed`]). No setting either.
+    pub owed: Owed,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -751,6 +755,7 @@ impl Zone {
         duty_pct: 30,
         hold: None,
         changed: Changes::NONE,
+        owed: Owed::NONE,
         set: Set::NONE,
     };
 
@@ -907,15 +912,22 @@ impl Zone {
 
     /// Note where its levels' temperatures were changed from, against the
     /// zone as it was `before` the change: `changed` for each level with
-    /// another temperature, and nothing of one no longer in use. A source
-    /// that is not known has no time either.
+    /// another temperature, which is then owed below ([`crate::owed`]), and
+    /// nothing of one no longer in use. A source that is not known has no
+    /// time either.
     pub fn note_levels(&mut self, before: &Zone, changed: Changed) {
         let changed = if changed.by == By::Unknown { Changed::NEVER } else { changed };
         let (was, is) = (before.levels(), self.levels());
         for level in Level::all() {
             match is.get(level) {
-                None => self.changed.note(level, Changed::NEVER),
-                Some(value) if was.get(level) != Some(value) => self.changed.note(level, changed),
+                None => {
+                    self.changed.note(level, Changed::NEVER);
+                    self.owed.settle(level);
+                }
+                Some(value) if was.get(level) != Some(value) => {
+                    self.changed.note(level, changed);
+                    self.owed.mark(level);
+                }
                 Some(_) => {}
             }
         }
@@ -1002,6 +1014,9 @@ impl Settings for Zone {
         if self.changed != Changes::NONE {
             w.put(stored::ZONE_LEVEL_CHANGES, &self.changed.bytes())?;
         }
+        if self.owed.any() {
+            w.put(stored::ZONE_OWED, &self.owed.bytes())?;
+        }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
@@ -1051,6 +1066,7 @@ impl Settings for Zone {
         zone.take_drive(drive, drive_set);
         zone.hold = entries.get(stored::ZONE_HOLD).and_then(Hold::from_bytes);
         zone.changed = entries.get(stored::ZONE_LEVEL_CHANGES).and_then(Changes::from_bytes).unwrap_or(Changes::NONE);
+        zone.owed = entries.get(stored::ZONE_OWED).and_then(Owed::from_bytes).unwrap_or(Owed::NONE);
         if let Some(unit) = unit {
             zone.set_unit(unit);
         }
@@ -1083,6 +1099,7 @@ impl Settings for Zone {
             || (tag == stored::ZONE_CHANNELS_NO && channels_no(value).is_some())
             || (tag == stored::ZONE_HOLD && Hold::from_bytes(value).is_some())
             || (tag == stored::ZONE_LEVEL_CHANGES && Changes::from_bytes(value).is_some())
+            || (tag == stored::ZONE_OWED && Owed::from_bytes(value).is_some())
             // Taken, so a save drops it.
             || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
