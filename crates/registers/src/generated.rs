@@ -6968,7 +6968,7 @@ pub mod coordinator {
 
     /// `0x00d0` `min_open_length`: u16, R/W, 0.1 m, since protocol 1.1, provisional.
     ///
-    /// The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the "not available" value resets it.
+    /// The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. Stored on the board, in its own region where set. It is its place's: every coordinator above keeps it too and writes it again to a board that shows another, so a replaced board gets it, and one written to the board itself lasts only where none is kept above (27.12.2026). Writing the "not available" value resets it.
     pub const MIN_OPEN_LENGTH: crate::Reg = crate::Reg {
         name: "min_open_length",
         addr: 0x00d0,
@@ -6985,7 +6985,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. The board's own, as its ports' modes are: stored in its own region where set, never replicated; writing the \"not available\" value resets it.",
+        doc: "The minimum open pipe length on this board's manifold (§10.6): while the loops of the zones on its channels that are to be open come to less, closed zones are held open (`channel_valve` `kept_open`), the longest first, a tie to the lower zone, until they come to as much; a zone's length is that of its channels together (`zone_length_0` to `zone_length_31`), an unknown one counting as 0, and a zone with none known is never held open (proposals, 19.12.2026). 0, the default, holds none open. Stored on the board, in its own region where set. It is its place's: every coordinator above keeps it too and writes it again to a board that shows another, so a replaced board gets it, and one written to the board itself lasts only where none is kept above (27.12.2026). Writing the \"not available\" value resets it.",
     };
 
     /// `0x0100` `zone`: u16, R/W, since protocol 1.1, provisional.
@@ -8596,7 +8596,7 @@ pub mod coordinator {
 
     /// `0x050c` `board_path`: u32, W, since protocol 1.1, provisional.
     ///
-    /// The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.
+    /// The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it, but for `min_open_length`, which each coordinator on the way keeps for its place and writes once the board is back (27.12.2026). Reads 0.
     pub const BOARD_PATH: crate::Reg = crate::Reg {
         name: "board_path",
         addr: 0x050c,
@@ -8613,7 +8613,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it. Reads 0.",
+        doc: "The device a setting of its own is for, a coordinator or a room unit: its path from this coordinator, 0 this one. Written in one request with `board_register` and `board_value` (else 03). Checked here as far as this coordinator knows the device, then passed on hop by hop, as a setpoint command is; a coordinator checks and stores its own, and the one whose port a room unit is on writes the unit's to it. A path to no device that answers gets 0A, and one more than there is room for 06. It is not kept for a device that goes silent before it has it, but for `min_open_length`, which each coordinator on the way keeps for its place and writes once the board is back (27.12.2026). Reads 0.",
     };
 
     /// `0x050e` `board_register`: u16, W, since protocol 1.1, provisional.

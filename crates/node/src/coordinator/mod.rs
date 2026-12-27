@@ -71,6 +71,7 @@ use heatbus_registers::enums::{
 };
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
+use crate::lengths::{self, Keeping};
 use crate::names::Syncing;
 
 use crate::baseline::{self, At, Base, Keeper, ZoneCommand};
@@ -187,6 +188,9 @@ pub struct Coordinator {
     /// Settings of boards' own below, from the parent or the admin page,
     /// until the pollers have them ([`crate::board`]).
     boards: board::Queue,
+    /// How far the least open pipe lengths kept for the boards below are on
+    /// them ([`crate::lengths`]).
+    lengths_keeping: Keeping,
     command: Option<Command>,
     config: Config,
     config_version: u16,
@@ -401,6 +405,7 @@ impl Coordinator {
             away_unsaved: false,
             away_saved_s: 0,
             boards: board::Queue::NONE,
+            lengths_keeping: Keeping::NEW,
             command: None,
             config,
             config_version: 0,
@@ -1051,13 +1056,69 @@ impl Coordinator {
     }
 
     /// Pass `setting` down with the next [`Coordinator::advance`]; `false`
-    /// where there is no room.
+    /// where there is no room. A board's least open pipe length is kept here
+    /// too ([`crate::lengths`]), where there is room for it.
     fn pass_board(&mut self, setting: BoardSetting) -> bool {
-        let taken = self.boards.push(setting);
+        let kept = setting.length().and_then(|length| self.config.lengths.set(setting.board, length).ok());
+        let taken = match kept {
+            Some((place, changed)) => {
+                self.lengths_keeping.ask(place);
+                if changed {
+                    self.changes = self.changes.union(Changes::OWN);
+                }
+                true
+            }
+            None => self.boards.push(setting),
+        };
         if taken {
             self.down_changed |= down_pending::BOARD;
         }
         taken
+    }
+
+    /// Give the settings of boards below, those that keep a board's length
+    /// among them, to the child each path leads through, but for those it has
+    /// no room for yet. A path that leads through none any more is no
+    /// board's.
+    fn pass_boards(&mut self, ports: &mut [Port], now_ms: u64) {
+        self.keep_lengths(ports, now_ms);
+        self.boards.retain(|setting| {
+            let port = setting.board.first().and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
+            match port {
+                Some(Port::Coordinator(child)) => !child.set_board(setting.one_hop_on()),
+                // A room unit's own, for this coordinator to write.
+                Some(Port::RoomUnit(unit)) if setting.board.rest().is_here() => {
+                    unit.set_own(setting.one_hop_on());
+                    false
+                }
+                _ => false,
+            }
+        });
+    }
+
+    /// Keep the least open pipe lengths of the coordinators below on them,
+    /// at `now_ms`, as far as they answer ([`crate::lengths`]): those that
+    /// show another are written theirs, and one only its board knows is
+    /// taken.
+    fn keep_lengths(&mut self, ports: &[Port], now_ms: u64) {
+        for board in tree::held(ports, now_ms).filter(|held| held.coordinator && !held.stale) {
+            let Some(node) = tree::at(ports, board.path) else { continue };
+            let shown = node.shown();
+            // A build that takes no command, or safe mode's defaults.
+            if !shown.is_known() || node.is_safe() {
+                continue;
+            }
+            match self.lengths_keeping.step(&mut self.config.lengths, board.path, shown.length(), now_ms) {
+                lengths::Step::Nothing => {}
+                // Nothing of it is the parent's to read here.
+                lengths::Step::Taken => self.changes = self.changes.union(Changes::OWN),
+                lengths::Step::Write(length) => {
+                    if self.boards.push(BoardSetting::of_length(board.path, length)) {
+                        self.lengths_keeping.written(&self.config.lengths, board.path, now_ms);
+                    }
+                }
+            }
+        }
     }
 
     /// Set `settings`, zone `k`'s among them, and its `name`, where given:
@@ -1298,21 +1359,7 @@ impl Coordinator {
         }
         let mut drives = [None; ZONES];
         let mut zones = 0;
-        // Settings of boards below: to the child each path leads through, but
-        // for those it has no room for yet. A path that leads through none
-        // any more is no board's.
-        self.boards.retain(|setting| {
-            let port = setting.board.first().and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
-            match port {
-                Some(Port::Coordinator(child)) => !child.set_board(setting.one_hop_on()),
-                // A room unit's own, for this coordinator to write.
-                Some(Port::RoomUnit(unit)) if setting.board.rest().is_here() => {
-                    unit.set_own(setting.one_hop_on());
-                    false
-                }
-                _ => false,
-            }
-        });
+        self.pass_boards(ports, now_ms);
         for (i, port) in ports.iter_mut().enumerate() {
             if let Port::Coordinator(child) = port {
                 // Hop by hop: each coordinator keeps its house, its clock,
@@ -1870,18 +1917,17 @@ fn reaches_unit(config: &Config, ports: &[Port], k: usize) -> bool {
 /// there, or it runs in safe mode and is asked for more than a room unit's
 /// restart, 03 where a board of its kind does not take it.
 fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
-    let node = tree::at(ports, setting.board);
+    let node = tree::at(ports, setting.board).ok_or(Exception::GatewayPathUnavailable)?;
     let (coordinator, stale) = match node {
-        Some(Node::Child(_, child)) => (true, child.is_stale()),
-        Some(Node::Below(i, device)) => (device.is_coordinator(), device.is_stale() || ports[i].is_stale()),
-        Some(Node::Port(_, unit)) => (false, unit.is_stale()),
-        Some(Node::Itself) | None => return Err(Exception::GatewayPathUnavailable),
+        Node::Child(_, child) => (true, child.is_stale()),
+        Node::Below(i, device) => (device.is_coordinator(), device.is_stale() || ports[i].is_stale()),
+        Node::Port(_, unit) => (false, unit.is_stale()),
+        Node::Itself => return Err(Exception::GatewayPathUnavailable),
     };
-    let word = |addr: u16| node.and_then(|node| node.word(addr)).unwrap_or(0);
+    let word = |addr: u16| node.word(addr).unwrap_or(0);
     // A device in safe mode takes no setting, and a coordinator none to pass
     // on; either takes its `cmd`, which whoever holds its port writes there.
-    let safe = word(co::ERROR_FLAGS.addr) & error_flags::SAFE_MODE != 0;
-    if stale || (safe && !setting.is_restart()) {
+    if stale || (node.is_safe() && !setting.is_restart()) {
         return Err(Exception::GatewayPathUnavailable);
     }
     if !setting.fits(coordinator) {
@@ -1894,10 +1940,7 @@ fn passes(ports: &[Port], setting: BoardSetting) -> Result<(), Exception> {
     if setting.tests().flatten().is_some_and(|test| matches!(test.tested(), Tested::Channel(ch) if ch >= channels)) {
         return Err(Exception::IllegalDataValue);
     }
-    let shown = Shown::from_words(core::array::from_fn(|i| {
-        word(Shown::FIRST + u16::try_from(i).expect("a handful of registers"))
-    }));
-    let allowed = shown.allows(&setting, word(co::UPLINK_PORT.addr).into());
+    let allowed = node.shown().allows(&setting, word(co::UPLINK_PORT.addr).into());
     allowed.then_some(()).ok_or(Exception::IllegalDataValue)
 }
 
@@ -3398,6 +3441,83 @@ pub(crate) mod tests {
         assert_eq!(chain[2].0.config().manifold, Manifold::DEFAULT);
     }
 
+    /// A manifold whose least open pipe length was set to 30.5 m.
+    const SET_305: Manifold = Manifold { min_open_dm: 305, set: Set::NONE.with(0) };
+
+    fn set_length(chain: &mut [(Coordinator, Vec<Port>)], hops: &[u8], length: u16) {
+        let (root, ports) = &mut chain[0];
+        let settings = [Ok((&co::MIN_OPEN_LENGTH, length.into()))];
+        root.set_board(ports, Path::from_hops(hops).unwrap(), settings.into_iter()).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_board_gets_the_least_open_length_of_its_place() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        set_length(&mut chain, &[1, 1], 305);
+        set_length(&mut chain, &[1], 120);
+        run_chain(&mut chain, 30_000, 45_000);
+        assert!(chain[0].0.take_changes().own() && chain[1].0.take_changes().own(), "stored above it too");
+        // K3 replaced by a blank board; the root has restarted since.
+        chain[2].0 = chain_of_boards().pop().unwrap().0;
+        chain[0].0 = Coordinator::new(&BOARD, *chain[0].0.config());
+        run_chain_booted(&mut chain, 45_000, 75_000, 45_000);
+        assert_eq!(chain[2].0.config().manifold, SET_305, "restored");
+        assert_eq!(chain[0].0.down_pending(&chain[0].1, 75_000), 0);
+        // K2 replaced: its own from the root, and what it is to keep for K3
+        // from K3 itself.
+        chain[1] = chain_of_boards().remove(1);
+        run_chain_booted(&mut chain, 75_000, 120_000, 45_000);
+        assert_eq!(chain[1].0.config().manifold.min_open_dm, 120);
+        assert_eq!(chain[1].0.config().lengths.of(Path::from_hops(&[1]).unwrap()), Some(305));
+        // Reset at the root: reset below, and not taken back from there.
+        set_length(&mut chain, &[1, 1], na::U16);
+        run_chain_booted(&mut chain, 120_000, 180_000, 45_000);
+        assert_eq!(chain[2].0.config().manifold, Manifold::DEFAULT);
+        assert!((0..3).all(|i| chain[i].0.take_changes().own()));
+        run_chain_booted(&mut chain, 180_000, 260_000, 45_000);
+        assert!((0..3).all(|i| !chain[i].0.take_changes().own()), "it settles");
+    }
+
+    #[test]
+    fn a_root_new_to_the_house_learns_the_lengths_and_the_highest_one_wins() {
+        let k3 = Path::from_hops(&[1, 1]).unwrap();
+        let mut chain = chain_of_boards();
+        let mut config = *chain[2].0.config();
+        config.manifold = SET_305;
+        chain[2].0 = Coordinator::new(&BOARD, config);
+        run_chain(&mut chain, 0, 40_000);
+        assert_eq!(chain[0].0.config().lengths.of(k3), Some(305));
+        assert_eq!(chain[0].0.config().lengths.of(Path::from_hops(&[1]).unwrap()), None, "none set there: not known");
+        // K2 comes from elsewhere, and keeps another for its port 1.
+        let mut brought = *chain[1].0.config();
+        brought.lengths = crate::lengths::Lengths::NONE;
+        brought.lengths.set(Path::from_hops(&[1]).unwrap(), 70).unwrap();
+        chain[1].0 = Coordinator::new(&BOARD, brought);
+        run_chain(&mut chain, 40_000, 160_000);
+        assert_eq!(chain[2].0.config().manifold, SET_305);
+        assert_eq!(chain[1].0.config().lengths.of(Path::from_hops(&[1]).unwrap()), Some(305));
+        assert_eq!(chain[0].0.config().lengths.of(k3), Some(305));
+    }
+
+    /// Safe mode's defaults are nobody's settings, and it takes none.
+    #[test]
+    fn a_board_in_safe_mode_is_written_no_length_until_it_is_out_of_it() {
+        let mut chain = chain_of_boards();
+        run_chain(&mut chain, 0, 30_000);
+        set_length(&mut chain, &[1, 1], 305);
+        run_chain(&mut chain, 30_000, 45_000);
+        let blank = || chain_of_boards().pop().unwrap().0;
+        chain[2].0 = blank();
+        chain[2].0.set_condition(Condition::SafeMode, true);
+        run_chain_booted(&mut chain, 45_000, 120_000, 45_000);
+        assert_eq!(chain[2].0.config().manifold, Manifold::DEFAULT);
+        assert_eq!(chain[0].0.config().lengths.of(Path::from_hops(&[1, 1]).unwrap()), Some(305));
+        chain[2].0 = blank();
+        run_chain_booted(&mut chain, 120_000, 150_000, 120_000);
+        assert_eq!(chain[2].0.config().manifold, SET_305);
+    }
+
     /// A write to the name page: the coordinator at `hops`, and `name`.
     fn named(hops: &[u8], name: &str) -> Vec<u16> {
         let name = Name::of(name).unwrap();
@@ -3725,13 +3845,14 @@ pub(crate) mod tests {
     }
 
     /// A mode that came down hours after it was asked for would be a
-    /// surprise to whoever rewired the port meanwhile.
+    /// surprise to whoever rewired the port meanwhile. The least open pipe
+    /// length is the place's, and goes down once the board is back.
     #[test]
-    fn a_setting_for_a_board_that_went_silent_is_dropped() {
+    fn a_mode_for_a_board_that_went_silent_is_dropped_and_its_length_kept() {
         let mut chain = chain_of_boards();
         run_chain(&mut chain, 0, 30_000);
         let (root, ports) = &mut chain[0];
-        let settings = || [Ok((&co::MIN_OPEN_LENGTH, 305))].into_iter();
+        let settings = || [Ok((&co::MIN_OPEN_LENGTH, 305)), Ok((&co::PORT_2_MODE, 1))].into_iter();
         let board = Path::from_hops(&[1]).unwrap();
         root.set_board(ports, board, settings()).unwrap();
         // K2 does not answer: asked in vain until it counts as silent.
@@ -3749,7 +3870,8 @@ pub(crate) mod tests {
         assert_eq!(root.set_board(ports, board, settings()), Err(Exception::GatewayPathUnavailable));
         run_chain(&mut chain, now, now + 30_000);
         assert!(!chain[0].1[0].is_stale(), "it is back");
-        assert_eq!(chain[1].0.config().manifold, Manifold::DEFAULT);
+        assert_eq!(chain[1].0.config().ports.mode(2), PortMode::Unconfigured);
+        assert_eq!(chain[1].0.config().manifold, SET_305);
     }
 
     #[test]

@@ -46,6 +46,7 @@ use crate::away::Away;
 use crate::changed::{By, Changed, Changes};
 use crate::hold::Hold;
 use crate::layout::Layout;
+use crate::lengths::Lengths;
 use crate::name::Name;
 use crate::names::Names;
 use crate::owed::Owed;
@@ -77,6 +78,8 @@ pub struct Config {
     pub manifold: Manifold,
     /// Its name, and those of the coordinators below it.
     pub names: Names,
+    /// The least open pipe lengths of the coordinators below it.
+    pub lengths: Lengths,
     /// What the house's units have in common.
     pub house: House,
     /// Each zone, by its number in the house. The root holds every zone
@@ -103,6 +106,7 @@ impl Config {
         ports: Ports::DEFAULT,
         manifold: Manifold::DEFAULT,
         names: Names::DEFAULT,
+        lengths: Lengths::NONE,
         house: House::DEFAULT,
         zones: [Zone::DEFAULT; ZONES],
         network: Network::DEFAULT,
@@ -416,8 +420,8 @@ const fn split(bits: u32) -> [u16; 2] {
 }
 
 /// What the coordinator's own region holds (§12.8 region 0): its ports and
-/// its manifold's settings, never replicated, and the names of the
-/// coordinators, its own and those below it. What its actuator channels
+/// its manifold's settings, the names of the coordinators, its own and those
+/// below it, and the least open pipe lengths of those below it. What its actuator channels
 /// drive is the zones'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -428,18 +432,22 @@ pub struct Own {
     pub manifold: Manifold,
     /// Its name, and those of the coordinators below it.
     pub names: Names,
+    /// The least open pipe lengths of the coordinators below it.
+    pub lengths: Lengths,
 }
 
 impl Own {
     /// Nothing set.
-    pub const DEFAULT: Own = Own { ports: Ports::DEFAULT, manifold: Manifold::DEFAULT, names: Names::DEFAULT };
+    pub const DEFAULT: Own =
+        Own { ports: Ports::DEFAULT, manifold: Manifold::DEFAULT, names: Names::DEFAULT, lengths: Lengths::NONE };
 }
 
 impl Settings for Own {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EntryError> {
         stored::put_registers(w, OWN, &Ports::SETTINGS, &self.ports.words(), self.ports.set)?;
         stored::put_registers(w, OWN, &Manifold::SETTINGS, &self.manifold.words(), self.manifold.set)?;
-        self.names.encode(w)
+        self.names.encode(w)?;
+        self.lengths.encode(w)
     }
 
     fn from_payload(payload: &[u8]) -> Own {
@@ -454,6 +462,7 @@ impl Settings for Own {
             ports: Ports::from_words(words, set).unwrap_or(Ports::DEFAULT),
             manifold: Manifold::from_words(manifold, manifold_set).unwrap_or(Manifold::DEFAULT),
             names: Names::from_entries(entries),
+            lengths: Lengths::from_entries(entries),
         }
     }
 
@@ -462,6 +471,7 @@ impl Settings for Own {
         stored::takes(OWN, &Ports::SETTINGS, tag, value)
             || stored::takes(OWN, &Manifold::SETTINGS, tag, value)
             || Names::takes(tag, value)
+            || Lengths::takes(tag, value)
             || stored::RETIRED_CHANNELS.contains(&tag)
     }
 }
@@ -1274,18 +1284,22 @@ mod tests {
     /// The firmware keeps a board's own settings in 1 KiB slots, a record's
     /// overhead 10 bytes of each.
     #[test]
-    fn a_board_with_every_name_fits_its_slot() {
+    fn a_board_with_every_name_and_length_fits_its_slot() {
         let long = Name::of("abcdefghijklmnopqrstuvwx").unwrap();
         let mut names = Names::DEFAULT;
         names.set(Path::HERE, long).unwrap();
+        let mut lengths = Lengths::NONE;
         for i in 0..crate::names::BOARDS {
             let i = u8::try_from(i).unwrap();
-            names.set(Path::from_hops(&[1 + i % 4, 1 + i / 4]).unwrap(), long).unwrap();
+            let path = Path::from_hops(&[1 + i % 4, 1 + i / 4]).unwrap();
+            names.set(path, long).unwrap();
+            lengths.set(path, 350).unwrap();
         }
         let own = Own {
             ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap(),
             manifold: Manifold { min_open_dm: 350, set: Set::first(1) },
             names,
+            lengths,
         };
         let mut buf = [0; 1024 - 10];
         let mut w = Writer::new(&mut buf).unwrap();

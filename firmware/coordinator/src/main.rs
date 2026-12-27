@@ -836,7 +836,9 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
             own: read_into(nvm, OWN, |own: Option<(Own, u32)>| {
                 if let Some((own, seq)) = own {
                     info!("ports: record {=u32}: {}", seq, own.ports);
-                    (config.ports, config.manifold, config.names) = (own.ports, own.manifold, own.names);
+                    let Own { ports, manifold, names, lengths } = own;
+                    (config.ports, config.manifold) = (ports, manifold);
+                    (config.names, config.lengths) = (names, lengths);
                 } else {
                     info!("ports: none stored; every port listening");
                 }
@@ -927,7 +929,8 @@ enum Record {
 fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -> bool {
     let mut ok = true;
     if changes.own() {
-        let own = Own { ports: config.ports, manifold: config.manifold, names: config.names };
+        let Config { ports, manifold, names, lengths, .. } = *config;
+        let own = Own { ports, manifold, names, lengths };
         ok &= report(Record::Own, nvm.save(&mut stores.own, &own));
     }
     if changes.house() {

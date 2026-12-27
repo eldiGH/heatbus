@@ -4,9 +4,10 @@
 //! MQTT side publishes them (§13).
 
 use heatbus_protocol::path::Path;
-use heatbus_registers::bits::inventory_status;
+use heatbus_registers::bits::{error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
 
+use crate::board::Shown;
 use crate::poll::Port;
 use crate::poll::RoomUnitPoller;
 use crate::poll::child::{ChildPoller, Device};
@@ -42,6 +43,21 @@ impl Node<'_> {
             Node::Child(_, poller) => poller.own().and_then(|own| own.get(usize::from(addr))).copied(),
             Node::Below(_, device) => device.word(addr),
         }
+    }
+
+    /// What a coordinator shows of its board's own settings, as the copy
+    /// holds it, 0 for what the copy does not.
+    pub fn shown(self) -> Shown {
+        Shown::from_words(core::array::from_fn(|i| {
+            self.word(Shown::FIRST + u16::try_from(i).expect("a handful of registers")).unwrap_or(0)
+        }))
+    }
+
+    /// Whether it runs in safe mode ([`crate::safe_mode`]), as its
+    /// `error_flags` in the copy say: what it shows are only defaults, and
+    /// it takes no setting.
+    pub fn is_safe(self) -> bool {
+        self.word(co::ERROR_FLAGS.addr).is_some_and(|flags| flags & error_flags::SAFE_MODE != 0)
     }
 
     /// When it started, in seconds on this coordinator's clock, which began

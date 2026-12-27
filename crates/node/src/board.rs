@@ -1,7 +1,8 @@
 //! One board's own settings (§4.2, §10.6; proposals, 21.12.2026): its
-//! ports' modes and its manifold's minimum open pipe length. They belong to
-//! the board itself, which stores them and may set a mode by discovery
-//! (§4.9), so nothing above keeps a copy to replicate. Instead:
+//! ports' modes and its manifold's minimum open pipe length. The board itself
+//! stores them, and may set a mode by discovery (§4.9), so nothing above
+//! keeps a copy of a mode to replicate; of the length, which is the place's,
+//! those above do ([`crate::lengths`], 27.12.2026). Both travel so:
 //!
 //! - every coordinator shows them in the block its parent mirrors
 //!   ([`Shown`]), with the modes each port can take, so the root holds
@@ -12,9 +13,10 @@
 //!   far as it knows the board, and by the board itself ([`Shown::allows`]).
 //!
 //! A command never takes away the line it came by, so nothing set from
-//! above puts a board out of its parent's reach. One for a board that goes
-//! silent before it has it is dropped: a mode set hours later, when somebody
-//! may have wired the port otherwise, would be a surprise.
+//! above puts a board out of its parent's reach. A mode for a board that goes
+//! silent before it has it is dropped: set hours later, when somebody may
+//! have wired the port otherwise, it would be a surprise. A length is kept,
+//! and written once the board is back.
 //!
 //! The same command reaches a room unit (24.12.2026, a proposal): its
 //! calibration offsets, which are its own as a coordinator's ports are, and
@@ -32,6 +34,7 @@ use heatbus_protocol::path::Path;
 use heatbus_registers::Reg;
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{Command, PortMode};
+use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
 
 use crate::config::{Manifold, PORTS, Ports};
@@ -139,6 +142,18 @@ impl BoardSetting {
     /// Its register's address on the board.
     pub const fn addr(&self) -> u16 {
         self.addr
+    }
+
+    /// Where it is the minimum open pipe length, which is kept above too
+    /// ([`crate::lengths`]), that length, "not available" to reset it.
+    pub fn length(&self) -> Option<u16> {
+        (self.addr == co::MIN_OPEN_LENGTH.addr).then_some(self.value)
+    }
+
+    /// The minimum open pipe length of `board`, to be `length` as the register
+    /// takes it.
+    pub const fn of_length(board: Path, length: u16) -> BoardSetting {
+        BoardSetting { board, addr: co::MIN_OPEN_LENGTH.addr, value: length, until: 0 }
     }
 
     /// Its value as a write request of the board takes it.
@@ -287,6 +302,12 @@ impl Shown {
         }
     }
 
+    /// Its minimum open pipe length as the register takes it, "not available"
+    /// where it has none set.
+    pub const fn length(&self) -> u16 {
+        if self.set & 1 << MIN_OPEN_BIT != 0 { self.min_open_dm } else { na::U16 }
+    }
+
     /// The ports that can take `mode`, bit p − 1 for port p: for
     /// `unconfigured`, those that can take any.
     pub fn ports_of(&self, mode: PortMode) -> u16 {
@@ -330,7 +351,6 @@ mod tests {
     use super::*;
     use crate::outputs::Tested;
     use crate::stored::Set;
-    use heatbus_registers::na;
 
     fn setting(hops: &[u8], reg: &Reg, value: u16) -> BoardSetting {
         BoardSetting::of(Path::from_hops(hops).unwrap(), reg.addr, value).unwrap()

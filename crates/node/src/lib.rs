@@ -49,7 +49,8 @@
 //! - [`board`]: one board's own settings, its ports' modes and minimum open
 //!   pipe length, shown to its parent and set from above.
 //! - [`names`]: the coordinators' names, each kept by its place in the
-//!   tree and passed down to the board there.
+//!   tree and passed down to the board there; [`lengths`]: their least open
+//!   pipe lengths, kept the same way.
 //! - [`layout`]: the rooms' groups and order on the admin page, the root's.
 //! - [`shared_weeks`]: the weeks' shapes that rooms share and which room
 //!   follows which, the root's (§8.7).
@@ -78,6 +79,7 @@ pub mod hold;
 pub mod http;
 pub mod layout;
 pub mod led;
+pub mod lengths;
 pub mod mqtt;
 pub mod name;
 pub mod names;

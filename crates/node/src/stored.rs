@@ -136,6 +136,11 @@ pub const BOARD_NAME: u16 = ITEMS + 27;
 /// this coordinator (u32, big-endian), then the name, empty where it was
 /// taken away.
 pub const BOARD_NAMES: core::ops::Range<u16> = ITEMS + 0xA0..ITEMS + 0xB0;
+/// The least open pipe lengths of the coordinators below one
+/// ([`crate::lengths`]), a tag a length: its path from this coordinator
+/// (u32, big-endian), then the length as `min_open_length` takes it. In its
+/// own region.
+pub const BOARD_LENGTHS: core::ops::Range<u16> = ITEMS + 0xC0..ITEMS + 0xD0;
 /// What opens and closes a zone's loops, u16 as `zone_control`. A
 /// coordinator's zone region.
 pub const ZONE_CONTROL: u16 = ITEMS + 28;
