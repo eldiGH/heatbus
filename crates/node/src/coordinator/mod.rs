@@ -941,6 +941,7 @@ impl Coordinator {
     /// its configuration changed; `None` for no zone of the house with a
     /// unit.
     fn keep_unit(&mut self, k: usize, unit: &mut RoomUnitPoller, at: At) -> Option<(Drive, bool)> {
+        let time_zone = self.config.house.time_zone();
         let (zone, keeper) = (self.config.zones.get_mut(k)?, self.keepers.get_mut(k)?);
         let (hold_keeper, port) = (self.hold_keepers.get_mut(k)?, zone.unit.first()?);
         // A unit in safe mode refuses a command, which then waits for it,
@@ -964,7 +965,15 @@ impl Coordinator {
                 changed |= zone.set_level(level, value);
                 zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: at.utc_s });
             }
+            let held = zone.hold;
             hold_keeper.step(&mut zone.hold, (port, unit), at.now_ms, at.utc_s);
+            // One begun at the wall, which knows no clock change ahead.
+            if zone.hold != held
+                && let Some(hold) = zone.hold
+                && let Some(seconds) = hold.goes_back_in(&zone.policy, &baseline::ahead(zone, at.local), at, &time_zone)
+            {
+                hold::Keeper::ask(&mut zone.hold, unit, Some((hold.value, seconds)), at.now_ms, at.utc_s);
+            }
         }
         // A hold is stored with its zone, and is no change of the
         // configuration: nothing of it is the parent's to read.
@@ -4612,6 +4621,68 @@ pub(crate) mod tests {
         with_port(&mut b, |ports| c.advance(1_500, ports));
         b.run_until(4_000);
         (c, b)
+    }
+
+    /// A change at the wall goes back at the week's next change, which the
+    /// unit counts to on the wall's clock: an hour off where the clocks
+    /// change in between, which only the coordinator knows.
+    #[test]
+    fn a_change_that_goes_back_through_a_clock_change_ends_with_the_level() {
+        use heatbus_control::time::{DAYS_1970_TO_2000, TimeZone, days_from_civil};
+        let utc = |y, mo, d, h: i32| {
+            u32::try_from((days_from_civil(y, mo, d) - DAYS_1970_TO_2000) * 86_400 + h * 3_600).unwrap()
+        };
+        // Level 1 from Sunday 06:00; turned the evening before, at 22:00.
+        // In spring that is 7 h ahead, in autumn 9 h, on the wall always 8.
+        // What goes back after less than that is not moved, but for a change
+        // that comes sooner than the wall's clock says.
+        let (spring, autumn) = (utc(2027, 3, 27, 21), utc(2027, 10, 30, 20));
+        let cases = [
+            (spring, 12 * 3_600, 7 * 3_600),
+            (autumn, 12 * 3_600, 9 * 3_600),
+            (autumn, 8 * 3_600, 8 * 3_600),
+            (spring, 7 * 3_600 + 1_800, 7 * 3_600),
+            (spring, 3_600, 3_600),
+            // No clock change that night.
+            (utc(2027, 5, 1, 20), 12 * 3_600, 8 * 3_600),
+        ];
+        for (evening, longest, lasts) in cases {
+            let mut b = bench();
+            b.run_until(1_500);
+            let mut c = Coordinator::new(&BOARD, mapped());
+            let mut bank = c.bank(&[], 1_500);
+            let [high, low] = heatbus_registers::words_of(evening);
+            write(&mut bank, co::UTC_TIME.addr, &[high, low]).unwrap();
+            write(&mut bank, co::OVERRIDE_DURATION.addr, &[u16::try_from(longest).unwrap()]).unwrap();
+            write(&mut bank, LEVEL_1, &[210]).unwrap();
+            write(&mut bank, WEEK + 6 * 12 + 3, &[0x1111]).unwrap();
+            let step = |c: &mut Coordinator, b: &mut Bench<RoomUnit>, to: u64| {
+                for t in (b.now / 1_000 + 1..=to).map(|s| s * 1_000) {
+                    b.run_until(t);
+                    with_port(b, |ports| {
+                        let unit = ports[0].room_unit_mut().unwrap();
+                        unit.want(c.config().wanted(1)).unwrap();
+                        unit.set_wall(t, c.clock().wall(t, &TimeZone::CET));
+                        c.advance(t, ports);
+                    });
+                }
+            };
+            step(&mut c, &mut b, 10);
+            b.device.heard();
+            b.device.apply_local(DeciCelsius(230));
+            let turned = c.utc_s(b.now).unwrap();
+            step(&mut c, &mut b, 20);
+            let hold = c.config().zones[0].hold.unwrap();
+            let shown = b.device.image().hold_remaining;
+            assert_eq!(hold.value, DeciCelsius(230));
+            let end = if lasts == longest { turned + lasts } else { evening + lasts };
+            assert!(
+                hold.end_utc_s.abs_diff(end) <= 30,
+                "{evening} {longest}: {} s off",
+                i64::from(hold.end_utc_s) - i64::from(end)
+            );
+            assert!(shown.abs_diff(end - turned - 10) <= 30, "{evening} {longest}: the unit counts {shown} s");
+        }
     }
 
     #[test]
