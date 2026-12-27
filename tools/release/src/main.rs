@@ -170,7 +170,7 @@ fn main() -> Result<()> {
             match released.last() {
                 Some(last) => println!(
                     "next: {}",
-                    last.checked_add(1).map_or_else(|| "none, 255.255 was the last".to_owned(), version_name)
+                    last.checked_add(1).map_or_else(|| "none, 15.4095 was the last".to_owned(), version_name)
                 ),
                 None => println!("no release in {} yet", archive.dir().display()),
             }

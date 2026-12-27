@@ -170,6 +170,17 @@ impl AccessSpec {
     }
 }
 
+/// How a register that holds a version splits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionSpec {
+    /// A protocol version: `major << 8 | minor`.
+    Protocol,
+    /// A firmware release's number (`heatbus_registers::Release`): 4 bits
+    /// of major, 12 of minor.
+    Release,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegSpec {
@@ -192,9 +203,8 @@ pub struct RegSpec {
     pub enum_: Option<String>,
     pub bitfield: Option<String>,
     pub alias_of: Option<String>,
-    /// A `major << 8 | minor` version, shown as `major.minor`.
-    #[serde(default)]
-    pub version: bool,
+    /// A version, shown as `major.minor`, and which of the two.
+    pub version: Option<VersionSpec>,
     /// The protocol minor that added the register; 0 for the first.
     #[serde(default)]
     pub since_minor: u8,
@@ -448,7 +458,9 @@ impl Spec {
         if r.enum_.is_some() && r.bitfield.is_some() {
             err.push(format!("{at}: both enum and bitfield"));
         }
-        if r.version && (r.enum_.is_some() || r.bitfield.is_some() || r.ty != TypeSpec::U16 || r.decimals != 0) {
+        if r.version.is_some()
+            && (r.enum_.is_some() || r.bitfield.is_some() || r.ty != TypeSpec::U16 || r.decimals != 0)
+        {
             err.push(format!("{at}: a version is a plain u16"));
         }
         if (r.enum_.is_some() || r.bitfield.is_some()) && r.ty != TypeSpec::U16 {

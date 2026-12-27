@@ -26,8 +26,7 @@ pub fn default_dir() -> Result<PathBuf> {
 
 /// `version` as a release is named: `major.minor`, `0.106`.
 pub fn version_name(version: u16) -> String {
-    let [major, minor] = version.to_be_bytes();
-    format!("{major}.{minor}")
+    heatbus_registers::Release(version).to_string()
 }
 
 /// The archive in a directory.
@@ -80,7 +79,7 @@ impl Archive {
                 version_name(version),
                 version_name(last),
                 self.dir.display(),
-                last.checked_add(1).map_or_else(|| "beyond 255.255".to_owned(), version_name)
+                last.checked_add(1).map_or_else(|| "beyond 15.4095".to_owned(), version_name)
             );
         }
         Ok(())
@@ -132,7 +131,8 @@ mod tests {
     #[test]
     fn a_release_is_named_by_its_version() {
         assert_eq!(version_name(0x006A), "0.106");
-        assert_eq!(version_name(0x0100), "1.0");
+        assert_eq!(version_name(0x0100), "0.256");
+        assert_eq!(version_name(0x1000), "1.0");
     }
 
     #[test]

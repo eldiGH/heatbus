@@ -57,7 +57,7 @@ use heatbus_node::room_unit::{Config, Readings, RoomUnit};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{Board, Command};
-use heatbus_registers::{DEFAULT_UNIT_ID, room_unit as ru};
+use heatbus_registers::{DEFAULT_UNIT_ID, Release, room_unit as ru};
 use heatbus_rp::die;
 use heatbus_rp::room_unit::Link;
 use heatbus_rp::rs485::Port;
@@ -125,11 +125,11 @@ fn main() -> ! {
 #[embassy_executor::task]
 async fn main_task(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
-    let [major, minor] = CONFIG.fw_version.to_be_bytes();
+    let release = Release(CONFIG.fw_version);
     info!(
-        "heatbus room unit {=u8}.{=u8}, Modbus RTU unit {=u8} at {=u32} 8N1",
-        major,
-        minor,
+        "heatbus room unit {=u8}.{=u16}, Modbus RTU unit {=u8} at {=u32} 8N1",
+        release.major(),
+        release.minor(),
         DEFAULT_UNIT_ID,
         baud::SLOW
     );

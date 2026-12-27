@@ -15,9 +15,9 @@ use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
 use crate::setting::{self, Setting};
 use heatbus_node::config::Actuators;
 
-/// `major << 8 | minor` as `major.minor`.
+/// A `fw_version` as `major.minor`.
 pub fn version(v: u16) -> String {
-    format!("{}.{}", v >> 8, v & 0xFF)
+    heatbus_registers::Release(v).to_string()
 }
 
 /// A temperature in tenths, or `–`.

@@ -28,6 +28,9 @@
 //! lacks: there they read 0. The header (`0x0000–0x0002`) and `cmd`
 //! (`0x0060`) never move on any device type, so any master can identify any
 //! device and update it.
+//!
+//! A firmware's release has a number of its own, [`Release`], split
+//! otherwise: 4 bits of major, 12 of minor.
 #![no_std]
 
 use core::fmt;
@@ -36,14 +39,86 @@ use core::fmt;
 mod generated;
 pub use generated::*;
 
-/// The major part of a `major << 8 | minor` version.
+/// The major part of a `major << 8 | minor` protocol version.
 pub const fn major(version: u16) -> u8 {
     version.to_be_bytes()[0]
 }
 
-/// The minor part of a `major << 8 | minor` version.
+/// The minor part of a `major << 8 | minor` protocol version.
 pub const fn minor(version: u16) -> u8 {
     version.to_be_bytes()[1]
+}
+
+/// A firmware release's number, as `fw_version` holds it (§12.7): the major
+/// in its top 4 bits, the minor in the 12 below, shown as `major.minor`. So
+/// 0.243 is `0x00F3`, 0.256 `0x0100` and 1.0 `0x1000`, and the numbers
+/// order as the releases do (owner, 27.12.2026; until then 8 bits each,
+/// which reads the same up to 0.255).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Release(pub u16);
+
+impl Release {
+    /// The bits of a release's number that hold its minor.
+    pub const MINOR_BITS: u32 = 12;
+    /// The highest major: 15.
+    pub const MAX_MAJOR: u8 = 0x0F;
+    /// The highest minor: 4095.
+    pub const MAX_MINOR: u16 = (1 << Self::MINOR_BITS) - 1;
+
+    /// Release `major.minor`; `None` where either is beyond its bits.
+    pub const fn new(major: u8, minor: u16) -> Option<Self> {
+        if major > Self::MAX_MAJOR || minor > Self::MAX_MINOR {
+            return None;
+        }
+        // Lossless: `u16::from` is not `const`.
+        Some(Self(((major as u16) << Self::MINOR_BITS) | minor))
+    }
+
+    /// Its major, 0–15.
+    pub const fn major(self) -> u8 {
+        self.0.to_be_bytes()[0] >> 4
+    }
+
+    /// Its minor, 0–4095.
+    pub const fn minor(self) -> u16 {
+        self.0 & Self::MAX_MINOR
+    }
+
+    /// The release that `text` names, `major.minor` in decimal (`0.106`);
+    /// `None` for anything else, or where a part is beyond its bits.
+    pub const fn parse(text: &str) -> Option<Self> {
+        let b = text.as_bytes();
+        let mut i = 0;
+        let mut parts = [0u16; 2];
+        let mut part = 0;
+        let mut digits = 0;
+        while i < b.len() {
+            match b[i] {
+                b'.' if part == 0 && digits > 0 => {
+                    part = 1;
+                    digits = 0;
+                }
+                // Four digits stay far inside a u16.
+                d if d.is_ascii_digit() && digits < 4 => {
+                    parts[part] = parts[part] * 10 + (d - b'0') as u16;
+                    digits += 1;
+                }
+                _ => return None,
+            }
+            i += 1;
+        }
+        if part != 1 || digits == 0 || parts[0] > Self::MAX_MAJOR as u16 {
+            return None;
+        }
+        Self::new(parts[0].to_le_bytes()[0], parts[1])
+    }
+}
+
+impl fmt::Display for Release {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major(), self.minor())
+    }
 }
 
 /// The two words of a 32-bit register's `bits`, high word first, as the
@@ -179,8 +254,10 @@ pub enum Kind {
     Enum(&'static EnumDef),
     /// A set of flags.
     Bits(&'static BitfieldDef),
-    /// `major << 8 | minor`, shown as `major.minor`.
+    /// A protocol version, `major << 8 | minor`, shown as `major.minor`.
     Version,
+    /// A firmware release's number, [`Release`], shown as `major.minor`.
+    Release,
 }
 
 /// An `[[enum]]` of the spec.
@@ -371,6 +448,9 @@ impl Reg {
             let part = |s: &str| s.parse::<u8>().map_err(|_| ParseError::Invalid);
             return Ok((u32::from(part(major)?) << 8) | u32::from(part(minor)?));
         }
+        if self.kind == Kind::Release && text.contains('.') {
+            return Release::parse(text).map(|r| u32::from(r.0)).ok_or(ParseError::Invalid);
+        }
         let raw = parse_scaled(text, self.decimals)?;
         let (lo, hi) = match self.ty {
             Type::U16 => (0, i64::from(u16::MAX)),
@@ -460,6 +540,10 @@ impl fmt::Display for RegValue<'_> {
                 let [.., major, minor] = self.bits.to_be_bytes();
                 write!(f, "{major}.{minor}")
             }
+            Kind::Release => match u16::try_from(raw) {
+                Ok(number) => Release(number).fmt(f),
+                Err(_) => write!(f, "{raw}"),
+            },
             Kind::Plain => {
                 fmt_scaled(f, raw, reg.decimals)?;
                 if !reg.unit.is_empty() {
@@ -611,12 +695,39 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_four_bits_of_major_and_twelve_of_minor() {
+        // Every release made while both were bytes keeps its number.
+        for (text, number) in [("0.1", 0x0001), ("0.243", 0x00F3), ("0.255", 0x00FF)] {
+            assert_eq!(Release::parse(text), Some(Release(number)), "{text}");
+            assert_eq!(Release(number).to_string(), text);
+        }
+        for (text, number) in [("0.256", 0x0100), ("0.4095", 0x0FFF), ("1.0", 0x1000), ("15.4095", 0xFFFF)] {
+            assert_eq!(Release::parse(text), Some(Release(number)), "{text}");
+            assert_eq!(Release(number).to_string(), text);
+            assert_eq!(Release::new(Release(number).major(), Release(number).minor()), Some(Release(number)));
+        }
+        assert!(Release(0x0FFF) < Release(0x1000), "releases order as their numbers");
+        assert_eq!(Release::new(16, 0), None);
+        assert_eq!(Release::new(0, 4096), None);
+        for bad in ["", "1", "1.", ".1", "1.2.3", "16.0", "0.4096", "0.10000", "a.1", "0.-1", " 0.1", "0.1 "] {
+            assert_eq!(Release::parse(bad), None, "{bad:?}");
+        }
+        let fw = room_unit::FW_VERSION;
+        assert_eq!(fw.kind, Kind::Release);
+        assert_eq!(fw.display(0x0100).to_string(), "0.256");
+        assert_eq!(update::UPDATE_VERSION.parse("0.300"), Ok(300));
+        assert_eq!(update::UPDATE_VERSION.parse("1.0"), Ok(0x1000));
+        assert_eq!(update::UPDATE_VERSION.parse("243"), Ok(243), "the raw number is taken too");
+        assert_eq!(update::UPDATE_VERSION.parse("0.4096"), Err(ParseError::Invalid));
+    }
+
+    #[test]
     fn versions_are_major_dot_minor() {
         assert_eq!(PROTOCOL_VERSION, u16::from(PROTOCOL_MAJOR) << 8 | u16::from(PROTOCOL_MINOR));
         let v = room_unit::PROTOCOL_VERSION;
         assert_eq!(v.display(0x0102).to_string(), "1.2");
         assert_eq!(v.parse("1.2"), Ok(0x0102));
-        assert_eq!(room_unit::FW_VERSION.display(0x0001).to_string(), "0.1");
+        assert_eq!(v.parse("0.256"), Err(ParseError::Invalid), "a protocol's minor is a byte");
         assert!(compatible(PROTOCOL_VERSION + 1), "a later minor only adds registers");
         assert!(!compatible(PROTOCOL_VERSION + 0x0100));
         assert!(!compatible(PROTOCOL_VERSION - 0x0100));
@@ -652,7 +763,7 @@ mod tests {
                 block.name
             );
             assert_eq!(at("device_type"), Some((0x0001, Type::U16, Access::Read, Kind::Enum(&enums::DeviceType::DEF))));
-            assert_eq!(at("fw_version"), Some((0x0002, Type::U16, Access::Read, Kind::Version)));
+            assert_eq!(at("fw_version"), Some((0x0002, Type::U16, Access::Read, Kind::Release)));
             assert_eq!(
                 at("cmd"),
                 Some((0x0060, Type::U16, Access::Write, Kind::Enum(&Command::DEF))),

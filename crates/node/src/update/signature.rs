@@ -32,6 +32,8 @@
 
 use core::fmt;
 
+use heatbus_registers::Release;
+
 use super::Announced;
 
 /// A signature's bytes: `r` then `s`.
@@ -182,10 +184,7 @@ impl Signed {
         let size = field("size")?;
         let sha256 = field("sha256")?;
         let signature = field("signature")?;
-        let version = version
-            .split_once('.')
-            .and_then(|(major, minor)| Some(u16::from_be_bytes([major.parse().ok()?, minor.parse().ok()?])))
-            .ok_or(ParseError::Value("version"))?;
+        let Release(version) = Release::parse(version).ok_or(ParseError::Value("version"))?;
         let size = size.parse().map_err(|_| ParseError::Value("size"))?;
         let sha256 = unhex(sha256).ok_or(ParseError::Value("sha256"))?;
         let signature = unhex(signature).ok_or(ParseError::Value("signature"))?;
@@ -195,9 +194,8 @@ impl Signed {
 
 impl fmt::Display for Signed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [major, minor] = self.image.version.to_be_bytes();
         writeln!(f, "{SIGNED_HEADER}")?;
-        writeln!(f, "version {major}.{minor}")?;
+        writeln!(f, "version {}", Release(self.image.version))?;
         writeln!(f, "size {}", self.image.size)?;
         f.write_str("sha256 ")?;
         self.image.sha256.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
@@ -309,7 +307,10 @@ pub(crate) mod tests {
         let text = Signed { image: IMAGE, signature: [1; SIGNATURE_LEN] }.to_string();
         assert_eq!(Signed::parse("hello"), Err(ParseError::Header));
         assert_eq!(Signed::parse(&text.replace("size", "length")), Err(ParseError::Line("size")));
-        assert_eq!(Signed::parse(&text.replace("0.99", "0.299")), Err(ParseError::Value("version")));
+        assert_eq!(Signed::parse(&text.replace("0.99", "0.299")).map(|s| s.image.version), Ok(299));
+        for bad in ["0.4096", "16.0", "99", "0.99x"] {
+            assert_eq!(Signed::parse(&text.replace("0.99", bad)), Err(ParseError::Value("version")), "{bad}");
+        }
         assert_eq!(Signed::parse(&text.replace("sha256 a5", "sha256 a")), Err(ParseError::Value("sha256")));
         let cut = &text[..text.len() - 3];
         assert_eq!(Signed::parse(cut), Err(ParseError::Value("signature")));

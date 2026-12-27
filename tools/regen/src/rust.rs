@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::spec::{AccessSpec, BlockSpec, RegSpec, Spec, TypeSpec, pascal, snake_of_pascal};
+use crate::spec::{AccessSpec, BlockSpec, RegSpec, Spec, TypeSpec, VersionSpec, pascal, snake_of_pascal};
 
 /// A Rust string literal.
 fn lit(s: &str) -> String {
@@ -155,10 +155,12 @@ fn kind(r: &RegSpec) -> String {
         format!("crate::Kind::Enum(&crate::enums::{e}::DEF)")
     } else if let Some(b) = &r.bitfield {
         format!("crate::Kind::Bits(&crate::bits::{}::DEF)", snake_of_pascal(b))
-    } else if r.version {
-        "crate::Kind::Version".into()
     } else {
-        "crate::Kind::Plain".into()
+        match r.version {
+            Some(VersionSpec::Protocol) => "crate::Kind::Version".into(),
+            Some(VersionSpec::Release) => "crate::Kind::Release".into(),
+            None => "crate::Kind::Plain".into(),
+        }
     }
 }
 

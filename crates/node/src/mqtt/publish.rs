@@ -19,7 +19,7 @@ use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{error_flags, zone_flags};
 use heatbus_registers::room_unit as ru;
-use heatbus_registers::{Reg, na};
+use heatbus_registers::{Reg, Release, na};
 
 use super::Line;
 use super::command::{self, Command, Refused};
@@ -392,7 +392,7 @@ pub(crate) fn path_text(path: Path) -> Line<48> {
 /// `major.minor` of a `fw_version`.
 pub(crate) fn version_text(v: u16) -> Line<8> {
     let mut line = Line::new();
-    let _ = write!(line, "{}.{}", v >> 8, v & 0xFF);
+    let _ = write!(line, "{}", Release(v));
     line
 }
 

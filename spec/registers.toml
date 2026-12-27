@@ -20,7 +20,8 @@
 #       na                      raw "not available" sentinel
 #       enum / bitfield         name of an [[enum]] / [[bitfield]] describing the value
 #       alias_of                read-only alias of another register in the same block
-#       version = true          a major << 8 | minor version, shown as major.minor
+#       version = "protocol"    a protocol version, major << 8 | minor, shown as major.minor
+#       version = "release"     a firmware release's number, major << 12 | minor, shown as major.minor (§12.7)
 #       since_minor = n         added in protocol minor n of this major (default 0); a device of an older minor
 #                               lacks it, and it reads 0 there like any gap, so 0 must mean "as before"
 #       provisional = true      a choice made in code where the design is silent; needs confirmation
@@ -561,7 +562,7 @@ addr = 0x0000
 name = "protocol_version"
 type = "u16"
 access = "r"
-version = true
+version = "protocol"
 doc = "Register map version, major.minor (§5.2). Read first, always. Never moves."
 
 [[block.register]]
@@ -577,7 +578,7 @@ addr = 0x0002
 name = "fw_version"
 type = "u16"
 access = "r"
-version = true
+version = "release"
 doc = "Firmware version. Never moves."
 
 [[block.register]]
@@ -901,7 +902,7 @@ addr = 0x0038
 name = "crash_fw_version"
 type = "u16"
 access = "r"
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "The `fw_version` of the image that crashed: after a trial that failed, not the one running."
@@ -1319,7 +1320,7 @@ addr = 0x0000
 name = "protocol_version"
 type = "u16"
 access = "r"
-version = true
+version = "protocol"
 doc = "Register map version, major.minor (§5.2). Never moves, the same on every device type."
 
 [[block.register]]
@@ -1335,7 +1336,7 @@ addr = 0x0002
 name = "fw_version"
 type = "u16"
 access = "r"
-version = true
+version = "release"
 doc = "Firmware version. Never moves."
 
 [[block.register]]
@@ -1849,7 +1850,7 @@ name = "rollouts_version"
 type = "u16"
 access = "r"
 alias_of = "rollout_version"
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "What every port's rollout does, at once (§12.7; a proposal, 21.12.2026): alias of `rollout_version`, in the block a parent mirrors, so the root holds every coordinator's rollout. The rollout page (0x0800) lies outside it and shows one port."
@@ -2077,7 +2078,7 @@ addr = 0x004D
 name = "crash_fw_version"
 type = "u16"
 access = "r"
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "The `fw_version` of the image that crashed: after a trial that failed, not the one running."
@@ -3405,7 +3406,7 @@ addr = 0x0801
 name = "rollout_version"
 type = "u16"
 access = "r"
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "The `fw_version` of the image it passes down: one it holds, received from its parent and not booted yet, where it holds one; else its own release's; 0 where it carries none."
@@ -3467,7 +3468,7 @@ name = "rollout_go"
 type = "u16"
 access = "rw"
 default = 0
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "The go (§12.7; owner, 16.12.2026): the `fw_version` that devices holding its image may boot, 0 for none. The parent writes it, and keeps it on its child coordinators: its own go where its parent gave one, else its own release once it has confirmed it, so the root's confirmation reaches the whole tree within a second a level. Kept in RAM, so a restart forgets it until the parent writes it again; reads what the parent wrote, not this coordinator's own go."
@@ -3798,7 +3799,7 @@ addr = 0x0F08
 name = "update_version"
 type = "u16"
 access = "rw"
-version = true
+version = "release"
 since_minor = 1
 provisional = true
 doc = "The `fw_version` of the image, as its sender announces it: a parent that finds a transfer under way of the same version and SHA-256 goes on with it rather than starting again."

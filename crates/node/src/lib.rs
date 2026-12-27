@@ -96,12 +96,15 @@ pub mod update;
 pub mod uplink;
 pub mod valves;
 
-/// `fw_version` (0x0002) from a crate version: `major << 8 | minor`. Use as
+use heatbus_registers::Release;
+
+/// `fw_version` (0x0002) from a crate version, as a [`Release`]: 4 bits of
+/// major, 12 of minor. Use as
 /// `fw_version(env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"))`.
 pub const fn fw_version(major: &str, minor: &str) -> u16 {
     const fn parse(s: &str) -> u16 {
         let b = s.as_bytes();
-        assert!(!b.is_empty(), "empty version number");
+        assert!(!b.is_empty() && b.len() <= 4, "a version number is of one to four digits");
         let mut i = 0;
         let mut v: u16 = 0;
         while i < b.len() {
@@ -109,42 +112,24 @@ pub const fn fw_version(major: &str, minor: &str) -> u16 {
             v = v * 10 + (b[i] - b'0') as u16;
             i += 1;
         }
-        assert!(v <= 0xFF, "version number does not fit in a byte");
         v
     }
-    (parse(major) << 8) | parse(minor)
+    let major = parse(major);
+    assert!(major <= Release::MAX_MAJOR as u16, "the major does not fit in 4 bits");
+    match Release::new(major.to_le_bytes()[0], parse(minor)) {
+        Some(release) => release.0,
+        None => panic!("the minor does not fit in 12 bits"),
+    }
 }
 
 /// `fw_version` (0x0002) from a release's name, `major.minor` (`0.106`):
-/// `None` where it is not two decimal numbers of 0–255 with a dot between,
-/// or names 0.0, which the `update` block reads as "none", or 255.255,
-/// `0xFFFF`, "not available".
+/// `None` where it is no [`Release`] (a major of 0–15, a dot, a minor of
+/// 0–4095), or names 0.0, which the `update` block reads as "none", or
+/// 15.4095, `0xFFFF`, "not available".
 pub const fn parse_fw_version(text: &str) -> Option<u16> {
-    let b = text.as_bytes();
-    let mut i = 0;
-    let mut parts = [0u16; 2];
-    let mut part = 0;
-    let mut digits = 0;
-    while i < b.len() {
-        match b[i] {
-            b'.' if part == 0 && digits > 0 => {
-                part = 1;
-                digits = 0;
-            }
-            d if d.is_ascii_digit() && digits < 3 => {
-                parts[part] = parts[part] * 10 + (d - b'0') as u16;
-                digits += 1;
-            }
-            _ => return None,
-        }
-        i += 1;
-    }
-    if part != 1 || digits == 0 || parts[0] > 0xFF || parts[1] > 0xFF {
-        return None;
-    }
-    match parts[0] << 8 | parts[1] {
-        0 | 0xFFFF => None,
-        version => Some(version),
+    match Release::parse(text) {
+        Some(Release(0 | 0xFFFF)) | None => None,
+        Some(Release(version)) => Some(version),
     }
 }
 
@@ -156,7 +141,7 @@ pub const fn build_fw_version(release: Option<&str>, major: &str, minor: &str) -
     match release {
         Some(text) => match parse_fw_version(text) {
             Some(version) => version,
-            None => panic!("HEATBUS_FW_VERSION is not major.minor, each 0-255, nor 0.0 or 255.255"),
+            None => panic!("HEATBUS_FW_VERSION is not major.minor, 0-15 and 0-4095, or is 0.0 or 15.4095"),
         },
         None => fw_version(major, minor),
     }
@@ -166,18 +151,22 @@ pub const fn build_fw_version(release: Option<&str>, major: &str, minor: &str) -
 mod tests {
     #[test]
     fn fw_version_packs_major_and_minor() {
-        assert_eq!(super::fw_version("1", "12"), 0x010C);
+        assert_eq!(super::fw_version("1", "12"), 0x100C);
         assert_eq!(super::fw_version("0", "1"), 0x0001);
+        assert_eq!(super::fw_version("0", "300"), 300);
     }
 
     #[test]
     fn a_release_names_its_version() {
         use super::{build_fw_version, parse_fw_version};
         assert_eq!(parse_fw_version("0.106"), Some(0x006A));
-        assert_eq!(parse_fw_version("1.0"), Some(0x0100));
-        assert_eq!(parse_fw_version("255.254"), Some(0xFFFE));
+        assert_eq!(parse_fw_version("0.255"), Some(0x00FF));
+        assert_eq!(parse_fw_version("0.256"), Some(0x0100));
+        assert_eq!(parse_fw_version("1.0"), Some(0x1000));
+        assert_eq!(parse_fw_version("15.4094"), Some(0xFFFE));
         // 0 is "none" in the `update` block, 0xFFFF "not available".
-        for bad in ["0.0", "255.255", "", "1", "1.", ".1", "1.2.3", "256.0", "0.256", "0.1000", "a.1", "0.-1", " 0.1"] {
+        for bad in ["0.0", "15.4095", "", "1", "1.", ".1", "1.2.3", "16.0", "0.4096", "0.10000", "a.1", "0.-1", " 0.1"]
+        {
             assert_eq!(parse_fw_version(bad), None, "{bad:?}");
         }
         assert_eq!(build_fw_version(Some("0.106"), "0", "1"), 0x006A);

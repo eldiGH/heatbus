@@ -319,7 +319,7 @@ fn update_command(master: &mut Master, image: &std::path::Path, version: Option<
             }
         }
         Step::Identify | Step::Fast => {}
-        step => println!("{step:?} (the device ran {}.{})", s.previous() >> 8, s.previous() & 0xFF),
+        step => println!("{step:?} (the device ran {})", version_text(s.previous())),
     })?;
     println!("{outcome}");
     match error {

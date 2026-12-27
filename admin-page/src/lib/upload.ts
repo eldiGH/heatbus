@@ -22,7 +22,7 @@ export type Read = { kind: 'release'; release: Release } | { kind: 'bad'; reason
 const MAX_HEAD = 288;
 
 const HEAD =
-  /^heatbus release signature 1\nversion (\d{1,3}\.\d{1,3})\nsize (\d{1,10})\nsha256 ([0-9a-f]{64})\nsignature [0-9a-f]{128}\n\n/;
+  /^heatbus release signature 1\nversion (\d{1,2}\.\d{1,4})\nsize (\d{1,10})\nsha256 ([0-9a-f]{64})\nsignature [0-9a-f]{128}\n\n/;
 
 /** The SHA-256 of `bytes` in hex, or `null` where the browser offers none (a page not over HTTPS). */
 async function sha256(bytes: ArrayBuffer): Promise<string | null> {

@@ -61,6 +61,10 @@ test('a release file is read: its version, and its head for the root', async () 
   assert.equal(read.release.version, '0.128');
   assert.ok(read.release.head.endsWith('\n\n'));
   assert.equal(read.release.head.length + IMAGE.length, file().size);
+  // A minor is of up to four digits: 0.255 is followed by 0.256.
+  const later = await readRelease(file(IMAGE, IMAGE, '0.4095'));
+  assert.ok(later.kind === 'release');
+  assert.equal(later.release.version, '0.4095');
 });
 
 test('any other file is told apart from a broken release', async () => {

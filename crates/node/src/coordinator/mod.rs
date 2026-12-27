@@ -119,7 +119,7 @@ const HOT: [&Reg; 10] = [
 /// What a coordinator's board is and can do.
 #[derive(Clone, Copy, Debug)]
 pub struct Board {
-    /// `major << 8 | minor`.
+    /// A release's number (`heatbus_registers::Release`).
     pub fw_version: u16,
     /// The commands the platform carries out; writing any other gets
     /// exception 03.

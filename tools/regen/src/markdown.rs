@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::spec::{BlockSpec, RegSpec, Spec, TypeSpec};
+use crate::spec::{BlockSpec, RegSpec, Spec, TypeSpec, VersionSpec};
 
 /// Escape a table cell.
 fn cell(s: &str) -> String {
@@ -136,8 +136,12 @@ fn emit_block(o: &mut String, spec: &Spec, block: &BlockSpec) {
             if let Some(na) = r.na {
                 let _ = write!(notes, " Not available: `{}`.", hex(na, r.ty));
             }
-            if r.version {
-                notes.push_str(" Read as major.minor: `major << 8 | minor`.");
+            match r.version {
+                Some(VersionSpec::Protocol) => notes.push_str(" Read as major.minor: `major << 8 | minor`."),
+                Some(VersionSpec::Release) => {
+                    notes.push_str(" A release's number, read as major.minor: `major << 12 | minor`.");
+                }
+                None => {}
             }
             if r.since_minor > 0 {
                 let _ = write!(

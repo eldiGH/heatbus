@@ -71,11 +71,11 @@ use heatbus_node::room_unit::{Config, Readings, RoomUnit};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::Reg;
 use heatbus_registers::bits::sensor_flags;
 use heatbus_registers::enums::{self, Accent, ClockShow, Command, DateFormat, Language, TimeFormat};
 use heatbus_registers::na;
 use heatbus_registers::room_unit as ru;
+use heatbus_registers::{Reg, Release};
 use heatbus_rp::room_unit::Link;
 use heatbus_rp::rs485::Port;
 use heatbus_sensors::Sensor;
@@ -185,8 +185,8 @@ async fn main_task(spawner: Spawner) {
         usb::new(rp_usb::Driver::new(p.USB, Irqs), "heatbus room unit", heatbus_rp::kept::forget_crashes);
     spawner.spawn(usb::device_task(device).expect("the USB task is spawned once"));
     spawner.spawn(usb::log_task(log_port).expect("the log task is spawned once"));
-    let [major, minor] = CONFIG.fw_version.to_be_bytes();
-    info!("heatbus room unit (AMOLED) {=u8}.{=u8}", major, minor);
+    let release = Release(CONFIG.fw_version);
+    info!("heatbus room unit (AMOLED) {=u8}.{=u16}", release.major(), release.minor());
     if after_panic {
         warn!("restarted after a panic: the lines before this run's banner are the panicked run's");
     }

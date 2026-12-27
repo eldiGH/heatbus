@@ -495,7 +495,7 @@ pub fn firmware_image(bytes: &[u8]) -> Result<image::Image<'_>> {
 /// `fw_version` from `major.minor`: `0.2` (`heatbus_node::parse_fw_version`).
 pub fn fw_version(text: &str) -> Result<u16> {
     heatbus_node::parse_fw_version(text)
-        .with_context(|| format!("{text:?}: a version is major.minor, each 0-255, neither 0.0 nor 255.255"))
+        .with_context(|| format!("{text:?}: a version is major.minor, 0-15 and 0-4095, neither 0.0 nor 15.4095"))
 }
 
 /// The signature file of the image at `image`: `<image>.sig`
@@ -549,7 +549,7 @@ pub fn release(image: &image::Image<'_>, sig: Option<&str>, version: Option<u16>
 
 /// A `fw_version` as major.minor.
 pub fn version_text(version: u16) -> String {
-    format!("{}.{}", version >> 8, version & 0xFF)
+    heatbus_registers::Release(version).to_string()
 }
 
 /// Send `image` as `release` says to the device at the port, have it boot

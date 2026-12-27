@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+heatbus-registers.workspace = true
 heatbus-node.workspace = true
 heatbus-modbus-cli.workspace = true
 heatbus-tls.workspace = true

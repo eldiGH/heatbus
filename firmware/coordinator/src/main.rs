@@ -131,8 +131,8 @@ use heatbus_node::update::trial::{PUT_OFF_MS, in_reach};
 use heatbus_node::update::{Announced, Receiver, WithUpdate};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::{BROADCAST, serve};
-use heatbus_registers::DEFAULT_UNIT_ID;
 use heatbus_registers::enums::{self, Command, PortMode, UpdateState, WifiState};
+use heatbus_registers::{DEFAULT_UNIT_ID, Release};
 use heatbus_rp::kept;
 use heatbus_rp::store::{REGIONS, Region, SaveError, Saved, Store};
 use heatbus_rp::sync::CoreMutex;
@@ -188,7 +188,7 @@ const _: () = assert!(
 /// The room unit's unit id, and this coordinator's on its parent's link
 /// (§5.2: on a point-to-point link it hardly matters).
 const UNIT: u8 = DEFAULT_UNIT_ID;
-/// This firmware's version, `major << 8 | minor`: its release's, else the
+/// This firmware's version, a [`Release`]'s number: its release's, else the
 /// crate's (`heatbus_rp::fw_version!`).
 const FW_VERSION: u16 = heatbus_rp::fw_version!();
 /// What `cmd` can ask of this coordinator.
@@ -608,10 +608,10 @@ async fn main_task(spawner: Spawner) {
     // The actuators' outputs held off before anything else (§6.2).
     let mut chain = shift::Chain::new(p.PIN_18, p.PIN_19, p.PIN_20, p.PIN_21, p.PIN_22, BOARD.channels);
     info!(
-        "heatbus coordinator {=u8}.{=u8}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
+        "heatbus coordinator {=u8}.{=u16}: polling unit {=u8} on PIO0 (port 1) and UART0 (port 2), serving its parent as \
          unit {=u8} on PIO1 (port 3), {=u32} 8N1",
-        FW_VERSION.to_be_bytes()[0],
-        FW_VERSION.to_be_bytes()[1],
+        Release(FW_VERSION).major(),
+        Release(FW_VERSION).minor(),
         UNIT,
         UNIT,
         baud::SLOW

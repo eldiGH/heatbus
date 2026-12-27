@@ -240,7 +240,7 @@ impl Persistent {
 /// What the platform supports.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// `major << 8 | minor`.
+    /// A release's number (`heatbus_registers::Release`).
     pub fw_version: u16,
     /// Commands the platform can carry out; writing any other gets exception 03.
     pub commands: &'static [Command],
