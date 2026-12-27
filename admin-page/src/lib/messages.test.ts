@@ -213,7 +213,7 @@ test('a zone, a device and what went', () => {
       '"started":null,"last_error":"port_link","last_error_at":null,"failed_polls":255}',
   );
   assert.deepEqual(old?.type === 'device' && old.lastError, { code: 'port_link', at: null });
-  // Its last crash, as a root tells it since 28.12.2026; one that is malformed spoils the message.
+  // Its last crash, as a root tells it since 27.12.2026; one that is malformed spoils the message.
   const crashed = (crash: string) =>
     parse(
       `{"type":"device","path":"1","stale":false,"kind":"coordinator","fw_version":"0.1","errors":[],"crash":${crash}}`,

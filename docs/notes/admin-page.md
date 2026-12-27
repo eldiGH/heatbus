@@ -423,13 +423,13 @@ Devices shows the house as it is wired: one tree with no cards, a line a port (`
 - **On the bench after the review (24.12.2026, releases 0.194 and 0.195):** with 0.194 the unit below K2, restarted a second time some 20 s after the first, showed no new start, though it had restarted (its uptime read over the bus); that led to the slack of 3 s for a coordinator's own reads. With 0.195, on every device 2 min 45 s after the PC began: K2 restarted from K1's page, now by its `cmd`, "Restarted" after 4.5 s, and again 5 s later, after 6 s; the unit below it after 8.5 s.
 - **Accepted:** a unit restarted from the page may be counted as a failed poll, or show for a moment as not answering, on its coordinator. Calibration is not in a backup, and the `heatbus` tool has no command for it or for a restart by path (`write cmd=reboot` on the device's own line does it).
 
-## A device's last crash, as built (28.12.2026; proposals)
+## A device's last crash, as built (27.12.2026; proposals)
 
 - **The State card says the last crash** under the last error (`views/Past.svelte`, `lib/history.ts`), where the device tells one (`updates.md`, "What crashed a device"): "It stopped itself at heatbus/crates/node/src/poll/child.rs, line 1204", "The processor faulted at address 0x…" or "Its watchdog reset it, and it kept no record of where"; under it "Before its last start, on 0.244, after running for 41 s", or how many starts ago.
 - **On the feed** `device` gained `crash`: `null`, or `kind`, `version`, `ran` (seconds), `starts`, `place` and `line`.
 - **The root names a panic's file:** `GET /place/9c3a12f0`, for a session, answers the path of that hash as text, or 404 (`admin::Route::Place`, `admin::write_place`). The root searches its own image for it (`https::serve_place`), on the network's core and outside the lock. The page asks once a hash (`Sources`), and until the answer, or where the root has none (a file of another release), says "line 512 of the file 9c3a12f0", which `heatbus-release place` names.
 - **node-sim's house** has two: the child's last start followed a panic, a room unit's watchdog reset it three starts ago.
-- **Tried 28.12.2026 against node-sim's house** in the owner's Chrome: the child's page shows the panic with its file named; no console error.
+- **Tried 27.12.2026 against node-sim's house** in the owner's Chrome: the child's page shows the panic with its file named; no console error. On the bench the same day, K1's page after a panic on trial: `updates.md`.
 
 ## The MQTT broker as built (21.12.2026; proposals)
 

@@ -117,13 +117,13 @@ On the bench (21.12.2026), 0.129 uploaded to K1 on 0.128, 1.6 MB over Wi-Fi:
 
 ## RAM kept across a reset
 
-**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, the crashes counted for safe mode, and since 28.12.2026 what the last crash was, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
+**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, the crashes counted for safe mode, and since 27.12.2026 what the last crash was, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
 
 On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its statics moved by 2000 bytes, returned K1 to 0.65, which gave the reason, `trial_reset`.
 
 **`explicit_buy` stops the watchdog** (found the same day): the boot ROM takes it for its own trial's, so a device that confirmed an image ran without a watchdog until its next restart, in every release before 0.69. A room unit that panicked after confirming 0.67 hung for good. `heatbus_rp::update` now starts it again at once; `firmware/CLAUDE.md` has how to check.
 
-## What crashed a device (28.12.2026, a proposal)
+## What crashed a device (27.12.2026, a proposal)
 
 **A crash leaves a record for the next start, `heatbus_node::crash`, `heatbus_rp::crash`:** five words of the kept RAM, at 0x28. The panic handler writes the panic's file and line, the `HardFault` handler the instruction's address, each with the release that ran and for how long, and has the watchdog reset the device at once (before, a Pico 2 waited out the watchdog's time in panic-probe's fault). A reset by the watchdog that left no record is a `hang`; a trial that ran out, a new image's first start, a restart on command and a reboot that forgot the crashes are none. The next start counts itself in the record and keeps it, so it outlives restarts and a return to the old image, and is lost with the power.
 
@@ -131,6 +131,8 @@ On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its
 - **A file is told as a hash of its path,** as a coordinator's block has no room for text: FNV-1a over the path's bytes, backwards, so that a search hashes every path that ends at one `.rs` in a single pass (`crash::find_file`). Whoever holds the image names the file: the root, whose image holds the room units' too, for the admin page (`GET /place/` and the hash in hex, for a session; `admin-page.md`), and `heatbus-release place --fw-version 0.N HASH` from the archive, for a release the root no longer runs. A fault's address is looked up in the archive's ELF (`rust-addr2line`).
 - **One panic handler for the Pico 2 boards,** `heatbus_rp::panic_handler!()` in each `main.rs`, in panic-probe's place: a macro, as a feature of the shared crate would be on for the AMOLED board's firmware too, which has a handler of its own and calls `heatbus_rp::crash::panicked` from it.
 - **Not kept:** the panic's message; which core; a fault's kind and the stack. A stack that overflows into the statics faults nowhere, and shows as whatever it broke.
+
+On the bench (27.12.2026, release 0.243, on K1, K2 and the Pico 2 unit 2 min 42 s after the PC began; the AMOLED unit absent): K2's watchdog, then the unit's, let run out through its probe: each told `hang`, 0.243, after 80 s and 103 s, one start ago, K2's read through K1's mirror and the unit's through both (a reset through the probe then cleared K2's record, as it ends safe mode: it clears that RAM). Then 0.244, a test release whose root panics 20 s into its trial: K1 was back on 0.243 in 73 s and told a panic of 0.244 after 20 s, at line 692, one start ago; `heatbus-release place` named `coordinator/src/main.rs` from the archive, for 0.244 and 0.243 alike, K1 restarted on command told the same panic two starts ago; and K1's page, in the owner's Chrome, said "It stopped itself at coordinator/src/main.rs, line 692" under "Went back from 0.244". The root's search took 0.55 s for that file and 0.73 s for a hash its image does not hold, of the network's core, as a login takes 0.59 s. **Not tried on hardware:** a fault (no build faults on purpose), and the AMOLED unit's handler.
 
 ## Safe mode
 
