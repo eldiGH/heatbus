@@ -26,12 +26,25 @@ function said(zones: readonly Zone[], one: string, many: string): string[] {
   return zones.length === 0 ? [] : [`${listed(zones)} ${zones.length === 1 ? one : many}`];
 }
 
-/** The rooms Away at `value` is not `value` in: those whose limits keep them from it, each with its own. */
+/** Rooms with a temperature each: "Bath 18.0°, Kitchen 16.5°". */
+function each(rooms: readonly (readonly [Zone, number])[]): string {
+  return rooms.map(([zone, value]) => `${zoneName(zone)} ${degrees(value)}`).join(', ');
+}
+
+/** The rooms whose limits keep them from `value`, each with what it takes instead. */
 function limited(zones: readonly Zone[], value: number): string[] {
-  const kept = zones.map((zone) => [zone, Math.min(zone.max, Math.max(zone.min, value))] as const);
-  const others = kept.filter(([, own]) => own !== value);
-  if (others.length === 0) return [];
-  return [`By their own limits: ${others.map(([zone, own]) => `${zoneName(zone)} ${degrees(own)}`).join(', ')}.`];
+  const others = zones
+    .map((zone) => [zone, Math.min(zone.max, Math.max(zone.min, value))] as const)
+    .filter(([, own]) => own !== value);
+  return others.length === 0 ? [] : [`By their own limits: ${each(others)}.`];
+}
+
+/** The rooms that follow Away at `value` at another temperature: by their limits, or changed there since. */
+function differing(zones: readonly Zone[], value: number): string[] {
+  const others = zones.flatMap((zone) =>
+    zone.setpoint === null || zone.setpoint === value ? [] : [[zone, zone.setpoint] as const],
+  );
+  return others.length === 0 ? [] : [`At a temperature of their own: ${each(others)}.`];
 }
 
 /** What is said of the rooms before Away at `value` is set: those it does not mean, or not at that temperature. */
@@ -79,7 +92,10 @@ export function awayWords(away: Away, house: Pick<House, 'zones'>, now: number):
     title: `Away at ${degrees(away.value)} until ${clockDay(away.until, now)}`,
     rooms: [
       ...said(silent, 'gets it once its unit answers.', 'get it once their units answer.'),
-      ...limited(following, away.value),
+      ...differing(
+        following.filter((zone) => !waiting.includes(zone)),
+        away.value,
+      ),
       ...said(own, 'left it, and goes its own way.', 'left it, and go their own way.'),
       ...said(zones.filter(onDuty), 'keeps its duty cycle.', 'keep their duty cycles.'),
     ],

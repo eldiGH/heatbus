@@ -36,10 +36,18 @@ test('before it is set, the rooms it is not that temperature in are named', () =
   assert.deepEqual(awayPlan(house(LIVING, BATH), 18), []);
 });
 
-test('while it runs, its end and the rooms that differ are said', () => {
-  const said = awayWords(away({ rooms: [0, 1] }), house(LIVING, BATH, HALL), NOW);
+test('while it runs, its end and the rooms that differ are said, at what they heat to', () => {
+  const told = [zone({ ...LIVING, setpoint: 15 }), zone({ ...BATH, setpoint: 18 }), HALL];
+  const said = awayWords(away({ rooms: [0, 1] }), house(...told), NOW);
   assert.equal(said.title, `Away at 15.0° until ${clockDay(UNTIL, NOW)}`);
-  assert.deepEqual(said.rooms, ['By their own limits: Bath 18.0°.', 'Hall keeps its duty cycle.']);
+  assert.deepEqual(said.rooms, ['At a temperature of their own: Bath 18.0°.', 'Hall keeps its duty cycle.']);
+});
+
+test('a room changed at the wall while it runs is said at that temperature, over its limit', () => {
+  const turned = zone({ ...BATH, setpoint: 18.5 });
+  assert.deepEqual(awayWords(away({ rooms: [1] }), house(turned), NOW).rooms, [
+    'At a temperature of their own: Bath 18.5°.',
+  ]);
 });
 
 test('a room whose unit is silent gets it later, and one told a moment ago is not mentioned', () => {
@@ -48,7 +56,7 @@ test('a room whose unit is silent gets it later, and one told a moment ago is no
 });
 
 test('a room with an end of its own left it', () => {
-  assert.deepEqual(awayWords(away({ rooms: [0] }), house(LIVING, BATH), NOW).rooms, [
+  assert.deepEqual(awayWords(away({ rooms: [0] }), house(zone({ ...LIVING, setpoint: 15 }), BATH), NOW).rooms, [
     'Bath left it, and goes its own way.',
   ]);
 });
