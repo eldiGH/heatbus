@@ -84,10 +84,12 @@ async function send(path: string, init?: RequestInit): Promise<Response | null> 
   }
 }
 
-/** The text the root answers `path` with; `null` where it has none there, or does not answer. */
-export async function text(path: string): Promise<string | null> {
+/** The text the root answers `path` with; `null` where it has none there (404), `undefined` where no answer came or
+ * it refused. */
+export async function text(path: string): Promise<string | null | undefined> {
   const response = await send(path);
-  return response?.ok ? await response.text().catch(() => null) : null;
+  if (response?.status === 404) return null;
+  return response?.ok ? await response.text().catch(() => undefined) : undefined;
 }
 
 /** Why the root is busy: it serves two connections at once, and a page open anywhere keeps one. */

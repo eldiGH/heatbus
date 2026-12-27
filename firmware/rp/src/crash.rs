@@ -43,11 +43,12 @@ pub fn panicked(info: &PanicInfo) {
 /// stop here.
 pub fn reset() -> ! {
     let watchdog = embassy_rp::pac::WATCHDOG;
-    if watchdog.ctrl().read().enable() {
-        // Its timeout, from now: 1 ms.
-        watchdog.load().write_value(embassy_rp::pac::watchdog::regs::Load(1_000));
-    }
     loop {
+        // Its timeout, from now: 1 ms. Again each time round, as the other
+        // core may still feed it, and would put its own timeout back.
+        if watchdog.ctrl().read().enable() {
+            watchdog.load().write_value(embassy_rp::pac::watchdog::regs::Load(1_000));
+        }
         cortex_m::asm::nop();
     }
 }

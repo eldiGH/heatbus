@@ -2268,6 +2268,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn its_last_crash_reads_through_the_wire() {
+        use heatbus_registers::enums::CrashKind;
+        let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
+        let panic =
+            Crash { kind: CrashKind::Panic, fw_version: 0x00F4, ran_s: 20, starts: 2, place: 0x7E0F_DEED, line: 692 };
+        c.set_crash(Some(panic));
+        // The whole block a parent mirrors: no other register lies over one.
+        let block = read(&mut c.bank(&[], 0), 0, 125).unwrap();
+        let word = |addr: u16| block.get(usize::from(addr)).copied();
+        assert_eq!(Crash::read(&crash::Layout::COORDINATOR, word), Some(panic));
+        c.set_crash(None);
+        let block = read(&mut c.bank(&[], 0), 0, 125).unwrap();
+        assert_eq!(Crash::read(&crash::Layout::COORDINATOR, |addr| block.get(usize::from(addr)).copied()), None);
+        assert_eq!(read(&mut c.bank(&[], 0), co::CRASH_PLACE.addr, 2).unwrap(), [0, 0]);
+    }
+
+    #[test]
     fn the_header_identifies_a_coordinator() {
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         c.advance(70_000_000, &mut []);

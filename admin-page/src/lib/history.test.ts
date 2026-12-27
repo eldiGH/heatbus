@@ -55,16 +55,21 @@ test("a device's last crash, in words", () => {
 
 test('a file is asked of the root once, and again where no answer came', async () => {
   const asked: string[] = [];
-  let answer: string | null = null;
+  let answer: string | null | undefined = undefined;
   const sources = new Sources((path) => {
     asked.push(path);
     return Promise.resolve(answer);
   });
-  assert.equal(await sources.name(0x9c3a12f0), null);
+  assert.equal(await sources.name(0x9c3a12f0), null, 'no answer');
   answer = 'src/main.rs';
   assert.equal(await sources.name(0x9c3a12f0), 'src/main.rs', 'asked again');
   assert.equal(await sources.name(0x9c3a12f0), 'src/main.rs');
   assert.deepEqual(asked, ['/place/9c3a12f0', '/place/9c3a12f0']);
+  // A file the root's image does not hold is not searched for twice.
+  answer = null;
+  assert.equal(await sources.name(0xdeadbeef), null);
+  assert.equal(await sources.name(0xdeadbeef), null);
+  assert.equal(asked.length, 3);
   const failing = new Sources(() => Promise.reject(new Error('offline')));
   assert.equal(await failing.name(1), null);
 });

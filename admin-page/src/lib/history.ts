@@ -66,25 +66,28 @@ export function crashWhen(crash: Crash): string {
   return `${ago}${on}, after running for ${ran}`;
 }
 
-/** The source files' paths the root names by their hash (`GET /place/`): each asked for once. */
+/** The source files' paths the root names by their hash (`GET /place/`): each asked for once, as the root reads its
+ * whole image to answer. */
 export class Sources {
   readonly #named = new Map<number, Promise<string | null>>();
-  readonly #get: (path: string) => Promise<string | null>;
+  readonly #get: (path: string) => Promise<string | null | undefined>;
 
-  /** `get` answers a path of the root's with its text, `null` where the root has none or does not answer. */
-  constructor(get: (path: string) => Promise<string | null>) {
+  /** `get` answers a path of the root's with its text, `null` where the root has none, `undefined` where it did
+   * not answer. */
+  constructor(get: (path: string) => Promise<string | null | undefined>) {
     this.#get = get;
   }
 
-  /** The path of hash `place`; `null` where the root's image holds none. One that was not answered is asked again
-   * the next time. */
+  /** The path of hash `place`; `null` where the root's image holds none, which is kept too, or where the root did
+   * not answer, which is asked again the next time. */
   name(place: number): Promise<string | null> {
     const known = this.#named.get(place);
     if (known) return known;
-    const asked = this.#get(`/place/${hex(place)}`).catch(() => null);
+    const answer = this.#get(`/place/${hex(place)}`).catch(() => undefined);
+    const asked = answer.then((path) => path ?? null);
     this.#named.set(place, asked);
-    void asked.then((path) => {
-      if (path === null) this.#named.delete(place);
+    void answer.then((path) => {
+      if (path === undefined) this.#named.delete(place);
     });
     return asked;
   }
