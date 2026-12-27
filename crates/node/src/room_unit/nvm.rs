@@ -101,6 +101,11 @@ pub const fn index(addr: u16) -> Option<usize> {
     None
 }
 
+const _: () = assert!(
+    index(stored::RETIRED_OVERRIDE_PERMANENT).is_none(),
+    "no register is stored under a retired one's tag, or an older record would be read as it"
+);
+
 /// The words of [`POLICY`], as the wire has them.
 pub const fn policy_words(p: &Policy) -> [u16; POLICY.len()] {
     [
