@@ -191,7 +191,7 @@ use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_HOPS, Path};
 use heatbus_registers::bits::network_set;
 use heatbus_registers::enums::NtpSource;
-use heatbus_registers::{Kind, Reg, coordinator as co, na, room_unit as ru};
+use heatbus_registers::{Kind, Reg, Release, coordinator as co, na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
 use crate::board::{self, BoardSetting};
@@ -494,10 +494,10 @@ pub fn hello<'a>(
     page: Option<&str>,
 ) -> Option<&'a [u8]> {
     let mut json = Json::new(out);
-    let [fw_major, fw_minor] = fw_version.to_be_bytes();
+    let release = Release(fw_version);
     let [p_major, p_minor] = protocol_version.to_be_bytes();
     json.open().key("type").string("hello");
-    json.key("firmware").open_array().int(fw_major.into()).int(fw_minor.into()).close_array();
+    json.key("firmware").open_array().int(release.major().into()).int(release.minor().into()).close_array();
     json.key("protocol").open_array().int(p_major.into()).int(p_minor.into()).close_array();
     json.key("login").time(session.login_s.saturating_sub(UNIX_2000_S.cast_unsigned()).saturating_mul(1000));
     json.key("page");
@@ -1413,6 +1413,11 @@ mod tests {
         assert_eq!(value["protocol"], serde_json::json!([1, 1]));
         assert_eq!(value["login"], "2027-01-15T08:00:00Z");
         assert_eq!(value["page"], "/assets/a.css /assets/b.js");
+        // A release's number: 4 bits of major, 12 of minor.
+        let text = hello(&mut out, 0x0100, 0x0101, &session, None).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(text).unwrap();
+        assert_eq!(value["firmware"], serde_json::json!([0, 256]));
+        assert_eq!(value["protocol"], serde_json::json!([1, 1]));
         let text = hello(&mut out, 0x006B, 0x0101, &session, None).unwrap();
         let value: serde_json::Value = serde_json::from_slice(text).unwrap();
         assert!(value["page"].is_null());
