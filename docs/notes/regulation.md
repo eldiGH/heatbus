@@ -73,6 +73,8 @@ A hold is a temperature and the time it ends, the one part of holds that the lev
 
 Tested on the host through the wire (`hold::tests`, `a_hold_is_stored_with_its_zone_and_outlives_a_restart_of_its_coordinator_and_unit`, `a_hold_of_days_reaches_the_unit_whole`).
 
+On the bench (27.12.2026, releases 0.225 and 0.226; the unit on the child's port 1, its room set from the root's admin page): a hold at 16.0 °C until 06:30 three days ahead, which the page's form called "3 days 5 h 25 min from now", reached the unit whole (`hold_remaining` 278686 s, `override_remaining` 65535) and read "until 06:30 AM on Wed, Dec 30" on the page. It outlived release 0.226, which restarted the root, the child and the unit: the unit, up for 64 s, held 16.0 °C again with 278242 s left, the same end. The unit restarted alone had it back at its first full read, the child restarted alone left it in place, and one ended from the page did not come back when the unit restarted after. `heatbus hold 0 17 3d` put 259191 s on the unit. Not tried, as it needs a hand: a hold begun or changed at the wall.
+
 ## Levels, in place of modes and holds: a proposal (26.12.2026)
 
 Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **only its first task is built** (the section above), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
