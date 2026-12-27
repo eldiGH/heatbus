@@ -132,7 +132,6 @@ function outOfUse(zone: Zone): ZoneSettings {
     guard_max: 'default',
     wall_hold: 'default',
     wall_forever: 'default',
-    mode: 'default',
     normal: 'default',
     control: 'default',
     share: 'default',

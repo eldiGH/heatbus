@@ -32,12 +32,11 @@ use crate::network::Network;
 use heatbus_control::condensation::Guard;
 use heatbus_control::grid::{self, Grid};
 use heatbus_control::levels::{self, LEVELS, Level, Levels, Others, WEEK_WORDS, Week};
-use heatbus_control::schedule;
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl, ZoneMode};
+use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
@@ -86,10 +85,6 @@ pub struct Config {
 
 impl Config {
     /// Nothing set: every value at the firmware's default.
-    #[expect(
-        clippy::large_stack_arrays,
-        reason = "48 zones' weeks, 8 KiB, which a coordinator holds in its static state; built once at boot"
-    )]
     pub const DEFAULT: Config = Config {
         ports: Ports::DEFAULT,
         manifold: Manifold::DEFAULT,
@@ -483,15 +478,14 @@ pub struct Zone {
     /// How warm the guard may keep the room by itself; the policy's
     /// maximum wins where it is lower ([`Guard::new`]).
     pub condensation_max: DeciCelsius,
-    /// Where its base comes from (§8.3).
-    pub mode: ZoneMode,
-    /// Its base in Manual, and in Auto without valid time: Normal, the
-    /// first of its levels (§8.7).
-    pub manual_setpoint: DeciCelsius,
+    /// Normal's temperature, the first of its levels (§8.7): its base in
+    /// every half hour the week gives no other level in use, and without
+    /// valid time.
+    pub normal: DeciCelsius,
     /// Its levels beside Normal (§8.7). Stored where one is in use; not a
     /// setting with a bit in `set`.
     pub others: Others,
-    /// Its week of levels (§8.7), followed in Auto. Stored where a half
+    /// Its week of levels (§8.7). Stored where a half
     /// hour is not Normal's; not a setting with a bit in `set`.
     pub week: Week,
     /// Its name. Stored where it has one; not a setting with a bit in
@@ -543,13 +537,11 @@ pub const ACTUATORS: usize = 24;
 const _: () = assert!(heatbus_registers::bits::zone_actuators_set::ACTUATORS == 1, "zone_actuators_set's bit");
 
 /// How many settings a zone has.
-const ZONE_SETTINGS: usize = POLICY.len() + 5;
-/// The mode's place in [`Zone::SETTINGS`].
-pub(crate) const MODE: usize = POLICY.len() + 2;
-/// The manual setpoint's place in [`Zone::SETTINGS`].
-pub(crate) const MANUAL: usize = MODE + 1;
+const ZONE_SETTINGS: usize = POLICY.len() + 4;
+/// Normal's temperature's place in [`Zone::SETTINGS`].
+pub(crate) const NORMAL: usize = POLICY.len() + 2;
 /// The guard's limit's place in [`Zone::SETTINGS`].
-pub(crate) const GUARD_MAX: usize = MANUAL + 1;
+pub(crate) const GUARD_MAX: usize = NORMAL + 1;
 
 /// How many registers the time zone takes (0x0045–0x004A).
 const TIME_ZONE: usize = 6;
@@ -725,8 +717,7 @@ impl Zone {
         condensation_guard: true,
         condensation_margin: DeciCelsius(50),
         condensation_max: DeciCelsius(220),
-        mode: ZoneMode::Auto,
-        manual_setpoint: Persistent::DEFAULT.baseline,
+        normal: Persistent::DEFAULT.baseline,
         others: [None; LEVELS - 1],
         week: Week::NORMAL,
         name: Name::EMPTY,
@@ -740,8 +731,7 @@ impl Zone {
 
     /// The coordinator's registers that show the selected zone's settings,
     /// in order: [`nvm::POLICY`](POLICY)'s, then the guard's switch and
-    /// margin, the mode and the manual setpoint, which follow one another
-    /// on the page, and the guard's limit, which has a place of its own.
+    /// margin, Normal's temperature, and the guard's limit.
     pub const SETTINGS: [&Reg; ZONE_SETTINGS] = [
         &co::SETPOINT_MIN,
         &co::SETPOINT_MAX,
@@ -749,8 +739,7 @@ impl Zone {
         &co::OVERRIDE_PERMANENT,
         &co::CONDENSATION_GUARD,
         &co::CONDENSATION_MARGIN,
-        &co::ZONE_MODE,
-        &co::MANUAL_SETPOINT,
+        &co::NORMAL_SETPOINT,
         &co::CONDENSATION_MAX,
     ];
 
@@ -792,11 +781,10 @@ impl Zone {
 
     /// The settings with tags of their own: their places in
     /// [`Zone::SETTINGS`], and their tags.
-    const ITEMS: [(usize, u16); 5] = [
+    const ITEMS: [(usize, u16); 4] = [
         (POLICY.len(), CONDENSATION_GUARD),
         (POLICY.len() + 1, CONDENSATION_MARGIN),
-        (POLICY.len() + 2, stored::ZONE_MODE),
-        (POLICY.len() + 3, stored::MANUAL_SETPOINT),
+        (NORMAL, stored::NORMAL_SETPOINT),
         (GUARD_MAX, stored::CONDENSATION_MAX),
     ];
 
@@ -804,9 +792,9 @@ impl Zone {
     pub const fn words(&self) -> [u16; ZONE_SETTINGS] {
         let [min, max, duration, permanent] = policy_words(&self.policy);
         let guard = self.condensation_guard as u16;
-        let (margin, manual) = (self.condensation_margin.0.cast_unsigned(), self.manual_setpoint.0.cast_unsigned());
+        let (margin, normal) = (self.condensation_margin.0.cast_unsigned(), self.normal.0.cast_unsigned());
         let guard_max = self.condensation_max.0.cast_unsigned();
-        [min, max, duration, permanent, guard, margin, self.mode.raw(), manual, guard_max]
+        [min, max, duration, permanent, guard, margin, normal, guard_max]
     }
 
     /// The zone of its settings' words, its levels beside Normal, its week
@@ -818,7 +806,7 @@ impl Zone {
         (others, week): (Others, Week),
         name: Name,
     ) -> Option<Zone> {
-        let [min, max, duration, permanent, guard, margin, mode, manual, guard_max] = words;
+        let [min, max, duration, permanent, guard, margin, normal, guard_max] = words;
         let policy = policy_of([min, max, duration, permanent]);
         policy.validate().ok()?;
         Some(Zone {
@@ -826,8 +814,7 @@ impl Zone {
             condensation_guard: guard != 0,
             condensation_margin: DeciCelsius(margin.cast_signed()),
             condensation_max: DeciCelsius(guard_max.cast_signed()),
-            mode: ZoneMode::from_raw(mode)?,
-            manual_setpoint: DeciCelsius(manual.cast_signed()),
+            normal: DeciCelsius(normal.cast_signed()),
             others,
             week,
             name,
@@ -867,32 +854,26 @@ impl Zone {
         self.actuators_set() as u16
     }
 
-    /// Set the manual setpoint, as the parent or a change at the wall does.
-    pub const fn set_manual(&mut self, value: DeciCelsius) {
-        self.manual_setpoint = value;
-        self.set = self.set.with(MANUAL);
+    /// Set Normal's temperature, as the parent or a change at the wall does.
+    pub const fn set_normal(&mut self, value: DeciCelsius) {
+        self.normal = value;
+        self.set = self.set.with(NORMAL);
     }
 
-    /// Set the mode, as the parent does.
-    pub const fn set_mode(&mut self, mode: ZoneMode) {
-        self.mode = mode;
-        self.set = self.set.with(MODE);
+    /// Whether Normal's temperature was set.
+    pub const fn normal_set(&self) -> bool {
+        self.set.contains(NORMAL)
     }
 
-    /// Whether the manual setpoint was set.
-    pub const fn manual_set(&self) -> bool {
-        self.set.contains(MANUAL)
-    }
-
-    /// The zone's levels: Normal, its manual setpoint, and the others.
+    /// The zone's levels: Normal and the others.
     pub fn levels(&self) -> Levels {
-        Levels::of(self.manual_setpoint, &self.others)
+        Levels::of(self.normal, &self.others)
     }
 
     /// Whether the week changes nothing: no half hour of a level in use
-    /// beside Normal, so the manual setpoint is the base all week.
+    /// beside Normal, which is then the base all week.
     pub fn flat(&self) -> bool {
-        !Level::all().skip(1).any(|level| self.levels().get(level).is_some() && self.week.uses(level))
+        self.levels().flat(&self.week)
     }
 
     /// Set the levels beside Normal and the week, as the parent or the
@@ -907,14 +888,6 @@ impl Zone {
         let changed = (self.others, self.week) != (*others, week);
         (self.others, self.week) = (*others, week);
         changed
-    }
-
-    /// The zone's mode, as [`schedule::base`] takes it.
-    pub const fn schedule_mode(&self) -> schedule::ZoneMode {
-        match self.mode {
-            ZoneMode::Auto => schedule::ZoneMode::Auto,
-            ZoneMode::Manual => schedule::ZoneMode::Manual,
-        }
     }
 
     /// The zone's condensation guard, where it runs.
@@ -985,15 +958,22 @@ impl Settings for Zone {
         let others = entries.get(stored::ZONE_LEVELS).and_then(others);
         let week = entries.get(stored::ZONE_WEEK).and_then(week);
         // A zone as a release before levels stored it: its grid, read with
-        // its manual setpoint, which every empty cell was.
+        // Normal's temperature, which every empty cell was.
         let old = match (others, week, entries.get(stored::GRID).and_then(grid)) {
             (None, None, Some(grid)) => {
-                let (levels, week) = grid::from_grid(&grid, DeciCelsius(words[MANUAL].cast_signed()));
+                let (levels, week) = grid::from_grid(&grid, DeciCelsius(words[NORMAL].cast_signed()));
                 Some((*levels.others(), week))
             }
             _ => None,
         };
-        let week = old.unwrap_or_else(|| (others.unwrap_or(Zone::DEFAULT.others), week.unwrap_or(Week::NORMAL)));
+        let (others, week) =
+            old.unwrap_or_else(|| (others.unwrap_or(Zone::DEFAULT.others), week.unwrap_or(Week::NORMAL)));
+        // A zone that a release with modes stored in Manual kept one
+        // temperature, whatever its week: that is a week of Normal alone
+        // (§8.7). Its levels keep their temperatures, for a week painted
+        // later.
+        let manual = entries.get(stored::RETIRED_ZONE_MODE).is_some_and(|value| value == WAS_MANUAL.to_be_bytes());
+        let week = (others, if manual { Week::NORMAL } else { week });
         let name = entries.get(stored::NAME).and_then(Name::from_bytes).unwrap_or(Name::EMPTY);
         let unit = entries.get(stored::ZONE_UNIT).and_then(unit);
         let mut zone = Zone::from_words(words, set, week, name).unwrap_or_else(|| {
@@ -1028,6 +1008,8 @@ impl Settings for Zone {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
             || Zone::DRIVE.iter().zip(Zone::DRIVE_TAGS).any(|(reg, t)| t == tag && item(reg, value).is_some())
+            // Taken, so a save drops it.
+            || tag == stored::RETIRED_ZONE_MODE
             // Taken, so a save drops it: the levels and the week take its place.
             || (tag == stored::GRID && grid(value).is_some())
             || (tag == stored::ZONE_LEVELS && others(value).is_some())
@@ -1042,6 +1024,9 @@ impl Settings for Zone {
             || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
 }
+
+/// `zone_mode`'s word for Manual, as [`stored::RETIRED_ZONE_MODE`] holds it.
+const WAS_MANUAL: u16 = 1;
 
 /// A stored unit's path, if it is one.
 fn unit(value: &[u8]) -> Option<Path> {
@@ -1357,12 +1342,12 @@ mod tests {
         for tag in 0..=0x3000 {
             let house = appearance.contains(&tag) || time_zone.contains(&tag);
             assert_eq!(House::takes(tag, &valid(tag)), house, "0x{tag:04X}");
-            // The mode's 0 is auto; the manual setpoint's 0.0 °C is out of
-            // range. A retired tag is taken at any value, to be dropped.
+            // Normal's 0.0 °C is out of range. A retired tag is taken at any
+            // value, to be dropped.
             let items = [
                 CONDENSATION_GUARD,
                 CONDENSATION_MARGIN,
-                stored::ZONE_MODE,
+                stored::RETIRED_ZONE_MODE,
                 stored::ZONE_CONTROL,
                 stored::ZONE_DUTY,
                 stored::RETIRED_ZONE_LOOP_LENGTH,
@@ -1376,7 +1361,7 @@ mod tests {
         assert!(!Zone::takes(CONDENSATION_MARGIN, &200i16.to_be_bytes()), "20.0 K");
         assert!(!Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "not available, a reset: never stored");
         assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");
-        assert!(Zone::takes(stored::MANUAL_SETPOINT, &215i16.to_be_bytes()));
+        assert!(Zone::takes(stored::NORMAL_SETPOINT, &215i16.to_be_bytes()));
         assert!(Zone::takes(stored::GRID, &[grid::EMPTY; grid::CELLS]), "an older release's, to be read once");
         let mut week = [0u8; 2 * WEEK_WORDS];
         assert!(!Zone::takes(stored::ZONE_WEEK, &week), "Normal all week is never stored");
@@ -1397,21 +1382,50 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_stores_its_mode_manual_setpoint_levels_and_week_where_set() {
+    fn a_zone_stores_normal_its_levels_and_week_where_set() {
         let mut week = Week::NORMAL;
         week.set(13, Level::new(2).unwrap());
         let others = [None, Some(DeciCelsius(210)), None, None, None, None, None];
-        let mut zone = Zone { mode: ZoneMode::Manual, others, week, ..Zone::DEFAULT };
-        zone.set = zone.set.with(MANUAL - 1);
-        zone.set_manual(DeciCelsius(195));
+        let mut zone = Zone { others, week, ..Zone::DEFAULT };
+        zone.set_normal(DeciCelsius(195));
         let mut buf = [0; 1024];
         let mut w = Writer::new(&mut buf).unwrap();
         zone.encode(&mut w).unwrap();
         let stored = w.finish().to_vec();
-        assert_eq!(tags(&stored), [stored::ZONE_MODE, stored::MANUAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
+        assert_eq!(tags(&stored), [stored::NORMAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
         assert_eq!(Zone::from_payload(&stored), zone);
         assert!(tags(&payload(|w| Zone::DEFAULT.encode(w))).is_empty(), "a week of Normal alone is not stored");
-        assert_eq!(Zone::DEFAULT.manual_setpoint, DeciCelsius(200), "the room unit's baseline default");
+        assert_eq!(Zone::DEFAULT.normal, DeciCelsius(200), "the room unit's baseline default");
+    }
+
+    #[test]
+    fn a_zone_stored_in_manual_is_a_week_of_normal_alone_and_its_mode_is_not_stored_again() {
+        let mut week = Week::NORMAL;
+        week.set(13, Level::new(2).unwrap());
+        let others = [None, Some(DeciCelsius(210)), None, None, None, None, None];
+        let mut painted = Zone { others, week, ..Zone::DEFAULT };
+        painted.set_normal(DeciCelsius(195));
+        let stored_in = |mode: u16| {
+            payload(|w| {
+                w.put(stored::RETIRED_ZONE_MODE, &mode.to_be_bytes())?;
+                painted.encode(w)
+            })
+        };
+        assert_eq!(Zone::from_payload(&stored_in(0)), painted, "Auto: as it was");
+        let manual = Zone::from_payload(&stored_in(1));
+        assert_eq!(manual, Zone { week: Week::NORMAL, ..painted }, "Manual: Normal all week, its levels kept");
+        assert!(manual.flat());
+        assert_eq!(tags(&payload(|w| manual.encode(w))), [stored::NORMAL_SETPOINT, stored::ZONE_LEVELS]);
+
+        // The same of a grid that a release before levels stored beside the mode.
+        let mut cells = [grid::EMPTY; grid::CELLS];
+        cells[13] = grid::encode(DeciCelsius(210)).unwrap();
+        let old = payload(|w| {
+            w.put(stored::RETIRED_ZONE_MODE, &1u16.to_be_bytes())?;
+            w.put(stored::GRID, &cells)
+        });
+        let zone = Zone::from_payload(&old);
+        assert_eq!((zone.week, zone.others[0]), (Week::NORMAL, Some(DeciCelsius(210))));
     }
 
     #[test]
@@ -1420,7 +1434,7 @@ mod tests {
         cells[13..15].fill(grid::encode(DeciCelsius(210)).unwrap());
         cells[40] = grid::encode(DeciCelsius(180)).unwrap();
         let old = payload(|w| {
-            w.put(stored::MANUAL_SETPOINT, &195i16.to_be_bytes())?;
+            w.put(stored::NORMAL_SETPOINT, &195i16.to_be_bytes())?;
             w.put(stored::GRID, &cells)
         });
         let zone = Zone::from_payload(&old);
@@ -1430,9 +1444,9 @@ mod tests {
             (zone.week.level(12), zone.week.level(13), zone.week.level(14)),
             (Level::NORMAL, level(1), level(1))
         );
-        assert_eq!((zone.week.level(40), zone.manual_setpoint), (level(2), DeciCelsius(195)));
+        assert_eq!((zone.week.level(40), zone.normal), (level(2), DeciCelsius(195)));
         let saved = payload(|w| zone.encode(w));
-        assert_eq!(tags(&saved), [stored::MANUAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
+        assert_eq!(tags(&saved), [stored::NORMAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
         assert_eq!(Zone::from_payload(&saved), zone);
 
         // Beside a week of the new kind, as a release gone back to and left again leaves it, the grid counts for nothing.
@@ -1496,7 +1510,8 @@ mod tests {
         for (settings, on_the_unit, mask) in lists {
             let Kind::Bits(bits) = mask.kind else { panic!("{} is a bitfield", mask.name) };
             for (i, reg) in settings.iter().enumerate() {
-                if reg.name != co::CONDENSATION_MAX.name {
+                // Normal stands after the gap `zone_mode` left (27.12.2026).
+                if ![co::CONDENSATION_MAX.name, co::NORMAL_SETPOINT.name].contains(&reg.name) {
                     assert_eq!(reg.addr, settings[0].addr + u16::try_from(i).unwrap(), "{} is next", reg.name);
                 }
                 let bit = bits.bits.iter().find(|b| b.name == reg.name).map(|b| usize::from(b.bit));

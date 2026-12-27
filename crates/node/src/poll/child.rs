@@ -224,10 +224,10 @@ pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 /// Its length.
 pub const PAGE_LEN: usize = (co::ZONE_CHANNELS_NO.addr + 1 - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
-/// The most a [`Job`] writes: the settings, the guard's limit, the manual
-/// setpoint, the unit, the name, the levels and the week, the actuators and
+/// The most a [`Job`] writes: the settings, the guard's limit, Normal's
+/// temperature, the unit, the name, the levels and the week, the actuators and
 /// their lengths, what opens and closes the loops.
-pub const JOB_WORDS: usize = 166;
+pub const JOB_WORDS: usize = 165;
 /// The most runs a [`Job`] writes: one each.
 const JOB_RUNS: usize = 9;
 
@@ -276,8 +276,8 @@ impl Job {
 /// by the parent's side (`crate::coordinator`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneSync {
-    /// The manual setpoint both last held, `None` before they agreed.
-    pub manual: Option<u16>,
+    /// Normal's temperature both last held, `None` before they agreed.
+    pub normal: Option<u16>,
     /// The one a page last showed both to hold, kept while the child
     /// restarts or runs in safe mode: where the parent's is another by then,
     /// it was changed there, and goes down.
@@ -311,7 +311,7 @@ pub struct ZoneSync {
 impl ZoneSync {
     /// Nothing known.
     pub const NONE: ZoneSync = ZoneSync {
-        manual: None,
+        normal: None,
         seen: None,
         was_safe: false,
         kept: false,

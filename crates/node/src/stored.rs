@@ -32,11 +32,15 @@ pub const CONDENSATION_MARGIN: u16 = ITEMS;
 /// Whether a zone's condensation guard runs (§10.5), u16: 1 on, 0 off. A
 /// coordinator's zone region.
 pub const CONDENSATION_GUARD: u16 = ITEMS + 1;
-/// A zone's mode (§8.3), u16 as `zone_mode`. A coordinator's zone region.
-pub const ZONE_MODE: u16 = ITEMS + 2;
-/// A zone's manual setpoint (§8.3), i16 in 0.1 °C as `manual_setpoint`. A
-/// coordinator's zone region.
-pub const MANUAL_SETPOINT: u16 = ITEMS + 3;
+/// Retired, never to be used again: a zone's mode (§8.3), u16, 0 for Auto
+/// and 1 for Manual, before a zone was a week of levels alone (§8.7;
+/// 27.12.2026). A coordinator's zone region reads a Manual zone as one
+/// whose week is Normal's all through, and a save drops it.
+pub const RETIRED_ZONE_MODE: u16 = ITEMS + 2;
+/// Normal's temperature, the first of a zone's levels (§8.7), i16 in
+/// 0.1 °C as `normal_setpoint`; a zone's manual setpoint (§8.3) before
+/// 27.12.2026. A coordinator's zone region.
+pub const NORMAL_SETPOINT: u16 = ITEMS + 3;
 /// A zone's weekly grid (§8.2), as the releases before levels stored it:
 /// its 336 cells, a byte each. A coordinator's zone region reads it into
 /// the zone's levels and week where it has neither ([`ZONE_LEVELS`],

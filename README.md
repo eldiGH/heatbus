@@ -142,16 +142,16 @@ cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 write zone=3 setpoint_min=16 
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 --path 1 read          # the room unit on its port 1, from its mirror
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 inventory              # the devices the coordinator holds; refresh 1: read port 1 now
 cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 zones                  # the zones it regulates: open or closed, target, room, duty, source
-cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 schedule 0 week.txt    # zone 0's week ("mon-fri 06:30-08:00 21.0", the rest the manual setpoint); without a file, show it
+cargo run -p heatbus-modbus-cli -- -d /dev/ttyUSB0 schedule 0 week.txt    # zone 0's week ("level 1 21.0", then "mon-fri 06:30-08:00 1", the rest Normal's); without a file, show it
 ```
 
 `heatbus` does the same in human terms, for a person setting up a house: zones by number or name, settings by friendly names, values as people write them, `default` to reset one. It talks to the coordinator the adapter is plugged into, usually the root's free port, which holds the whole house's configuration:
 
 ```sh
 cargo run -p heatbus -- status                          # the coordinator, its clock, problems, updates, every device below it
-cargo run -p heatbus -- zones                           # the zones in use: mode, setpoint, port, what each does now
+cargo run -p heatbus -- zones                           # the zones in use: normal temperature, port, what each does now
 cargo run -p heatbus -- name 0 "Living room"            # then `zone living` finds it by the start of its name
-cargo run -p heatbus -- zone living min=16 max=24 hold=2h mode=manual setpoint=21.5
+cargo run -p heatbus -- zone living min=16 max=24 hold=2h setpoint=21.5
 cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h` (or `3d`), `resume living`
 cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it
 cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00

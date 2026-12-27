@@ -53,8 +53,10 @@
 //!   are, masks, bit c for channel c; `lengths`, how long the loop on each
 //!   is in m, the lowest channel's first, `null` for one unknown; `week`, a
 //!   number that moves whenever its week changes (its `schedule_version`:
-//!   the page then reads the week again,
-//!   `super::feed`), and its state as MQTT publishes it (§13.4).
+//!   the page then reads the week again, `super::feed`); `flat`, whether
+//!   that week changes nothing, Normal applying all through, so that what
+//!   the room heats to and its normal temperature are one (§8.7); and its
+//!   state as MQTT publishes it (§13.4).
 //!   A zone is in use while it has a room unit or a name.
 //! - `rollout`, one a coordinator, the root's `path` `"root"`: what the
 //!   rollout of the release it carries does on each of its ports (§12.7;
@@ -353,7 +355,7 @@ impl Watcher {
         j.key("wall_forever").bool(zone.policy.override_permanent);
         j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
-        j.key("week").int(v.c.schedule_version(k).into());
+        j.key("week").int(v.c.schedule_version(k).into()).key("flat").bool(zone.flat());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)
@@ -653,7 +655,7 @@ mod tests {
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
-        assert_eq!(first[1]["week"], 0);
+        assert_eq!((&first[1]["week"], &first[1]["flat"], first[1].get("mode")), (&0.into(), &true.into(), None));
         let loops = ["board", "channels", "channels_nc", "channels_no", "lengths"].map(|key| first[1][key].clone());
         assert_eq!(serde_json::json!(loops), serde_json::json!(["root", 0, 0, 0, []]));
         let guard = ["guard", "guard_margin", "guard_max"].map(|key| first[1][key].clone());
@@ -1115,7 +1117,8 @@ mod tests {
     /// (a name holds no control character). A hold and a next change each write up to 60 bytes
     /// more than the `null`s here (`{"until":"…Z","then":-3276.8}`), and
     /// every reading at its longest, `-3276.8` for `null`, three more; `week`
-    /// at its longest, `65535` for `0`, four more; `false` for the guard's
+    /// at its longest, `65535` for `0`, four more, and `false` for `flat`'s
+    /// `true`, one; `false` for the guard's
     /// `true`, and its limits and margin a digit and a tenth each, `22.5`
     /// for `22` and `10` for `5`, at most eleven more; `wall_hold` at its
     /// longest, `65534` for `0`, four more; the paths of its unit and its
@@ -1145,7 +1148,7 @@ mod tests {
         let path = "15-15-15-15-15-15-15-15".len();
         let loops = (path - "1".len()) + (path - "root".len()) + 3 * 9 + CHANNELS * "999.9,".len();
         assert!(
-            longest.0 + 2 * 60 + 2 * 3 + 4 + 11 + 4 + 1 + 2 + 18 + loops <= MAX_MESSAGE,
+            longest.0 + 2 * 60 + 2 * 3 + 4 + 1 + 11 + 4 + 1 + 2 + 18 + loops <= MAX_MESSAGE,
             "a zone of {} bytes",
             longest.0
         );

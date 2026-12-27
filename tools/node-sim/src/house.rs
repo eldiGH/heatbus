@@ -43,7 +43,7 @@ use heatbus_protocol::slave::serve;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_flags::OPEN;
 use heatbus_registers::enums::{
-    Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneControl, ZoneMode,
+    Command, PortMode, RolloutOutcome, RolloutState, UpdateError, UpdateState, ZoneControl,
 };
 
 use crate::broker;
@@ -92,13 +92,11 @@ const _: () = {
 /// What a zone's week holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Week {
-    /// Manual: its setpoint all week.
-    Manual,
-    /// Auto with nothing scheduled.
+    /// Normal alone: its setpoint all week.
     Empty,
-    /// Auto: 2.0 °C under its manual setpoint from 22:00 to 06:00.
+    /// 2.0 °C under Normal from 22:00 to 06:00.
     Night,
-    /// Auto: 2.0 °C under its manual setpoint but for 06:00 to 08:00 and
+    /// 2.0 °C under Normal but for 06:00 to 08:00 and
     /// 17:00 to 22:00.
     Day,
 }
@@ -189,7 +187,7 @@ const ROOMS: [Room; 11] = [
         name: "Bedroom",
         unit: &[CHILD_PORT, 1],
         setpoint: 190,
-        week: Week::Manual,
+        week: Week::Empty,
         start: 19.4,
         on_root: false,
         channels: 0b1,
@@ -222,7 +220,7 @@ const ROOMS: [Room; 11] = [
         name: "Guest room",
         unit: &[CHILD_PORT, 4],
         setpoint: 180,
-        week: Week::Manual,
+        week: Week::Empty,
         start: 17.6,
         on_root: false,
         channels: 0b1000,
@@ -447,7 +445,6 @@ impl House {
             if let Some(pct) = room.duty_pct {
                 zone.take_drive([ZoneControl::DutyCycle.raw(), pct], Set::NONE.with(DRIVE).with(DRIVE + 1));
             }
-            zone.set_mode(if room.week == Week::Manual { ZoneMode::Manual } else { ZoneMode::Auto });
             if matches!(room.week, Week::Night | Week::Day) {
                 (zone.others, zone.week) = week(DeciCelsius(room.setpoint), room.week == Week::Day);
             }
@@ -475,7 +472,7 @@ impl House {
             rollout: None,
         };
         for (k, room) in ROOMS.iter().enumerate() {
-            house.root.set_manual(k, DeciCelsius(room.setpoint));
+            house.root.set_normal(k, DeciCelsius(room.setpoint));
         }
         for unit in &mut house.units {
             unit.verbose = false;
@@ -734,13 +731,14 @@ mod tests {
             Week::Night | Week::Day if night => SETBACK,
             // By day at noon, inside its working day's level.
             Week::Day => DAY_SETBACK,
-            Week::Manual | Week::Empty | Week::Night => 0,
+            Week::Empty | Week::Night => 0,
         };
         room.setpoint - set_back
     }
 
     /// What the admin page asks on its feed reaches a room unit on the
-    /// root and one below the child: a mode, then a setpoint.
+    /// root and one below the child: a week of Normal alone, then a
+    /// setpoint.
     #[test]
     fn what_the_page_asks_reaches_the_units_on_both_floors() {
         use heatbus_node::admin::feed::{self, Incoming};
@@ -768,11 +766,11 @@ mod tests {
             }
         };
         for k in [1, 7] {
-            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"manual"}}"#));
+            ask(&mut house, format!(r#"{{"type":"week","id":1,"zone":{k},"cells":"{}"}}"#, "0".repeat(HALF_HOURS)));
             ask(&mut house, format!(r#"{{"type":"setpoint","id":2,"zone":{k},"value":23.5}}"#));
             let [flags, heats_to, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
             assert_eq!((flags & REGULATED != 0, heats_to), (true, 235), "zone {k}");
-            assert_eq!(house.root.config().zones[k].manual_setpoint, DeciCelsius(235), "zone {k}");
+            assert_eq!(house.root.config().zones[k].normal, DeciCelsius(235), "zone {k}");
             ask(&mut house, format!(r#"{{"type":"hold","id":3,"zone":{k},"value":17,"minutes":90}}"#));
             assert_eq!(house.root.zone_entry(&house.root_ports, k).unwrap()[1], 170, "zone {k} held");
             ask(&mut house, format!(r#"{{"type":"end_hold","id":4,"zone":{k}}}"#));
@@ -947,7 +945,6 @@ mod tests {
         // Every half hour on level 3, at 24.0 °C.
         let cells = "3".repeat(HALF_HOURS);
         for k in [1, 7] {
-            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"auto"}}"#));
             let week = format!(r#"{{"type":"week","id":2,"zone":{k},"cells":"{cells}","level_3":24}}"#);
             assert_eq!(ask(&mut house, week), r#"{"type":"result","id":2,"error":null}"#, "zone {k}");
             let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
@@ -992,24 +989,24 @@ mod tests {
             }
         };
         for k in [1, 7] {
-            ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"manual"}}"#), 500);
+            ask(
+                &mut house,
+                format!(r#"{{"type":"week","id":1,"zone":{k},"cells":"{}"}}"#, "0".repeat(HALF_HOURS)),
+                500,
+            );
             ask(&mut house, format!(r#"{{"type":"setpoint","id":2,"zone":{k},"value":21}}"#), 500);
             ask(&mut house, format!(r#"{{"type":"hold","id":3,"zone":{k},"value":17,"minutes":90}}"#), 1);
             ask(&mut house, format!(r#"{{"type":"setpoint","id":4,"zone":{k},"value":17.5}}"#), 500);
             let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
             let (heats_to, source) = (entry[1], regulate::source(&entry));
             assert_eq!((heats_to, source), (175, Some(SetpointSource::Hold)), "zone {k}: the hold at the new value");
-            assert_eq!(
-                house.root.config().zones[k].manual_setpoint,
-                DeciCelsius(210),
-                "zone {k}: its normal as it was"
-            );
+            assert_eq!(house.root.config().zones[k].normal, DeciCelsius(210), "zone {k}: its normal as it was");
             ask(&mut house, format!(r#"{{"type":"end_hold","id":5,"zone":{k}}}"#), 1);
             ask(&mut house, format!(r#"{{"type":"setpoint","id":6,"zone":{k},"value":22}}"#), 500);
             let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
             let (heats_to, source) = (entry[1], regulate::source(&entry));
-            assert_eq!((heats_to, source), (220, Some(SetpointSource::Manual)), "zone {k}: for good, no hold");
-            assert_eq!(house.root.config().zones[k].manual_setpoint, DeciCelsius(220), "zone {k}");
+            assert_eq!((heats_to, source), (220, Some(SetpointSource::Normal)), "zone {k}: for good, no hold");
+            assert_eq!(house.root.config().zones[k].normal, DeciCelsius(220), "zone {k}");
         }
     }
 

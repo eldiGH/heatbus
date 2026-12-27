@@ -31,10 +31,6 @@ test('a command is one flat object the root reads, its value in tenths', () => {
     '{"type":"hold","zone":0,"value":0.3,"minutes":120,"id":8}',
   );
   assert.equal(encode(9, { type: 'end_hold', zone: 2 }), '{"type":"end_hold","zone":2,"id":9}');
-  assert.equal(
-    encode(10, { type: 'mode', zone: 2, mode: 'manual' }),
-    '{"type":"mode","zone":2,"mode":"manual","id":10}',
-  );
   assert.equal(encode(11, { type: 'read_week', zone: 4 }), '{"type":"read_week","zone":4,"id":11}');
   assert.equal(encode(12, { type: 'week', zone: 4, cells: 'vr6+' }), '{"type":"week","zone":4,"cells":"vr6+","id":12}');
 });

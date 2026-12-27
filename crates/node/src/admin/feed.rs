@@ -15,9 +15,8 @@
 //!   good as at the wall, or, while a hold runs, that hold at this
 //!   temperature;
 //! - `hold`: `value` in °C for `minutes`; `end_hold` ends the hold;
-//! - `normal`: `value` in °C, the zone's normal temperature, its manual
-//!   setpoint;
-//! - `mode`: `mode`, `auto` or `manual`;
+//! - `normal`: `value` in °C, the zone's normal temperature, the first of
+//!   its levels;
 //! - `read_week`: nothing more; its result carries the zone's week as
 //!   `cells` ([`WEEK_CHARS`] characters, one a half hour, Monday 00:00
 //!   first: its level's number, `0` for Normal to `7`;
@@ -172,7 +171,7 @@ use heatbus_control::levels::{HALF_HOURS, LEVELS, Level, Others, Week};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_HOPS, Path};
 use heatbus_registers::bits::network_set;
-use heatbus_registers::enums::{NtpSource, ZoneMode};
+use heatbus_registers::enums::NtpSource;
 use heatbus_registers::{Kind, Reg, coordinator as co, na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
@@ -236,7 +235,7 @@ type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`; the others, which are no plain number, are
 /// [`places_in`]'s.
-const ZONE_SETTINGS: [Setting; 14] = [
+const ZONE_SETTINGS: [Setting; 13] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
@@ -244,8 +243,7 @@ const ZONE_SETTINGS: [Setting; 14] = [
     ("guard_max", &co::CONDENSATION_MAX),
     ("wall_hold", &co::OVERRIDE_DURATION),
     ("wall_forever", &co::OVERRIDE_PERMANENT),
-    ("mode", &co::ZONE_MODE),
-    ("normal", &co::MANUAL_SETPOINT),
+    ("normal", &co::NORMAL_SETPOINT),
     ("control", &co::ZONE_CONTROL),
     ("share", &co::ZONE_DUTY),
     ("channels", &co::ZONE_CHANNELS),
@@ -1070,8 +1068,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
                 _ => Err(Refused::Payload),
             };
         }
-        "setpoint" | "hold" | "end_hold" | "normal" | "mode" | "read_week" | "week" | "read_zone" | "zone_settings" => {
-        }
+        "setpoint" | "hold" | "end_hold" | "normal" | "read_week" | "week" | "read_zone" | "zone_settings" => {}
         _ => return Err(Refused::Topic),
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
@@ -1087,15 +1084,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
             Command::Setpoint(k, ZoneCommand::Hold { value: value()?, seconds })
         }
         "end_hold" => Command::Setpoint(k, ZoneCommand::EndHold),
-        "normal" => Command::Normal(k, value()?),
-        _ => Command::Mode(
-            k,
-            match string("mode") {
-                Some("auto") => ZoneMode::Auto,
-                Some("manual") => ZoneMode::Manual,
-                _ => return Err(Refused::Payload),
-            },
-        ),
+        _ => Command::Normal(k, value()?),
     }))
 }
 
@@ -1274,12 +1263,8 @@ mod tests {
             (4, Ok(Asked::Command(Command::Normal(2, DeciCelsius(200)))))
         );
         assert_eq!(
-            command(r#"{"type":"mode","id":4294967295,"zone":2,"mode":"manual"}"#),
-            (u32::MAX, Ok(Asked::Command(Command::Mode(2, ZoneMode::Manual))))
-        );
-        assert_eq!(
-            command(r#"{"type":"mode","id":5,"zone":2,"mode":"auto"}"#).1,
-            Ok(Asked::Command(Command::Mode(2, ZoneMode::Auto)))
+            command(r#"{"type":"normal","id":4294967295,"zone":2,"value":5}"#),
+            (u32::MAX, Ok(Asked::Command(Command::Normal(2, DeciCelsius(50)))))
         );
     }
 
@@ -1297,7 +1282,7 @@ mod tests {
         assert_eq!(refused(r#"{"type":"setpoint","id":1,"zone":3}"#), Refused::Payload);
         assert_eq!(refused(r#"{"type":"hold","id":1,"zone":3,"value":21,"minutes":0}"#), Refused::Payload);
         assert_eq!(refused(r#"{"type":"hold","id":1,"zone":3,"value":21,"minutes":71582789}"#), Refused::Payload);
-        assert_eq!(refused(r#"{"type":"mode","id":1,"zone":3,"mode":"off"}"#), Refused::Payload);
+        assert_eq!(refused(r#"{"type":"mode","id":1,"zone":3,"mode":"manual"}"#), Refused::Topic, "no modes (§8.7)");
         for dropped in [r#"{"type":"setpoint","zone":3,"value":21}"#, r#"{"type":"mode","id":-1}"#, "[1]", ""] {
             assert_eq!(asks(dropped), Incoming::Nothing, "{dropped}");
         }
@@ -1317,10 +1302,7 @@ mod tests {
         };
         let done = answer(&mut c, r#"{"type":"normal","id":7,"zone":2,"value":19.5}"#);
         assert_eq!(done, serde_json::json!({ "type": "result", "id": 7, "error": null }));
-        assert_eq!(c.config().zones[2].manual_setpoint, DeciCelsius(195));
-        let done = answer(&mut c, r#"{"type":"mode","id":8,"zone":2,"mode":"manual"}"#);
-        assert_eq!(done["error"], serde_json::Value::Null);
-        assert_eq!(c.config().zones[2].mode, ZoneMode::Manual);
+        assert_eq!(c.config().zones[2].normal, DeciCelsius(195));
         // No room unit to take a setpoint, and what was not understood.
         let refused = answer(&mut c, r#"{"type":"setpoint","id":9,"zone":2,"value":21}"#);
         assert_eq!(refused, serde_json::json!({ "type": "result", "id": 9, "error": "no_unit" }));
@@ -1982,8 +1964,9 @@ mod tests {
         );
         assert_eq!(sent(&mut c, &settings), Value::Null);
         let first = zone(&mut c, 0);
+        // The mode, which a backup from before 27.12.2026 still names, counts for nothing.
         let set = json!({
-            "min": 16.5, "guard": 0, "mode": "manual", "normal": 21, "unit": null, "board": "1", "channels": 3,
+            "min": 16.5, "guard": 0, "normal": 21, "unit": null, "board": "1", "channels": 3,
             "channels_nc": 2, "channels_no": 0, "lengths": [42.5, null],
         });
         assert_eq!(
@@ -2143,7 +2126,7 @@ mod tests {
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let set = [
             r#"{"type":"house_settings","accent":"blue","tz_offset":-300,"id":1}"#,
-            r#"{"type":"zone_settings","zone":2,"min":16,"guard":false,"mode":"manual","normal":21,"unit":"1","board":"root","channels":1,"lengths":"10","id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":16,"guard":false,"normal":21,"unit":"1","board":"root","channels":1,"lengths":"10","id":1}"#,
             r#"{"type":"board_settings","path":"root","min_open":30,"id":1}"#,
         ];
         for text in set {
@@ -2152,7 +2135,7 @@ mod tests {
         assert!(c.config().house != House::DEFAULT && c.config().manifold.min_open_dm == 300);
         let back = [
             r#"{"type":"house_settings","accent":"default","tz_offset":"default","id":1}"#,
-            r#"{"type":"zone_settings","zone":2,"min":"default","guard":"default","mode":"default","normal":"default","unit":"default","board":"default","id":1}"#,
+            r#"{"type":"zone_settings","zone":2,"min":"default","guard":"default","normal":"default","unit":"default","board":"default","id":1}"#,
             r#"{"type":"board_settings","path":"root","min_open":"default","id":1}"#,
         ];
         for text in back {
@@ -2256,7 +2239,6 @@ mod tests {
             lengths_dm: [9_999; CHANNELS],
         });
         zone.policy.override_duration_s = 65_534;
-        zone.mode = ZoneMode::Manual;
         config.house.set = Set::first(House::SETTINGS.len());
         let change = MqttChange {
             host: Text::of(&quotes(MQTT_BYTES)),

@@ -68,14 +68,15 @@ export interface Zone {
   lengths: ReadonlyMap<number, number>;
   /** A number that moves whenever its week changes: the week is then read again (`lib/week.ts`). */
   week: number;
-  mode: 'auto' | 'manual';
-  /** Its manual setpoint, °C. */
+  /** Whether that week changes nothing: Normal applies all through, and the room keeps one temperature. */
+  flat: boolean;
+  /** Its normal temperature, the first of its levels, °C. */
   normal: number;
   /** What the unit applies now, °C. */
   setpoint: number | null;
   /** What the loop regulates to, °C: the setpoint, or the condensation guard's floor. */
   target: number | null;
-  /** Where the setpoint comes from (`SetpointSource`: `manual`, `schedule`, `hold`, `no_clock`), while regulated. */
+  /** Where the setpoint comes from (`SetpointSource`: `normal`, `schedule`, `hold`, `no_clock`), while regulated. */
   source: string | null;
   /** A hold running: when it ends, and the setpoint then. */
   hold: { until: number; then: number | null } | null;
@@ -470,9 +471,9 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   const humidity = f.number('humidity');
   const floor = f.number('condensation_floor');
   const regulation = f.string('regulation');
-  const { mode, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
+  const { flat, normal, min, max, week, duty, open, stale, clamped, condensation_capped: capped } = m;
   if (!f.ok) return null;
-  if (mode !== 'auto' && mode !== 'manual') return null;
+  if (typeof flat !== 'boolean') return null;
   if (typeof normal !== 'number' || typeof duty !== 'number') return null;
   if (typeof min !== 'number' || typeof max !== 'number') return null;
   if (typeof week !== 'number') return null;
@@ -528,7 +529,7 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     no,
     lengths,
     week,
-    mode,
+    flat,
     normal,
     setpoint,
     target,

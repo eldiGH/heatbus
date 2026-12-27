@@ -465,7 +465,7 @@ heatbus -d PATH network mqtt=BROKER mqtt-user=NAME --mqtt-password   # asks for 
 mosquitto_sub -h BROKER -u NAME -P … -v -t 'heatbus/#' -t 'homeassistant/#'
 mosquitto_pub -h BROKER … -t heatbus/zone/0/setpoint/set -m 21.5
 mosquitto_pub -h BROKER … -t heatbus/zone/0/hold/set -m '{"setpoint": 19, "minutes": 90}'   # or -m end
-mosquitto_pub -h BROKER … -t heatbus/zone/0/mode/set -m heat                                  # or auto
+mosquitto_pub -h BROKER … -t heatbus/zone/0/normal/set -m 21                                  # the zone's normal temperature
 heatbus -d PATH network mqtt-tls=on                                   # TLS 1.3, port 8883 unless mqtt-port is set
 heatbus -d PATH network mqtt-ca=my-ca.pem                              # trust your own CA (ECDSA) beside Let's Encrypt
 heatbus -d PATH network mqtt-tls-check=off                             # encrypted, the certificate unchecked

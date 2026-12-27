@@ -53,8 +53,7 @@ export interface ZoneSettings {
   guard_max?: number | Default;
   wall_hold?: number | Default;
   wall_forever?: boolean | Default;
-  /** Its mode and normal temperature, which a room's everyday control sets (`lib/control.ts`): here only taken back. */
-  mode?: Default;
+  /** Its normal temperature, which a room's everyday control sets (`lib/control.ts`): here only taken back. */
   normal?: Default;
   /** What opens and closes its loops without a unit, and the share of the time they are open then, % (`lib/place.ts`). */
   control?: Zone['control'] | Default;

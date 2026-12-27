@@ -71,8 +71,8 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Set a zone's temperature for good, as HA does: in a manual zone its
-    /// setpoint, in an auto one until the week's next change.
+    /// Set a zone's temperature for good, as HA does: its normal temperature
+    /// where its week is of that alone, else until the week's next change.
     Set { zone: String, temperature: String },
     /// Hold a zone at a temperature for a while: `hold salon 23 2h`,
     /// `hold salon 16 3d`.
@@ -82,7 +82,7 @@ enum Command {
     /// Show a zone's levels and its week, or write them from FILE: a line a
     /// level, "level 1 21.0", then a line per group of days, each a range
     /// and its level, "mon-fri 06:30-08:00 1  22:00-06:30 2"; the rest of
-    /// the week is Normal's, the manual setpoint.
+    /// the week is Normal's, the zone's `setpoint`.
     Schedule { zone: String, file: Option<PathBuf> },
     /// Show the house's settings, or change them as KEY=VALUE
     /// (`heatbus house --help` lists them).
@@ -269,7 +269,7 @@ fn main() -> Result<()> {
             }
             let (others, week) = net.week(page.number)?;
             let text = week::format(&others, &week);
-            print!("{}", if text.is_empty() { "(Normal alone: the manual setpoint all week)\n" } else { &text });
+            print!("{}", if text.is_empty() { "(Normal alone, all week)\n" } else { &text });
             Ok(())
         }
         Command::House { changes } => {
@@ -878,7 +878,7 @@ fn rows(table: &[(&str, &str, &str)]) -> Vec<setting::HelpRow> {
 /// `heatbus zone --help`'s list.
 fn zone_help() -> String {
     format!(
-        "{}\n{}\nExamples:\n  heatbus zone salon mode=manual setpoint=21.5\n  \
+        "{}\n{}\nExamples:\n  heatbus zone salon setpoint=21.5\n  \
          heatbus zone 3 min=16 max=24 hold=2h\n  heatbus zone salon board=1 channels=0,2 lengths=0:42.5,2:20\n  \
          heatbus zone hallway control=duty-cycle share=30",
         setting::help(

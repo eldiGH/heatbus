@@ -215,9 +215,6 @@
       <p class="hint">
         Blank is Normal, {degrees(zone.normal)}. Every other level has its colour and its temperature, which applies in
         each of its half hours.
-        {#if zone.mode === 'manual'}
-          In Manual the week waits: the room keeps its normal temperature.
-        {/if}
       </p>
     </div>
     <Said sign={$editor.said} />

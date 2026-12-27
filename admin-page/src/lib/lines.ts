@@ -27,27 +27,28 @@ export interface Lines {
   under: readonly Under[];
 }
 
-/** The normal temperature's line in Auto, where the week's blank half hours are it (`lib/week.ts`). */
+/** The normal temperature's line where the week has other levels: its blank half hours are it (`lib/week.ts`). */
 const BLANK: Under = { kind: 'normal', label: 'Normal' };
 
 /**
- * A room's control in words, at `now`. By the hold and the mode alone, not by where the setpoint comes from
- * (`source`), which the feed tells a message after the hold: the lines would change twice.
+ * A room's control in words, at `now`. By the hold and whether the week changes anything (`flat`) alone, not by
+ * where the setpoint comes from (`source`), which the feed tells a message after the hold: the lines would change
+ * twice. A room whose week is of Normal alone has one temperature: what it heats to is its normal temperature.
  */
-export function lines(zone: Pick<Zone, 'mode' | 'hold'>, now: number): Lines {
-  const auto = zone.mode === 'auto';
+export function lines(zone: Pick<Zone, 'flat' | 'hold'>, now: number): Lines {
+  const changes = !zone.flat;
   if (zone.hold) {
     return {
       main: 'hold',
       label: 'Hold at',
       // A hold may last days: its end is said with its day where that is not today.
       note: `until ${clockDay(zone.hold.until, now)}`,
-      under: auto
+      under: changes
         ? [{ kind: 'then', label: 'Then, by its week', value: zone.hold.then }, BLANK]
         : [{ kind: 'normal', label: 'Then back to' }],
     };
   }
-  return auto
+  return changes
     ? { main: 'now', label: 'Heat to', note: null, under: [BLANK] }
     : { main: 'normal', label: 'Heat to', note: null, under: [] };
 }

@@ -5,9 +5,8 @@ A dashboard card for Home Assistant that shows one zone: the room's temperature 
 | On the card | What it does |
 | --- | --- |
 | **Now**, − and + | Sets what applies now. During a hold it changes the hold's temperature and keeps its end; without one it does what Home Assistant's own thermostat does. |
-| **Normal**, − and + | Sets the zone's normal temperature, the manual setpoint, also while a hold runs. |
+| **Normal**, − and + | Sets the zone's normal temperature, the first of its week's levels, also while a hold runs. |
 | **End hold** | Ends the hold. The row shows only while one runs. |
-| **Schedule**, **Manual** | The zone's mode. |
 
 The card only uses the entities the root announces over MQTT, so without it everything still works from Home Assistant's own cards: the thermostat, "Normal temperature", "Hold until" and "End hold".
 

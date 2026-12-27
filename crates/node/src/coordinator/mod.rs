@@ -67,7 +67,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{down_pending, error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
-    Command, DeviceType, MqttState, NamesSync, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState, ZoneMode,
+    Command, DeviceType, MqttState, NamesSync, PortMode, SelectorStatus, SetpointCommand, Valve, WifiState,
 };
 use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 
@@ -674,18 +674,11 @@ impl Coordinator {
         self.down_changed != 0
     }
 
-    /// Set zone `k`'s mode, as a parent's write of `zone_mode` would (the
-    /// root's MQTT side, §13): stored, and kept below. Whether there is
-    /// such a zone.
-    pub fn set_mode(&mut self, k: usize, mode: ZoneMode) -> bool {
-        self.change_zone(k, |zone| zone.set_mode(mode))
-    }
-
-    /// Set zone `k`'s manual setpoint, its normal temperature, as a parent's
-    /// write of `manual_setpoint` would (the root's MQTT side, §13): stored,
+    /// Set zone `k`'s normal temperature, the first of its levels, as a
+    /// parent's write of `normal_setpoint` would (the root's MQTT side, §13): stored,
     /// and kept below; a hold running goes on. Whether there is such a zone.
-    pub fn set_manual(&mut self, k: usize, value: DeciCelsius) -> bool {
-        self.change_zone(k, |zone| zone.set_manual(value))
+    pub fn set_normal(&mut self, k: usize, value: DeciCelsius) -> bool {
+        self.change_zone(k, |zone| zone.set_normal(value))
     }
 
     /// Set zone `k`'s levels beside Normal and its week, as a parent's
@@ -865,8 +858,8 @@ impl Coordinator {
         if unit.in_safe_mode() {
             (*keeper, *hold_keeper) = (Keeper::NEW, hold::Keeper::NEW);
         } else {
-            if let Some(manual) = keeper.step(baseline::takes_manual(zone), base.value, unit) {
-                zone.set_manual(manual);
+            if let Some(normal) = keeper.step(baseline::takes_normal(zone), base.value, unit) {
+                zone.set_normal(normal);
                 changed = true;
             }
             hold_keeper.step(&mut zone.hold, (port, unit), at.now_ms, at.utc_s);
@@ -2025,7 +2018,7 @@ pub(crate) mod tests {
     use heatbus_protocol::slave::serve;
     use heatbus_protocol::units::DeciCelsius;
     use heatbus_registers::bits::{house_set, inventory_status, network_set, pending_flags, zone_set};
-    use heatbus_registers::enums::{Accent, Language, NtpSource, SetpointSource, WifiState, ZoneMode};
+    use heatbus_registers::enums::{Accent, Language, NtpSource, SetpointSource, WifiState};
     use heatbus_registers::room_unit as ru;
     use heatbus_store::entries::{Settings, Writer};
 
@@ -2132,6 +2125,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_week_that_changes_its_level_says_so_while_the_clock_is_not_set() {
+        use heatbus_registers::bits::zone_flags;
+        let mut b = bench();
+        b.run_until(1_500);
+        let mut c = Coordinator::new(&BOARD, mapped());
+        let mut bank = c.bank(&[], 0);
+        write(&mut bank, LEVEL_1, &[230]).unwrap();
+        write(&mut bank, WEEK + 18, &[0x1000]).unwrap();
+        let mut ports = vec![Port::RoomUnit(b.poller)];
+        c.advance(1_500, &mut ports);
+        let entry = read(&mut c.bank(&ports, 1_500), regulate::ENTRIES, 5).unwrap();
+        assert_eq!(
+            (entry[0] & zone_flags::NO_CLOCK, entry[1], entry[3] >> 8),
+            (zone_flags::NO_CLOCK, 200, SetpointSource::NoClock.raw()),
+            "Normal, as nobody knows which half hour it is"
+        );
+    }
+
+    #[test]
     fn the_zone_of_the_room_unit_on_port_1_is_regulated_and_its_state_served() {
         use heatbus_registers::bits::zone_flags;
         let mut b = bench();
@@ -2139,9 +2151,8 @@ pub(crate) mod tests {
         let mut ports = vec![Port::RoomUnit(RoomUnitPoller::new(1))];
         c.advance(0, &mut ports);
         let mut bank = c.bank(&ports, 0);
-        // No clock set: the manual setpoint, as an Auto zone without valid time.
-        let booting =
-            zone_flags::REGULATED | zone_flags::LOST | zone_flags::BOOT | zone_flags::OPEN | zone_flags::NO_CLOCK;
+        // No clock set, and none needed: a week of Normal alone.
+        let booting = zone_flags::REGULATED | zone_flags::LOST | zone_flags::BOOT | zone_flags::OPEN;
         assert_eq!(read(&mut bank, regulate::ENTRIES, 5).unwrap()[0], booting, "not read yet: open");
 
         b.run_until(1_500);
@@ -2149,10 +2160,10 @@ pub(crate) mod tests {
         c.advance(1_500, &mut ports);
         let mut bank = c.bank(&ports, 1_500);
         let entry = read(&mut bank, regulate::ENTRIES, 5).unwrap();
-        let no_clock = SetpointSource::NoClock.raw() << 8;
+        let normal = SetpointSource::Normal.raw() << 8;
         assert_eq!(
             entry,
-            [zone_flags::REGULATED | zone_flags::NO_CLOCK, 200, 2137, no_clock, na::I16.cast_unsigned()],
+            [zone_flags::REGULATED, 200, 2137, normal, na::I16.cast_unsigned()],
             "21.37 °C against 20.0 °C: closed"
         );
         let hot = read(&mut bank, co::HOT_ZONE_STATE_VERSION.addr, 1).unwrap();
@@ -2670,7 +2681,6 @@ pub(crate) mod tests {
         fn new() -> Tree {
             let mut config = Config::DEFAULT;
             config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
-            config.zones[0].set_mode(ZoneMode::Manual);
             let unit = bench().device;
             let mut ports = [vec![Port::Coordinator(ChildPoller::new(1))], vec![Port::of::<1>(PortMode::RoomUnit)]];
             ports.iter_mut().flatten().for_each(|port| port.look(true));
@@ -2778,12 +2788,12 @@ pub(crate) mod tests {
         t.run(20_000);
         let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
         let set = t.worst(|t, v| assert!(t.k[0].command(&t.ports[0], 0, ZoneCommand::Set(DeciCelsius(v)))), on_unit);
-        let normal = t.worst(|t, v| assert!(t.k[0].set_manual(0, DeciCelsius(v))), on_unit);
+        let normal = t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v))), on_unit);
         let shown = t.worst(Tree::turn, |t, v| t.shown() == Some(v.cast_unsigned()));
-        let manual = t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].manual_setpoint == DeciCelsius(v));
-        std::println!("worst: set {set}, normal {normal}, shown {shown}, manual {manual} ms");
+        let taken = t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].normal == DeciCelsius(v));
+        std::println!("worst: set {set}, normal {normal}, shown {shown}, taken {taken} ms");
         assert!(set <= 1_000 && normal <= 1_500, "down: {set}, {normal} ms");
-        assert!(shown <= 1_800 && manual <= 1_800, "up: {shown}, {manual} ms");
+        assert!(shown <= 1_800 && taken <= 1_800, "up: {shown}, {taken} ms");
 
         // At rest the lines stay mostly free.
         let before = t.busy;
@@ -2816,15 +2826,15 @@ pub(crate) mod tests {
         t.run(20_000);
         t.lose = 7;
         let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
-        t.worst(|t, v| assert!(t.k[0].set_manual(0, DeciCelsius(v))), on_unit);
-        t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].manual_setpoint == DeciCelsius(v));
+        t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v))), on_unit);
+        t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].normal == DeciCelsius(v));
         assert!(!t.ports[0][0].is_stale() && !t.ports[1][0].is_stale());
 
         t.lose = 1;
         let took = t.until(|t| t.ports[0][0].is_stale());
         assert!((2_000..5_000).contains(&took), "stale after three polls: {took} ms");
         let before = t.replies;
-        t.k[0].set_manual(0, DeciCelsius(190));
+        t.k[0].set_normal(0, DeciCelsius(190));
         t.run(10_000);
         assert!(t.replies - before <= 2 * 2 * 11, "a retry a second on each line: {}", t.replies - before);
         t.lose = 0;
@@ -3549,15 +3559,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_zone_below_a_child_takes_the_parents_configuration_and_its_manual_setpoint_flows_both_ways() {
+    fn a_zone_below_a_child_takes_the_parents_configuration_and_normal_flows_both_ways() {
         let mut b = bench();
         b.run_until(1_500);
         let mut k2 = Coordinator::new(&BOARD, mapped());
         let mut k2_ports = vec![Port::RoomUnit(b.poller)];
-        let manual_on = |k: &mut Coordinator| k.config().zones[0].manual_setpoint.0.cast_unsigned();
-        // A manual setpoint set on K2 before K1 knew it: the regulating
+        let normal_on = |k: &mut Coordinator| k.config().zones[0].normal.0.cast_unsigned();
+        // Normal's temperature set on K2 before K1 knew it: the regulating
         // coordinator's wins.
-        write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50, 0, 205]).unwrap();
+        write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50]).unwrap();
+        write(&mut k2.bank(&[], 0), co::NORMAL_SETPOINT.addr, &[205]).unwrap();
+        let across = write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50, 0, 205]);
+        assert_eq!(exception(across), Exception::IllegalDataAddress, "0x0107, where the mode was, is a gap");
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = k1.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[0, 170, 240]).unwrap();
@@ -3578,8 +3591,8 @@ pub(crate) mod tests {
         );
         assert_eq!((two.others[0], two.week.level(20)), (Some(DeciCelsius(210)), Level::new(1).unwrap()));
         assert_eq!(two.set, one.set, "K2's own settings reset, as K1 has not set them");
-        assert_eq!(one.manual_setpoint, DeciCelsius(205), "K2's manual setpoint came up");
-        assert!(one.manual_set());
+        assert_eq!(one.normal, DeciCelsius(205), "K2's normal temperature came up");
+        assert!(one.normal_set());
         let Port::Coordinator(child) = &k1_ports[0] else { unreachable!() };
         let writes = child.counters().writes;
 
@@ -3589,9 +3602,9 @@ pub(crate) mod tests {
         assert_eq!(child.counters().writes, writes);
 
         // Changed on K1 (the admin panel, HA): it goes down.
-        write(&mut k1.bank(&[], 30_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        write(&mut k1.bank(&[], 30_000), co::NORMAL_SETPOINT.addr, &[215]).unwrap();
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (30_000, 35_000, 0));
-        assert_eq!(manual_on(&mut k2), 215);
+        assert_eq!(normal_on(&mut k2), 215);
 
         // The guard's limit too, and its reset.
         for (from, word, held) in [(35_000, 240, 240), (40_000, na::I16.cast_unsigned(), 220)] {
@@ -3600,18 +3613,18 @@ pub(crate) mod tests {
             assert_eq!(k2.config().zones[0].condensation_max, DeciCelsius(held));
         }
 
-        // Changed on K2 (at the wall, in Manual): it comes up.
-        assert!(k2.set_manual(0, DeciCelsius(190)));
+        // Changed on K2 (at the wall, its week being of one level): it comes up.
+        assert!(k2.set_normal(0, DeciCelsius(190)));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (45_000, 50_000, 0));
-        assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190));
-        assert_eq!(manual_on(&mut k2), 190, "and stays");
+        assert_eq!(k1.config().zones[0].normal, DeciCelsius(190));
+        assert_eq!(normal_on(&mut k2), 190, "and stays");
 
         // K2 is replaced by a fresh one: K1 restores it, its setpoint included.
         let mut k2 = Coordinator::new(&BOARD, mapped());
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (50_000, 60_000, 50_000));
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
         assert_eq!(
-            (two.policy, two.name, two.others, two.week, two.manual_setpoint),
+            (two.policy, two.name, two.others, two.week, two.normal),
             (one.policy, one.name, one.others, one.week, DeciCelsius(190))
         );
     }
@@ -3627,14 +3640,14 @@ pub(crate) mod tests {
                 run_tree(k1, &mut k1_ports, k2, &mut k2_ports, (from, to, 0));
             };
             run(&mut k1, &mut k2, 0, 20_000);
-            write(&mut k1.bank(&[], 20_000), co::MANUAL_SETPOINT.addr, &[210]).unwrap();
+            write(&mut k1.bank(&[], 20_000), co::NORMAL_SETPOINT.addr, &[210]).unwrap();
             let second = 20_000 + gap_ms;
             run(&mut k1, &mut k2, 20_001, second);
             write(&mut k1.bank(&[], second), co::ZONE.addr, &[0, 160]).unwrap();
-            write(&mut k1.bank(&[], second), co::MANUAL_SETPOINT.addr, &[220]).unwrap();
+            write(&mut k1.bank(&[], second), co::NORMAL_SETPOINT.addr, &[220]).unwrap();
             run(&mut k1, &mut k2, second + 1, second + 10_000);
             let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
-            assert_eq!((one.manual_setpoint.0, two.manual_setpoint.0), (220, 220), "{gap_ms} ms apart");
+            assert_eq!((one.normal.0, two.normal.0), (220, 220), "{gap_ms} ms apart");
             assert_eq!(two.policy.min.0, 160, "{gap_ms} ms apart: not 30 s later");
         }
     }
@@ -3685,7 +3698,7 @@ pub(crate) mod tests {
             b.run_until(t);
             with_port(&mut b, |ports| c.advance(t, ports));
         }
-        assert_eq!((setpoint(&b).0, c.config().zones[0].manual_setpoint.0), (200, 200));
+        assert_eq!((setpoint(&b).0, c.config().zones[0].normal.0), (200, 200));
     }
 
     #[test]
@@ -3702,12 +3715,12 @@ pub(crate) mod tests {
         assert_eq!(k1.config().zones[0].unit, Path::from_hops(&[1, 1]).unwrap(), "learnt from K2");
 
         // Zone 0's unit is below K2: K1 takes the command and passes it on.
-        // A set where the week is flat is the manual setpoint, kept by K2,
+        // A set where the week is flat is Normal's temperature, kept by K2,
         // the coordinator with the unit, and come up to K1 from there.
         write(&mut k1.bank(&k1_ports, 10_000), co::COMMAND_ZONE.addr, &set(0, 190)).unwrap();
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (10_000, 20_000, 0));
-        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(190), "carried out by K2");
-        assert_eq!(k1.config().zones[0].manual_setpoint, DeciCelsius(190), "and come up");
+        assert_eq!(k2.config().zones[0].normal, DeciCelsius(190), "carried out by K2");
+        assert_eq!(k1.config().zones[0].normal, DeciCelsius(190), "and come up");
     }
 
     #[test]
@@ -4274,12 +4287,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_schedule_sets_the_units_baseline_and_manual_takes_the_wall() {
+    fn the_week_sets_the_units_baseline_and_a_week_of_one_level_takes_the_wall() {
         let mut b = bench();
         b.run_until(1_500);
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 1_500);
-        // Tuesday 15.12.2026, 12:00 CET; from that cell on, 23.0 °C all week.
+        // Tuesday 15.12.2026, 12:00 CET; in that half hour level 1, 23.0 °C.
         write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
         write(&mut bank, LEVEL_1, &[230]).unwrap();
         write(&mut bank, WEEK + 18, &[0x1000]).unwrap();
@@ -4295,16 +4308,16 @@ pub(crate) mod tests {
         };
         assert_eq!(source(&mut c, &mut b, 4_000), SetpointSource::Schedule.raw());
 
-        // Manual: the manual setpoint, 20.0 °C; then a change at the wall becomes it.
-        write(&mut c.bank(&[], 4_000), co::ZONE_MODE.addr, &[ZoneMode::Manual.raw()]).unwrap();
-        assert_eq!(source(&mut c, &mut b, 4_000), SetpointSource::Manual.raw());
+        // A week of Normal alone: its 20.0 °C; then a change at the wall becomes it.
+        write(&mut c.bank(&[], 4_000), WEEK + 18, &[0]).unwrap();
+        assert_eq!(source(&mut c, &mut b, 4_000), SetpointSource::Normal.raw());
         b.run_until(7_000);
         assert_eq!(baseline(&b), 200);
         b.device.write(ru::SETPOINT_BASELINE.addr, &[215]).unwrap();
         b.run_until(10_000);
         let _ = c.take_changes();
         with_port(&mut b, |ports| c.advance(10_000, ports));
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215), "taken from the wall");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(215), "taken from the wall");
         assert!(c.take_changes().zone(0), "and stored");
         with_port(&mut b, |ports| c.advance(11_000, ports));
         b.run_until(13_000);
@@ -4326,19 +4339,19 @@ pub(crate) mod tests {
         b.run_until(16_000);
         assert_eq!(b.poller.word(ru::SETPOINT_EFFECTIVE.addr), Some(250));
         assert_eq!(source(&mut c, &mut b, 16_000), SetpointSource::Hold.raw());
-        // Set, in Manual: the manual setpoint, sent on as the baseline.
+        // Set, in a week of one level: Normal's temperature, sent on as the baseline.
         with_port(&mut b, |ports| {
             write(&mut c.bank(ports, 16_000), co::COMMAND_ZONE.addr, &[0, SetpointCommand::Set.raw(), 190]).unwrap();
             c.advance(16_000, ports);
         });
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(190));
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(190));
         with_port(&mut b, |ports| c.advance(17_000, ports));
         b.run_until(20_000);
         assert_eq!(baseline(&b), 190);
     }
 
-    /// A coordinator at Tuesday 15.12.2026 12:00 CET, its zone 0 in Auto at
-    /// the manual setpoint 20.0 °C, 21.0 °C scheduled for 12:30–13:00 only,
+    /// A coordinator at Tuesday 15.12.2026 12:00 CET, its zone 0 with Normal
+    /// at 20.0 °C, 21.0 °C scheduled for 12:30–13:00 only,
     /// and its unit read in full with the base and the schedule ahead on it.
     fn scheduled() -> (Coordinator, Bench<RoomUnit>) {
         let mut b = bench();
@@ -4438,7 +4451,7 @@ pub(crate) mod tests {
         let (baseline, effective, left) = setpoint(&b);
         assert_eq!((baseline, effective), (200, 225), "held, the schedule's baseline kept");
         assert!((1_790..=1_798).contains(&left), "until 12:30: {left} s");
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(200), "the manual setpoint is not touched");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(200), "Normal is not touched");
 
         // A set of the base as it is ends the hold.
         with_port(&mut b, |ports| {
@@ -4464,7 +4477,7 @@ pub(crate) mod tests {
         // drop it.
         b.line = Line::Drop;
         b.run_until(12_000);
-        write(&mut c.bank(&[], 12_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        write(&mut c.bank(&[], 12_000), co::NORMAL_SETPOINT.addr, &[215]).unwrap();
         with_port(&mut b, |ports| c.advance(12_000, ports));
         b.device.write(ru::OVERRIDE_REMAINING.addr, &[0]).unwrap();
         b.line = Line::Good;
@@ -4488,7 +4501,7 @@ pub(crate) mod tests {
         let (mut c, mut b) = scheduled();
         b.line = Line::Drop;
         b.run_until(10_000);
-        write(&mut c.bank(&[], 10_000), co::MANUAL_SETPOINT.addr, &[215]).unwrap();
+        write(&mut c.bank(&[], 10_000), co::NORMAL_SETPOINT.addr, &[215]).unwrap();
         with_port(&mut b, |ports| c.advance(10_000, ports));
         b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
         b.line = Line::Good;
@@ -4498,11 +4511,11 @@ pub(crate) mod tests {
         }
         b.run_until(16_000);
         assert_eq!(setpoint(&b), (225, 225, 0), "the unit holds the authority: its change may have come later");
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215), "and is no manual setpoint in Auto");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(215), "and is not Normal's where the week changes");
     }
 
     #[test]
-    fn a_change_at_the_wall_is_the_manual_setpoint_where_nothing_is_scheduled() {
+    fn a_change_at_the_wall_is_normals_temperature_where_nothing_is_scheduled() {
         let (mut c, mut b) = scheduled();
         write(&mut c.bank(&[], 4_000), WEEK + 18, &[0]).unwrap();
         with_port(&mut b, |ports| c.advance(4_000, ports));
@@ -4510,21 +4523,21 @@ pub(crate) mod tests {
         b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
         b.run_until(8_000);
         with_port(&mut b, |ports| c.advance(8_000, ports));
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(225), "an empty week in Auto");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(225), "an empty week");
     }
 
     #[test]
     fn a_unit_that_restarts_without_its_setpoint_gets_the_coordinators() {
         let mut b = bench();
         let mut zones = mapped();
-        zones.zones[0].set_manual(DeciCelsius(230));
+        zones.zones[0].set_normal(DeciCelsius(230));
         let mut c = Coordinator::new(&BOARD, zones);
         let mut run = |b: &mut Bench<RoomUnit>, from: u64, to: u64| {
             for t in (from..=to).step_by(1_000) {
                 b.run_until(t);
                 with_port(b, |ports| c.advance(t, ports));
             }
-            c.config().zones[0].manual_setpoint.0
+            c.config().zones[0].normal.0
         };
         assert_eq!((run(&mut b, 1_500, 40_500), setpoint(&b).0), (230, 230));
         // Replaced, or its memory lost: the spec's 20.0 °C.
@@ -4545,7 +4558,7 @@ pub(crate) mod tests {
     fn a_unit_in_safe_mode_leaves_its_zones_setpoint_alone_and_gets_it_again_after() {
         let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
         let mut zones = mapped();
-        zones.zones[0].set_manual(DeciCelsius(230));
+        zones.zones[0].set_normal(DeciCelsius(230));
         zones.zones[0].policy.min = DeciCelsius(160);
         let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
         let mut c = Coordinator::new(&BOARD, zones);
@@ -4557,24 +4570,24 @@ pub(crate) mod tests {
                 c.advance(t, &mut ports);
             }
             let baseline = unit(&mut ports[0]).word(ru::SETPOINT_BASELINE.addr).unwrap();
-            (c.config().zones[0].manual_setpoint.0, baseline, unit(&mut ports[0]).counters().exceptions)
+            (c.config().zones[0].normal.0, baseline, unit(&mut ports[0]).counters().exceptions)
         };
         assert_eq!(run(&mut b, 1_500, 40_500), (230, 230, 0));
         b.restart(guarded(true));
-        let (manual, baseline, refused) = run(&mut b, 41_500, 100_500);
-        assert_eq!((manual, baseline), (230, 200), "the default is nobody's setpoint");
+        let (normal, baseline, refused) = run(&mut b, 41_500, 100_500);
+        assert_eq!((normal, baseline), (230, 200), "the default is nobody's setpoint");
         assert!(refused <= 4, "each write is refused once, not every second: {refused}");
         // Back to a normal start, its settings as they were or not.
         b.restart(guarded(false));
-        let (manual, baseline, _) = run(&mut b, 101_500, 110_500);
-        assert_eq!((manual, baseline), (230, 230));
+        let (normal, baseline, _) = run(&mut b, 101_500, 110_500);
+        assert_eq!((normal, baseline), (230, 230));
     }
 
     #[test]
     fn a_child_in_safe_mode_changes_nothing_above_it_and_stays_reachable() {
         let mut config = Config::DEFAULT;
         config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
-        config.zones[0].set_manual(DeciCelsius(230));
+        config.zones[0].set_normal(DeciCelsius(230));
         config.zones[0].name = Name::of("Salon").unwrap();
         let mut k1 = Coordinator::new(&BOARD, config);
         let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
@@ -4582,7 +4595,7 @@ pub(crate) mod tests {
         b.run_until(1_500);
         let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 12_000, 0));
-        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(230));
+        assert_eq!(k2.config().zones[0].normal, DeciCelsius(230));
         let before = *k1.config();
 
         // K2 crashes until it starts in safe mode, K1 asking on throughout.
@@ -4601,15 +4614,15 @@ pub(crate) mod tests {
         let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (120_000, 140_000, 120_000));
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
-        assert_eq!((two.manual_setpoint, two.name), (one.manual_setpoint, one.name));
-        assert_eq!(one.manual_setpoint, DeciCelsius(230));
+        assert_eq!((two.normal, two.name), (one.normal, one.name));
+        assert_eq!(one.normal, DeciCelsius(230));
     }
 
     #[test]
     fn a_setpoint_changed_during_a_units_safe_mode_reaches_it_after() {
         let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
         let mut zones = mapped();
-        zones.zones[0].set_manual(DeciCelsius(230));
+        zones.zones[0].set_normal(DeciCelsius(230));
         let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
         let mut c = Coordinator::new(&BOARD, zones);
         let run = |c: &mut Coordinator, b: &mut Bench<Guarded<'static, RoomUnit>>, ports: &mut [Port], from, to| {
@@ -4619,12 +4632,12 @@ pub(crate) mod tests {
                 core::mem::swap(&mut b.poller, unit(&mut ports[0]));
                 c.advance(t, ports);
             }
-            (c.config().zones[0].manual_setpoint.0, unit(&mut ports[0]).word(ru::SETPOINT_BASELINE.addr))
+            (c.config().zones[0].normal.0, unit(&mut ports[0]).word(ru::SETPOINT_BASELINE.addr))
         };
         assert_eq!(run(&mut c, &mut b, &mut ports, 1_500, 40_500), (230, Some(230)));
         b.restart(guarded(true));
         run(&mut c, &mut b, &mut ports, 41_500, 60_500);
-        assert!(c.set_manual(0, DeciCelsius(180)));
+        assert!(c.set_normal(0, DeciCelsius(180)));
         run(&mut c, &mut b, &mut ports, 61_500, 80_500);
         // Back with its own settings, the old setpoint among them.
         let back = guarded(false);
@@ -4646,7 +4659,7 @@ pub(crate) mod tests {
             };
             let mut b = Bench::new(with_setpoint(false), |unit, uptime_s| unit.device.advance(uptime_s));
             let mut zones = mapped();
-            zones.zones[0].set_manual(DeciCelsius(230));
+            zones.zones[0].set_normal(DeciCelsius(230));
             let mut ports = vec![Port::RoomUnit(core::mem::replace(&mut b.poller, RoomUnitPoller::new(1)))];
             let mut c = Coordinator::new(&BOARD, zones);
             let mut now = 1_500;
@@ -4664,7 +4677,7 @@ pub(crate) mod tests {
                         c.advance(now, &mut ports);
                     }
                 }
-                c.config().zones[0].manual_setpoint.0
+                c.config().zones[0].normal.0
             };
             run(&mut b, 40_000 + phase);
             for _ in 0..4 {
@@ -4684,7 +4697,7 @@ pub(crate) mod tests {
     fn unit_rig(min: Option<i16>) -> (Coordinator, Vec<Port>, Bench<Guarded<'static, RoomUnit>>) {
         let mut b = Bench::new(guarded(false), |unit, uptime_s| unit.device.advance(uptime_s));
         let mut zones = mapped();
-        zones.zones[0].set_manual(DeciCelsius(230));
+        zones.zones[0].set_normal(DeciCelsius(230));
         if let Some(min) = min {
             zones.zones[0].policy.min = DeciCelsius(min);
         }
@@ -4767,14 +4780,14 @@ pub(crate) mod tests {
     fn agreed_tree() -> (Coordinator, Vec<Port>, Coordinator, Vec<Port>) {
         let mut config = Config::DEFAULT;
         config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
-        config.zones[0].set_manual(DeciCelsius(230));
+        config.zones[0].set_normal(DeciCelsius(230));
         let mut k1 = Coordinator::new(&BOARD, config);
         let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
         let mut b = bench();
         b.run_until(1_500);
         let (mut k2, mut k2_ports) = (Coordinator::new(&BOARD, mapped()), vec![Port::RoomUnit(b.poller)]);
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 12_000, 0));
-        assert_eq!(k2.config().zones[0].manual_setpoint, DeciCelsius(230));
+        assert_eq!(k2.config().zones[0].normal, DeciCelsius(230));
         (k1, k1_ports, k2, k2_ports)
     }
 
@@ -4802,7 +4815,7 @@ pub(crate) mod tests {
     fn a_zone_write_waiting_as_a_child_enters_safe_mode_does_not_make_it_stale() {
         let (mut k1, mut k1_ports, _, _) = agreed_tree();
         let mut job = crate::poll::child::Job::new(0);
-        job.push(co::MANUAL_SETPOINT.addr, &[215]);
+        job.push(co::NORMAL_SETPOINT.addr, &[215]);
         child(&mut k1_ports).write(job);
         let failed = child(&mut k1_ports).counters().failed_polls;
         run_safe(&mut k1, &mut k1_ports, 12_000, 60_000);
@@ -4816,13 +4829,13 @@ pub(crate) mod tests {
     fn a_setpoint_changed_above_during_a_childs_safe_mode_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
-        assert!(k1.set_manual(0, DeciCelsius(180)));
+        assert!(k1.set_normal(0, DeciCelsius(180)));
         run_safe(&mut k1, &mut k1_ports, 40_000, 70_000);
         // Back with its own settings, the old setpoint among them.
         let mut back = Coordinator::new(&BOARD, *k2.config());
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (70_000, 100_000, 70_000));
-        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
-        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(180), DeciCelsius(180)));
+        let normal = |c: &Coordinator| c.config().zones[0].normal;
+        assert_eq!((normal(&k1), normal(&back)), (DeciCelsius(180), DeciCelsius(180)));
     }
 
     #[test]
@@ -4835,15 +4848,15 @@ pub(crate) mod tests {
             let mut config = Config::DEFAULT;
             config.zones[0].set_unit(Path::from_hops(&[1, 1]).unwrap());
             if let Some(value) = set {
-                config.zones[0].set_manual(DeciCelsius(value));
+                config.zones[0].set_normal(DeciCelsius(value));
             }
             let mut k1 = Coordinator::new(&BOARD, config);
             let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
             run_safe(&mut k1, &mut k1_ports, 40_000, 70_000);
             let mut back = Coordinator::new(&BOARD, *k2.config());
             run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (70_000, 100_000, 70_000));
-            let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint.0;
-            assert_eq!((manual(&k1), manual(&back)), (after, after));
+            let normal = |c: &Coordinator| c.config().zones[0].normal.0;
+            assert_eq!((normal(&k1), normal(&back)), (after, after));
         }
     }
 
@@ -4880,14 +4893,14 @@ pub(crate) mod tests {
             let mut back = Coordinator::new(&BOARD, *k2.config());
             let from = from + 30_000;
             run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (from, from + 30_000, from));
-            assert_eq!(back.config().zones[0].manual_setpoint, DeciCelsius(195), "silent for {silent} ms");
+            assert_eq!(back.config().zones[0].normal, DeciCelsius(195), "silent for {silent} ms");
         }
     }
 
     #[test]
     fn a_zone_set_up_on_a_child_long_after_its_safe_mode_keeps_its_own_setpoint() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
-        assert!(k1.set_manual(9, DeciCelsius(180)));
+        assert!(k1.set_normal(9, DeciCelsius(180)));
         run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
         let mut back = Coordinator::new(&BOARD, *k2.config());
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (40_000, 70_000, 40_000));
@@ -4896,12 +4909,12 @@ pub(crate) mod tests {
         assert!(back.change_zone(1, |zone| zone.set_unit(Path::HERE)));
         assert!(back.change_zone(9, |zone| {
             zone.set_unit(Path::from_hops(&[2]).unwrap());
-            zone.set_manual(DeciCelsius(210));
+            zone.set_normal(DeciCelsius(210));
         }));
         k2_ports.push(Port::of::<1>(PortMode::RoomUnit));
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (71_000, 110_000, 40_000));
-        let manual = |c: &Coordinator| c.config().zones[9].manual_setpoint.0;
-        assert_eq!((manual(&k1), manual(&back)), (210, 210));
+        let normal = |c: &Coordinator| c.config().zones[9].normal.0;
+        assert_eq!((normal(&k1), normal(&back)), (210, 210));
     }
 
     #[test]
@@ -4918,27 +4931,27 @@ pub(crate) mod tests {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         assert!(k1.change_zone(7, |zone| {
             zone.set_unit(Path::from_hops(&[1, 2]).unwrap());
-            zone.set_manual(DeciCelsius(220));
+            zone.set_normal(DeciCelsius(220));
         }));
         let mut k2 = Coordinator::new(&BOARD, *k2.config());
         assert!(k2.change_zone(1, |zone| zone.set_unit(Path::HERE)));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
-        assert_eq!(k2.config().zones[7].manual_setpoint.0, 220);
+        assert_eq!(k2.config().zones[7].normal.0, 220);
         assert!(k1.change_zone(7, |zone| zone.set_unit(Path::from_hops(&[2]).unwrap())));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (41_000, 60_000, 0));
         // Swapped for a board that holds another setpoint for the zone.
         let mut config = *k2.config();
-        config.zones[7].set_manual(DeciCelsius(170));
+        config.zones[7].set_normal(DeciCelsius(170));
         let mut other = Coordinator::new(&BOARD, config);
         run_tree(&mut k1, &mut k1_ports, &mut other, &mut k2_ports, (61_000, 100_000, 61_000));
-        assert_eq!(k1.config().zones[7].manual_setpoint.0, 220);
+        assert_eq!(k1.config().zones[7].normal.0, 220);
     }
 
     #[test]
     fn a_setpoint_on_its_way_as_the_child_crashes_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         // The job is made, and the child is gone before it takes it.
-        assert!(k1.set_manual(0, DeciCelsius(180)));
+        assert!(k1.set_normal(0, DeciCelsius(180)));
         let mut away = Coordinator::new(&BOARD, *k2.config());
         let mut req = [0u8; MAX_ADU];
         for now in (12_000..20_000).step_by(20) {
@@ -4959,19 +4972,19 @@ pub(crate) mod tests {
         run_safe(&mut k1, &mut k1_ports, 20_000, 50_000);
         let mut back = Coordinator::new(&BOARD, *k2.config());
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (50_000, 80_000, 50_000));
-        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
-        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(180), DeciCelsius(180)));
+        let normal = |c: &Coordinator| c.config().zones[0].normal;
+        assert_eq!((normal(&k1), normal(&back)), (DeciCelsius(180), DeciCelsius(180)));
     }
 
     #[test]
     fn a_setpoint_changed_below_before_a_child_restarts_still_goes_up() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         let mut config = *k2.config();
-        config.zones[0].set_manual(DeciCelsius(210));
+        config.zones[0].set_normal(DeciCelsius(210));
         let mut back = Coordinator::new(&BOARD, config);
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (12_000, 40_000, 12_000));
-        let manual = |c: &Coordinator| c.config().zones[0].manual_setpoint;
-        assert_eq!((manual(&k1), manual(&back)), (DeciCelsius(210), DeciCelsius(210)));
+        let normal = |c: &Coordinator| c.config().zones[0].normal;
+        assert_eq!((normal(&k1), normal(&back)), (DeciCelsius(210), DeciCelsius(210)));
     }
 
     #[test]
@@ -4986,7 +4999,7 @@ pub(crate) mod tests {
         let mut rollout = [0; 2];
         back.bank(&k2_ports, 30_000).read(co::ROLLOUT_PAUSE.addr, &mut rollout).unwrap();
         assert_eq!(rollout, [1, 4]);
-        assert_eq!(back.config().zones[0].manual_setpoint, DeciCelsius(195), "the command waited, and went down");
+        assert_eq!(back.config().zones[0].normal, DeciCelsius(195), "the command waited, and went down");
     }
 
     #[test]

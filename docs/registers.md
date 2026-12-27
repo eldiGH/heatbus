@@ -94,7 +94,7 @@ Base `0x0000`, 125 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0061–0x006f` | `schedule_ahead` | The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall in an Auto zone can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new schedule, mode, manual setpoint or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a Manual zone, an Auto zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare. |
+| `0x0061–0x006f` | `schedule_ahead` | The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare. |
 | `0x0070–0x0077` | `hot` | Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there. |
 
 Reading it with mbpoll (`-1` polls once; without it mbpoll polls every second):
@@ -230,8 +230,7 @@ Base `0x0000`, 3584 registers.
 | `0x0104` | `override_permanent` | u16 | R/W |  |  |  | 0 … 1 | Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0105` | `condensation_guard` | u16 | R/W |  |  |  | 0 … 1 | 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0106` | `condensation_margin` | i16 | R/W | 0.1 K |  |  | 0 (0.0 K) … 100 (10.0 K) | How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0107` | `zone_mode` | u16 | R/W |  |  | 0 (auto) |  | The selected zone's mode (§8.3): auto, the default, follows the week of levels; manual, the manual setpoint. Reads the value in effect; writing the "not available" value resets it (§12.8). Enum [`ZoneMode`](#zonemode). Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0108` | `manual_setpoint` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in a half hour of Normal or without valid time: the zone's normal temperature, the first of its levels (§8.7). A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8). Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0108` | `normal_setpoint` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it where the week names no other level in use. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0109` | `schedule_version` | u16 | R |  |  |  |  | Moves when the selected zone's levels or week are written (§8.4): a parent that copies them down reads it to copy only those that changed. Not stored: 0 after a boot. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x010a–0x010b` | `zone_unit` | u32 | R/W |  |  |  |  | Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it. Not available: `0xFFFFFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x010c` | `condensation_max` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
@@ -331,7 +330,7 @@ Base `0x0000`, 3584 registers.
 | Range | Name | Contents |
 |---|---|---|
 | `0x0000–0x00ff` | `identity` | Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes. |
-| `0x0100–0x03ff` | `schedule` | Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its levels beside Normal (§8.7) at 0x0200–0x0206, level 1's first: each its temperature, 5.0–30.0 °C in 0.1 °C, or 0 where the level is not in use (else exception 03); Normal, the first level, is `manual_setpoint`. A level taken out of use leaves its half hours Normal's. Its week at 0x0207–0x025A: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7; 8–15 get exception 03, and a half hour of a level not in use applies Normal. A write must lie within the levels and the week, which one request reads or writes together, 91 registers; it is stored as written, temperatures outside the zone's limits included (§8.3), and moves `schedule_version`. Until 27.12.2026 the weekly grid of §8.2 stood here, at 0x0200–0x02A7. TODO: `away_setpoint` and `preheat_lead` (§8.5). |
+| `0x0100–0x03ff` | `schedule` | Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its levels beside Normal (§8.7) at 0x0200–0x0206, level 1's first: each its temperature, 5.0–30.0 °C in 0.1 °C, or 0 where the level is not in use (else exception 03); Normal, the first level, is `normal_setpoint`. A level taken out of use leaves its half hours Normal's. Its week at 0x0207–0x025A: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7; 8–15 get exception 03, and a half hour of a level not in use applies Normal. A write must lie within the levels and the week, which one request reads or writes together, 91 registers; it is stored as written, temperatures outside the zone's limits included (§8.3), and moves `schedule_version`. Until 27.12.2026 the weekly grid of §8.2 stood here, at 0x0200–0x02A7. TODO: `away_setpoint` and `preheat_lead` (§8.5). |
 | `0x0400–0x04ff` | `zone_state` | Zone state (§10.3, §10.4; a proposal, 15.12.2026): `zone_state_version` 0x0400, 0x0401–0x0403 reserved, then from 0x0404 an entry of 5 registers per zone, zone k at 0x0404 + 5k, for the 48 zones: its flags (`ZoneFlags`), the target it regulates to (0.1 °C, i16: the unit's effective setpoint, or the condensation floor above it; 0x8000 with none, as on a duty cycle), the temperature it regulates on (0.01 °C, i16, as `temp_air`, held at level 1; 0x8000 with none), what sets its setpoint in the high byte (`SetpointSource`) with the duty it runs in the low one (%, 0–100), and when its loop opens or closes next, where that is a matter of time alone (25.12.2026; a duty cycle's since 24.12.2026): on a duty cycle, on the safe duty of a zone with no reading, or while the room is warm enough and the loop stays open only as one opens for at least 15 min; in seconds since 2000-01-01 00:00 UTC, modulo 32768, 0x8000 where it is not, or this coordinator's clock is not set. `zone_state_version` moves when a zone's flags, target, duty or next switch change, or its temperature moves 0.05 °C (§13.4's deadband, as `change_counter`'s) from the one it held when the version last moved (20.12.2026: a parent reads the zone state only when the version moves, so a temperature that alone changed never reached the root). Then, the other way, at 0x04F8–0x04FE, what the parent gives of the zones regulated elsewhere whose actuators are on this board or below it (a proposal, 19.12.2026): which zones, which of them are open, and how long ago; this coordinator drives its channels by it and passes it on, but never shows it in its own zone state. |
 | `0x0500–0x05ff` | `selection` | Selector 0x0500–0x0501, status 0x0502, data age 0x0503, `refresh_now` 0x0504–0x0505, `pending_flags` 0x0506, `window_base` 0x0507 (§4.4, §4.6, §5.7). A setting of one board's own 0x050C–0x050F (0x0508–0x050B held the setpoint commands until 27.12.2026, and are free). The coordinators' names: `board_name_path` 0x0510–0x0511, and at 0x0512–0x051D the name of the coordinator it chooses, a text as a zone's name (up to 24 bytes; none shows as "Coordinator" with its path), stored in region 0 (§12.8); written whole, alone for the coordinator chosen or after `board_name_path` in one request (else 03); `board_names_sync` 0x051E. Valves by hand 0x0520–0x0523. Setpoint commands 0x0528–0x052C. |
 | `0x0600–0x067c` | `window` | Window onto the selected device's registers, ≤125 of them: 0x0600 + n reads the device's register `window_base` + n, from this coordinator's mirror (§4.5). Read only for now. While `selector_status` is unknown, a read that touches it gets exception 0A (gateway path unavailable). |
@@ -387,7 +386,7 @@ Values for the write-only `board_names_sync` register (0x051E; a proposal, 24.12
 
 ### `Mode`
 
-Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because the coordinator's Manual mode and the override already cover it (§8.3).
+Room unit mode (§5.6 0x000D). Value 2 is reserved and never reused: it was `hold`, dropped because a hold on the unit already covers it (§8.3).
 
 | Value | Name | Meaning |
 |---|---|---|
@@ -632,25 +631,16 @@ What opens and closes a zone's loops (§10.2; owner, 24.12.2026): `zone_control`
 | 0 | `room_unit` | Its room unit's temperature and setpoint. With no unit nothing regulates the zone: its loops stay open. A new zone's. |
 | 1 | `duty_cycle` | The clock alone, for a room meant to have no unit: open for `zone_duty` of each cycle of 2 h, by the UTC clock where it is set, nothing measured. Counts while the zone has no unit; one with a unit goes by it. |
 
-### `ZoneMode` *(provisional)*
-
-Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
-
-| Value | Name | Meaning |
-|---|---|---|
-| 0 | `auto` | The level its week names for the half hour (§8.7), Normal being the manual setpoint, which also applies while the time is not valid. A new zone's mode. |
-| 1 | `manual` | The manual setpoint; the week is kept, but not followed. |
-
 ### `SetpointSource` *(provisional)*
 
-What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
+What sets a zone's setpoint now (§8.7, §13.6 `source`): the zone state's fifth register.
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | `manual` | The zone's manual setpoint: in Manual, or in Auto in a half hour of Normal. |
+| 0 | `normal` | Normal, the first of the zone's levels: in a half hour the week gives it, all of them where the week names no other level in use. Until 27.12.2026 `manual`. |
 | 1 | `schedule` | The week, in a half hour of another level than Normal. |
 | 2 | `hold` | A hold on the room unit, of a length or ∞. |
-| 3 | `no_clock` | Auto without valid time (§8.1, §10.4 level 4): the manual setpoint. |
+| 3 | `no_clock` | No valid time (§8.1, §10.4 level 4) in a zone whose week changes its level: Normal. |
 | 4 | `duty_cycle` | None: the zone has no room unit and runs a duty cycle (`zone_control`), with no temperature and, in the target's place, when its loop switches next. |
 
 ### `SetpointCommand` *(provisional)*
@@ -659,7 +649,7 @@ A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint
 
 | Value | Name | Meaning |
 |---|---|---|
-| 1 | `set` | Set the temperature to `command_value`, as a change at the wall for good: in Manual the manual setpoint; in Auto the unit's baseline until the next scheduled change. |
+| 1 | `set` | Set the temperature to `command_value`, as a change at the wall for good: Normal's temperature where the week names no other level in use; else the unit's baseline until the week's next change. |
 | 2 | `hold` | Hold `command_value` for `command_length` seconds. |
 | 3 | `end_hold` | End the hold running. |
 
@@ -760,7 +750,7 @@ What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to 
 | Bit | Mask | Name | Meaning |
 |---|---|---|---|
 | 0 | `0x0001` | `house` | The house's settings, and the appearance they give the units' glass. |
-| 1 | `0x0002` | `zones` | A zone's configuration (settings, mode, name, week, unit, manual setpoint), and the policy and schedule ahead it gives its unit. |
+| 1 | `0x0002` | `zones` | A zone's configuration (settings, name, levels, week, unit), and the policy and schedule ahead it gives its unit. |
 | 2 | `0x0004` | `setpoint` | A setpoint command (§9.4). |
 | 3 | `0x0008` | `board` | A setting of one board's own (`board_path`). |
 
@@ -785,8 +775,8 @@ One zone's state on its coordinator (§10.3, §10.4, §10.5; §5.7 0x0400): the 
 | 3 | `0x0008` | `lost` | Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty. |
 | 4 | `0x0010` | `condensation` | The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5). |
 | 5 | `0x0020` | `boot` | Failsafe level 5 (§10.4): open until the first poll cycle completes. |
-| 6 | `0x0040` | `clamped` | The base (the week's level or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3). |
-| 7 | `0x0080` | `no_clock` | An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4). |
+| 6 | `0x0040` | `clamped` | The base, the temperature of the level the week names, lies outside the zone's limits, and applies clamped to them (§8.3). |
+| 7 | `0x0080` | `no_clock` | A zone whose week changes its level, without valid time: its base is Normal (§8.7, §10.4 level 4). |
 | 8 | `0x0100` | `condensation_capped` | The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong. |
 
 ### `HouseSet`
@@ -828,9 +818,8 @@ Which of the selected zone's settings were set on a coordinator (§12.8, §5.7 0
 | 3 | `0x0008` | `override_permanent` | `override_permanent`. |
 | 4 | `0x0010` | `condensation_guard` | `condensation_guard`. |
 | 5 | `0x0020` | `condensation_margin` | `condensation_margin`. |
-| 6 | `0x0040` | `zone_mode` | `zone_mode`. |
-| 7 | `0x0080` | `manual_setpoint` | `manual_setpoint`. |
-| 8 | `0x0100` | `condensation_max` | `condensation_max`. |
+| 6 | `0x0040` | `normal_setpoint` | `normal_setpoint`. Until 27.12.2026 `zone_mode`'s bit, with the manual setpoint's at 7 and `condensation_max`'s at 8. |
+| 7 | `0x0080` | `condensation_max` | `condensation_max`. |
 | 9 | `0x0200` | `zone_unit` | `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it. |
 | 12 | `0x1000` | `zone_control` | `zone_control`. |
 | 13 | `0x2000` | `zone_duty` | `zone_duty`. |
@@ -997,8 +986,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `coordinator.override_permanent` (`0x0104`): Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.condensation_guard` (`0x0105`): 1 runs the selected zone's condensation guard (§10.5), 0 switches it off; on by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
 - `coordinator.condensation_margin` (`0x0106`): How far above the dew point the selected zone's guard keeps the floor (§10.5), 0.0–10.0 K; 5.0 K by default. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
-- `coordinator.zone_mode` (`0x0107`): The selected zone's mode (§8.3): auto, the default, follows the week of levels; manual, the manual setpoint. Reads the value in effect; writing the "not available" value resets it (§12.8).
-- `coordinator.manual_setpoint` (`0x0108`): The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in a half hour of Normal or without valid time: the zone's normal temperature, the first of its levels (§8.7). A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8).
+- `coordinator.normal_setpoint` (`0x0108`): Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it where the week names no other level in use. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level.
 - `coordinator.schedule_version` (`0x0109`): Moves when the selected zone's levels or week are written (§8.4): a parent that copies them down reads it to copy only those that changed. Not stored: 0 after a boot.
 - `coordinator.zone_unit` (`0x010a`): Where the selected zone's room unit is (§10.2): its path from this coordinator (§4.3), its last hop the unit's port; 0, the default, for none. Both words in one request. A path whose first hop is not one of this coordinator's ports gets 03; one another zone holds moves to this zone, that zone's becoming none, so a unit is in one zone at most. Stored; writing 0xFFFFFFFF resets it (§12.8): unset, a coordinator takes the zone's unit from the child that holds it, so a parent that knew nothing learns where its zones are. A parent keeps it on the child the path leads through, without that first hop (§4.5), and none on every other child that holds the zone. Each port's zone (`port_1_zone`…) is the view of it.
 - `coordinator.condensation_max` (`0x010c`): How warm the selected zone's condensation guard may keep the room by itself (§10.5; owner, 17.12.2026), 22.0 °C by default: above it the guard asks for no more, however damp the air, as a humidity sensor that reads too much would otherwise raise the floor with the room, without end. `setpoint_max` is the zone's hard limit, which nothing passes, and wins where it is lower. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8). A parent keeps it on every child that holds the zone.
@@ -1119,8 +1107,7 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - enum `HttpsState`: Where the root's admin page's HTTPS server stands (§4.9; §5.7 0x0C00).
 - enum `MqttState`: Where the root's link to its MQTT broker stands (§13; §5.7 0x0960).
 - enum `ZoneControl`: What opens and closes a zone's loops (§10.2; owner, 24.12.2026): `zone_control`.
-- enum `ZoneMode`: Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026).
-- enum `SetpointSource`: What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register.
+- enum `SetpointSource`: What sets a zone's setpoint now (§8.7, §13.6 `source`): the zone state's fifth register.
 - enum `SetpointCommand`: A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.
 - bitfield `DownPending`: What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to its children, its children's own `down_pending` included, and to its room units. A tool that changes something waits until it clears. Only what can be reached counts: a stale child or unit, or a write refused, is not waited for.
 - bitfield `InventoryStatus`: One device in a coordinator's inventory (§4.6, §5.7 0x0700): the third register of its entry.

@@ -1,5 +1,5 @@
 //! What the root takes over MQTT (§13; owner, 16.12.2026): a zone's
-//! setpoint, its mode and holds, the everyday control Home Assistant gives,
+//! setpoint, its normal temperature and holds, the everyday control Home Assistant gives,
 //! and Home Assistant's own status, on which the discovery is sent again.
 //! Nothing of the configuration, the schedules or the rollout: those stay
 //! with the tool and the admin page.
@@ -8,9 +8,8 @@
 //!   Assistant's climate entity sends it: the zone's `set` command, or,
 //!   while a hold runs, that hold at this temperature (owner, 17.12.2026);
 //! - `<prefix>/zone/<k>/normal/set`: a bare number in °C: the zone's normal
-//!   temperature, its manual setpoint, whether or not a hold runs;
-//! - `<prefix>/zone/<k>/mode/set`: `auto`, or `heat` for Manual (Home
-//!   Assistant's names for them);
+//!   temperature, the first of its levels (§8.7), whether or not a hold
+//!   runs;
 //! - `<prefix>/zone/<k>/hold/set`: `{"setpoint": 19.0, "minutes": 120}`
 //!   holds, `end` ends the hold;
 //! - `homeassistant/status`: `online` once Home Assistant (re)starts.
@@ -19,7 +18,6 @@ use core::fmt;
 
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::enums::ZoneMode;
 
 use crate::baseline::ZoneCommand;
 use crate::config::ZONES;
@@ -33,10 +31,8 @@ pub const HA_STATUS: &str = "homeassistant/status";
 pub enum Command {
     /// A setpoint command for zone `k`.
     Setpoint(usize, ZoneCommand),
-    /// Zone `k`'s normal temperature: its manual setpoint.
+    /// Zone `k`'s normal temperature: the first of its levels.
     Normal(usize, DeciCelsius),
-    /// Zone `k`'s mode.
-    Mode(usize, ZoneMode),
     /// Home Assistant came online: send the discovery again.
     HomeAssistantOnline,
     /// Home Assistant announced something else (`offline`): nothing to do.
@@ -53,7 +49,7 @@ pub enum Refused {
     Zone,
     /// A payload the topic does not take: not a number, a setpoint outside
     /// 5–30 °C, a hold of no length or of more minutes than 32 bits of
-    /// seconds hold, an unknown mode.
+    /// seconds hold.
     Payload,
     /// The zone has no room unit a command can reach.
     NoUnit,
@@ -120,21 +116,13 @@ pub fn parse(prefix: &str, topic: &str, payload: &[u8]) -> Result<Command, Refus
     let rest = topic.strip_prefix(prefix).and_then(|t| t.strip_prefix("/zone/")).ok_or(Refused::Topic)?;
     let (zone, what) = rest.split_once('/').ok_or(Refused::Topic)?;
     let what = what.strip_suffix("/set").ok_or(Refused::Topic)?;
-    if !matches!(what, "setpoint" | "normal" | "mode" | "hold") {
+    if !matches!(what, "setpoint" | "normal" | "hold") {
         return Err(Refused::Topic);
     }
     let k = zone.parse::<usize>().ok().filter(|&k| k < ZONES && !zone.starts_with('+')).ok_or(Refused::Zone)?;
     let command = match what {
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(setpoint(payload)?)),
         "normal" => Command::Normal(k, setpoint(payload)?),
-        "mode" => Command::Mode(
-            k,
-            match payload {
-                "auto" => ZoneMode::Auto,
-                "heat" | "manual" => ZoneMode::Manual,
-                _ => return Err(Refused::Payload),
-            },
-        ),
         _ if payload.trim_matches('"') == "end" => Command::Setpoint(k, ZoneCommand::EndHold),
         _ => {
             let value = setpoint(field(payload, "setpoint").ok_or(Refused::Payload)?)?;
@@ -189,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setpoints_modes_and_holds_are_read_from_their_topics() {
+    fn setpoints_and_holds_are_read_from_their_topics() {
         let p = |topic: &str, payload: &str| parse("heatbus", topic, payload.as_bytes());
         assert_eq!(
             p("heatbus/zone/3/setpoint/set", "21.5"),
@@ -203,8 +191,7 @@ mod tests {
             p("heatbus/zone/0/setpoint/set", "20.25"),
             Ok(Command::Setpoint(0, ZoneCommand::Set(DeciCelsius(203))))
         );
-        assert_eq!(p("heatbus/zone/1/mode/set", "heat"), Ok(Command::Mode(1, ZoneMode::Manual)));
-        assert_eq!(p("heatbus/zone/1/mode/set", "auto"), Ok(Command::Mode(1, ZoneMode::Auto)));
+        assert_eq!(p("heatbus/zone/1/mode/set", "heat"), Err(Refused::Topic), "a zone has no modes (§8.7)");
         assert_eq!(p("heatbus/zone/2/normal/set", "21.5"), Ok(Command::Normal(2, DeciCelsius(215))));
         assert_eq!(
             p("heatbus/zone/2/hold/set", r#"{"setpoint": 19, "minutes": 120}"#),
@@ -230,7 +217,6 @@ mod tests {
         assert_eq!(p("heatbus/zone/x/setpoint/set", "21"), Err(Refused::Zone));
         assert_eq!(p("heatbus/zone/3/state", "21"), Err(Refused::Topic));
         assert_eq!(p("other/zone/3/setpoint/set", "21"), Err(Refused::Topic));
-        assert_eq!(p("heatbus/zone/3/mode/set", "off"), Err(Refused::Payload));
         assert_eq!(p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 0}"#), Err(Refused::Payload));
         assert_eq!(p("heatbus/zone/3/hold/set", r#"{"setpoint": 19, "minutes": 71582789}"#), Err(Refused::Payload));
         assert_eq!(

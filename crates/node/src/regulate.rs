@@ -217,7 +217,7 @@ impl ZoneState {
         target: None,
         temperature: None,
         duty_pct: 0,
-        source: SetpointSource::Manual,
+        source: SetpointSource::Normal,
         switch: None,
     };
 
@@ -441,9 +441,9 @@ impl Zone {
 mod tests {
     use super::*;
 
-    /// A reading of nothing, from the manual setpoint.
+    /// A reading of nothing, from Normal.
     const NONE: Reading =
-        Reading { temperature: None, setpoint: None, floor: None, source: SetpointSource::Manual, base_flags: 0 };
+        Reading { temperature: None, setpoint: None, floor: None, source: SetpointSource::Normal, base_flags: 0 };
 
     fn reading(temp: i16, setpoint: i16) -> Reading {
         Reading { temperature: Some(CentiCelsius(temp)), setpoint: Some(DeciCelsius(setpoint)), ..NONE }
@@ -551,7 +551,7 @@ mod tests {
         use crate::poll::tests::bench;
         let mut b = bench();
         b.run_until(500);
-        let base = Base { value: DeciCelsius(200), source: Source::Manual, clamped: false };
+        let base = Base { value: DeciCelsius(200), source: Source::Normal, clamped: false };
         let mut flags = |floor| {
             b.poller.want_floor(Some(floor));
             let r = Reading::of(&b.poller, 500, &base);

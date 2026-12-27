@@ -928,7 +928,7 @@ mod tests {
     fn each_zone_setting_has_its_bit_of_zone_set() {
         assert_eq!(which_set(u16::MAX), (1 << setting::ZONE.len()) - 1);
         assert_eq!(which_set(zone_set::ZONE_UNIT), 0, "the unit is none of them");
-        assert_eq!(which_set(zone_set::ZONE_DUTY | zone_set::SETPOINT_MIN), 1 << 10 | 1);
+        assert_eq!(which_set(zone_set::ZONE_DUTY | zone_set::SETPOINT_MIN), 1 << 9 | 1);
     }
 
     #[test]
@@ -936,7 +936,9 @@ mod tests {
         let changes = [(0, 1), (1, 2), (3, 4), (5, 6), (6, 7), (7, 8), (8, 9)];
         let runs: Vec<Vec<usize>> =
             runs(&setting::ZONE, &changes).iter().map(|r| r.iter().map(|c| c.0).collect()).collect();
-        assert_eq!(runs, [vec![0, 1], vec![3], vec![5, 6, 7], vec![8]], "the guard's limit is not beside the setpoint");
+        // The setpoint stands after the gap the mode left, the guard's limit
+        // apart from both, with what opens the loops after it.
+        assert_eq!(runs, [vec![0, 1], vec![3], vec![5], vec![6], vec![7, 8]]);
         assert!(super::runs(&setting::ZONE, &[]).is_empty());
     }
 

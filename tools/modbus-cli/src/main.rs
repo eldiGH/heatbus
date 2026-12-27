@@ -67,7 +67,7 @@ enum Command {
     /// (§8.7), or write them from FILE: a line a level, "level 1 21.0",
     /// then a line per group of days, each a range and its level:
     /// "mon-fri 06:30-08:00 1  22:00-06:30 2". Half hours no range covers
-    /// are Normal's, the zone's manual setpoint; an empty file leaves
+    /// are Normal's, the zone's `normal_setpoint`; an empty file leaves
     /// Normal alone, all week.
     Schedule { zone: u16, file: Option<std::path::PathBuf> },
     /// Show zone ZONE's name on the coordinator at the port, or set it to
@@ -487,7 +487,7 @@ fn coordinator_command(master: &mut Master, command: Command) -> Result<()> {
             }
             let (others, week) = read_week(master, zone)?;
             let text = week::format(&others, &week);
-            print!("{}", if text.is_empty() { "empty: the zone follows its manual setpoint\n" } else { &text });
+            print!("{}", if text.is_empty() { "empty: Normal alone, all week\n" } else { &text });
         }
         Command::Name { zone, name } => {
             if let Some(name) = name {
@@ -533,10 +533,10 @@ fn print_zones(master: &mut Master) -> Result<()> {
         let target = z.target.map_or_else(|| "n/a".to_owned(), |t| format!("{:.1} °C", f32::from(t) / 10.0));
         let temp = z.temperature.map_or_else(|| "n/a".to_owned(), |t| format!("{:.2} °C", f32::from(t) / 100.0));
         let source = match z.source {
-            Some(SetpointSource::Manual) => "manual",
+            Some(SetpointSource::Normal) => "normal",
             Some(SetpointSource::Schedule) => "schedule",
             Some(SetpointSource::Hold) => "hold",
-            Some(SetpointSource::NoClock) => "manual (no clock)",
+            Some(SetpointSource::NoClock) => "normal (no clock)",
             Some(SetpointSource::DutyCycle) => "duty cycle",
             None => "?",
         };

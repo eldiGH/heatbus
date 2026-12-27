@@ -433,14 +433,14 @@ test('an ask goes up the feed under a number, and its result ends it', async () 
 
 test('an ask with no result is lost: after its wait, when the feed ends, or with no feed', async () => {
   const w = await live();
-  const silent = w.link.ask({ type: 'mode', zone: 0, mode: 'manual' });
+  const silent = w.link.ask({ type: 'end_hold', zone: 0 });
   // The root goes on sending its clock, so the feed itself is not taken as dead.
   for (let ms = 0; ms < ASK_MS; ms += 1000) {
     await w.pass(1000);
     w.socket.tell({ type: 'clock', utc: null, down: false });
   }
   assert.deepEqual(await silent, { kind: 'lost' });
-  const cut = w.link.ask({ type: 'mode', zone: 0, mode: 'auto' });
+  const cut = w.link.ask({ type: 'end_hold', zone: 0 });
   w.socket.on.close(1006);
   assert.deepEqual(await cut, { kind: 'lost' });
   assert.equal(w.status().kind, 'lost');

@@ -466,12 +466,19 @@ function readZones(tables: readonly Table[]): ZoneConfig[] {
     if (fault !== null) throw new Fault(`${what}: name: ${fault}`);
     const unit = t.text('unit');
     const loops = t.take('actuators');
+    // A backup from before 27.12.2026 names a room's mode. One in Manual kept its normal temperature whatever its
+    // week, which is now a week of Normal alone; its levels keep their temperatures.
+    const mode = t.text('mode')?.trim();
+    if (mode !== undefined && mode !== 'auto' && mode !== 'manual') {
+      throw new Fault(`${what}: mode: “${mode}” is neither auto nor manual, and a room has no mode now.`);
+    }
+    const week = readWeek(what, t.text('week') ?? '');
     const zone: ZoneConfig = {
       number,
       name,
       ...(unit === undefined ? {} : { unit: unit.trim() === 'none' ? null : readPath(`${what}: unit`, unit) }),
       ...(loops === undefined ? {} : { loops: readLoops(`${what}: actuators`, loops) }),
-      week: readWeek(what, t.text('week') ?? ''),
+      week: mode === 'manual' ? { ...week, cells: BLANK.cells } : week,
       // Every other member is a setting.
       settings: readAll(ZONE, what, t.texts()),
     };

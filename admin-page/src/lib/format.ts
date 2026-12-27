@@ -28,12 +28,12 @@ export function sourceWords(source: string | null): string | null {
   switch (source) {
     case 'schedule':
       return 'by its schedule';
-    case 'manual':
-      return 'set by hand';
+    case 'normal':
+      return 'as normal';
     case 'hold':
       return 'held';
     case 'no_clock':
-      return 'set by hand: the clock is not set';
+      return 'as normal: the clock is not set';
     case null:
       return null;
     default:

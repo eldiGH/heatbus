@@ -25,8 +25,8 @@
 //! has passed; the caller evaluates again as time goes on.
 //!
 //! The coordinator keeps them for each zone and evaluates them
-//! ([`crate::schedule`]); Normal is the zone's manual setpoint until the
-//! modes go, so a zone stores the others alone ([`Others`]). On the wire a
+//! ([`crate::schedule`]); Normal is a setting of the zone's
+//! (`normal_setpoint`), so a zone stores the others apart ([`Others`]). On the wire a
 //! level is one register: its temperature in 0.1 °C, or 0 where it is not
 //! in use ([`others_words`]).
 
@@ -199,6 +199,13 @@ impl Levels {
         let slot = level.0.checked_sub(1).and_then(|other| self.others.get_mut(usize::from(other)));
         *slot.ok_or(LevelError::Normal)? = None;
         Ok(())
+    }
+
+    /// Whether `week` changes nothing: no half hour of a level in use
+    /// beside Normal, so Normal applies all week. A room that keeps one
+    /// temperature, as a plain thermostat does (§8.7).
+    pub fn flat(&self, week: &Week) -> bool {
+        !Level::all().skip(1).any(|level| self.get(level).is_some() && week.uses(level))
     }
 
     /// The levels in use, Normal first, each with its temperature.

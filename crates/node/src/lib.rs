@@ -33,7 +33,7 @@
 //!   actuator channels do with it (§6.2), with the minimum open pipe length
 //!   (§10.6); [`valves`]: a zone's state carried to the board with its
 //!   actuators, wherever it is regulated.
-//! - [`baseline`]: each zone's base from its schedule or manual setpoint
+//! - [`baseline`]: each zone's base from its week of levels
 //!   (§8.3), kept on its room unit, and the parent's setpoint commands.
 //! - [`hold`]: a zone's hold, a temperature and the time it ends, kept by
 //!   its coordinator in flash and given again to a unit that restarted

@@ -31,7 +31,8 @@ test('figures as the glass shows them', () => {
 
 test('words for sources, devices and paths', () => {
   assert.equal(sourceWords('schedule'), 'by its schedule');
-  assert.equal(sourceWords('no_clock'), 'set by hand: the clock is not set');
+  assert.equal(sourceWords('normal'), 'as normal');
+  assert.equal(sourceWords('no_clock'), 'as normal: the clock is not set');
   assert.equal(sourceWords('a_new_one'), 'a new one');
   const unit: Device = {
     type: 'device',

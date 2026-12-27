@@ -152,7 +152,7 @@ test('a room removed leaves nothing for the next room of its number', () => {
   });
   assert.ok(gone?.type === 'zone_settings');
   assert.deepEqual(
-    [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.mode, gone.control, gone.share],
+    [gone.zone, gone.unit, gone.board, gone.channels, gone.lengths, gone.min, gone.normal, gone.control, gone.share],
     [1, null, '5', 0, '', 'default', 'default', 'default', 'default'],
   );
   assert.equal(atob(gone.name ?? 'x'), '\0'.repeat(24), 'no name');

@@ -66,9 +66,6 @@ const STYLE = `
   button:hover:enabled { background: var(--secondary-background-color); }
   button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   button:disabled { opacity: 0.4; cursor: default; }
-  button[aria-pressed="true"] { background: var(--primary-color); color: var(--text-primary-color); }
-  .modes { display: flex; gap: 8px; }
-  .modes button { flex: 1; }
   [hidden] { display: none !important; }
 `;
 
@@ -80,11 +77,10 @@ const BODY = `
       <span class="value" aria-live="polite"></span>
       <button data-set="now" data-step="1" aria-label="Now: warmer">+</button></span></div>
     <div class="row hold"><span class="until"></span><button class="text end">End hold</button></div>
-    <div class="row normal"><span class="label"><span>Normal</span><small>without a hold or a schedule</small></span>
+    <div class="row normal"><span class="label"><span>Normal</span><small>where the week has no other level</small></span>
       <span class="set"><button data-set="normal" data-step="-1" aria-label="Normal: cooler">−</button>
       <span class="value" aria-live="polite"></span>
       <button data-set="normal" data-step="1" aria-label="Normal: warmer">+</button></span></div>
-    <div class="modes"><button data-mode="auto">Schedule</button><button data-mode="heat">Manual</button></div>
   </ha-card>
 `;
 
@@ -133,9 +129,8 @@ class HeatbusThermostatCard extends (globalThis.HTMLElement ?? class {}) {
     root.addEventListener("click", (event) => {
       const button = event.target.closest("button");
       if (!button) return;
-      const { set, step, mode } = button.dataset;
+      const { set, step } = button.dataset;
       if (set) this.#step(set, Number(step));
-      else if (mode) this.#hass.callService("climate", "set_hvac_mode", { entity_id: this.#config.entity, hvac_mode: mode });
       else this.#endHold();
     });
   }
@@ -211,7 +206,10 @@ class HeatbusThermostatCard extends (globalThis.HTMLElement ?? class {}) {
       ? climate ? "no connection" : "no such entity"
       : [room === null ? null : degrees(room), humidity === null ? null : `${Math.round(humidity)} %`].filter(Boolean).join(" · ");
     $("ha-card").classList.toggle("heating", there && a.hvac_action === "heating");
-    $(".why").textContent = !there ? "" : until ? "held" : climate.state === "auto" ? "by the schedule" : "the normal temperature";
+    // A zone has no modes: outside a hold, what applies is its normal temperature, or another of its week's levels.
+    const byWeek = this.#shown("now") !== this.#shown("normal");
+    const why = until ? "held" : !ids.normal ? "" : byWeek ? "by its week" : "the normal temperature";
+    $(".why").textContent = there ? why : "";
     for (const which of ["now", "normal"]) {
       const value = this.#shown(which);
       $(`.${which} .value`).textContent = there ? degrees(value) : "–";
@@ -225,10 +223,6 @@ class HeatbusThermostatCard extends (globalThis.HTMLElement ?? class {}) {
     $(".until").textContent = until ? `Hold until ${until}` : "";
     $(".end").disabled = !ids.endHold;
     $(".normal").hidden = !ids.normal;
-    for (const button of this.shadowRoot.querySelectorAll("[data-mode]")) {
-      button.setAttribute("aria-pressed", String(there && climate.state === button.dataset.mode));
-      button.disabled = !there;
-    }
   }
 }
 

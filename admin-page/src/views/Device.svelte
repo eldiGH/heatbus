@@ -157,7 +157,7 @@
           <a class="row-link" href={href({ view: 'room', zone: zone.zone })} transition:fold>
             <span class="what">
               <span class="name">{zoneName(zone)}</span>
-              <span class="sub">{zone.mode === 'auto' ? 'Auto' : 'Manual'}, to {degrees(zone.target)}</span>
+              <span class="sub">Heats to {degrees(zone.target)}</span>
             </span>
             <span class="chevron" aria-hidden="true">›</span>
           </a>

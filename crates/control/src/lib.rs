@@ -8,7 +8,7 @@
 //! | [`setpoint`]: policy clamping, baseline, expiring hold | §9.3, §9.4, §12.3 |
 //! | [`time`]: civil dates, weekday, EU daylight saving | §8.1 |
 //! | [`levels`]: a room's levels and its week of them | §8.7 |
-//! | [`schedule`]: modes, a zone's base and the schedule ahead | §8.3, §8.6, §10.4 level 4 |
+//! | [`schedule`]: a zone's base and the schedule ahead | §8.6, §8.7, §10.4 level 4 |
 //! | [`grid`]: the weekly grid of older releases, read into levels | §8.2 |
 //! | [`hysteresis`]: Phase 1 regulation | §10.3 |
 //! | [`tpi`]: Phase 2 phase-staggered PWM | §10.3, §12.4 |

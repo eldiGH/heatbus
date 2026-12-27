@@ -755,7 +755,7 @@ mod tests {
         server.join().unwrap();
         assert!(all.ends_with(&[0x88, 2, 0x0F, 0xA1]), "closed with 4001");
         assert!(!all.windows(8).any(|w| w == b"\"result\""), "no result");
-        assert_ne!(lock(&root).house.root.config().zones[0].manual_setpoint.0, 250);
+        assert_ne!(lock(&root).house.root.config().zones[0].normal.0, 250);
     }
 
     /// Takes any signature whose bytes are all 1.

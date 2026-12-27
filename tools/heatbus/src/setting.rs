@@ -52,7 +52,7 @@ pub struct Setting {
 /// A zone's settings: in the order of its page (0x0101–0x0108), then the
 /// guard's limit (0x010C) and what opens and closes its loops
 /// (0x010D–0x010E).
-pub const ZONE: [Setting; 11] = [
+pub const ZONE: [Setting; 10] = [
     Setting { key: "min", reg: &co::SETPOINT_MIN, shape: Shape::Temperature, about: "the lowest setpoint" },
     Setting { key: "max", reg: &co::SETPOINT_MAX, shape: Shape::Temperature, about: "the highest setpoint" },
     Setting {
@@ -80,16 +80,10 @@ pub const ZONE: [Setting; 11] = [
         about: "how far above the dew point the guard keeps the floor",
     },
     Setting {
-        key: "mode",
-        reg: &co::ZONE_MODE,
-        shape: Shape::Choice,
-        about: "auto follows the week, manual the setpoint",
-    },
-    Setting {
         key: "setpoint",
-        reg: &co::MANUAL_SETPOINT,
+        reg: &co::NORMAL_SETPOINT,
         shape: Shape::Temperature,
-        about: "the manual setpoint: the zone's normal temperature",
+        about: "the zone's normal temperature, the first of its levels: what it keeps wherever its week names no other",
     },
     Setting {
         key: "guard-max",
@@ -167,8 +161,9 @@ pub const MIN_OPEN: Setting = Setting {
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
-    // Up to the guard's limit, which has a place of its own.
-    while i < 8 {
+    // Up to Normal, which stands after the gap the mode left; the guard's
+    // limit has a place of its own.
+    while i < 6 {
         assert!(ZONE[i].reg.addr == co::SETPOINT_MIN.addr + i as u16, "the zone's settings in page order");
         i += 1;
     }
@@ -527,7 +522,6 @@ mod tests {
         round_trip(&ZONE, "hold", "90m", "1h30m");
         round_trip(&ZONE, "hold", "forever", "forever");
         round_trip(&ZONE, "forever", "yes", "on");
-        round_trip(&ZONE, "mode", "manual", "manual");
         round_trip(&ZONE, "control", "duty-cycle", "duty_cycle");
         round_trip(&ZONE, "share", "30%", "30 %");
         round_trip(&HOUSE, "language", "english", "english");
@@ -542,9 +536,9 @@ mod tests {
     #[test]
     fn default_resets_and_nonsense_is_refused() {
         let setpoint = find(&ZONE, "setpoint").unwrap();
-        assert_eq!(u32::from(setpoint.parse("default").unwrap()), co::MANUAL_SETPOINT.na.unwrap());
+        assert_eq!(u32::from(setpoint.parse("default").unwrap()), co::NORMAL_SETPOINT.na.unwrap());
         assert!(find(&ZONE, "colour").is_err());
-        assert!(find(&ZONE, "manual_setpoint").is_ok(), "a register's own name works too");
+        assert!(find(&ZONE, "normal_setpoint").is_ok(), "a register's own name works too");
         assert!(find(&HOUSE, "language").unwrap().parse("klingon").is_err());
         assert!(find(&ZONE, "hold").unwrap().parse("2x").is_err());
         assert!(find(&ZONE, "guard").unwrap().parse("maybe").is_err());
@@ -562,7 +556,7 @@ mod tests {
         let all = |changes: &[&str]| parse_all(&ZONE, &changes.iter().map(|&c| c.to_owned()).collect::<Vec<_>>());
         assert_eq!(all(&["setpoint=21", "min=18"]).unwrap().len(), 2);
         assert!(all(&["setpoint=22", "setpoint=21"]).unwrap_err().to_string().contains("twice"));
-        assert!(all(&["setpoint=22", "manual_setpoint=21"]).is_err(), "by its other name");
+        assert!(all(&["setpoint=22", "normal_setpoint=21"]).is_err(), "by its other name");
         assert!(all(&["setpoint"]).is_err() && all(&["colour=red"]).is_err());
     }
 }

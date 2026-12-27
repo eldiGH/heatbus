@@ -8,7 +8,7 @@ use heatbus_registers::bits::{down_pending, error_flags, inventory_status, zone_
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::{
     ClockStatus, DeviceType, HttpsState, MqttState, NtpSource, PortMode, RolloutOutcome, RolloutState, SetpointSource,
-    UpdateError, WifiState, ZoneControl, ZoneMode,
+    UpdateError, WifiState, ZoneControl,
 };
 
 use crate::net::{DeviceInfo, HousePage, NetworkPage, Own, PortInfo, ZonePage};
@@ -51,10 +51,10 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
     }
     let _ = write!(out, ", room {room}, target {}", tenths(entry.target));
     let source = match entry.source {
-        Some(SetpointSource::Manual) => "manual setpoint",
+        Some(SetpointSource::Normal) => "normal",
         Some(SetpointSource::Schedule) => "the week",
         Some(SetpointSource::Hold) => "a hold",
-        Some(SetpointSource::NoClock) => "manual setpoint, no clock",
+        Some(SetpointSource::NoClock) => "normal, no clock",
         Some(SetpointSource::DutyCycle) | None => "?",
     };
     let _ = write!(out, " from {source}");
@@ -86,18 +86,13 @@ pub fn zone_state(entry: &ZoneEntry) -> String {
 
 /// A zone's line in the list of zones.
 pub fn zone_line(page: &ZonePage, state: Option<&ZoneEntry>) -> String {
-    let mode = match ZoneMode::from_raw(page.word("mode")) {
-        Some(ZoneMode::Auto) => "auto",
-        Some(ZoneMode::Manual) => "manual",
-        None => "?",
-    };
     let setpoint = setting::find(&setting::ZONE, "setpoint").expect("a zone setting").show(page.word("setpoint"));
-    // On a duty cycle its share says what a mode and a setpoint do else.
+    // On a duty cycle its share says what a normal temperature does else.
     let on_duty = page.unit.is_here() && page.word("control") == ZoneControl::DutyCycle.raw();
-    let (mode, setpoint) = if on_duty { ("duty", format!("{} %", page.word("share"))) } else { (mode, setpoint) };
+    let setpoint = if on_duty { format!("duty {} %", page.word("share")) } else { setpoint };
     let place = place(page);
     let state = state.map_or_else(|| "not regulated".to_owned(), zone_state);
-    format!("{:>2}  {:<20} {mode:<6} {setpoint:<8} {place:<12} {state}", page.number, page.label())
+    format!("{:>2}  {:<20} {setpoint:<10} {place:<12} {state}", page.number, page.label())
 }
 
 /// Settings and their values, one a line, marking those at the
@@ -379,7 +374,7 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
     if !page.actuators.is_none() {
         let _ = writeln!(out, "  {:<17} {}", "lengths", lengths(&page.actuators));
     }
-    let week = if week.is_empty() { "  (empty: the manual setpoint all week)\n".to_owned() } else { indent(week) };
+    let week = if week.is_empty() { "  (Normal alone, all week)\n".to_owned() } else { indent(week) };
     let _ = write!(out, "  week:\n{week}");
     out
 }

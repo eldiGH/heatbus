@@ -1,26 +1,26 @@
 //! A zone's base, and how the coordinator keeps it on the zone's room unit
-//! (§8.3; owner, 15.12.2026).
+//! (§8.7; owner, 15.12.2026 and 26.12.2026).
 //!
 //! What a zone heats to, first match wins: a hold on the unit; else the
-//! base ([`schedule::base`]: in Manual the manual setpoint, in Auto the
-//! temperature of the level its week names for the half hour, Normal being
-//! the manual setpoint, which also applies while the time is not valid);
-//! clamped to the zone's limits; raised to the condensation
-//! floor ([`crate::regulate`]).
+//! base ([`schedule::base`]: the temperature of the level its week names
+//! for the half hour, Normal while the time is not valid); clamped to the
+//! zone's limits; raised to the condensation floor ([`crate::regulate`]).
+//! A zone has no modes: one that keeps one temperature has a week of one
+//! level.
 //!
 //! The base reaches the unit as its baseline (`setpoint_baseline`), sent as
 //! a command ([`crate::poll::commands`]) whenever the base changes: a new
-//! half hour of another temperature, a level's new temperature, a new mode or manual setpoint, a unit seen for the first time
-//! (after a boot the coordinator's value wins). With it goes the schedule
-//! ahead ([`ahead`], §8.6), so that the unit knows when the base changes
-//! next: there a change for good at the wall, and the parent's `set`, are
-//! a hold until the next change, which the coordinator keeps as it keeps
-//! every hold ([`crate::hold`]).
+//! half hour of another temperature, a level's new temperature, a new
+//! limit, a unit seen for the first time (after a boot the coordinator's
+//! value wins). With it goes the schedule ahead ([`ahead`], §8.6), so that
+//! the unit knows when the base changes next: there a change for good at
+//! the wall, and the parent's `set`, are a hold until the next change,
+//! which the coordinator keeps as it keeps every hold ([`crate::hold`]).
 //! A baseline the unit changes on its own is
 //!
-//! - in Manual, or in Auto with nothing scheduled, the new manual setpoint,
-//!   which the coordinator takes and stores;
-//! - in Auto, left to stand until the next change of the base: the unit
+//! - where the week changes nothing ([`takes_normal`]), Normal's new
+//!   temperature, which the coordinator takes and stores;
+//! - elsewhere left to stand until the next change of the base: the unit
 //!   changes its baseline for good only where no change is within a hold's
 //!   reach, or it does not know the schedule.
 //!
@@ -35,10 +35,10 @@
 //!
 //! The caller's contract: call [`Keeper::step`] once a second for each zone
 //! with a room unit, with the zone's [`Base`], and keep [`ahead`] on the
-//! unit; store the zone when the keeper returns a manual setpoint.
+//! unit; store the zone when the keeper returns Normal's temperature.
 
 use heatbus_control::DeciCelsius;
-use heatbus_control::schedule::{self, Ahead, Source, ZoneMode};
+use heatbus_control::schedule::{self, Ahead, Source};
 use heatbus_control::time::LocalTime;
 use heatbus_registers::enums::{SetpointCommand, SetpointSource};
 use heatbus_registers::room_unit as ru;
@@ -56,15 +56,15 @@ pub struct Base {
     pub value: DeciCelsius,
     /// Where it comes from.
     pub source: Source,
-    /// Whether the clamp changed it: the zone cannot reach what its
-    /// schedule or manual setpoint asks.
+    /// Whether the clamp changed it: the zone cannot reach what its week's
+    /// level asks.
     pub clamped: bool,
 }
 
 impl Base {
     /// The base of `zone` at `now` (`None` while the time is not valid).
     pub fn of(zone: &Zone, now: Option<LocalTime>) -> Base {
-        let (raw, source) = schedule::base(zone.schedule_mode(), &zone.levels(), &zone.week, now);
+        let (raw, source) = schedule::base(&zone.levels(), &zone.week, now);
         let (value, limit) = zone.policy.clamp(raw);
         Base { value, source, clamped: limit.is_some() }
     }
@@ -81,28 +81,23 @@ impl Base {
     /// The same without a unit to hold anything.
     pub const fn own_source(&self) -> SetpointSource {
         match self.source {
-            Source::Manual => SetpointSource::Manual,
+            Source::Normal => SetpointSource::Normal,
             Source::Schedule => SetpointSource::Schedule,
             Source::NoClock => SetpointSource::NoClock,
         }
     }
 }
 
-/// The schedule ahead of `zone` at `now` (§8.6): an Auto zone's next
-/// changes of the base, as its limits clamp them; none in Manual, or
-/// without valid time.
+/// The schedule ahead of `zone` at `now` (§8.6): the next changes of its
+/// base, as its limits clamp them; none without valid time.
 pub fn ahead(zone: &Zone, now: Option<LocalTime>) -> Ahead {
-    match (zone.schedule_mode(), now) {
-        (ZoneMode::Auto, Some(now)) => Ahead::of(&zone.levels(), &zone.week, &zone.policy, now),
-        _ => Ahead::NONE,
-    }
+    now.map_or(Ahead::NONE, |now| Ahead::of(&zone.levels(), &zone.week, &zone.policy, now))
 }
 
-/// Whether a change for good to `zone` is its new manual setpoint: in
-/// Manual, and in Auto with nothing scheduled (§8.3), where the manual
-/// setpoint is the base all week.
-pub fn takes_manual(zone: &Zone) -> bool {
-    zone.schedule_mode() == ZoneMode::Manual || zone.flat()
+/// Whether a change for good to `zone` is Normal's new temperature: where
+/// its week changes nothing (§8.7), and Normal is the base all week.
+pub fn takes_normal(zone: &Zone) -> bool {
+    zone.flat()
 }
 
 /// A setpoint command from the parent for one zone (`setpoint_command`).
@@ -163,20 +158,20 @@ impl ZoneCommand {
     }
 
     /// Carry the command out on `zone` and its `unit` at `at`: whether it
-    /// changed the zone's configuration (its manual setpoint,
-    /// [`takes_manual`]). A hold it asks for or ends is the zone's from
+    /// changed the zone's configuration (Normal's temperature,
+    /// [`takes_normal`]). A hold it asks for or ends is the zone's from
     /// then on ([`hold::Keeper::ask`]).
     ///
-    /// Elsewhere a `set` lasts until the next change of the base (§8.3): a
+    /// Elsewhere a `set` lasts until the next change of the base (§8.6): a
     /// hold until then, where the week has one within the 24 h it is looked
     /// ahead; else a baseline, which stands until the base changes. A `set`
     /// of the base as it is ends any hold, as a press at the baseline does
     /// at the wall.
     pub fn apply(self, zone: &mut Zone, unit: &mut RoomUnitPoller, at: At) -> bool {
         let asked = match self {
-            ZoneCommand::Set(value) if takes_manual(zone) => {
-                let changed = zone.manual_setpoint != value || !zone.manual_set();
-                zone.set_manual(value);
+            ZoneCommand::Set(value) if takes_normal(zone) => {
+                let changed = zone.normal != value || !zone.normal_set();
+                zone.set_normal(value);
                 return changed;
             }
             ZoneCommand::Set(value) if value == Base::of(zone, at.local).value => None,
@@ -216,9 +211,9 @@ impl Keeper {
     pub const NEW: Keeper = Keeper { last: None, from: None, seen: None };
 
     /// Keep `base` on `unit`. Returns the unit's baseline where the unit
-    /// changed it and `takes_manual` ([`takes_manual`]): the zone's new
-    /// manual setpoint.
-    pub fn step(&mut self, takes_manual: bool, base: DeciCelsius, unit: &mut RoomUnitPoller) -> Option<DeciCelsius> {
+    /// changed it and `takes_normal` ([`takes_normal`]): Normal's new
+    /// temperature.
+    pub fn step(&mut self, takes_normal: bool, base: DeciCelsius, unit: &mut RoomUnitPoller) -> Option<DeciCelsius> {
         let Some(held) = unit.word(ru::SETPOINT_BASELINE.addr).map(|w| DeciCelsius(w.cast_signed())) else {
             // Not read in full yet, or removed: send the base once it is.
             *self = Keeper::NEW;
@@ -252,7 +247,7 @@ impl Keeper {
             return None;
         }
         self.from = None;
-        if takes_manual {
+        if takes_normal {
             self.last = Some(held);
             return Some(held);
         }

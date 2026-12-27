@@ -11,7 +11,7 @@
 //! ```
 //!
 //! A level is a number, 1 to 7, with its temperature; Normal, 0, is the
-//! zone's normal temperature, its manual setpoint, and has no line. A range
+//! zone's normal temperature (`normal_setpoint`), and has no line. A range
 //! starts on its day and ends before its end, on the next day where the end
 //! is not later (22:00-06:30), and 24:00 is midnight. Every half hour no
 //! range covers is Normal's. A later range wins where two cover the same

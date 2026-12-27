@@ -18,7 +18,6 @@ use core::fmt::Write;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::{error_flags, zone_flags};
-use heatbus_registers::enums::ZoneMode;
 use heatbus_registers::room_unit as ru;
 use heatbus_registers::{Reg, na};
 
@@ -115,7 +114,7 @@ enum Entity {
     /// The thermostat: what applies now, so a hold's temperature while one
     /// runs.
     Climate,
-    /// The zone's normal temperature, its manual setpoint.
+    /// The zone's normal temperature, the first of its levels.
     Normal,
     /// When the hold running ends.
     HoldUntil,
@@ -130,7 +129,6 @@ enum Entity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shown {
     name: Name,
-    mode: ZoneMode,
     normal: DeciCelsius,
     setpoint: Option<i64>,
     entry: regulate::Entry,
@@ -157,8 +155,8 @@ impl Shown {
             (Some(a), Some(b)) => a.abs_diff(b) >= HOLD_END_BAND_MS,
             (a, b) => a.is_some() != b.is_some(),
         };
-        (self.name, self.mode, self.normal, self.setpoint, self.next, self.floor, self.stale)
-            != (last.name, last.mode, last.normal, last.setpoint, last.next, last.floor, last.stale)
+        (self.name, self.normal, self.setpoint, self.next, self.floor, self.stale)
+            != (last.name, last.normal, last.setpoint, last.next, last.floor, last.stale)
             || (flags, target, source, switch) != (l_flags, l_target, l_source, l_switch)
             || duty.abs_diff(l_duty) >= DUTY_BAND
             || past(celsius(temperature), celsius(l_temperature), TEMPERATURE_BAND)
@@ -289,8 +287,7 @@ impl View<'_> {
         let next = local.and_then(|l| baseline::ahead(zone, Some(l)).next(l));
         Some(Shown {
             name: zone.name,
-            mode: zone.mode,
-            normal: zone.manual_setpoint,
+            normal: zone.normal,
             setpoint: json::value(&ru::SETPOINT_EFFECTIVE, words(unit, &ru::SETPOINT_EFFECTIVE)),
             entry: self.c.zone_entry(self.ports, k).unwrap_or_default(),
             hold_until_ms: remaining.and_then(|s| Some(utc? + u64::from(s) * 1000)),
@@ -321,8 +318,7 @@ pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command) -
             };
             done(c.command(ports, k, command), Refused::NoUnit)
         }
-        Command::Normal(k, value) => done(c.set_manual(k, value), Refused::Zone),
-        Command::Mode(k, mode) => done(c.set_mode(k, mode), Refused::Zone),
+        Command::Normal(k, value) => done(c.set_normal(k, value), Refused::Zone),
         Command::HomeAssistantOnline | Command::Nothing => Ok(()),
     }
 }
@@ -451,7 +447,7 @@ impl Publisher {
     /// would undo what was set since.
     pub fn take(&mut self, c: &mut Coordinator, ports: &[Port], topic: &str, payload: &[u8], retained: bool) {
         let refused = match command::parse(c.config().network.prefix(), topic, payload) {
-            Ok(Command::Setpoint(..) | Command::Normal(..) | Command::Mode(..)) if retained => Some(Refused::Retained),
+            Ok(Command::Setpoint(..) | Command::Normal(..)) if retained => Some(Refused::Retained),
             Ok(Command::HomeAssistantOnline) => {
                 self.rediscover();
                 None
@@ -771,7 +767,6 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     } else {
         j.string(zone.name.as_str());
     }
-    j.key("mode").string(zone.mode.name());
     j.key("normal").fixed(i64::from(shown.normal.0), 1);
     j.key("setpoint").fixed_or_null(shown.setpoint, ru::SETPOINT_EFFECTIVE.decimals);
     let target = regulate::target(&shown.entry).filter(|_| regulated).map(|t| i64::from(t.0));
@@ -833,8 +828,8 @@ pub(crate) fn zone_fields(j: &mut Json<'_>, v: &View<'_>, k: usize, shown: &Show
     Some(())
 }
 
-/// One discovery message of zone `k` (§13.10): a climate entity, Auto and
-/// Heat (Manual) its modes, or one of its sensors; one Home Assistant
+/// One discovery message of zone `k` (§13.10): a climate entity, Heat its
+/// one mode, as a zone has none (§8.7), or one of its sensors; one Home Assistant
 /// device a zone. Available while the root is online and the zone's unit
 /// answers.
 fn discovery_payload(
@@ -883,10 +878,10 @@ fn discovery_payload(
             j.key("temperature_state_topic").string("~/state");
             j.key("temperature_state_template").string("{{ value_json.setpoint }}");
             j.key("temperature_command_topic").string("~/setpoint/set");
+            // Home Assistant wants a mode: the one there is, never changed.
             j.key("mode_state_topic").string("~/state");
-            j.key("mode_state_template").string("{{ 'heat' if value_json.mode == 'manual' else 'auto' }}");
-            j.key("mode_command_topic").string("~/mode/set");
-            j.key("modes").open_array().string("auto").string("heat").close_array();
+            j.key("mode_state_template").string("heat");
+            j.key("modes").open_array().string("heat").close_array();
             j.key("action_topic").string("~/state");
             j.key("action_template").string("{{ value_json.action }}");
             j.key("min_temp").fixed(i64::from(announced.min.0), 1).key("max_temp").fixed(i64::from(announced.max.0), 1);
@@ -1199,6 +1194,7 @@ mod tests {
         assert_eq!(climate["~"], "heatbus/zone/0");
         assert_eq!(climate["device"]["name"], "Salon");
         assert_eq!(climate["temperature_command_topic"], "~/setpoint/set");
+        assert_eq!((&climate["modes"], climate.get("mode_command_topic")), (&serde_json::json!(["heat"]), None));
         assert_eq!((climate["min_temp"].as_f64(), climate["max_temp"].as_f64()), (Some(5.0), Some(30.0)));
         let (_, co2, _) = find(&msgs, "homeassistant/sensor/heatbus/zone_0_co2/config");
         assert_eq!(co2["state_topic"], "heatbus/node/1/measurements");
@@ -1206,7 +1202,7 @@ mod tests {
         let (_, state, retained) = find(&msgs, "heatbus/zone/0/state");
         assert!(retained);
         assert_eq!(state["name"], "Salon");
-        assert_eq!(state["mode"], "auto");
+        assert_eq!(state.get("mode"), None, "a zone has no modes");
         assert_eq!(state["setpoint"].as_f64(), Some(20.0));
         assert_eq!(state["current"].as_f64(), Some(21.37));
         assert_eq!(state["humidity"].as_f64(), Some(45.5));
@@ -1295,13 +1291,13 @@ mod tests {
             heatbus_registers::bits::pending_flags::SETPOINT,
             "the unit's poller carries it"
         );
-        p.take(&mut c, &ports, "heatbus/zone/0/mode/set", b"heat", false);
-        assert_eq!(c.config().zones[0].mode, ZoneMode::Manual);
+        p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"21", false);
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(210));
         p.take(&mut c, &ports, "heatbus/zone/5/setpoint/set", b"21", false);
         p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"warm", false);
         // As the broker sends it after a reconnection: not a new command.
-        p.take(&mut c, &ports, "heatbus/zone/0/mode/set", b"auto", true);
-        assert_eq!(c.config().zones[0].mode, ZoneMode::Manual, "what was set since stands");
+        p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"18", true);
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(210), "what was set since stands");
         let msgs = drain(&mut p, &c, &ports, 2_000);
         let events: Vec<_> = msgs.iter().filter(|(t, ..)| t == "heatbus/events").map(|(_, v, _)| v).collect();
         assert_eq!(events.len(), 3);
@@ -1311,7 +1307,8 @@ mod tests {
             (Some("no_unit"), Some("heatbus/zone/5/setpoint/set"))
         );
         assert_eq!(events[1]["reason"], "invalid_payload");
-        assert_eq!(find(&msgs, "heatbus/zone/0/state").1["mode"], "manual", "the mode shows at once");
+        let (_, state, _) = find(&msgs, "heatbus/zone/0/state");
+        assert_eq!((state["normal"].as_f64(), state.get("mode")), (Some(21.0), None), "at once; a zone has no mode");
     }
 
     #[test]
@@ -1342,14 +1339,14 @@ mod tests {
         c.advance(5_000, &mut ports);
         let carried: Vec<_> = ports[0].room_unit_mut().unwrap().commands().collect();
         assert_eq!(carried, [UnitCommand::hold_for(DeciCelsius(230), left, 5_000)], "to the end it had");
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(200), "the normal temperature stays");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(200), "the normal temperature stays");
 
         p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"21.5", false);
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215));
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(215));
         let msgs = drain(&mut p, &c, &ports, 5_000);
         assert_eq!(find(&msgs, "heatbus/zone/0/state").1["normal"].as_f64(), Some(21.5), "it shows at once");
         p.take(&mut c, &ports, "heatbus/zone/0/normal/set", b"18", true);
-        assert_eq!(c.config().zones[0].manual_setpoint, DeciCelsius(215), "retained: refused");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(215), "retained: refused");
     }
 
     #[test]
@@ -1460,7 +1457,6 @@ mod tests {
         let entry = |temperature: i16, duty: u16| [1, 200, temperature.cast_unsigned(), duty, 0];
         let shown = Shown {
             name: Name::EMPTY,
-            mode: ZoneMode::Auto,
             normal: DeciCelsius(200),
             setpoint: Some(200),
             entry: entry(2137, 30),

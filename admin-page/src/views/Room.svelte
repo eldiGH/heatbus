@@ -1,6 +1,6 @@
 <!-- One room's page: its temperature as it moves and since the page opened, what it heats to and why, its air as
      its unit reads it, each with when it last changed (`lib/fresh.ts`), and its control (`lib/control.ts`): what it heats to now, a hold, its
-     normal temperature in a line under that wherever it is another (`lib/lines.ts`), its mode; under them its week (`Week.svelte`) and its
+     normal temperature in a line under that wherever it is another (`lib/lines.ts`); under them its week (`Week.svelte`) and its
      settings (`RoomSettings.svelte`), its room unit and its loops (`Place.svelte`), and its removal (`RemoveRoom.svelte`).
      A room on a duty cycle has no temperature: its share of the time stands there, and what is about a temperature is left out. -->
 <script lang="ts">
@@ -42,7 +42,7 @@
   import Stepper from './Stepper.svelte';
   import Temperature from './Temperature.svelte';
   import Week from './Week.svelte';
-  import { appear, carried, fold } from './moves.ts';
+  import { carried, fold } from './moves.ts';
 
   let {
     zone,
@@ -83,19 +83,16 @@
   // What is being changed by hand: shown at once, sent once the hand rests, kept until the feed shows it.
   const setpoint = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'setpoint', zone, value })) });
   const normal = new Wish<number>({ after, send: (value) => asks((zone) => ({ type: 'normal', zone, value })) });
-  const mode = new Wish<Zone['mode']>({ after, send: (mode) => asks((zone) => ({ type: 'mode', zone, mode })) }, 0);
   const share = new Wish<number>({ after, send: (share) => asks((zone) => placeSettings(zone, { share })) });
   $effect(() => {
     setpoint.actual(zone?.setpoint ?? null);
     normal.actual(zone?.normal ?? null);
-    mode.actual(zone?.mode ?? null);
     share.actual(zone?.share ?? null);
   });
   // Leaving the page within a press's rest still sends it.
   onDestroy(() => {
     setpoint.flush();
     normal.flush();
-    mode.flush();
     share.flush();
     holding.drop();
   });
@@ -228,31 +225,7 @@
 {#if zone}
   <div class="heading">
     <h1 class="page-title" data-shared="{item}/name">{zoneName(zone)}</h1>
-    {#if !duty}
-      <div class="mode" role="group" aria-label="Mode">
-        {#each [['auto', 'Auto'], ['manual', 'Manual']] as const as [value, name] (value)}
-          <button
-            type="button"
-            aria-pressed={($mode.wanted ?? zone.mode) === value}
-            disabled={!live}
-            onclick={() => {
-              mode.set(value);
-            }}
-          >
-            {#if $mode.wanted === value}
-              <span class="spinner" aria-hidden="true"></span>
-            {:else if $mode.came && zone.mode === value}
-              <span class="came" aria-hidden="true" in:appear>✓</span>
-            {/if}
-            {name}
-          </button>
-        {/each}
-      </div>
-    {/if}
   </div>
-  {#if $mode.error}
-    <p class="failed" transition:fold role="alert">{$mode.error}</p>
-  {/if}
 
   {#if trouble}
     <p class="trouble {trouble.severity}" role="status" transition:fold>{trouble.text}</p>
@@ -608,38 +581,10 @@
     flex-wrap: wrap;
     gap: 4px 12px;
   }
-  .mode {
-    margin-top: 8px;
-    display: flex;
-    padding: 3px;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-  }
-  .mode button {
-    padding: 4px 14px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--muted);
-    background: none;
-    border: 0;
-    border-radius: 999px;
-    cursor: pointer;
-    transition:
-      background var(--move) var(--ease),
-      color var(--move) var(--ease);
-  }
-  .mode button[aria-pressed='true'] {
-    color: var(--text);
-    background: var(--surface);
-    box-shadow: var(--shadow);
-  }
-  .mode button:disabled,
   .hold button:disabled {
     opacity: 0.5;
     cursor: default;
   }
-  .mode .spinner,
   .hold .spinner {
     width: 11px;
     height: 11px;

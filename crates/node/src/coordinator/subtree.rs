@@ -3,11 +3,12 @@
 //! configuration of every zone below it, and writes it only to its direct
 //! children, each of which does the same below it.
 //!
-//! The parent is the authority for a zone's settings, mode, name and week:
+//! The parent is the authority for a zone's settings, name, levels and week:
 //! where the child's differ, the parent's are written, a setting the parent
 //! has not set as its "not available" value, which resets it there too.
 //!
-//! The manual setpoint flows both ways, the last change winning (owner,
+//! Normal's temperature (`normal_setpoint`, the manual setpoint until
+//! 27.12.2026) flows both ways, the last change winning (owner,
 //! 15.12.2026): the coordinator that regulates the zone is its source of
 //! truth, as a change at the wall reaches it first.
 //! - The parent changed it since both last agreed: it goes down.
@@ -61,14 +62,14 @@ use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::crc32::checksum;
 
 use super::{LEVEL_1, NAME, WEEK_LEN, week_words};
-use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, NORMAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
 
 /// A step for `child`, on port `port`, at `now_ms`, `zones` being
-/// the parent's: the zones whose manual setpoint or unit the parent took
+/// the parent's: the zones whose normal temperature or unit the parent took
 /// from below, bit k for zone k.
 ///
 /// A child in safe mode holds only the firmware's defaults and takes no
@@ -133,10 +134,10 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
 
 /// Compare zone `k`'s `page` on the child on `port` with `zone`, the
 /// parent's, one of `zones`: write what differs, and take the child's
-/// manual setpoint where it changed below, and its unit and actuators where
+/// normal temperature where it changed below, and its unit and actuators where
 /// the parent never set any and no other of its zones has them. Whether it
 /// took any. A zone `only_kept` there, which the child had and has no more,
-/// gives the parent no manual setpoint: what the child holds for it is
+/// gives the parent no normal temperature: what the child holds for it is
 /// left over, from before or from another house.
 fn compare(
     zone: &mut Zone,
@@ -163,15 +164,15 @@ fn compare(
     if differs(GUARD_MAX) {
         job.push(co::CONDENSATION_MAX.addr, &[setting(zone, GUARD_MAX, words[GUARD_MAX])]);
     }
-    if (0..MANUAL).any(differs) {
-        let values: [u16; MANUAL] = core::array::from_fn(|i| setting(zone, i, words[i]));
+    if (0..NORMAL).any(differs) {
+        let values: [u16; NORMAL] = core::array::from_fn(|i| setting(zone, i, words[i]));
         job.push(PAGE_FIRST, &values);
     }
 
-    let (mine, theirs_manual) = (words[MANUAL], word(&co::MANUAL_SETPOINT));
-    let (send_manual, mut taken) = manual(zone, &mut sync, theirs_manual, theirs.contains(MANUAL), only_kept);
-    if send_manual {
-        job.push(co::MANUAL_SETPOINT.addr, &[setting(zone, MANUAL, mine)]);
+    let (mine, theirs_normal) = (words[NORMAL], word(&co::NORMAL_SETPOINT));
+    let (send_normal, mut taken) = normal(zone, &mut sync, theirs_normal, theirs.contains(NORMAL), only_kept);
+    if send_normal {
+        job.push(co::NORMAL_SETPOINT.addr, &[setting(zone, NORMAL, mine)]);
     }
 
     let at = usize::from(co::ZONE_UNIT.addr - PAGE_FIRST);
@@ -242,8 +243,8 @@ fn compare(
         sync.week_sent = None;
     } else {
         (sync.verify, sync.written) = (true, Some(digest(zone)));
-        if send_manual {
-            sync.manual = Some(mine);
+        if send_normal {
+            sync.normal = Some(mine);
         }
         child.write(job);
     }
@@ -253,34 +254,34 @@ fn compare(
     taken
 }
 
-/// The manual setpoint of `zone`, the parent's, against `theirs`, the
+/// Normal's temperature of `zone`, the parent's, against `theirs`, the
 /// child's, `set_there` or not, with what both last held in `sync`: whether
 /// the parent's goes down, and whether the parent took the child's, which
 /// it then holds. A zone `only_kept` on the child gives none.
-fn manual(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, only_kept: bool) -> (bool, bool) {
-    let mine = zone.words()[MANUAL];
+fn normal(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, only_kept: bool) -> (bool, bool) {
+    let mine = zone.words()[NORMAL];
     let mut taken = false;
     let mut send = false;
-    match sync.manual {
+    match sync.normal {
         _ if only_kept => send = mine != theirs,
-        None if mine != theirs && sync.seen.map_or_else(|| sync.was_safe && zone.manual_set(), |seen| seen != mine) => {
+        None if mine != theirs && sync.seen.map_or_else(|| sync.was_safe && zone.normal_set(), |seen| seen != mine) => {
             send = true;
         }
         None if set_there => taken = true,
-        None if zone.manual_set() && mine != theirs => send = true,
-        None => sync.manual = Some(theirs),
+        None if zone.normal_set() && mine != theirs => send = true,
+        None => sync.normal = Some(theirs),
         Some(agreed) if mine != agreed => send = true,
         Some(agreed) if theirs != agreed => taken = true,
         Some(_) => {}
     }
     if taken {
-        sync.manual = Some(theirs);
+        sync.normal = Some(theirs);
         let value = DeciCelsius(theirs.cast_signed());
         if set_there {
-            zone.set_manual(value);
+            zone.set_normal(value);
         } else {
-            zone.manual_setpoint = value;
-            zone.set = zone.set.without(Set::NONE.with(MANUAL));
+            zone.normal = value;
+            zone.set = zone.set.without(Set::NONE.with(NORMAL));
         }
     }
     if taken || mine == theirs {

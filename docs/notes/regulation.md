@@ -33,6 +33,8 @@ On the bench (2026-12-15, release 0.8) the room unit, which has no sensors, put 
 
 ## Schedules
 
+**Since 27.12.2026 a zone has no modes** ("Modes go", below): what this section says of Auto holds for every zone, what it says of Manual for a zone whose week names no level beside Normal, and `manual_setpoint` is `normal_setpoint`. The paragraphs are left as they were written.
+
 **Schedules (§8.2, §8.6; owner, 2026-12-11), slice 1 built 2026-12-15 (below):** fine control, each zone a setpoint for every hour of every day of the week, possibly every half hour, kept by the coordinators; and the glass always tells the truth: during a hold, POTEM (then) is the setpoint when the hold ends, not now's, and the home screen shows the next scheduled change if it fits. Proposals in the design document:
 
 - half-hour cells, one byte each (0–250 = 5.0–30.0 °C);
@@ -119,6 +121,24 @@ The zone's levels and its week took the grid's place: `heatbus_node::config::Zon
 - **node-sim's house:** a room with a night has level 1 two degrees under Normal, 22:00–06:00; one with a working day also level 2 a degree under, 08:00–17:00.
 - **On the bench (27.12.2026, release 0.228):** two zones, one of the root's and one whose unit is below the child, were given a grid of four temperatures beside the manual setpoint under 0.227, in Auto. After the release both read as levels 1 to 4 and the same week, the unit two hops down was told the level's 21.0 °C and its next change, and no problem was counted. From the root's admin page a level's temperature was raised and another level removed: the tool read the three levels left and the week without the removed one's periods, and the unit followed to 21.5 °C. Not tried: the minutes of a child on the older release (no zone was looked at then), a restart alone after the migration, more than seven temperatures.
 - **What MQTT tells is unchanged:** the temperature that applies and its source, `schedule` for a level other than Normal. The levels are not published; whether Home Assistant should see them is task 9's.
+
+## Modes go (levels' task 4, built 27.12.2026)
+
+A zone has no modes (§8.7): Manual is a week of one level. The choices are Claude's, proposals:
+
+- **`zone_mode` (0x0107) is gone,** its place a gap, with the enum `ZoneMode`, the zone's stored mode and `Zone::set_mode`. It was provisional in 1.1, which is not released, so the protocol's version did not move. A write that runs across 0x0107 gets exception 02; the tools and a parent write the settings before it and Normal after it apart.
+- **`manual_setpoint` (0x0108) is `normal_setpoint`,** at the same address: Normal's temperature, the first of the zone's levels (`Zone::normal`, `Zone::set_normal`, tag `stored::NORMAL_SETPOINT`, the same number). It did not move into the levels at 0x0200: it flows both ways between a parent and its child with its own bit of `zone_set` (`tree.md`), where the other levels are the parent's and are compared by a checksum, and task 5, where the ring changes any level, decides how those travel up.
+- **`zone_set`:** `normal_setpoint` is bit 6, `condensation_max` bit 7, as they follow in `Zone::SETTINGS`; bit 6 was the mode's, the two after it one higher.
+- **A zone stored in Manual is read as a week of Normal alone** (`stored::RETIRED_ZONE_MODE`, taken so that the next save drops it): it kept one temperature whatever its week, and does so now. Its levels keep their temperatures, for a week painted later; the week it had is gone (owner, 27.12.2026: dropped; kept, it would begin to apply by itself). The same of a grid stored before levels. A backup from before, in the tool's TOML or through the admin page, reads the same way: `mode = "manual"` gives the zone's levels and Normal all week, `mode = "auto"` says nothing, and neither is written.
+- **What applies** (`schedule::base`): the level the week names, `normal` as its source for Normal (`SetpointSource::Normal`, which was `manual`, value 0) and `schedule` for any other; without valid time Normal with `no_clock`, but **a week that changes nothing needs no clock** (`Levels::flat`): there the source is `normal` and the zone's `no_clock` flag stays down. Before, every Auto zone without the time was flagged, a new one included.
+- **A change for good,** at the wall or by `set`, is Normal's new temperature where the week changes nothing (`baseline::takes_normal`, which was "in Manual, or with nothing scheduled"), and elsewhere a hold until the week's next change, as before; task 5 changes that.
+- **The schedule ahead** is written to every unit whose coordinator has the time; it was empty in Manual.
+- **MQTT:** no `mode/set` topic (a message there is refused as no command topic, and the root no longer subscribes to it), no `mode` in a zone's state. The climate entity has the one mode Home Assistant needs, `heat`, never changed: `modes` is `["heat"]`, its state a constant, no command topic. The card lost its two buttons, and says "by its week" where what applies is not the normal temperature.
+- **The admin page:** the Auto and Manual buttons left a room's page; the feed has no `mode` command and no `mode` among a zone's settings, and tells `flat` in a zone's message, by which the page words a room (`admin-page.md`).
+- **The tools:** `heatbus zone` has no `mode=`; `heatbus zones` shows the normal temperature, or `duty N %`; a zone's source reads `normal`.
+- **While a release spreads,** a child still on 0.228 keeps the mode it had, so a zone in Manual there heats to its manual setpoint as before, and one in Auto follows the levels and the week its parent writes; the parent reads the child's `zone_set` with the older bits for those minutes (its mode's as Normal's, its manual setpoint's as the guard's limit's), which can make it write the guard's limit once more and take Normal's temperature from the child where both differ. Not guarded against: nothing is installed.
+
+Tested on the host: `a_zone_stored_in_manual_is_a_week_of_normal_alone_and_its_mode_is_not_stored_again`, `a_week_that_changes_nothing_needs_no_clock`, `a_week_that_changes_its_level_says_so_while_the_clock_is_not_set`, `the_week_sets_the_units_baseline_and_a_week_of_one_level_takes_the_wall`, the backup's `a_zone_that_an_older_backup_names_as_manual_keeps_normal_all_week` and its twin in `admin-page/src/lib/backup.test.ts`.
 
 ## Setpoint limits
 

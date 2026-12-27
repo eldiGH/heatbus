@@ -1,5 +1,5 @@
 // What the page asks of the root on its feed (`heatbus_node::admin::feed`): a room's everyday control, the
-// setpoint, a hold, the normal temperature, the mode; and its week, read and set whole (`lib/week.ts`), and settings (`lib/settings.ts`). Each is a flat JSON object with a `type`, the zone's number
+// setpoint, a hold, the normal temperature; and its week, read and set whole (`lib/week.ts`), and settings (`lib/settings.ts`). Each is a flat JSON object with a `type`, the zone's number
 // and an `id`, which the root's `result` repeats; done means taken, and what it changed comes with the zone's next
 // message, once its room unit has it.
 //
@@ -23,9 +23,8 @@ export type Command =
   | { type: 'hold'; zone: number; value: number; minutes: number }
   /** End the hold running. */
   | { type: 'end_hold'; zone: number }
-  /** The zone's normal temperature, its manual setpoint, °C. */
+  /** The zone's normal temperature, the first of its levels, °C. */
   | { type: 'normal'; zone: number; value: number }
-  | { type: 'mode'; zone: number; mode: 'auto' | 'manual' }
   /** The zone's week: the result carries its `cells` and its `levels`. */
   | { type: 'read_week'; zone: number }
   /** Set the zone's whole week to `cells`, and each level beside Normal that is in use to its temperature in °C

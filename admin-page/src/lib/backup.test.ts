@@ -149,6 +149,22 @@ test('what no two zones share is only a unit and a channel of one board', () => 
   assert.equal(zones.length, 2);
 });
 
+test('a room that an older backup names as Manual keeps Normal all week, its levels kept', () => {
+  const zone = (mode: string) =>
+    `[[zone]]\nnumber = 3\nweek = "level 1 18.0\\nmon 06:30-08:00 1\\n"\n${mode}setpoint = "21.0 °C"\n`;
+  const [painted] = config(zone('')).zones;
+  const [auto] = config(zone('mode = "auto"\n')).zones;
+  const [manual] = config(zone('mode = "manual"\n')).zones;
+  assert.ok(painted && auto && manual);
+  assert.ok(painted.week.cells.some((level) => level === 1));
+  assert.deepEqual(auto, painted, 'as without it');
+  assert.ok(manual.week.cells.every((level) => level === 0));
+  assert.deepEqual([manual.week.levels, manual.settings], [painted.week.levels, { normal: 21 }]);
+  assert.ok(!writeBackup(config(zone('mode = "manual"\n'))).includes('mode'), 'never written');
+  const off = readBackup(zone('mode = "off"\n'));
+  assert.match('error' in off ? off.error : '', /neither auto nor manual/);
+});
+
 test('port 0 is MQTT’s own, as it is on the bus', () => {
   assert.equal(config('[network]\nroot = true\nmqtt_port = 0\n').network.port, null);
 });

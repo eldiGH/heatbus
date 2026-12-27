@@ -74,7 +74,6 @@ hold = "1h30m"
 margin = "3.5 K"
 max = "24.0 °C"
 min = "16.0 °C"
-mode = "auto"
 setpoint = "21.5 °C"
 
 [zone.actuators]

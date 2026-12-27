@@ -1,11 +1,11 @@
-//! A zone's base (§8.3) and the schedule ahead (§8.6).
+//! A zone's base (§8.7) and the schedule ahead (§8.6).
 //!
-//! The base is what a zone heats to when nothing is held: in Manual its
-//! manual setpoint; in Auto what its week of levels gives
-//! ([`crate::levels`]), Normal being the manual setpoint, which also
-//! applies while the time is not valid (§10.4 level 4).
+//! The base is what a zone heats to when nothing is held: what its week of
+//! levels gives ([`crate::levels`]), which is Normal while the time is not
+//! valid (§10.4 level 4). A zone has no modes: one that keeps one
+//! temperature has a week of one level.
 //!
-//! The schedule ahead is the next changes of an Auto zone's base, which
+//! The schedule ahead is the next changes of a zone's base, which
 //! the coordinator writes to the zone's room unit
 //! (`ahead_1_time`…`ahead_7_value`), so that the glass can say what
 //! follows a hold and when the next change comes, and a change for good at
@@ -41,11 +41,11 @@ pub struct Change {
 pub struct Ahead([Option<Change>; AHEAD]);
 
 impl Ahead {
-    /// No change known: a Manual zone, an Auto zone with none in the next
-    /// 24 h, no valid time, or a unit that has not been told.
+    /// No change known: a zone with none in the next 24 h, no valid time,
+    /// or a unit that has not been told.
     pub const NONE: Ahead = Ahead([None; AHEAD]);
 
-    /// The next changes after `now` of the base of an Auto zone with
+    /// The next changes after `now` of the base of a zone with
     /// `levels` and `week`, each value within the limits of `policy`: a
     /// half hour that leaves the value as it is is no change.
     pub fn of(levels: &Levels, week: &Week, policy: &Policy, now: LocalTime) -> Ahead {
@@ -119,38 +119,28 @@ const NO_MINUTE: u16 = 0xFFFF;
 /// An empty entry's value, `ahead_N_value`'s "not available".
 const NO_VALUE: u16 = 0x8000;
 
-/// A zone's mode (§8.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ZoneMode {
-    /// The week of levels sets the base.
-    Auto,
-    /// The manual setpoint is the base; the week is kept, not followed.
-    Manual,
-}
-
 /// Where a base comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Source {
-    /// The manual setpoint: Manual, or Auto in a half hour of Normal.
-    Manual,
+    /// Normal, the first level: in a half hour the week gives it, and at
+    /// any time where the week changes nothing.
+    Normal,
     /// The week, in a half hour of another level than Normal.
     Schedule,
-    /// Auto without valid time: the manual setpoint.
+    /// No valid time, in a zone whose week changes its level: Normal.
     NoClock,
 }
 
-/// The base of a zone in `mode` at `now` (`None` while the time is not
-/// valid), before the zone's limits, and where it comes from.
-pub fn base(mode: ZoneMode, levels: &Levels, week: &Week, now: Option<LocalTime>) -> (DeciCelsius, Source) {
-    match (mode, now) {
-        (ZoneMode::Manual, _) => (levels.normal(), Source::Manual),
-        (ZoneMode::Auto, None) => (levels.normal(), Source::NoClock),
-        (ZoneMode::Auto, Some(now)) => match levels.applying(week.at(now)) {
-            Level::NORMAL => (levels.normal(), Source::Manual),
-            level => (levels.value(level), Source::Schedule),
-        },
+/// The base at `now` (`None` while the time is not valid) of a zone with
+/// `levels` and `week`, before the zone's limits, and where it comes from.
+/// A week that changes nothing needs no clock.
+pub fn base(levels: &Levels, week: &Week, now: Option<LocalTime>) -> (DeciCelsius, Source) {
+    match now.map(|now| levels.applying(week.at(now))) {
+        None if levels.flat(week) => (levels.normal(), Source::Normal),
+        None => (levels.normal(), Source::NoClock),
+        Some(Level::NORMAL) => (levels.normal(), Source::Normal),
+        Some(level) => (levels.value(level), Source::Schedule),
     }
 }
 
@@ -187,13 +177,13 @@ mod tests {
         week
     }
 
-    /// The workdays' list at `now`, unclamped, with a normal of `manual`.
-    fn ahead(now: LocalTime, manual: DeciCelsius) -> Ahead {
-        Ahead::of(&levels(manual), &workdays(), &Policy::DEFAULT, now)
+    /// The workdays' list at `now`, unclamped, with Normal at `normal`.
+    fn ahead(now: LocalTime, normal: DeciCelsius) -> Ahead {
+        Ahead::of(&levels(normal), &workdays(), &Policy::DEFAULT, now)
     }
 
     #[test]
-    fn the_list_ahead_holds_a_days_changes_normal_being_the_manual_setpoint() {
+    fn the_list_ahead_holds_a_days_changes_from_normal_and_back() {
         let now = LocalTime::new(1, 5, 10);
         let list = ahead(now, d(200));
         assert_eq!(
@@ -248,23 +238,21 @@ mod tests {
     }
 
     #[test]
-    fn the_base_follows_the_mode_the_week_and_the_time() {
+    fn the_base_follows_the_week_and_the_time() {
         let (levels, week, now) = (levels(d(200)), workdays(), Some(LocalTime::new(1, 7, 0)));
-        assert_eq!(base(ZoneMode::Auto, &levels, &week, now), (d(210), Source::Schedule));
+        assert_eq!(base(&levels, &week, now), (d(210), Source::Schedule));
         let noon = Some(LocalTime::new(1, 12, 0));
-        assert_eq!(base(ZoneMode::Auto, &levels, &week, noon), (d(200), Source::Manual), "a half hour of Normal");
-        assert_eq!(base(ZoneMode::Auto, &levels, &week, None), (d(200), Source::NoClock));
-        assert_eq!(base(ZoneMode::Manual, &levels, &week, now), (d(200), Source::Manual));
-        assert_eq!(
-            base(ZoneMode::Auto, &levels, &Week::NORMAL, now),
-            (d(200), Source::Manual),
-            "a week of Normal: the manual setpoint all week"
-        );
+        assert_eq!(base(&levels, &week, noon), (d(200), Source::Normal), "a half hour of Normal");
+        assert_eq!(base(&levels, &week, None), (d(200), Source::NoClock));
+        assert_eq!(base(&levels, &Week::NORMAL, now), (d(200), Source::Normal), "a week of Normal: one level all week");
         let normal_alone = Levels::of(d(200), &[None; 7]);
-        assert_eq!(
-            base(ZoneMode::Auto, &normal_alone, &week, now),
-            (d(200), Source::Manual),
-            "a half hour of a level not in use"
-        );
+        assert_eq!(base(&normal_alone, &week, now), (d(200), Source::Normal), "a half hour of a level not in use");
+    }
+
+    #[test]
+    fn a_week_that_changes_nothing_needs_no_clock() {
+        let normal_alone = Levels::of(d(200), &[None; 7]);
+        assert_eq!(base(&levels(d(200)), &Week::NORMAL, None), (d(200), Source::Normal));
+        assert_eq!(base(&normal_alone, &workdays(), None), (d(200), Source::Normal), "its levels are not in use");
     }
 }

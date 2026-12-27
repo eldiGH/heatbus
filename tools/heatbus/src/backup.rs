@@ -251,9 +251,29 @@ pub struct ZoneBackup {
     /// them; empty for Normal alone, all week.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub week: String,
+    /// Its mode, in a backup from before 27.12.2026, when a zone had one:
+    /// `manual` kept its `setpoint` whatever its week, so its week is read
+    /// as Normal alone ([`ZoneBackup::week_now`]); `auto` says nothing.
+    /// Never written.
+    #[serde(default, skip_serializing)]
+    pub mode: Option<String>,
     /// Its settings that were set, by friendly name.
     #[serde(flatten)]
     pub settings: BTreeMap<String, String>,
+}
+
+impl ZoneBackup {
+    /// Its levels beside Normal and its week, as a zone without modes holds
+    /// them (§8.7): of a zone a backup names as Manual, its levels and
+    /// Normal all week.
+    fn week_now(&self) -> Result<(Others, Week)> {
+        let (others, week) = week::parse(&self.week).context("its week")?;
+        match self.mode.as_deref() {
+            None | Some("auto") => Ok((others, week)),
+            Some("manual") => Ok((others, Week::NORMAL)),
+            Some(other) => anyhow::bail!("its mode: {other:?} is neither auto nor manual, and a zone has none now"),
+        }
+    }
 }
 
 /// Where a zone's actuators are, in a backup.
@@ -407,6 +427,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             actuators: page.actuators_given().then(|| ActuatorsBackup::of(&page.actuators)),
             name: page.name,
             week,
+            mode: None,
             settings: set_settings(&setting::ZONE, &page.words, page.set),
         });
     }
@@ -458,7 +479,7 @@ impl Checked<'_> {
             .with_context(|| format!("its name: up to {NAME_BYTES} bytes, without control characters"))?;
         Ok(Checked {
             zone,
-            week: week::parse(&zone.week).context("its week")?,
+            week: zone.week_now()?,
             unit: zone.unit.as_deref().map(parse_unit).transpose().context("its unit")?,
             actuators: zone.actuators.as_ref().map(ActuatorsBackup::actuators).transpose().context("its actuators")?,
         })
@@ -697,7 +718,6 @@ mod tests {
         backup.network = Some(NetworkBackup { root: Some(true), wifi: "home".into(), ..NetworkBackup::default() });
         backup.groups.push(GroupBackup { name: "Upstairs".into(), zones: vec![5, 4] });
         let mut settings = BTreeMap::new();
-        settings.insert("mode".into(), "auto".into());
         settings.insert("setpoint".into(), "21.0 °C".into());
         backup.zones.push(ZoneBackup {
             number: 0,
@@ -711,6 +731,7 @@ mod tests {
                 no: 0,
                 lengths_dm: core::array::from_fn(|ch| if ch == 2 { 425 } else { 0 }),
             })),
+            mode: None,
             settings,
         });
         let text = toml::to_string(&backup).unwrap();
@@ -731,13 +752,31 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_that_an_older_backup_names_as_manual_keeps_normal_all_week() {
+        let file = |mode: &str| {
+            let text = format!(
+                "[[zone]]\nnumber = 3\nweek = \"level 1 18.0\\nmon 06:30-08:00 1\\n\"\n{mode}setpoint = \"21.0 °C\"\n"
+            );
+            toml::from_str::<Backup>(&text).unwrap()
+        };
+        let week = |backup: &Backup| Checked::of(&backup.zones[0]).map(|zone| zone.week);
+        let (others, painted) = week(&file("")).unwrap();
+        assert!(others[0].is_some_and(|level| level.0 == 180) && painted != Week::NORMAL);
+        assert_eq!(week(&file("mode = \"auto\"\n")).unwrap(), (others, painted), "as without it");
+        assert_eq!(week(&file("mode = \"manual\"\n")).unwrap(), (others, Week::NORMAL), "its levels are kept");
+        assert!(week(&file("mode = \"off\"\n")).is_err());
+        let again = toml::to_string(&file("mode = \"manual\"\n")).unwrap();
+        assert!(!again.contains("mode"), "never written: {again}");
+    }
+
+    #[test]
     fn what_is_set_but_not_in_the_file_is_reset() {
         let mut values = BTreeMap::new();
         values.insert("setpoint".to_owned(), "20.5".to_owned());
-        // min (bit 0) and setpoint (bit 7) were set on the coordinator.
-        let out = wanted(&setting::ZONE, &values, 1 | 1 << 7).unwrap();
+        // min (bit 0) and setpoint (bit 6) were set on the coordinator.
+        let out = wanted(&setting::ZONE, &values, 1 | 1 << 6).unwrap();
         let reset = setting::ZONE[0].parse("default").unwrap();
-        assert_eq!(out, [(7, 205), (0, reset)]);
+        assert_eq!(out, [(6, 205), (0, reset)]);
         assert!(wanted(&setting::ZONE, &[("colour".to_owned(), "red".to_owned())].into(), 0).is_err());
     }
 }
