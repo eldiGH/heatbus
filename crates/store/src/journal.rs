@@ -26,7 +26,7 @@
 //! # Platform contract
 //!
 //! - The region is two sectors of `SECTOR` bytes, used for nothing else.
-//! - At start, read the whole region and give it to [`Journal::recover`].
+//! - At start, let [`Journal::recover`] read the region, a slot at a time.
 //! - To save, ask [`Journal::append`], erase the sector it names, if any,
 //!   then program its bytes at its offset. Offsets count from the region's
 //!   start. Programming the slot's erased tail (0xFF) leaves it erased.
@@ -73,25 +73,12 @@ pub struct Append<const SLOT: usize> {
     pub bytes: [u8; SLOT],
 }
 
-/// A record's payload, copied out of the region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Payload<const SLOT: usize> {
-    bytes: [u8; SLOT],
-    len: usize,
-}
-
-impl<const SLOT: usize> Payload<SLOT> {
-    /// The payload as it was appended.
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
-
 /// What [`Journal::recover`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Recovered<const SLOT: usize> {
-    /// The newest record's payload; `None` where no record holds.
-    pub payload: Option<Payload<SLOT>>,
+pub struct Recovered<'a> {
+    /// The newest record's payload, in the buffer it was read into; `None`
+    /// where no record holds.
+    pub payload: Option<&'a [u8]>,
     /// The newest record's sequence number, 0 without one.
     pub seq: u32,
     /// Slots written that hold no good record: a save cut short, which a
@@ -105,8 +92,6 @@ pub struct Recovered<const SLOT: usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum StoreError {
-    /// The region given is not two sectors.
-    Region,
     /// The payload is longer than a slot holds.
     TooLong,
 }
@@ -114,7 +99,6 @@ pub enum StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            StoreError::Region => "the region is not two sectors",
             StoreError::TooLong => "the payload is longer than a slot holds",
         })
     }
@@ -134,48 +118,54 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
         "a sector holds whole slots, a slot more than a record's header, and the region fits u32 offsets"
     );
 
-    /// Read the journal out of `region`, the two sectors as they are in
-    /// flash.
-    pub fn recover(region: &[u8]) -> Result<(Journal<SECTOR, SLOT>, Recovered<SLOT>), StoreError> {
+    /// Read the journal out of its region, a slot at a time into `slot`,
+    /// where the newest record is left: `read` fills the bytes it is given
+    /// from an offset in the region. A region is 8 KB, more than a
+    /// microcontroller's stack should hold for one record.
+    pub fn recover(
+        mut read: impl FnMut(u32, &mut [u8]),
+        slot: &mut [u8; SLOT],
+    ) -> (Journal<SECTOR, SLOT>, Recovered<'_>) {
         let () = Self::LAYOUT;
-        if region.len() != Self::REGION {
-            return Err(StoreError::Region);
-        }
-        // The newest record (its sequence number, sector, slot and payload),
-        // and the last slot written in each sector.
-        let mut newest: Option<(u32, usize, usize, &[u8])> = None;
+        // The newest record (its sequence number, sector and slot), and the
+        // last slot written in each sector.
+        let mut newest: Option<(u32, usize, usize)> = None;
         let mut last_used = [None; 2];
         let mut torn = 0;
-        for (sector, bytes) in region.chunks_exact(SECTOR).enumerate() {
-            for (slot, bytes) in bytes.chunks_exact(SLOT).enumerate() {
-                if bytes.iter().all(|&b| b == ERASED) {
+        for (sector, last_used) in last_used.iter_mut().enumerate() {
+            for at in 0..Self::SLOTS {
+                read(Self::slot_offset(sector, at), slot);
+                if slot.iter().all(|&b| b == ERASED) {
                     continue;
                 }
-                last_used[sector] = Some(slot);
-                match record(bytes) {
-                    Some((seq, payload)) if newest.is_none_or(|(n, ..)| seq > n) => {
-                        newest = Some((seq, sector, slot, payload));
-                    }
+                *last_used = Some(at);
+                match record(slot) {
+                    Some((seq, _)) if newest.is_none_or(|(n, ..)| seq > n) => newest = Some((seq, sector, at)),
                     Some(_) => {}
                     None => torn += 1,
                 }
             }
         }
         let journal = match newest {
-            Some((seq, active, ..)) => {
+            Some((seq, active, _)) => {
                 Journal { active, next: last_used[active].map_or(0, |s| s + 1), seq, holds: true }
             }
             // Nothing holds: the first record goes into the first sector,
             // erased first unless it is.
             None => Journal { active: 0, next: last_used[0].map_or(0, |s| s + 1), seq: 0, holds: false },
         };
-        let payload = newest.map(|(.., payload)| {
-            let mut bytes = [ERASED; SLOT];
-            bytes[..payload.len()].copy_from_slice(payload);
-            Payload { bytes, len: payload.len() }
+        let offset = newest.map(|(_, sector, at)| Self::slot_offset(sector, at));
+        // Other slots were read over it since.
+        let payload = offset.and_then(|at| {
+            read(at, slot);
+            record(slot).map(|(_, payload)| payload)
         });
-        let offset = newest.map(|(_, sector, slot, _)| offset(sector * SECTOR + slot * SLOT));
-        Ok((journal, Recovered { payload, seq: journal.seq, torn, offset }))
+        (journal, Recovered { payload, seq: journal.seq, torn, offset })
+    }
+
+    /// Where slot `at` of `sector` starts, from the region's start.
+    fn slot_offset(sector: usize, at: usize) -> u32 {
+        offset(sector * SECTOR + at * SLOT)
     }
 
     /// Append `payload`: what to erase and program. The journal moves on at
@@ -210,7 +200,7 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
         bytes[6..end].copy_from_slice(payload);
         let crc = crc32::checksum(&bytes[..end]);
         bytes[end..end + 4].copy_from_slice(&crc.to_le_bytes());
-        let at = offset(self.active * SECTOR + self.next * SLOT);
+        let at = Self::slot_offset(self.active, self.next);
         self.next += 1;
         self.seq = seq;
         Ok(Append { erase, offset: at, bytes })
@@ -309,9 +299,27 @@ mod tests {
             saved
         }
 
-        fn recover(&self) -> (J, Recovered<SLOT>) {
-            J::recover(&self.bytes).unwrap()
+        fn recover(&self) -> (J, Found) {
+            recover(&self.bytes)
         }
+    }
+
+    /// What [`Recovered`] says, its payload copied out of the buffer.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Found {
+        payload: Option<Vec<u8>>,
+        seq: u32,
+        torn: u32,
+        offset: Option<u32>,
+    }
+
+    /// Recover the journal in `region`, which every read lies within.
+    fn recover<const SECTOR: usize, const SLOT: usize>(region: &[u8]) -> (Journal<SECTOR, SLOT>, Found) {
+        assert_eq!(region.len(), Journal::<SECTOR, SLOT>::REGION);
+        let mut slot = [0; SLOT];
+        let read = |at: u32, out: &mut [u8]| out.copy_from_slice(&region[at as usize..][..out.len()]);
+        let (journal, r) = Journal::recover(read, &mut slot);
+        (journal, Found { payload: r.payload.map(<[u8]>::to_vec), seq: r.seq, torn: r.torn, offset: r.offset })
     }
 
     /// The payload of save `n`: its number, and as many bytes as fit.
@@ -324,15 +332,15 @@ mod tests {
             .collect()
     }
 
-    fn newest(r: &Recovered<SLOT>) -> Option<Vec<u8>> {
-        r.payload.map(|p| p.as_slice().to_vec())
+    fn newest(r: &Found) -> Option<Vec<u8>> {
+        r.payload.clone()
     }
 
     #[test]
     fn a_blank_region_has_nothing_and_its_first_record_needs_no_erase() {
         let mut flash = Flash::new();
         let (mut j, r) = flash.recover();
-        assert_eq!(r, Recovered { payload: None, seq: 0, torn: 0, offset: None });
+        assert_eq!(r, Found { payload: None, seq: 0, torn: 0, offset: None });
         let a = j.append(b"hello").unwrap();
         assert_eq!((a.erase, a.offset), (None, 0));
         assert!(flash.apply(&a));
@@ -392,6 +400,7 @@ mod tests {
     #[test]
     fn a_slot_of_a_whole_sector_keeps_the_last_record_through_a_power_cut() {
         type Whole = Journal<64, 64>;
+        let newest_of = |bytes: &[u8]| recover::<64, 64>(bytes).1.payload.expect("one of the two holds");
         let save = |bytes: &mut [u8], j: &mut Whole, payload: &[u8], budget: usize| {
             let a = j.append(payload).unwrap();
             let erased = a.erase.map_or(0..0, |at| at as usize..at as usize + 64);
@@ -404,18 +413,18 @@ mod tests {
         };
         for cut in 0..=128 {
             let mut bytes = vec![ERASED; Whole::REGION];
-            let (mut j, _) = Whole::recover(&bytes).unwrap();
+            let (mut j, _): (Whole, _) = recover(&bytes);
             for n in 1..=3 {
                 save(&mut bytes, &mut j, &[n; 50], usize::MAX);
-                let (again, r) = Whole::recover(&bytes).unwrap();
-                assert_eq!((r.payload.unwrap().as_slice(), again), (&[n; 50][..], j));
+                assert_eq!(recover(&bytes).0, j);
+                assert_eq!(newest_of(&bytes), [n; 50]);
             }
             save(&mut bytes, &mut j, &[4; 50], cut);
-            let (mut j, r) = Whole::recover(&bytes).unwrap();
-            let got = r.payload.expect("one of the two holds").as_slice()[0];
+            let (mut j, _): (Whole, _) = recover(&bytes);
+            let got = newest_of(&bytes)[0];
             assert!(got == 3 || (got == 4 && cut >= 64 + 60), "cut at {cut}: {got}");
             save(&mut bytes, &mut j, &[5; 50], usize::MAX);
-            assert_eq!(Whole::recover(&bytes).unwrap().1.payload.unwrap().as_slice(), [5; 50], "cut at {cut}");
+            assert_eq!(newest_of(&bytes), [5; 50], "cut at {cut}");
         }
     }
 
@@ -460,10 +469,9 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_must_fit_and_the_region_must_be_two_sectors() {
+    fn a_payload_must_fit() {
         let (mut j, _) = Flash::new().recover();
         assert_eq!(j.append(&[0; J::MAX_PAYLOAD + 1]), Err(StoreError::TooLong));
         assert!(j.append(&[0; J::MAX_PAYLOAD]).is_ok());
-        assert_eq!(J::recover(&[ERASED; SECTOR]).map(|_| ()), Err(StoreError::Region));
     }
 }

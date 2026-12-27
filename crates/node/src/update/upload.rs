@@ -33,7 +33,6 @@
 use core::fmt;
 
 use heatbus_registers::enums::{UpdateError, UpdateState};
-use sha2::Digest;
 
 use super::signature::{Checker, ParseError, Signed};
 use super::{Announced, Partition, Receiver, SECTOR};
@@ -184,7 +183,7 @@ impl Receiver {
         let n = bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX));
         if n > 0 {
             self.gather(&bytes[..n]);
-            self.hasher.update(&bytes[..n]);
+            self.hash(&bytes[..n]);
         }
         Ok(n)
     }
@@ -267,7 +266,7 @@ mod tests {
     use super::*;
     use heatbus_registers::enums::UpdateControl;
     use heatbus_registers::update as up;
-    use sha2::Sha256;
+    use sha2::{Digest, Sha256};
 
     const CAPACITY: u32 = 64 * 1024;
 

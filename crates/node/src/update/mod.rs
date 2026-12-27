@@ -202,7 +202,9 @@ pub struct Receiver {
     put_off: u32,
     /// `begin`s refused for their signature, since start.
     unsigned: u32,
-    hasher: Sha256,
+    /// Over the bytes received; `None` before the first transfer begins,
+    /// which lets a receiver be a constant.
+    hasher: Option<Sha256>,
     trial: bool,
     apply: bool,
     /// Whether the transfer under way is an upload ([`upload`]), whose
@@ -244,7 +246,7 @@ impl Default for Receiver {
 
 impl Receiver {
     /// No transfer, the running image confirmed.
-    pub fn new() -> Receiver {
+    pub const fn new() -> Receiver {
         Receiver {
             announced: Announced::NONE,
             signature: [0; SIGNATURE_LEN],
@@ -256,7 +258,7 @@ impl Receiver {
             sectors: Sectors([[0; SECTOR as usize]; 2]),
             put_off: 0,
             unsigned: 0,
-            hasher: Sha256::new(),
+            hasher: None,
             trial: false,
             apply: false,
             uploading: false,
@@ -477,7 +479,7 @@ impl Receiver {
         self.received = 0;
         self.written = 0;
         self.put_off = 0;
-        self.hasher = Sha256::new();
+        self.hasher = Some(Sha256::new());
         self.uploading = false;
         self.transfers = self.transfers.wrapping_add(1);
         // A go for the image before it, not taken yet, was not for this one.
@@ -494,8 +496,8 @@ impl Receiver {
     /// The whole image is in flash: ready where its hash is the announced
     /// one, else failed.
     fn check_hash(&mut self) {
-        let sha256: [u8; 32] = self.hasher.clone().finalize().into();
-        if sha256 == self.transfer.sha256 {
+        let sha256 = self.hasher.take().map(|hasher| <[u8; 32]>::from(hasher.finalize()));
+        if sha256 == Some(self.transfer.sha256) {
             self.state = UpdateState::Ready;
             self.uploading = false;
         } else {
@@ -546,7 +548,7 @@ impl Receiver {
             self.fail(UpdateError::Flash);
             return Err(Exception::ServerDeviceFailure);
         }
-        self.hasher.update(bytes);
+        self.hash(bytes);
         if end == self.transfer.size {
             self.check_hash();
         }
@@ -584,6 +586,13 @@ impl Receiver {
             }
         }
         Ok(())
+    }
+
+    /// Hash `bytes`, the image's next.
+    fn hash(&mut self, bytes: &[u8]) {
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(bytes);
+        }
     }
 
     /// Put `bytes`, the image's next, in the sectors' buffers, which have

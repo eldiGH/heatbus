@@ -421,8 +421,9 @@ fn handle<const FLASH_SIZE: usize>(
 /// The settings' store, and the settings it holds: the spec's defaults
 /// where it holds none.
 fn load<const FLASH_SIZE: usize>(nvm: &mut Nvm<'static, FLASH_SIZE>) -> (Store<SLOT>, Persistent) {
-    let (settings, found) = nvm.open(SETTINGS);
-    let stored = found.payload.map_or(Persistent::DEFAULT, |payload| Persistent::from_payload(payload.as_slice()));
+    let mut slot = [0; SLOT];
+    let (settings, found) = nvm.open(SETTINGS, &mut slot);
+    let stored = found.payload.map_or(Persistent::DEFAULT, Persistent::from_payload);
     if found.payload.is_some() {
         info!("settings: record {=u32} ({=u32} slots torn)", found.seq, found.torn);
     } else {

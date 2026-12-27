@@ -158,19 +158,23 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         Nvm { flash: Flash::new_blocking(flash) }
     }
 
-    /// Read `region`'s journal: the store, and the newest record it holds.
-    pub fn open<const SLOT: usize>(&mut self, region: Region<SLOT>) -> (Store<SLOT>, Recovered<SLOT>) {
-        Self::peek(region)
+    /// Read `region`'s journal, a slot at a time into `slot`: the store, and
+    /// the newest record it holds, left in `slot`.
+    pub fn open<'a, const SLOT: usize>(
+        &mut self,
+        region: Region<SLOT>,
+        slot: &'a mut [u8; SLOT],
+    ) -> (Store<SLOT>, Recovered<'a>) {
+        Self::peek(region, slot)
     }
 
     /// As [`Nvm::open`], without the flash's owner: for the other core, which
     /// need not keep this one waiting while it reads. A save made meanwhile
     /// pauses that core, so it reads the region as it was or as it is, or
     /// some of both, which the checksum tells.
-    pub fn peek<const SLOT: usize>(region: Region<SLOT>) -> (Store<SLOT>, Recovered<SLOT>) {
-        let mut bytes = [0; REGION];
-        read::<FLASH_SIZE>(Self::base(region), &mut bytes);
-        let (journal, found) = Journal::recover(&bytes).expect("the region read is two sectors");
+    pub fn peek<const SLOT: usize>(region: Region<SLOT>, slot: &mut [u8; SLOT]) -> (Store<SLOT>, Recovered<'_>) {
+        let base = Self::base(region);
+        let (journal, found) = Journal::recover(|at, out| read::<FLASH_SIZE>(base + at, out), slot);
         (Store { region, journal, newest: found.offset }, found)
     }
 
@@ -208,9 +212,7 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
         }
         let at = base + append.offset;
         self.flash.blocking_write(at, &append.bytes)?;
-        let mut back = [0; SLOT];
-        read::<FLASH_SIZE>(at, &mut back);
-        if back != append.bytes {
+        if !Self::holds(at, &append.bytes) {
             return Err(SaveError::Verify);
         }
         store.journal.confirm();
@@ -240,12 +242,18 @@ impl<'d, const FLASH_SIZE: usize> Nvm<'d, FLASH_SIZE> {
             return Err(flash::Error::OutOfBounds);
         }
         self.flash.blocking_write(offset, bytes)?;
+        Ok(Self::holds(offset, bytes))
+    }
+
+    /// Whether the flash at `offset` from its start reads back as `bytes`,
+    /// compared a piece at a time.
+    fn holds(offset: u32, bytes: &[u8]) -> bool {
         let mut back = [0; 256];
-        Ok(bytes.chunks(back.len()).zip((offset..).step_by(back.len())).all(|(chunk, at)| {
+        bytes.chunks(back.len()).zip((offset..).step_by(back.len())).all(|(chunk, at)| {
             let back = &mut back[..chunk.len()];
             read::<FLASH_SIZE>(at, back);
             back == chunk
-        }))
+        })
     }
 
     /// Where `region` starts, from the flash's start.

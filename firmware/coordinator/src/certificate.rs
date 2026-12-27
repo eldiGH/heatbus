@@ -154,13 +154,12 @@ const fn refused(unfit: Unfit) -> Refused {
 fn load(shared: &'static SharedCell) -> Certificate {
     // Some milliseconds: outside the lock, which core 0 may want.
     let from = Instant::now();
-    let (journal, found) = Nvm::peek(REGION);
+    let mut slot = [0; SLOT];
+    let (journal, found) = Nvm::peek(REGION, &mut slot);
     debug!("certificate: read in {=u64} us", from.elapsed().as_micros());
     // The first time only: from then on core 0 keeps it.
     shared.lock(|s| _ = s.borrow_mut().certificate.get_or_insert(journal));
-    found
-        .payload
-        .map_or(Certificate::NONE, |payload| heatbus_store::entries::Settings::from_payload(payload.as_slice()))
+    found.payload.map_or(Certificate::NONE, heatbus_store::entries::Settings::from_payload)
 }
 
 /// Whether the flash holds one of the owner's.

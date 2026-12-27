@@ -793,11 +793,11 @@ impl Checker for ReleaseKey {
 }
 
 /// The update's receiver, `trial` where this image is on trial: its own
-/// static, built out of line (see [`shared_state`]).
-#[inline(never)]
+/// static, all zeros at start, so its two sectors never pass through core
+/// 0's stack.
 fn update(trial: bool) -> &'static mut Receiver {
-    static UPDATE: StaticCell<Receiver> = StaticCell::new();
-    let update = UPDATE.init(Receiver::new());
+    static UPDATE: ConstStaticCell<Receiver> = ConstStaticCell::new(Receiver::new());
+    let update = UPDATE.take();
     update.set_trial(trial);
     heatbus_rp::update::report_last_trial(update, FW_VERSION);
     update
@@ -862,35 +862,28 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
     stores.expect("restore calls its closure")
 }
 
-/// [`open`] `region` and give `fill` what it holds; its store. A function
-/// of its own, never inlined, so that the record is gone from the stack
-/// before the next is read.
+/// Open `region` and give `fill` the settings its newest record holds with
+/// that record's number, `None` where it holds none, the settings then at
+/// their defaults (§12.8); its store. A function of its own, never inlined,
+/// so that the record is gone from the stack before the next is read.
 #[inline(never)]
 fn read_into<const SLOT: usize, T: Settings>(
     nvm: &mut Nvm,
     region: Region<SLOT>,
     fill: impl FnOnce(Option<(T, u32)>),
 ) -> Store<SLOT> {
-    let (store, settings) = open(nvm, region);
-    fill(settings);
+    let mut slot = [0; SLOT];
+    let (store, found) = nvm.open(region, &mut slot);
+    if found.torn > 0 {
+        warn!("{}: {=u32} slots torn", region, found.torn);
+    }
+    fill(found.payload.map(|payload| (T::from_payload(payload), found.seq)));
     store
 }
 
 /// Zone `k`'s region.
 fn zone_region(k: usize) -> Region<ZONE_SLOT> {
     Region::new(u8::try_from(FIRST_ZONE + k).expect("every zone has a region"))
-}
-
-/// Open `region`: its store, and the settings its newest record holds with
-/// that record's number; `None` where it holds none, the settings then at
-/// their defaults (§12.8).
-fn open<const SLOT: usize, T: Settings>(nvm: &mut Nvm, region: Region<SLOT>) -> (Store<SLOT>, Option<(T, u32)>) {
-    let (store, found) = nvm.open(region);
-    if found.torn > 0 {
-        warn!("{}: {=u32} slots torn", region, found.torn);
-    }
-    // Borrowed: moved out, the payload would be on the stack twice.
-    (store, found.payload.as_ref().map(|payload| (T::from_payload(payload.as_slice()), found.seq)))
 }
 
 /// What a region holds, for the log.
