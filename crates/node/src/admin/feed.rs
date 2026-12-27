@@ -28,7 +28,12 @@
 //!   not in use, whose half hours then become Normal's: the zone's whole
 //!   week and its levels in one message, so a week is never half another.
 //!   Nothing else edits a week but a tool on the bus (§4.9; owner,
-//!   20.12.2026);
+//!   20.12.2026), and one of those that rooms share, below;
+//! - `follow`: the zone follows the shared week `week`, from 0, whose
+//!   shape becomes its own, or, where that is `null`, none, and keeps the
+//!   week it has (§8.7, `crate::shared_weeks`). With it any of `level_1` to
+//!   `level_7`, the zone's temperature for that level in °C, `null` to take
+//!   it out of use; a level left out stays as it is;
 //! - `zone_settings`: any of the zone's settings, as the watcher's `zone`
 //!   message tells them: `min` and `max`, its limits in °C, `guard`,
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
@@ -55,6 +60,14 @@
 //! `value` in °C for `minutes`, begins Away, or changes the one that runs;
 //! `no_clock` while the root's clock is not set; `end_away` ends it. The
 //! watcher's `away` message tells it ([`away`]).
+//!
+//! Of the weeks that rooms share (§8.7, `crate::shared_weeks`), with no
+//! `zone`, told by the watcher's `weeks` message ([`weeks`]), each by its
+//! place in it, `week`, from 0: `shared_week` gives it a `name`, as a
+//! zone's, and its `cells`, as in `week`, which every zone that follows it
+//! takes; all 0 bytes for its name, and no `cells`, take it away, and those
+//! zones keep it as their own. `read_shared_week` has its `cells` in the
+//! result.
 //!
 //! Of the house, with no `zone`: `house_settings`, any of what every room
 //! unit's glass shows, each by its value's name in the register map:
@@ -200,6 +213,7 @@ use crate::network::{
 };
 use crate::outputs::{TEST_MAX_S, Tested, ValveTest};
 use crate::poll::Port;
+use crate::shared_weeks::{LevelChanges, SharedWeek, WEEKS};
 use crate::stored::Set;
 use crate::text::Text;
 use crate::update::Receiver;
@@ -299,6 +313,32 @@ pub fn layout<'a>(out: &'a mut [u8], layout: &Layout) -> Option<&'a [u8]> {
     let n = STANDARD.encode_slice(layout.bytes(), &mut text).ok()?;
     let mut json = Json::new(out);
     json.open().key("type").string("layout").key("layout").string(core::str::from_utf8(text.get(..n)?).ok()?).close();
+    json.finish()
+}
+
+/// The weeks that rooms share (§8.7, [`crate::shared_weeks`]): the message
+/// `weeks`, sent as the feed opens and when it changes. In `weeks`, an entry
+/// for each there can be, `null` where there is none, else its `name`, the
+/// `shape`, a number that moves whenever its shape changes, which is then
+/// read again (`read_shared_week`), and `rooms`, the numbers of the zones
+/// that follow it.
+pub fn weeks<'a>(out: &'a mut [u8], c: &Coordinator) -> Option<&'a [u8]> {
+    let shared = &c.config().shared_weeks;
+    let mut json = Json::new(out);
+    json.open().key("type").string("weeks").key("weeks").open_array();
+    for i in 0..WEEKS {
+        let Some(week) = shared.get(i) else {
+            json.null();
+            continue;
+        };
+        json.open().key("name").string(week.name.as_str()).key("shape").int(c.shape_version(i).into());
+        json.key("rooms").open_array();
+        for k in shared.zones(i) {
+            json.int(i64::try_from(k).ok()?);
+        }
+        json.close_array().close();
+    }
+    json.close_array().close();
     json.finish()
 }
 
@@ -530,6 +570,13 @@ pub enum Asked {
     ReadWeek(usize),
     /// Zone `k`'s week set to the message's `cells`.
     Week(usize),
+    /// Zone `k` following the message's shared week, or none, with the
+    /// levels it has.
+    Follow(usize),
+    /// Shared week `i`'s shape, in the result.
+    ReadSharedWeek(usize),
+    /// Shared week `i` set to the message's name and shape.
+    SharedWeek(usize),
     /// The rollout held, or let run.
     PauseRollout(bool),
     /// A halted rollout lifted.
@@ -600,19 +647,59 @@ fn string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// range.
 fn week(text: &str) -> Option<(Others, Week)> {
     let text = text.trim();
+    let week = cells_in(text)?;
+    Some((levels_in(text)?.map(Option::flatten), week))
+}
+
+/// The `cells` of the message `text`.
+fn cells_in(text: &str) -> Option<Week> {
     let cells = string(text, "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
     let mut week = Week::NORMAL;
     for (half_hour, cell) in cells.bytes().enumerate() {
         week.set(half_hour, Level::new(cell.checked_sub(b'0')?)?);
     }
-    let mut others = [None; LEVELS - 1];
-    for (level, key) in others.iter_mut().zip(LEVEL_KEYS) {
+    Some(week)
+}
+
+/// The levels beside Normal that the message `text` has, each a
+/// temperature, or `null` for one not in use.
+fn levels_in(text: &str) -> Option<LevelChanges> {
+    let mut levels = [None; LEVELS - 1];
+    for (level, key) in levels.iter_mut().zip(LEVEL_KEYS) {
         *level = match field(text, key) {
-            None | Some("null") => None,
-            Some(value) => Some(command::setpoint(value).ok()?),
+            None => None,
+            Some("null") => Some(None),
+            Some(value) => Some(Some(command::setpoint(value).ok()?)),
         };
     }
-    Some((others, week))
+    Some(levels)
+}
+
+/// The shared week that `value` numbers, if there can be one.
+fn shared_place(value: &str) -> Option<usize> {
+    value.parse().ok().filter(|&i| i < WEEKS)
+}
+
+/// What the `follow` message `text` asks: the shared week, `None` for none,
+/// and the zone's levels.
+fn follow_in(text: &str) -> Option<(Option<usize>, LevelChanges)> {
+    let text = text.trim();
+    let week = match field(text, "week")? {
+        "null" => None,
+        value => Some(shared_place(value)?),
+    };
+    Some((week, levels_in(text)?))
+}
+
+/// The week in the `shared_week` message `text`: its name and its cells,
+/// [`SharedWeek::NONE`] where it has neither.
+fn shared_week_in(text: &str) -> Option<SharedWeek> {
+    let text = text.trim();
+    let name = name_of(field(text, "name")?)?;
+    if name.is_empty() {
+        return field(text, "cells").is_none().then_some(SharedWeek::NONE);
+    }
+    Some(SharedWeek { name, week: cells_in(text)? })
 }
 
 /// The layout in the message `text`, as [`week`] reads its week: every
@@ -789,6 +876,8 @@ enum Answer {
     Done,
     /// Zone `k`'s week.
     Week(usize),
+    /// Shared week `i`'s shape.
+    SharedWeek(usize),
     /// Networks around the root, from this place on.
     Nearby(usize),
     /// What was set of the house's settings.
@@ -860,6 +949,13 @@ const fn by_name(by: By) -> Option<&'static str> {
     }
 }
 
+/// `week` as `cells`, a member of the object open in `json`.
+fn week_cells(json: &mut Json<'_>, week: &Week) -> Option<()> {
+    let text: [u8; WEEK_CHARS] = core::array::from_fn(|half_hour| b'0' + week.level(half_hour).number());
+    json.key("cells").string(core::str::from_utf8(&text).ok()?);
+    Some(())
+}
+
 /// What `answer` carries of `c`, as members of the result open in `json`.
 fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()> {
     let network = &c.config().network;
@@ -868,8 +964,7 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
         Answer::Done => {}
         Answer::Week(k) => {
             let zone = c.config().zones.get(k)?;
-            let text: [u8; WEEK_CHARS] = core::array::from_fn(|half_hour| b'0' + zone.week.level(half_hour).number());
-            json.key("cells").string(core::str::from_utf8(&text).ok()?);
+            week_cells(json, &zone.week)?;
             json.key("levels").open_array();
             for level in zone.others {
                 json.fixed_or_null(level.map(|value| value.0.into()), 1);
@@ -892,6 +987,7 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
             }
             json.close_array();
         }
+        Answer::SharedWeek(i) => week_cells(json, &c.config().shared_weeks.get(i)?.week)?,
         Answer::Nearby(place) => {
             json.key("networks").open_array();
             for f in c.wifi_nearby().list().iter().skip(place).take(NEARBY_PAGE) {
@@ -1092,6 +1188,9 @@ fn check(asked: Asked, message: &[u8], c: &mut Coordinator, ports: &[Port]) -> R
         Asked::HouseSettings => set_house(c, message, true).is_some(),
         Asked::BoardSettings => return set_board(c, ports, message, true).map(|()| Answer::Done),
         Asked::Week(_) => week(text).is_some(),
+        // The week may be one that the restore brings first.
+        Asked::Follow(_) => follow_in(text).is_some(),
+        Asked::SharedWeek(_) => shared_week_in(text).is_some(),
         Asked::Layout => layout_in(text).is_some(),
         Asked::Ntp => text_in::<NTP_BYTES>(message, "server").is_some(),
         Asked::AdminFrame => text_in(message, "frame").and_then(|frame| network(c).with_admin_frame(frame)).is_some(),
@@ -1107,8 +1206,11 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     let string = |key| string(text, key);
     let kind = string("type").ok_or(Refused::Topic)?;
     let place = || field(text, "place").and_then(|place| place.parse().ok()).ok_or(Refused::Payload);
+    let shared = || field(text, "week").and_then(shared_place).ok_or(Refused::Payload);
     match kind {
         "layout" => return Ok(Asked::Layout),
+        "shared_week" => return shared().map(Asked::SharedWeek),
+        "read_shared_week" => return shared().map(Asked::ReadSharedWeek),
         "away" => {
             let value = command::setpoint(field(text, "value").ok_or(Refused::Payload)?)?;
             let seconds = command::hold_seconds(field(text, "minutes"))?;
@@ -1140,7 +1242,8 @@ fn asked(text: &str) -> Result<Asked, Refused> {
                 _ => Err(Refused::Payload),
             };
         }
-        "setpoint" | "hold" | "end_hold" | "normal" | "read_week" | "week" | "read_zone" | "zone_settings" => {}
+        "setpoint" | "hold" | "end_hold" | "normal" | "read_week" | "week" | "follow" | "read_zone"
+        | "zone_settings" => {}
         _ => return Err(Refused::Topic),
     }
     let k = field(text, "zone").and_then(|z| z.parse::<usize>().ok()).filter(|&k| k < ZONES).ok_or(Refused::Zone)?;
@@ -1148,6 +1251,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
     Ok(Asked::Command(match kind {
         "read_week" => return Ok(Asked::ReadWeek(k)),
         "week" => return Ok(Asked::Week(k)),
+        "follow" => return Ok(Asked::Follow(k)),
         "read_zone" => return Ok(Asked::ReadZone(k)),
         "zone_settings" => return Ok(Asked::ZoneSettings(k)),
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
@@ -1187,6 +1291,17 @@ pub fn carry_out<'a>(
         Asked::Week(k) => {
             let (others, week) = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
             done(c.set_week(k, &others, &week, By::Page), Refused::Zone)
+        }
+        Asked::Follow(k) => {
+            let (week, levels) = core::str::from_utf8(message).ok().and_then(follow_in).ok_or(Refused::Payload)?;
+            done(c.follow_week(k, week, &levels, By::Page), Refused::Payload)
+        }
+        Asked::ReadSharedWeek(i) => {
+            c.config().shared_weeks.get(i).map(|_| Answer::SharedWeek(i)).ok_or(Refused::Payload)
+        }
+        Asked::SharedWeek(i) => {
+            let week = core::str::from_utf8(message).ok().and_then(shared_week_in).ok_or(Refused::Payload)?;
+            done(c.set_shared_week(i, week), Refused::Payload)
         }
         Asked::PauseRollout(pause) => {
             c.pause_rollout(pause);
@@ -1534,6 +1649,77 @@ mod tests {
         }
         assert_eq!(answer(&mut c, r#"{"type":"layout","id":1}"#)["error"], "invalid_payload");
         assert_eq!(c.config().layout, wanted);
+    }
+
+    #[test]
+    fn a_shared_week_is_set_told_followed_and_taken_away() {
+        use crate::config::Config;
+        use serde_json::{Value, json};
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let told_weeks = |c: &Coordinator| -> Value {
+            let mut out = [0; MAX_MESSAGE];
+            serde_json::from_slice::<Value>(weeks(&mut out, c).unwrap()).unwrap()["weeks"].clone()
+        };
+        let first = json!([
+            { "name": "Nights", "shape": 0, "rooms": [] },
+            { "name": "Nights and working days", "shape": 0, "rooms": [] },
+            null, null, null, null, null, null
+        ]);
+        assert_eq!(told_weeks(&c), first);
+        let mut week = Week::NORMAL;
+        week.set(7, Level::new(2).unwrap());
+        let name = base64_of(Name::of("Home, \"ours\"").unwrap().bytes());
+        let set = format!(r#"{{"type":"shared_week","id":1,"week":2,"name":"{name}","cells":"{}"}}"#, cells(&week));
+        assert_eq!(sent(&mut c, &set), Value::Null);
+        let read = told(&mut c, r#"{"type":"read_shared_week","id":2,"week":2}"#);
+        assert_eq!(read, json!({ "type": "result", "id": 2, "error": null, "cells": cells(&week) }));
+        // Two rooms follow it, one with a temperature of its own for its level.
+        assert_eq!(sent(&mut c, r#"{"type":"follow","id":3,"zone":4,"week":2,"level_2":18.5}"#), Value::Null);
+        assert_eq!(sent(&mut c, r#"{"type":"follow","id":3,"zone":1,"week":2}"#), Value::Null);
+        assert_eq!(told_weeks(&c)[2], json!({ "name": "Home, \"ours\"", "shape": 1, "rooms": [1, 4] }));
+        let zone = c.config().zones[4];
+        assert_eq!((zone.week, zone.others[1]), (week, Some(DeciCelsius(185))));
+        assert_eq!(sent(&mut c, r#"{"type":"follow","id":4,"zone":1,"week":null}"#), Value::Null);
+        assert_eq!(told_weeks(&c)[2]["rooms"], json!([4]));
+        let nameless = base64_of(&[0; NAME_BYTES]);
+        for bad in [
+            r#""type":"follow","zone":4"#.to_owned(),
+            r#""type":"follow","zone":4,"week":8"#.to_owned(),
+            r#""type":"follow","zone":4,"week":5"#.to_owned(),
+            r#""type":"follow","zone":4,"week":2,"level_1":4.9"#.to_owned(),
+            r#""type":"read_shared_week","week":5"#.to_owned(),
+            r#""type":"shared_week","week":8"#.to_owned(),
+            format!(r#""type":"shared_week","week":2,"name":"{name}""#),
+            format!(r#""type":"shared_week","week":2,"name":"{name}","cells":"9""#),
+            format!(r#""type":"shared_week","week":2,"name":"{nameless}","cells":"{}""#, cells(&week)),
+        ] {
+            assert_eq!(sent(&mut c, &format!("{{{bad},\"id\":5}}")), "invalid_payload", "{bad}");
+        }
+        assert_eq!(sent(&mut c, r#"{"type":"follow","id":5,"zone":48,"week":2}"#), "unknown_zone");
+        assert_eq!(c.config().zones[4], zone);
+        let away = format!(r#"{{"type":"shared_week","id":6,"week":2,"name":"{nameless}"}}"#);
+        assert_eq!(sent(&mut c, &away), Value::Null);
+        assert_eq!(told_weeks(&c), first);
+        assert_eq!(c.config().zones[4].week, week, "the room keeps it as its own");
+    }
+
+    #[test]
+    fn the_longest_weeks_that_rooms_share_fit() {
+        use crate::config::Config;
+        let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
+        let name = Name::of(&"\"".repeat(NAME_BYTES)).unwrap();
+        for i in 0..WEEKS {
+            for half_hour in 0..HALF_HOURS {
+                let mut week = Week::NORMAL;
+                week.set(half_hour, Level::new(7).unwrap());
+                assert!(c.set_shared_week(i, SharedWeek { name, week }));
+            }
+        }
+        for k in 0..ZONES {
+            assert!(c.follow_week(k, Some(k % WEEKS), &[None; LEVELS - 1], By::Page));
+        }
+        // A shape's version may grow by two digits yet.
+        assert!(weeks(&mut [0; MAX_MESSAGE - 2 * WEEKS], &c).is_some());
     }
 
     #[test]
@@ -2278,6 +2464,9 @@ mod tests {
             format!(r#""type":"zone_settings","zone":2,"min":16,"unit":"1","name":"{name}""#),
             r#""type":"board_settings","path":"root","min_open":30,"port_1":"room_unit""#.to_owned(),
             format!(r#""type":"week","zone":2,"cells":"{week}""#),
+            format!(r#""type":"shared_week","week":5,"name":"{}","cells":"{week}""#, base64_of(&[b'x'; NAME_BYTES])),
+            // One that the message before it would have brought.
+            r#""type":"follow","zone":2,"week":5,"level_1":18"#.to_owned(),
             format!(r#""type":"ntp","server":"{server}""#),
             format!(r#""type":"admin_frame","frame":"{server}""#),
             format!(r#""type":"mqtt_settings","host":"{server}","tls":true"#),

@@ -4222,12 +4222,12 @@ pub mod room_unit {
     }
 }
 
-/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout.
+/// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network, the rooms' layout and the weeks rooms share.
 pub mod coordinator {
     /// The block's first address.
     pub const BASE: u16 = 0x0000;
     /// The block's length, in registers.
-    pub const LEN: u16 = 0x0e00;
+    pub const LEN: u16 = 0x0f00;
 
     /// `0x0000` `protocol_version`: u16, R.
     ///
@@ -9091,6 +9091,28 @@ pub mod coordinator {
         doc: "Writing 1 logs everyone out of the admin page: the root drops the key that signs its sessions and makes another within seconds, so no session started before holds. Reads 0.",
     };
 
+    /// `0x0e00` `shared_week`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// Chooses the shared week whose name and shape 0x0E01–0x0E60 show, numbered from 0 (§8.7; the range `shared_weeks`). Written alone it chooses; with the registers after it in one request it says whose they are. Not stored: 0 after a boot.
+    pub const SHARED_WEEK: crate::Reg = crate::Reg {
+        name: "shared_week",
+        addr: 0x0e00,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: Some((0, 7)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Chooses the shared week whose name and shape 0x0E01–0x0E60 show, numbered from 0 (§8.7; the range `shared_weeks`). Written alone it chooses; with the registers after it in one request it says whose they are. Not stored: 0 after a boot.",
+    };
+
     /// Every register of the block, by address.
     pub const REGISTERS: &[crate::Reg] = &[
         PROTOCOL_VERSION,
@@ -9314,6 +9336,7 @@ pub mod coordinator {
         HTTPS_STATE,
         HTTPS_RENEW,
         ADMIN_LOGOUT,
+        SHARED_WEEK,
     ];
 
     /// `0x0000–0x00ff`: Identity and state 0x0000–0x0007, the board's own settings as a parent mirrors them 0x0008–0x000D, ports 0x0010–0x001F, the clock 0x0020–0x0022, what every port's rollout does 0x0023–0x002F and why its device failed 0x006B–0x006E, the house's settings 0x0040–0x004F, errors 0x0050–0x0053, each port's failed polls 0x0054–0x005B, a channel tested by hand 0x005C–0x005D, `cmd` 0x0060, what every actuator channel does now 0x0061–0x006A, the hot block 0x0070–0x007C. Each port's zone 0x0031–0x003F, stored in the coordinator's own region with its modes; what one actuator channel drives 0x00C0–0x00C3, chosen by `channel`, a view of the zones' actuators; what it does now 0x00C4–0x00C5; 0x00C6–0x00CF reserved (travel times, §6.2); the minimum open pipe length 0x00D0 (§10.6), stored in the coordinator's own region with its ports' modes.
@@ -9415,6 +9438,15 @@ pub mod coordinator {
         doc: "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated: any coordinator keeps what is written here, but only the root's is shown. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0.",
     };
 
+    /// `0x0e00–0x0eff`: The weeks that rooms share (§8.7; a proposal, 27.12.2026), the root's own, stored in region 6 (§12.8) and never replicated: what goes down the tree is each zone's own week, into which its shared week's shape is written. The name of the week that `shared_week` 0x0E00 chooses at 0x0E01–0x0E0C, a text as a zone's name; all 0: no such week. Its shape at 0x0E0D–0x0E60, 84 registers as a zone's week at 0x0207: which level applies in each half hour, no temperatures. A write must lie within 0x0E00–0x0E60 (else 02) and leave a valid name and levels, and no shape without a name (else 03); a week that loses its name is removed, and the zones that followed it keep it as their own. Then a register a zone at 0x0E80–0x0EAF, zone k at 0x0E80 + k: the shared week it follows, 1 for week 0 to 8 for week 7, 0 for none; a week that is not there gets 03. A zone that begins to follow takes the shape at once and keeps its levels' temperatures; one that stops keeps it as its own; and one whose own week is written otherwise (0x0207) follows none any more. The rest reserved, reading 0.
+    pub const RANGE_SHARED_WEEKS: crate::RangeDef = crate::RangeDef {
+        name: "shared_weeks",
+        first: 0x0e00,
+        last: 0x0eff,
+        #[cfg(feature = "docs")]
+        doc: "The weeks that rooms share (§8.7; a proposal, 27.12.2026), the root's own, stored in region 6 (§12.8) and never replicated: what goes down the tree is each zone's own week, into which its shared week's shape is written. The name of the week that `shared_week` 0x0E00 chooses at 0x0E01–0x0E0C, a text as a zone's name; all 0: no such week. Its shape at 0x0E0D–0x0E60, 84 registers as a zone's week at 0x0207: which level applies in each half hour, no temperatures. A write must lie within 0x0E00–0x0E60 (else 02) and leave a valid name and levels, and no shape without a name (else 03); a week that loses its name is removed, and the zones that followed it keep it as their own. Then a register a zone at 0x0E80–0x0EAF, zone k at 0x0E80 + k: the shared week it follows, 1 for week 0 to 8 for week 7, 0 for none; a week that is not there gets 03. A zone that begins to follow takes the shape at once and keeps its levels' temperatures; one that stops keeps it as its own; and one whose own week is written otherwise (0x0207) follows none any more. The rest reserved, reading 0.",
+    };
+
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
         RANGE_IDENTITY,
@@ -9428,6 +9460,7 @@ pub mod coordinator {
         RANGE_MQTT_CA,
         RANGE_ADMIN,
         RANGE_LAYOUT,
+        RANGE_SHARED_WEEKS,
     ];
 
     /// The block as a whole, for tools that walk it.
@@ -9435,7 +9468,7 @@ pub mod coordinator {
         name: "coordinator",
         title: "Coordinator",
         #[cfg(feature = "docs")]
-        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout.",
+        doc: "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network, the rooms' layout and the weeks rooms share.",
         base: BASE,
         len: LEN,
         registers: REGISTERS,

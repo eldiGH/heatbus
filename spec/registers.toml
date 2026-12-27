@@ -1242,9 +1242,9 @@ doc = "Short block for 1 Hz polling (§5.4): read these 8 registers every second
 [[block]]
 name = "coordinator"
 title = "Coordinator"
-doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout."
+doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network, the rooms' layout and the weeks rooms share."
 base = 0x0000
-len = 0x0E00
+len = 0x0F00
 
 [[block.register]]
 addr = 0x0000
@@ -3586,6 +3586,22 @@ first = 0x0D00
 last = 0x0DFF
 name = "layout"
 doc = "How the admin page lays the rooms out (§4.9; a proposal, 21.12.2026), the root's own, stored in region 3 (§12.8) and never replicated: any coordinator keeps what is written here, but only the root's is shown. The names of up to 8 groups at 0x0D00–0x0D5F, 12 registers each in the order they are shown, texts as a zone's name (up to 24 bytes of UTF-8, two a register, padded with 0 bytes; all 0: no such group); a write must lie within one name and leave it valid (else 02 or 03). Then a register a zone at 0x0D60–0x0D8F, zone k at 0x0D60 + k: its group in the high byte (1–8, 0 for none), its place in the group in the low byte (0–47), else 03; zones at the same place come by number, and a zone whose group has no name is in none. Without a group the page groups the rooms by their coordinators. 0x0D90–0x0DFF reserved, reading 0."
+
+[[block.register]]
+addr = 0x0E00
+name = "shared_week"
+type = "u16"
+access = "rw"
+range = [0, 7]
+since_minor = 1
+provisional = true
+doc = "Chooses the shared week whose name and shape 0x0E01–0x0E60 show, numbered from 0 (§8.7; the range `shared_weeks`). Written alone it chooses; with the registers after it in one request it says whose they are. Not stored: 0 after a boot."
+
+[[block.range]]
+first = 0x0E00
+last = 0x0EFF
+name = "shared_weeks"
+doc = "The weeks that rooms share (§8.7; a proposal, 27.12.2026), the root's own, stored in region 6 (§12.8) and never replicated: what goes down the tree is each zone's own week, into which its shared week's shape is written. The name of the week that `shared_week` 0x0E00 chooses at 0x0E01–0x0E0C, a text as a zone's name; all 0: no such week. Its shape at 0x0E0D–0x0E60, 84 registers as a zone's week at 0x0207: which level applies in each half hour, no temperatures. A write must lie within 0x0E00–0x0E60 (else 02) and leave a valid name and levels, and no shape without a name (else 03); a week that loses its name is removed, and the zones that followed it keep it as their own. Then a register a zone at 0x0E80–0x0EAF, zone k at 0x0E80 + k: the shared week it follows, 1 for week 0 to 8 for week 7, 0 for none; a week that is not there gets 03. A zone that begins to follow takes the shape at once and keeps its levels' temperatures; one that stops keeps it as its own; and one whose own week is written otherwise (0x0207) follows none any more. The rest reserved, reading 0."
 
 [[block.range]]
 first = 0x0A00

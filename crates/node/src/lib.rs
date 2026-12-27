@@ -47,6 +47,8 @@
 //! - [`names`]: the coordinators' names, each kept by its place in the
 //!   tree and passed down to the board there.
 //! - [`layout`]: the rooms' groups and order on the admin page, the root's.
+//! - [`shared_weeks`]: the weeks' shapes that rooms share and which room
+//!   follows which, the root's (§8.7).
 //! - [`uplink`]: which of a coordinator's ports answers its parent, and a
 //!   listening port promoting itself (§4.8).
 //! - [`update`]: firmware updates over the bus (§12.7), the device's side
@@ -81,6 +83,7 @@ pub mod regulate;
 pub mod request;
 pub mod room_unit;
 pub mod safe_mode;
+pub mod shared_weeks;
 pub mod stored;
 pub mod text;
 pub mod update;

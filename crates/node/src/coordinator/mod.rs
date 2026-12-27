@@ -87,6 +87,7 @@ use crate::poll::writes::Group;
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Drive, Reading, Regulator};
 use crate::request;
+use crate::shared_weeks::WEEKS;
 use crate::update::rollout;
 use crate::uplink::Uplink;
 use crate::valves::{self, Above, Told};
@@ -94,6 +95,7 @@ use settings::{Checked, Staged};
 
 mod away;
 mod settings;
+mod shared_weeks;
 mod subtree;
 pub mod tree;
 
@@ -194,6 +196,10 @@ pub struct Coordinator {
     name_path: Path,
     /// The round of all the names its parent is writing, if any.
     names_syncing: Syncing,
+    /// The shared week the bus shows, and each one's shape's version
+    /// ([`crate::shared_weeks`]).
+    shared_week: usize,
+    shapes: [u16; WEEKS],
     changes: Changes,
     /// What changed here since the last [`Coordinator::advance`]
     /// (`DownPending` bits): on its way down, though no poller knows yet.
@@ -276,7 +282,7 @@ impl Listing {
 #[must_use]
 pub struct Changes {
     /// Which of the regions but the zones', as `Changes::OWN` to
-    /// `Changes::AWAY`.
+    /// `Changes::SHARED_WEEKS`.
     regions: u8,
     zones: u64,
 }
@@ -296,6 +302,8 @@ impl Changes {
     const LAYOUT: Changes = Changes { regions: 1 << 3, zones: 0 };
     /// Away's.
     const AWAY: Changes = Changes { regions: 1 << 4, zones: 0 };
+    /// The weeks' that rooms share.
+    const SHARED_WEEKS: Changes = Changes { regions: 1 << 5, zones: 0 };
 
     /// Zone `k`'s, one of [`ZONES`].
     const fn of_zone(k: usize) -> Changes {
@@ -325,6 +333,12 @@ impl Changes {
     /// Whether Away changed (§12.8 region 5).
     pub const fn away(&self) -> bool {
         self.has(Changes::AWAY)
+    }
+
+    /// Whether the weeks rooms share changed, or which room follows which
+    /// (§12.8 region 6).
+    pub const fn shared_weeks(&self) -> bool {
+        self.has(Changes::SHARED_WEEKS)
     }
 
     /// Whether the coordinator's own settings changed: its ports' modes and
@@ -391,6 +405,8 @@ impl Coordinator {
             channel: 0,
             name_path: Path::HERE,
             names_syncing: Syncing::NONE,
+            shared_week: 0,
+            shapes: [0; WEEKS],
             changes: Changes::NONE,
             down_changed: 0,
             listed: [Listing::Absent; MAX_PORTS],
@@ -755,11 +771,15 @@ impl Coordinator {
     /// stored, kept below, and its `schedule_version` moved where they
     /// differ, a level's new temperature noted as changed from `by`.
     /// Whether there is such a zone.
+    ///
+    /// A zone that follows a week rooms share, and whose week is now
+    /// another, follows it no more ([`crate::shared_weeks`]).
     pub fn set_week(&mut self, k: usize, others: &Others, week: &Week, by: By) -> bool {
         let Some(mut zone) = self.config.zones.get(k).copied() else { return false };
-        if zone.set_week(others, week) {
-            self.change_zone(k, by, |held| (held.others, held.week) = (zone.others, zone.week));
-            self.schedule_versions[k] = self.schedule_versions[k].wrapping_add(1);
+        zone.set_week(others, week);
+        self.keep_week(k, &zone.others, &zone.week, by);
+        if self.shape_followed(k).is_some_and(|shape| shape != zone.week) {
+            self.follow(k, None);
         }
         true
     }
@@ -1150,6 +1170,11 @@ impl Coordinator {
     pub fn restore(&mut self, fill: impl FnOnce(&mut Config)) {
         fill(&mut self.config);
         self.uplink = Uplink::new(&self.config.ports, 0);
+        // The power may have gone between the shared weeks' save and the
+        // zones': those that follow one have its shape.
+        for k in 0..ZONES {
+            self.take_shape(k);
+        }
     }
 
     /// What changed in the configuration since the last call: the house or
@@ -1938,14 +1963,14 @@ fn week_offset(addr: u16) -> Option<usize> {
 }
 
 impl Bank<'_> {
-    /// Register `addr` of the root's own pages, its network's and the rooms'
-    /// layout; `None` elsewhere.
+    /// Register `addr` of the root's own pages, its network's, the rooms'
+    /// layout and the weeks they share; `None` elsewhere.
     fn root_word(&self, addr: u16) -> Option<u16> {
         let c = &self.coordinator;
         if co::RANGE_NETWORK.contains(addr) || co::RANGE_MQTT_CA.contains(addr) || co::RANGE_ADMIN.contains(addr) {
             return Some(c.config.network.word(addr).or_else(|| c.network.word(addr, self.now_ms)).unwrap_or(0));
         }
-        c.config.layout.word(addr)
+        c.config.layout.word(addr).or_else(|| c.config.shared_weeks.word(c.shared_week, addr))
     }
 
     /// The setpoint command a write request carries, if any: `command_zone`
@@ -2047,8 +2072,8 @@ impl Bank<'_> {
         Some(told.map(|told| self.coordinator.above.give(told, self.now_ms)))
     }
 
-    /// A write to the selected zone's name, levels or week, the rooms' layout or the
-    /// network's texts, which take bytes rather than registers of the map;
+    /// A write to the selected zone's name, levels or week, the rooms' layout,
+    /// the weeks they share or the network's texts, which take bytes rather than registers of the map;
     /// `None` for a write elsewhere.
     fn write_text_or_week(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
         if week_offset(start).is_some() {
@@ -2057,6 +2082,10 @@ impl Bank<'_> {
             Some(self.write_name(start, values))
         } else if let Some(written) = self.coordinator.config.layout.written(start, values) {
             Some(written.map(|layout| self.coordinator.set_layout(&layout)))
+        } else if let Some(written) =
+            self.coordinator.config.shared_weeks.written(self.coordinator.shared_week, start, values)
+        {
+            Some(written.map(|written| self.write_shared_weeks(written, values)))
         } else {
             let written = self.coordinator.config.network.written(start, values)?;
             Some(written.map(|network| self.coordinator.set_network(&network)))

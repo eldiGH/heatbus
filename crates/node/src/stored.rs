@@ -166,6 +166,15 @@ pub const AWAY_VALUE: u16 = ITEMS + 34;
 /// still to be told, u64, bit k for zone k; high byte first. An entry only
 /// while there is one. The root's region for Away.
 pub const AWAY_RUNNING: u16 = ITEMS + 35;
+/// The week each zone follows of those that rooms share
+/// ([`crate::shared_weeks`]), a byte a zone, zone 0 first: 1 for the first
+/// week, 0 for none; stored where a zone follows any. The root's region for
+/// them.
+pub const ZONE_SHARED_WEEKS: u16 = ITEMS + 36;
+/// The weeks that rooms share, a tag a week: its name as [`NAME`], then its
+/// 84 registers' words; all 0 where it was taken away. Stored once it was
+/// set or followed. The root's region for them.
+pub const SHARED_WEEKS: core::ops::Range<u16> = ITEMS + 0xB0..ITEMS + 0xC0;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

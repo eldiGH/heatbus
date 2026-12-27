@@ -92,6 +92,8 @@
 //!   ([`feed::mqtt`]).
 //! - `certificate`, what the page is served under ([`feed::certificate`]).
 //! - `away`, Away in every room (§8.7, [`feed::away`]).
+//! - `weeks`, the weeks that rooms share and which room follows which
+//!   (§8.7, [`feed::weeks`]).
 //! - A device no longer held, or a zone no longer in use: its `path` or
 //!   `zone` with `"gone": true`. A coordinator's `rollout` and
 //!   `board` go with it.
@@ -130,12 +132,12 @@ use heatbus_registers::{na, room_unit as ru};
 pub const DEVICES: usize = 64;
 
 /// The steps of a pass: the root, its rollout, its own update, the
-/// rooms' layout, the house's settings, its network, its board, its MQTT broker, its certificate and Away, the zones,
+/// rooms' layout, the house's settings, its network, its board, its MQTT broker, its certificate, Away and the weeks rooms share, the zones,
 /// the devices held, the rollouts of the coordinators among them, their
 /// boards, then the devices no longer held.
 const STEPS: usize = OWN + ZONES + 4 * DEVICES;
 /// The root's own steps, the first.
-const OWN: usize = 10;
+const OWN: usize = 11;
 const _: () = assert!(STEPS <= u16::MAX as usize, "a step fits its counter");
 
 /// What one step gave.
@@ -156,7 +158,7 @@ pub struct Watcher {
     root: u32,
     /// The root's rollout, its own update, the rooms' layout, the house's
     /// settings, its network, its board, its MQTT broker, its
-    /// certificate, and Away.
+    /// certificate, Away, and the weeks rooms share.
     own: [u32; OWN - 1],
     zones: [u32; ZONES],
     /// The devices sent, by path; a free slot's hash is [`UNSENT`].
@@ -233,6 +235,8 @@ impl Watcher {
             feed::certificate(out, c.network_status()).and_then(|text| changed(&mut self.own[7], text))
         } else if step == 9 {
             feed::away(out, &v).and_then(|text| changed(&mut self.own[8], text))
+        } else if step == 10 {
+            feed::weeks(out, c).and_then(|text| changed(&mut self.own[9], text))
         } else if let Some(k) = step.checked_sub(OWN).filter(|&k| k < ZONES) {
             self.zone(&v, k, out)
         } else if let Some(i) = step.checked_sub(OWN + ZONES).filter(|&i| i < DEVICES) {
@@ -658,12 +662,13 @@ mod tests {
             ("mqtt", None),
             ("certificate", None),
             ("away", None),
+            ("weeks", None),
             ("zone", Some(0)),
             ("zone", Some(3)),
         ];
         assert_eq!(types, all);
         assert_eq!(first[0]["path"], "root");
-        let first = &first[9..];
+        let first = &first[10..];
         assert_eq!(first[1]["name"], "Living room");
         assert_eq!(first[1]["unit"], "1");
         assert_eq!((&first[1]["min"], &first[1]["max"]), (&5.into(), &30.into()));
@@ -690,6 +695,20 @@ mod tests {
         let next = pass(&mut w, &c, &ports, 2_000);
         assert_eq!(next.len(), 1, "{next:?}");
         assert_eq!(next[0]["type"], "layout");
+        assert!(pass(&mut w, &c, &ports, 3_000).is_empty());
+    }
+
+    #[test]
+    fn a_room_that_begins_to_follow_a_week_is_told_with_that_weeks_rooms() {
+        let mut c = named("Living room");
+        let ports = vec![Port::Off];
+        let mut w = Watcher::NEW;
+        pass(&mut w, &c, &ports, 1_000);
+        assert!(c.follow_week(3, Some(0), &[None; 7], By::Page));
+        let next = pass(&mut w, &c, &ports, 2_000);
+        let types: Vec<_> = next.iter().map(|m| m["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["weeks", "zone"], "its week changed too");
+        assert_eq!((&next[0]["weeks"][0]["rooms"], &next[1]["zone"]), (&serde_json::json!([3]), &3.into()));
         assert!(pass(&mut w, &c, &ports, 3_000).is_empty());
     }
 

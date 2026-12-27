@@ -120,6 +120,7 @@ use heatbus_node::network::{self, Network};
 use heatbus_node::poll::changes::FullReadLog;
 use heatbus_node::poll::{self, Event, Request, RoomUnitPoller, child};
 use heatbus_node::safe_mode::Guarded;
+use heatbus_node::shared_weeks::SharedWeeks;
 use heatbus_node::update::downstream::{self, Downstream, Held, Transfer};
 use heatbus_node::update::image::Image;
 use heatbus_node::update::sender::{Sender, Step};
@@ -292,6 +293,9 @@ const LAYOUT: Region<1024> = Region::new(3);
 // Region 4 is the admin page's certificate's (`certificate.rs`).
 /// Away, the root's (§8.7): region 5, in 256-byte slots.
 const AWAY: Region<256> = Region::new(5);
+/// The weeks that rooms share, the root's (§8.7): region 6, in 2 KiB slots,
+/// of which every week with every zone following one takes 1.6.
+const SHARED_WEEKS: Region<2048> = Region::new(6);
 
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
@@ -573,6 +577,7 @@ struct Stores {
     network: Store<2048>,
     layout: Store<1024>,
     away: Store<256>,
+    shared_weeks: Store<2048>,
     zones: [Store<ZONE_SLOT>; ZONES],
 }
 
@@ -858,6 +863,12 @@ fn load(nvm: &mut Nvm, coordinator: &mut Coordinator) -> Stores {
                     config.away = away;
                 }
             }),
+            shared_weeks: read_into(nvm, SHARED_WEEKS, |shared: Option<(SharedWeeks, u32)>| {
+                if let Some((shared, seq)) = shared {
+                    info!("shared weeks: record {=u32}", seq);
+                    config.shared_weeks = shared;
+                }
+            }),
             zones: core::array::from_fn(|k| {
                 read_into(nvm, zone_region(k), |zone: Option<(Zone, u32)>| {
                     if let Some((zone, seq)) = zone {
@@ -904,6 +915,7 @@ enum Record {
     Network,
     Layout,
     Away,
+    SharedWeeks,
     Zone(usize),
 }
 
@@ -925,6 +937,10 @@ fn save(nvm: &mut Nvm, stores: &mut Stores, config: &Config, changes: Changes) -
     }
     if changes.away() {
         ok &= report(Record::Away, nvm.save(&mut stores.away, &config.away));
+    }
+    // Before the zones: at a start, those that follow a week take its shape.
+    if changes.shared_weeks() {
+        ok &= report(Record::SharedWeeks, nvm.save(&mut stores.shared_weeks, &config.shared_weeks));
     }
     for (k, store) in stores.zones.iter_mut().enumerate().filter(|&(k, _)| changes.zone(k)) {
         ok &= report(Record::Zone(k), nvm.save(store, &config.zones[k]));

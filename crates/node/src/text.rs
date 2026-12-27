@@ -35,6 +35,20 @@ impl<const N: usize> Text<N> {
         Text::from_bytes(&bytes)
     }
 
+    /// The text of `text`, printable ASCII that fits, for a constant: any
+    /// other does not compile there.
+    pub const fn ascii(text: &str) -> Text<N> {
+        let (text, mut bytes) = (text.as_bytes(), [0; N]);
+        assert!(text.len() <= N, "the text is too long");
+        let mut i = 0;
+        while i < text.len() {
+            assert!(matches!(text[i], b' '..=b'~'), "the text is not printable ASCII");
+            bytes[i] = text[i];
+            i += 1;
+        }
+        Text(bytes)
+    }
+
     /// The text, empty for none.
     pub fn as_str(&self) -> &str {
         let end = self.0.iter().position(|&b| b == 0).unwrap_or(N);

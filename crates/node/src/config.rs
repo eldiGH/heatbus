@@ -51,6 +51,7 @@ use crate::names::Names;
 use crate::poll::writes::Wanted;
 use crate::room_unit::nvm::{APPEARANCE, POLICY, policy_of, policy_words};
 use crate::room_unit::{Appearance, Persistent};
+use crate::shared_weeks::SharedWeeks;
 use crate::stored::{self, CONDENSATION_GUARD, CONDENSATION_MARGIN, OWN, ROOM_UNIT, Set};
 
 /// How many zones a house can have, numbered from 0: the values of the
@@ -87,6 +88,8 @@ pub struct Config {
     pub layout: Layout,
     /// Away, the root's, its own region (§12.8 region 5).
     pub away: Away,
+    /// The weeks rooms share, the root's, their own region (§12.8 region 6).
+    pub shared_weeks: SharedWeeks,
 }
 
 impl Config {
@@ -104,6 +107,7 @@ impl Config {
         network: Network::DEFAULT,
         layout: Layout::DEFAULT,
         away: Away::DEFAULT,
+        shared_weeks: SharedWeeks::DEFAULT,
     };
 }
 
